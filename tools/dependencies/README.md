@@ -30,6 +30,12 @@ earlier agent-only integration as historical source evidence.
 profile 指纹使旧检查点中的低估锚点失效。新增预算 API 的 TCC 导入符号也随宿主更新。
 应用、SDK 锁和实际成品的验证见 `docs/build-records/2026-11-09-context-compaction-recovery.json`。
 
+2026-11-23 将 XRT `814c1c6d8f0fe37fd2e75486ce11820a87cb8ab9` 的上下文修复
+回移到锁定宿主。预算、用量增长和请求都只使用最新的固定系统提示，旧提示版本仍可用于
+回退。自动压缩没有安全前缀时，允许预算内的请求继续，并及时报告真正超限的输入。
+原始长会话快照验证为 6,600 token，成功构建后续请求。Windows 打包回归覆盖了上下文
+恢复、摘要缩减和重试，SDK 生产树校验覆盖回移后的两个库。
+
 - XRT 的通用改动优先直接提交 `master`。确实需要临时分支时，按小阶段验证并尽快
   合并回主线，不长期保留 mdo 专用分支。
 - 先把产品所需行为和回归纳入 XRT 的规范源码，再同步宿主；不要用旧快照覆盖上游

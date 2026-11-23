@@ -1034,10 +1034,9 @@ index 51bf6db..a3ae100 100644
  
  Exported by tools/export_agent_libraries.py. Implementations retain the
 diff --git a/lib/xllm-session/src/xllm_session_compact.c b/lib/xllm-session/src/xllm_session_compact.c
-index 9043571..102b9b5 100644
 --- a/lib/xllm-session/src/xllm_session_compact.c
 +++ b/lib/xllm-session/src/xllm_session_compact.c
-@@ -481,6 +481,37 @@ static bool xllm_session__append_truncated(xllm_session_buf *pBuf, const char *s
+@@ -481,6 +481,37 @@
      return xllm_session__buf_cstr(pBuf, sText);
  }
  
@@ -1075,7 +1074,7 @@ index 9043571..102b9b5 100644
  char *xllm_session__serialize_candidates(const xllm_session *pSession, uint64_t uFrom, uint64_t uTo)
  {
      xllm_session_buf tBuf = {0};
-@@ -497,15 +528,13 @@ char *xllm_session__serialize_candidates(const xllm_session *pSession, uint64_t
+@@ -497,15 +528,13 @@
          {
          case XLLM_ROLE_USER:
              bOk = xllm_session__buf_cstr(&tBuf, "[User]: ") &&
@@ -1094,7 +1093,7 @@ index 9043571..102b9b5 100644
                    xllm_session__buf_cstr(&tBuf, "\n");
              break;
          case XLLM_ROLE_ASSISTANT:
-@@ -515,10 +544,11 @@ char *xllm_session__serialize_candidates(const xllm_session *pSession, uint64_t
+@@ -515,10 +544,11 @@
                        xllm_session__buf_cstr(&tBuf, pEntry->tMessage.sReasoningContent) &&
                        xllm_session__buf_cstr(&tBuf, "\n");
              }
@@ -1108,7 +1107,7 @@ index 9043571..102b9b5 100644
                        xllm_session__buf_cstr(&tBuf, "\n");
              }
              {
-@@ -543,9 +573,8 @@ char *xllm_session__serialize_candidates(const xllm_session *pSession, uint64_t
+@@ -543,9 +573,8 @@
                               xllm_session__buf_cstr(&tBuf, pEntry->tMessage.sToolCallId)
                         : true) &&
                    xllm_session__buf_cstr(&tBuf, "]: ") &&
@@ -1120,8 +1119,18 @@ index 9043571..102b9b5 100644
                    xllm_session__buf_cstr(&tBuf, "\n");
              break;
          }
-@@ -847,6 +876,13 @@ static bool xllm_session__ops_summarize(xllm_session *pSession, const char *sPro
+@@ -845,8 +874,23 @@
+ /* Two-phase transaction (v2 API shape, ops-driven inside)              */
+ /* ------------------------------------------------------------------ */
  
++static void xllm_session__compaction_no_prefix(xllm_error *pError)
++{
++    xllm_session__error(pError, XLLM_ERROR_PROTOCOL, "no completed prefix is safe to compact yet");
++    if (pError)
++        snprintf(pError->tCause.sOperation, sizeof(pError->tCause.sOperation),
++                 "%s", XLLM_SESSION_COMPACTION_NO_PREFIX);
++}
++
  xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForce,
                                                xllm_error *pError)
 +{
@@ -1134,7 +1143,7 @@ index 9043571..102b9b5 100644
  {
      xllm_session_stats tStats;
      xllm_compaction *pCompaction = NULL;
-@@ -857,11 +893,19 @@ xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForc
+@@ -857,9 +901,17 @@
      {
          xllmErrorInit(pError);
      }
@@ -1145,22 +1154,21 @@ index 9043571..102b9b5 100644
      if (!pSession || !xllmSessionGetStats(pSession, &tStats))
      {
          xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
-         return NULL;
-     }
-+    if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX) {
-+        xllm_session__error(pError, XLLM_ERROR_LIMIT, "compaction counter is exhausted");
 +        return NULL;
 +    }
++    if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX) {
++        xllm_session__error(pError, XLLM_ERROR_LIMIT, "compaction counter is exhausted");
+         return NULL;
+     }
      if (pSession->pActiveCompaction || (pSession->eState != XLLM_SESSION_STATE_IDLE &&
-                                         pSession->eState != XLLM_SESSION_STATE_USER_APPENDED &&
-                                         pSession->eState != XLLM_SESSION_STATE_TOOLS_PENDING &&
-@@ -881,10 +925,44 @@ xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForc
+@@ -881,10 +933,48 @@
      }
      if (!xllm_session__ops_plan(pSession, pSession->uCompactedThrough, &tPlan, pError))
      {
 -        xllm_session__error(pError, XLLM_ERROR_PROTOCOL,
 -                            "no completed prefix is safe to compact yet");
 -        return NULL;
+-    }
 +        /* A provider rejection can arrive below our estimated threshold. In
 +         * forced recovery the default keep-recent target is a preference, not
 +         * a prohibition on compacting an otherwise complete safe prefix. */
@@ -1192,17 +1200,31 @@ index 9043571..102b9b5 100644
 +        }
 +        if (tPlan.uThroughSequence<=pSession->uCompactedThrough)
 +        {
-+            xllm_session__error(pError, XLLM_ERROR_PROTOCOL, "no completed prefix is safe to compact yet");
++            if (bDefault)
++                xllm_session__compaction_no_prefix(pError);
++            else if (pError && pError->eCode == XLLM_ERROR_NONE)
++                xllm_session__error(pError, XLLM_ERROR_PROTOCOL,
++                                    "no completed prefix is safe to compact yet");
 +            return NULL;
 +        }
-     }
++    }
 +    uint64_t uBudget = xllm_session__input_budget(pSession);
 +    if (uPromptBudgetTokens && uPromptBudgetTokens < uBudget) uBudget = uPromptBudgetTokens;
 +retry_smaller_prefix:
      if (tPlan.uPrefixThroughSequence != 0u)
      {
          if (tPlan.uPrefixThroughSequence <= pSession->uCompactedThrough ||
-@@ -928,20 +1006,7 @@ xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForc
+@@ -896,8 +986,7 @@
+     }
+     else if (tPlan.uThroughSequence <= pSession->uCompactedThrough)
+     {
+-        xllm_session__error(pError, XLLM_ERROR_PROTOCOL,
+-                            "no completed prefix is safe to compact yet");
++        xllm_session__compaction_no_prefix(pError);
+         return NULL;
+     }
+     {
+@@ -928,20 +1017,7 @@
          /* Split turn: serialize the prefix range and frame it with the Pi
           * turn-context template; pBuildPrompt keeps its single-text contract. */
          char *sPrefix = NULL;
@@ -1223,7 +1245,7 @@ index 9043571..102b9b5 100644
          if (!xllm_session__ops_serialize(pSession, tPlan.uThroughSequence,
                                           tPlan.uPrefixThroughSequence, &sPrefix, pError))
          {
-@@ -956,9 +1021,9 @@ xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForc
+@@ -956,9 +1032,9 @@
                                      "\n**Turn Context (split turn):**\n"
                                      "This is the PREFIX of a turn that was too large to keep. "
                                      "The SUFFIX (recent work) is retained.\n\n"
@@ -1236,7 +1258,7 @@ index 9043571..102b9b5 100644
              !xllm_session__buf_cstr(&tFramed, sPrefix) ||
              !xllm_session__buf_cstr(&tFramed,
                                      "\n\n## Context for Suffix\n"
-@@ -989,6 +1054,32 @@ xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForc
+@@ -989,6 +1065,32 @@
          return NULL;
      }
      free(sCandidates);
@@ -1269,7 +1291,7 @@ index 9043571..102b9b5 100644
      pCompaction = (xllm_compaction *)xllm_session__calloc(1u, sizeof(*pCompaction));
      if (!pCompaction)
      {
-@@ -1126,6 +1217,26 @@ bool xllmCompactionEvaluateSummary(const xllm_compaction *pCompaction, const cha
+@@ -1126,6 +1228,26 @@
      return xllm_session__ops_evaluate(pCompaction->pSession, sSummary, pQuality, pError);
  }
  
@@ -1296,18 +1318,18 @@ index 9043571..102b9b5 100644
  bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompaction,
                                   const char *sSummary, xllm_error *pError)
  {
-@@ -1135,6 +1246,10 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
+@@ -1134,6 +1256,10 @@
+     if (pError)
      {
          xllmErrorInit(pError);
-     }
++    }
 +    if (pSession && pSession->bInHook) {
 +        xllm_session__error(pError, XLLM_ERROR_HOOK, "compaction cannot re-enter a session hook");
 +        return false;
-+    }
+     }
      if (!pSession || !pCompaction || pCompaction->pSession != pSession || pCompaction->bCommitted ||
          pSession->pActiveCompaction != pCompaction ||
-         (pSession->eState != XLLM_SESSION_STATE_COMPACTION_PREPARED &&
-@@ -1329,6 +1444,10 @@ bool xllmSessionMaybeCompact(xllm_session *pSession, bool *pbCompact, xllm_error
+@@ -1329,6 +1455,10 @@
      {
          *pbCompact = false;
      }
@@ -1318,7 +1340,7 @@ index 9043571..102b9b5 100644
      if (!pSession || !xllmSessionGetStats(pSession, &tStats))
      {
          xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
-@@ -1364,11 +1483,19 @@ bool xllmSessionOverflowLadder(xllm_session *pSession, xllm_error *pError)
+@@ -1364,9 +1494,17 @@
      {
          xllmErrorInit(pError);
      }
@@ -1329,20 +1351,17 @@ index 9043571..102b9b5 100644
      if (!pSession || !xllmSessionGetStats(pSession, &tStats))
      {
          xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
-         return false;
-     }
-+    if ( pSession->uSummaryGeneration == UINT32_MAX ) {
-+        xllm_session__error(pError, XLLM_ERROR_LIMIT, "summary generation is exhausted");
 +        return false;
 +    }
++    if ( pSession->uSummaryGeneration == UINT32_MAX ) {
++        xllm_session__error(pError, XLLM_ERROR_LIMIT, "summary generation is exhausted");
+         return false;
+     }
      /* L1: full compaction via the current ops (correctness path, no veto). */
-     if (tStats.ePressure >= XLLM_SESSION_PRESSURE_COMPACT)
-     {
 diff --git a/lib/xllm-session/src/xllm_session_core.c b/lib/xllm-session/src/xllm_session_core.c
-index 7229509..356ca0f 100644
 --- a/lib/xllm-session/src/xllm_session_core.c
 +++ b/lib/xllm-session/src/xllm_session_core.c
-@@ -559,8 +559,8 @@ static bool xllm_session__normalize_config(xllm_session_config *pConfig, xllm_er
+@@ -559,8 +559,8 @@
              pConfig->uContextWindowTokens, pConfig->uMaxOutputTokens);
      }
      if (pConfig->uOutputReserveTokens > pConfig->uMaxOutputTokens ||
@@ -1353,11 +1372,78 @@ index 7229509..356ca0f 100644
      {
          xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT,
                              "invalid session reserves or pressure thresholds");
+@@ -2110,6 +2110,32 @@
+            pEntry->uSequence > pSession->uTailFloor;
+ }
+ 
++const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession)
++{
++    for (size_t i = pSession->iEntryCount; i > 0u; --i)
++    {
++        const xllm_session_entry *pEntry = &pSession->pEntries[i - 1u];
++        if ((pEntry->uFlags & XLLM_SESSION_ENTRY_PINNED) &&
++            pEntry->tMessage.eRole == XLLM_ROLE_SYSTEM)
++        {
++            return pEntry;
++        }
++    }
++    return NULL;
++}
++
++bool xllm_session__entry_is_rendered(const xllm_session *pSession,
++                                    const xllm_session_entry *pEntry,
++                                    const xllm_session_entry *pLatestSystem)
++{
++    if (!xllm_session__entry_is_active(pSession, pEntry))
++        return false;
++    /* Old identities stay in the ledger for rewind and recovery. Only the
++     * newest pinned system message is part of the request and its budget. */
++    return !(pEntry->uFlags & XLLM_SESSION_ENTRY_PINNED) ||
++           pEntry->tMessage.eRole != XLLM_ROLE_SYSTEM || pEntry == pLatestSystem;
++}
++
+ bool xllm_session__should_prune_tool(const xllm_session *pSession, const xllm_session_entry *pEntry)
+ {
+     size_t iLen;
+@@ -2288,9 +2314,10 @@
+         uSummaryTokens = 24u + xllmEstimateTextTokens(pSession->sSummary);
+     }
+     uRaw = xllm_session__sat_add_u64(uRaw, uSummaryTokens);
++    const xllm_session_entry *pLatestSystem = xllm_session__latest_pinned_system(pSession);
+     for (i = 0u; i < pSession->iEntryCount; ++i)
+     {
+-        if (xllm_session__entry_is_active(pSession, &pSession->pEntries[i]))
++        if (xllm_session__entry_is_rendered(pSession, &pSession->pEntries[i], pLatestSystem))
+         {
+             uRaw = xllm_session__sat_add_u64(uRaw, pSession->pEntries[i].uEstimatedTokens);
+         }
+@@ -2303,7 +2330,7 @@
+     uRendered = xllm_session__sat_add_u64(uRendered, uSummaryTokens);
+     for (i = 0u; i < pSession->iEntryCount; ++i)
+     {
+-        if (!xllm_session__entry_is_active(pSession, &pSession->pEntries[i]))
++        if (!xllm_session__entry_is_rendered(pSession, &pSession->pEntries[i], pLatestSystem))
+             continue;
+         uRendered = xllm_session__sat_add_u64(
+             uRendered, bPrune ? xllm_session__pruned_entry_tokens(pSession, &pSession->pEntries[i])
 diff --git a/lib/xllm-session/src/xllm_session_govern.c b/lib/xllm-session/src/xllm_session_govern.c
-index c926e9d..ea967c4 100644
 --- a/lib/xllm-session/src/xllm_session_govern.c
 +++ b/lib/xllm-session/src/xllm_session_govern.c
-@@ -66,6 +66,11 @@ uint64_t xllm_session__profile_fingerprint(const xllm_model_profile *pProfile)
+@@ -34,11 +34,12 @@
+             ? xllm_session__govern_sat_add(24u, xllmEstimateTextTokens(pSession->sSummary))
+             : 0u;
+     uint64_t uGrowth = 0u;
++    const xllm_session_entry *pLatestSystem = xllm_session__latest_pinned_system(pSession);
+     size_t i;
+     for (i = 0u; i < pSession->iEntryCount; ++i)
+     {
+         const xllm_session_entry *pEntry = &pSession->pEntries[i];
+-        if (!xllm_session__entry_is_active(pSession, pEntry))
++        if (!xllm_session__entry_is_rendered(pSession, pEntry, pLatestSystem))
+             continue;
+         if (pEntry->uSequence > pSession->uFillSequence &&
+             !(pEntry->uFlags & XLLM_SESSION_ENTRY_PINNED))
+@@ -66,6 +67,11 @@
          uHash = (uHash ^ 0xffu) * 1099511628211ull;
      }
      uHash = (uHash ^ (uint64_t)pProfile->eProvider) * 1099511628211ull;
@@ -1370,10 +1456,20 @@ index c926e9d..ea967c4 100644
  }
  
 diff --git a/lib/xllm-session/src/xllm_session_internal.h b/lib/xllm-session/src/xllm_session_internal.h
-index 2909d4b..568e8c1 100644
 --- a/lib/xllm-session/src/xllm_session_internal.h
 +++ b/lib/xllm-session/src/xllm_session_internal.h
-@@ -209,6 +209,8 @@ bool xllm_session__checksum_restore(const char *pData, size_t iLen,
+@@ -186,6 +186,10 @@
+ void xllm_session__state_set(xllm_session *pSession, xllm_session_state eState);
+ uint64_t xllm_session__input_budget(const xllm_session *pSession);
+ bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_session_entry *pEntry);
++const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession);
++bool xllm_session__entry_is_rendered(const xllm_session *pSession,
++                                    const xllm_session_entry *pEntry,
++                                    const xllm_session_entry *pLatestSystem);
+ bool xllm_session__should_prune_tool(const xllm_session *pSession,
+                                      const xllm_session_entry *pEntry);
+ uint32_t xllm_session__pending_tool_calls(const xllm_session *pSession);
+@@ -209,6 +213,8 @@
                                      xllm_error *pError);
  xvalue *xllm_session__json_get(xvalue *pObject, const char *sKey);
  const char *xllm_session__json_text(xvalue *pObject, const char *sKey);
@@ -1736,10 +1832,9 @@ index ec566df..a38b27f 100644
                          &pSession->psModifiedFiles, &pSession->puModifiedFileSequences,
                          &pSession->iModifiedFileCount, &pSession->iModifiedFileCap, tText.Data,
 diff --git a/lib/xllm-session/xllm-session.h b/lib/xllm-session/xllm-session.h
-index 426735a..f0740e2 100644
 --- a/lib/xllm-session/xllm-session.h
 +++ b/lib/xllm-session/xllm-session.h
-@@ -69,8 +69,8 @@ typedef struct xllm_session_config {
+@@ -69,8 +69,8 @@
      uint32_t uSummaryMaxTokens;
      uint32_t uSummaryMinTokens;
      uint32_t uCompactionRequiredSections;
@@ -1750,9 +1845,12 @@ index 426735a..f0740e2 100644
      /* --- v3 additions (appended; ConfigInit assigns defaults) --- */
      uint32_t uKeepRecentTokens;      /* tail-window cut budget; 0 = derived min(20000, window/4) */
      uint32_t uSummaryMaxBytes;       /* summary byte cap (quality gate); 0 = 32768, clamped to window */
-@@ -505,6 +505,10 @@ bool xllmSessionSnapshotBuildRequest(const xllm_session_snapshot* pSnapshot,
+@@ -504,7 +504,13 @@
+  * builds a summarizer prompt; commit advances the checkpoint only after a
   * valid summary was obtained. Destroying it without commit aborts safely.
   */
++/* tCause.sOperation for a session with no safely compactable history. */
++#define XLLM_SESSION_COMPACTION_NO_PREFIX "compaction.no_safe_prefix"
  xllm_compaction* xllmSessionPrepareCompaction(xllm_session* pSession, bool bForce, xllm_error* pError);
 +/* Select a smaller pair-complete prefix if the prompt cannot fit. Zero uses
 + * the session input budget; callers reserve their own system/correction
@@ -1761,7 +1859,7 @@ index 426735a..f0740e2 100644
  /* Mark the externally executed summary call as started. Compatibility auto
   * compaction calls this internally. Destroying an uncommitted transaction
   * aborts it and restores the prior session state. */
-@@ -516,6 +520,11 @@ bool xllmCompactionAbort(xllm_compaction* pCompaction, xllm_error* pError);
+@@ -516,6 +522,11 @@
  const char* xllmCompactionPrompt(const xllm_compaction* pCompaction);
  uint64_t xllmCompactionThroughSequence(const xllm_compaction* pCompaction);
  uint64_t xllmCompactionEstimatedTokens(const xllm_compaction* pCompaction);
@@ -2289,10 +2387,9 @@ diff --git a/lib/xrt.h b/lib/xrt.h
  
  Exported by tools/export_agent_libraries.py. Implementations retain the
 diff --git a/lib/xwork/src/xwork_agent.c b/lib/xwork/src/xwork_agent.c
-index c1cc54f..a402f0f 100644
 --- a/lib/xwork/src/xwork_agent.c
 +++ b/lib/xwork/src/xwork_agent.c
-@@ -539,6 +539,7 @@ xwork_result xwork__execute_tool_prepared(
+@@ -539,6 +539,7 @@
      xwork_result eResult = XWORK_RESULT_ERROR;
      size_t iResultLimit = 0u;
      uint64_t uAgentDeadline;
@@ -2300,7 +2397,7 @@ index c1cc54f..a402f0f 100644
      xwork_error tPermissionError;
      if (ppSessionContent)
          *ppSessionContent = NULL;
-@@ -739,11 +740,14 @@ xwork_result xwork__execute_tool_prepared(
+@@ -739,11 +740,14 @@
              /* Ordinary execution/argument/IO failures belong in the tool
               * result so the model can recover. Scope termination, loss of
               * durable context, OOM and uncertain receipts remain fatal. */
@@ -2316,7 +2413,7 @@ index c1cc54f..a402f0f 100644
                    pError->eCode == XWORK_ERROR_RECOVERY_REQUIRED)))
                  goto cleanup;
              {
-@@ -938,6 +942,17 @@ tool_ready:
+@@ -938,6 +942,17 @@
      goto cleanup;
  oom:
      xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to prepare tool result");
@@ -2334,10 +2431,11 @@ index c1cc54f..a402f0f 100644
  cleanup:
      if (eResult != XWORK_RESULT_OK)
      {
-@@ -965,6 +980,35 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
+@@ -964,6 +979,35 @@
+                                         NULL, ppSessionContent, pbSuccess, pbEffectApplied,
                                          ppImageBytes, piImageSize, psImageMime, pError);
  }
- 
++
 +static bool xwork__context_rejected(const xllm_error *pError)
 +{
 +    if (!pError || pError->eCode == XLLM_ERROR_CANCELLED || pError->eCode == XLLM_ERROR_TIMEOUT ||
@@ -2366,11 +2464,10 @@ index c1cc54f..a402f0f 100644
 +    "compaction prompt outside its conversation and previous-summary data blocks. "
 +    "Preserve exact paths, commands, test evidence, unresolved errors, and next steps. "
 +    "Never claim unfinished work is complete.";
-+
+ 
  static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn,
                                               xwork_run_result *pRun, bool bForce,
-                                              xwork_error *pError)
-@@ -983,24 +1027,44 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -983,24 +1027,56 @@
      uint32_t uAttempt;
      uint32_t uMaxAttempts;
      char *sRejectedSummary = NULL;
@@ -2409,6 +2506,18 @@ index c1cc54f..a402f0f 100644
 +        uSummaryBudget-uFixed, &tSessionError);
      if (!pCompaction)
      {
++        if (strcmp(tSessionError.tCause.sOperation, XLLM_SESSION_COMPACTION_NO_PREFIX) == 0)
++        {
++            if (!bForce && tStats.ePressure == XLLM_SESSION_PRESSURE_COMPACT)
++                return XWORK_RESULT_OK;
++            if (tStats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW)
++                xwork__set_error(pError, XWORK_ERROR_CONTEXT,
++                    "Context exceeds the model input budget and no completed history can be compacted. "
++                    "Shorten the input or use a model with a larger input budget.");
++            else
++                xwork__set_error(pError, XWORK_ERROR_CONTEXT, tSessionError.sMessage);
++            return XWORK_RESULT_ERROR;
++        }
          xwork__set_error(pError, XWORK_ERROR_CONTEXT,
                           tSessionError.sMessage[0]
                               ? tSessionError.sMessage
@@ -2417,7 +2526,7 @@ index c1cc54f..a402f0f 100644
          return XWORK_RESULT_ERROR;
      }
      memset(&tEvent, 0, sizeof(tEvent));
-@@ -1016,26 +1080,24 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1016,26 +1092,24 @@
      }
      memset(&tQuality, 0, sizeof(tQuality));
      uMaxAttempts = pAgent->uCompactionQualityRetries + 1u;
@@ -2448,7 +2557,7 @@ index c1cc54f..a402f0f 100644
              goto cleanup;
          }
          if (sRejectedSummary)
-@@ -1045,18 +1107,23 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1045,18 +1119,23 @@
                  sPolicy, sizeof(sPolicy),
                  "The previous candidate was rejected (missing_sections=0x%08x, tokens=%llu, "
                  "required_min=%u, allowed_max=%u). Produce a complete replacement, not "
@@ -2475,7 +2584,7 @@ index c1cc54f..a402f0f 100644
                  goto cleanup;
              }
          }
-@@ -1066,7 +1133,14 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1066,7 +1145,14 @@
              tRequest.uMaxOutputTokens = tConfig.uSummaryMaxTokens;
          }
          tRequest.eToolChoice = XLLM_TOOL_CHOICE_NONE;
@@ -2490,7 +2599,7 @@ index c1cc54f..a402f0f 100644
          eModelResult = xwork__model_complete(pAgent, &tRequest, NULL, &pResponse, &tModelError);
          xllmRequestUnit(&tRequest);
          ++pRun->uModelCalls;
-@@ -1095,6 +1169,16 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1095,6 +1181,16 @@
          if (eModelResult != XLLM_RESULT_OK || !pResponse)
          {
              xwork__copy_model_error(pError, &tModelError);
@@ -2507,7 +2616,7 @@ index c1cc54f..a402f0f 100644
              goto cleanup;
          }
          if (!xllmCompactionEvaluateSummary(pCompaction,
-@@ -1108,6 +1192,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1108,6 +1204,13 @@
          }
          if (pResponse->iToolCallCount == 0u && tQuality.bAccepted)
              break;
@@ -2521,7 +2630,7 @@ index c1cc54f..a402f0f 100644
          ++pRun->uRejectedCompactionSummaries;
          memset(&tEvent, 0, sizeof(tEvent));
          tEvent.eKind = XWORK_EVENT_COMPACTION_REJECTED;
-@@ -1121,16 +1212,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1121,16 +1224,13 @@
              eResult = XWORK_RESULT_CANCELLED;
              goto cleanup;
          }
@@ -2536,13 +2645,14 @@ index c1cc54f..a402f0f 100644
              xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                               "failed to retain rejected compaction summary");
 -            goto cleanup;
+-        }
 +            if(!xwork__recover(pAgent,"resource",pError,++uPrepareRecoveries,true))goto cleanup;
-         }
++        }
 +        xllmResponseDestroy(pResponse);pResponse=NULL;
      }
      if (!pResponse || pResponse->iToolCallCount != 0u || !tQuality.bAccepted)
      {
-@@ -1140,20 +1228,29 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1140,20 +1240,29 @@
              "compaction summary failed quality policy after %u attempt(s); missing_sections=0x%08x",
              (unsigned)uMaxAttempts, (unsigned)tQuality.uMissingSections);
          xwork__set_error(pError, XWORK_ERROR_CONTEXT, sMessage);
@@ -2572,7 +2682,7 @@ index c1cc54f..a402f0f 100644
      (void)xllmSessionGetStats(pAgent->pSession, &tStats);
      memset(&tEvent, 0, sizeof(tEvent));
      tEvent.eKind = XWORK_EVENT_COMPACTION_DONE;
-@@ -1170,6 +1267,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1170,6 +1279,13 @@
          goto cleanup;
      }
      eResult = XWORK_RESULT_OK;
@@ -2586,7 +2696,7 @@ index c1cc54f..a402f0f 100644
  cleanup:
      free(sRejectedSummary);
      xllmResponseDestroy(pResponse);
-@@ -1177,6 +1281,23 @@ cleanup:
+@@ -1177,6 +1293,23 @@
      return eResult;
  }
  
@@ -2610,7 +2720,7 @@ index c1cc54f..a402f0f 100644
  static void xwork__emit_error(xwork_agent *pAgent, uint64_t uTurn, const xwork_error *pError)
  {
      xwork_event tEvent;
-@@ -1296,6 +1417,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1296,6 +1429,8 @@
      xwork_result eResult = XWORK_RESULT_ERROR;
      xwork_run_result tRun;
      xwork_event tEvent;
@@ -2619,7 +2729,7 @@ index c1cc54f..a402f0f 100644
      if (pResult)
          memset(pResult, 0, sizeof(*pResult));
      memset(&tRun, 0, sizeof(tRun));
-@@ -1363,18 +1486,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1363,18 +1498,17 @@
                               "another prompt");
              goto cleanup;
          }
@@ -2628,15 +2738,17 @@ index c1cc54f..a402f0f 100644
          if (!uTurn)
          {
 -            xwork__set_error(pError, XWORK_ERROR_CONTEXT, "failed to begin user turn");
-+            if(!pError||pError->eCode==XWORK_ERROR_NONE)xwork__set_error(pError,XWORK_ERROR_CONTEXT,"failed to begin user turn");
-             goto cleanup;
-         }
+-            goto cleanup;
+-        }
 -        if (!(pUserMessage
 -                  ? xllmSessionAddMessage(pAgent->pSession, uTurn, pUserMessage, 0u)
 -                  : xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER, sPrompt, 0u)))
 -        {
 -            xwork__set_error(pError, XWORK_ERROR_CONTEXT, "failed to add user prompt to session");
 -            goto cleanup;
++            if(!pError||pError->eCode==XWORK_ERROR_NONE)xwork__set_error(pError,XWORK_ERROR_CONTEXT,"failed to begin user turn");
++            goto cleanup;
++        }
 +        { uint32_t Attempt=0;
 +            while (!(pUserMessage
 +                  ? xllmSessionAddMessage(pAgent->pSession,uTurn,pUserMessage,0u)
@@ -2645,7 +2757,7 @@ index c1cc54f..a402f0f 100644
          }
          uUserMessageSequence = xllmSessionLastSequence(pAgent->pSession);
          if (!uUserMessageSequence)
-@@ -1598,15 +1720,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1598,15 +1732,17 @@
              goto cleanup;
          if (bNeedNewTurn)
          {
@@ -2665,7 +2777,7 @@ index c1cc54f..a402f0f 100644
          xllmRequestInit(&tRequest);
          xllmErrorInit(&tModelError);
          if (!xllmSessionBuildRequest(pAgent->pSession, &tRequest, &tModelError))
-@@ -1616,6 +1740,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1616,6 +1752,7 @@
                                   ? tModelError.sMessage
                                   : "failed to build model request from session");
              xllmRequestUnit(&tRequest);
@@ -2673,7 +2785,7 @@ index c1cc54f..a402f0f 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1628,6 +1753,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1628,6 +1765,7 @@
              xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                               "failed to apply model request profile");
              xllmRequestUnit(&tRequest);
@@ -2681,7 +2793,7 @@ index c1cc54f..a402f0f 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1640,6 +1766,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1640,6 +1778,7 @@
                  xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                                   "failed to add tool definitions to model request");
                  xllmRequestUnit(&tRequest);
@@ -2689,12 +2801,11 @@ index c1cc54f..a402f0f 100644
                  eResult = XWORK_RESULT_ERROR;
                  goto cleanup;
              }
-@@ -1736,8 +1863,21 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1736,8 +1875,21 @@
          }
          if (eModelResult != XLLM_RESULT_OK || !pResponse)
          {
--            xllmResponseDestroy(pResponse);
-             xwork__copy_model_error(pError, &tModelError);
++            xwork__copy_model_error(pError, &tModelError);
 +            if (!pResponse && xwork__context_rejected(&tModelError))
 +            {
 +                /* The rejected request executed no tools. Keep every committed
@@ -2708,11 +2819,12 @@ index c1cc54f..a402f0f 100644
 +                xworkErrorInit(pError);
 +                continue;
 +            }
-+            xllmResponseDestroy(pResponse);
+             xllmResponseDestroy(pResponse);
+-            xwork__copy_model_error(pError, &tModelError);
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1768,14 +1908,27 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1768,14 +1920,27 @@
              goto cleanup;
          }
          uExtensionCompactions = 0u;
@@ -2720,12 +2832,13 @@ index c1cc54f..a402f0f 100644
 +        uModelContextRecoveries=0;
          tRun.tLastUsage = pResponse->tUsage;
 -        if (!xllmSessionAddAssistantResponse(pAgent->pSession, uTurn, pResponse))
-         {
+-        {
 -            xllmResponseDestroy(pResponse);
 -            xwork__set_error(pError, XWORK_ERROR_CONTEXT,
 -                             "failed to append assistant response to session");
 -            eResult = XWORK_RESULT_ERROR;
 -            goto cleanup;
++        {
 +            /* AddAssistantResponse can commit the message before recording
 +             * usage. Resume that second operation instead of duplicating the
 +             * assistant message (and its tool calls). Never regenerate it. */
@@ -2746,7 +2859,7 @@ index c1cc54f..a402f0f 100644
          }
          if (!xwork__save(pAgent, pError))
          {
-@@ -1822,11 +1975,14 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1822,11 +1987,14 @@
                      xwork__set_error(
                          pError, XWORK_ERROR_LOOP_GUARD,
                          "agent repeatedly attempted to finish without verifying workspace changes");
@@ -2762,7 +2875,7 @@ index c1cc54f..a402f0f 100644
                  if (!uTurn ||
                      !xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,
                                          sVerificationPrompt, XLLM_SESSION_ENTRY_SYNTHETIC))
-@@ -1866,14 +2022,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1866,14 +2034,17 @@
          {
              bool bBatchHadSuccess = false;
              bool bFailureLimitReached = false;
@@ -2782,7 +2895,7 @@ index c1cc54f..a402f0f 100644
                  eResult = XWORK_RESULT_ERROR;
                  goto cleanup;
              }
-@@ -1908,6 +2067,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1908,6 +2079,8 @@
                      xllmResponseDestroy(pResponse);
                      goto cleanup;
                  }
@@ -2791,7 +2904,7 @@ index c1cc54f..a402f0f 100644
                  if (pOutputs[i].pImageBytes && pOutputs[i].iImageSize && pOutputs[i].sImageMime[0])
                  {
                      bRecorded = xllmSessionAddToolResultWithImage(
-@@ -1923,6 +2084,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1923,6 +2096,10 @@
                  {
                      xwork__set_error(pError, XWORK_ERROR_CONTEXT,
                                       "failed to append an ordered tool result to session");
@@ -2802,7 +2915,7 @@ index c1cc54f..a402f0f 100644
                      eResult = XWORK_RESULT_ERROR;
                      xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
                      free(pOutputs);
-@@ -1949,6 +2114,9 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1949,6 +2126,9 @@
                  else
                  {
                      ++uConsecutiveToolFailures;
@@ -2812,7 +2925,7 @@ index c1cc54f..a402f0f 100644
                  }
                  if (uConsecutiveToolFailures >= pAgent->uConsecutiveFailureLimit)
                  {
-@@ -1976,6 +2144,13 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1976,6 +2156,13 @@
              {
                  xwork__set_error(pError, XWORK_ERROR_LOOP_GUARD,
                                   "consecutive tool failure limit reached");
@@ -2826,7 +2939,7 @@ index c1cc54f..a402f0f 100644
                  eResult = XWORK_RESULT_LIMIT;
                  xllmResponseDestroy(pResponse);
                  goto cleanup;
-@@ -2009,6 +2184,10 @@ cleanup:
+@@ -2009,6 +2196,10 @@
                           "available for recovery");
          xwork__atomic_store(&pAgent->iCancelled, 0);
      }
@@ -8073,3 +8186,54 @@ diff --git a/lib/xhttp/src/http/http_client_pool.c b/lib/xhttp/src/http/http_cli
  			__xrtHttpPoolIdleInsert(pShard, pIdle);
  		}
  		if ( bKeep ) {
+diff --git a/lib/xllm-session/src/xllm_session_render.c b/lib/xllm-session/src/xllm_session_render.c
+--- a/lib/xllm-session/src/xllm_session_render.c
++++ b/lib/xllm-session/src/xllm_session_render.c
+@@ -306,21 +306,9 @@
+         xllm_session__error(pError, (code), (msg));                                                \
+         goto done;                                                                                 \
+     } while (0)
+-    /* PINNED entries first: the never-compacted cache anchor. Identity is
+-     * append-only: when several PINNED system entries exist (an identity
+-     * upgrade), only the newest one renders. */
+-    {
+-        uint64_t uLastPinnedSystem = 0u;
+-        size_t k;
+-        for (k = 0u; k < pSession->iEntryCount; ++k)
+-        {
+-            const xllm_session_entry *pScan = &pSession->pEntries[k];
+-            if ((pScan->uFlags & XLLM_SESSION_ENTRY_PINNED) != 0u &&
+-                pScan->tMessage.eRole == XLLM_ROLE_SYSTEM)
+-            {
+-                uLastPinnedSystem = pScan->uSequence;
+-            }
+-        }
++    const xllm_session_entry *pLatestSystem = xllm_session__latest_pinned_system(pSession);
++    /* Render the pinned cache anchor before the summary and retained tail. */
++    {
+         for (i = 0u; i < pSession->iEntryCount; ++i)
+         {
+             const xllm_session_entry *pEntry = &pSession->pEntries[i];
+@@ -328,8 +316,7 @@
+             {
+                 continue;
+             }
+-            if (pEntry->tMessage.eRole == XLLM_ROLE_SYSTEM && uLastPinnedSystem != 0u &&
+-                pEntry->uSequence != uLastPinnedSystem)
++            if (!xllm_session__entry_is_rendered(pSession, pEntry, pLatestSystem))
+             {
+                 continue;
+             }
+@@ -429,10 +416,8 @@
+     for (i = 0u; i < pSession->iEntryCount; ++i)
+     {
+         const xllm_session_entry *pEntry = &pSession->pEntries[i];
+-        if ((pEntry->uFlags & XLLM_SESSION_ENTRY_PINNED) != 0u ||
+-            pEntry->uSequence <= pSession->uCompactedThrough)
+-            continue;
+-        if (pEntry->uSequence <= pSession->uTailFloor)
++        if ((pEntry->uFlags & XLLM_SESSION_ENTRY_PINNED) ||
++            !xllm_session__entry_is_rendered(pSession, pEntry, pLatestSystem))
+             continue;
+         if (pHooks && pHooks->pRenderMessage)
+         {
