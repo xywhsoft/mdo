@@ -16,14 +16,14 @@ from pathlib import Path
 import sys
 
 
-# Stable xwork event codes used by mdo UI schemas 1 through 11. Preserve unknown
+# Stable xwork event codes used by mdo UI schemas 1 through 12. Preserve unknown
 # codes rather than interpreting a newer schema with an older vocabulary.
 KINDS = (
     "agent_start", "model_start", "model_text_delta", "model_reasoning_delta",
     "model_done", "tool_start", "tool_done", "compaction_start",
     "compaction_rejected", "compaction_done", "agent_done", "error",
     "artifact_created", "task_updated", "recovery_required",
-    "recovery_resolved", "history_truncated",
+    "recovery_resolved", "history_truncated", "model_retry",
 )
 MAX_RECORD_BYTES = 256 * 1024
 MAX_META_BYTES = 64 * 1024
@@ -38,7 +38,7 @@ def kind_name(event: dict) -> str:
     kind = event.get("kind")
     if isinstance(kind, str):
         return kind
-    if (integer(event.get("schema_version")) in range(1, 12)
+    if (integer(event.get("schema_version")) in range(1, 13)
             and isinstance(kind, int) and not isinstance(kind, bool)
             and 0 <= kind < len(KINDS)):
         return KINDS[kind]

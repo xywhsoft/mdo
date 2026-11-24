@@ -85,7 +85,8 @@
       await wait(() => edit() && user().querySelectorAll(".prompt-context-chip").length === 5, "transcript context chips");
       check(!user().textContent.includes("<!--mdo-context"), "wire metadata hidden from transcript");
       edit().click();
-      await wait(() => document.querySelector(".message-inline-editor"), "inline editor");
+      await wait(() => document.querySelector(".message-inline-editor") ||
+        document.querySelector("#message-edit-dialog").open, "inline editor");
       check(!document.querySelector("#message-edit-dialog").open, "editor is in message, not modal");
       const editor = document.querySelector("#message-edit-input");
       check(document.querySelectorAll("#message-edit-contexts .prompt-context-chip").length === 5, "edit preserves contexts");
