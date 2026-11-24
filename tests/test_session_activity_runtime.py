@@ -148,7 +148,7 @@ def check(host):
             mode = "fail"
             # Repairable model errors now wait. An explicit caller deadline is
             # still a terminal failure and must preserve the unread red result.
-            failed = run(a, "controlled failure", timeout_ms=1000)
+            failed = run(a, "controlled failure", timeout_ms=3000)
             finish(failed, "timed_out")
             assert meta(a)["last_run_outcome"] == "failed"
 

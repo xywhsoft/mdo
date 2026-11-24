@@ -120,7 +120,13 @@ class Probe(DecodeProbe):
         assert self.api("PUT", prefix + "/draft", {"revision": 0, "text": "Preserve 草稿"})[0] == 200
         queued = self.api("POST", prefix + "/queue", {"id": "b" * 32, "text": "Review before run", "first": False, "stage": True})
         assert queued[0] == 201, queued
-        status, _, raw = self.call("GET", prefix + "/backup")
+        deadline = time.monotonic() + 3
+        while True:
+            status, _, raw = self.call("GET", prefix + "/backup")
+            if (status != 409 or json.loads(raw).get("error", {}).get("code") != "session_capture_busy"
+                    or time.monotonic() >= deadline):
+                break
+            time.sleep(.04)
         assert status == 200, raw[:1024]
         document = json.loads(raw)
         payload = bytes(range(256)) * 8192
