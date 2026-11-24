@@ -91,6 +91,7 @@ function fallbackFixture() {
     navigation:{get:()=>({projectId:"p",sessionId:"s"})},
     runsStore:{get:()=>({status:"ready",data:{active_runs:1}})},
     promptQueue:{hasUnsettled:()=>false},liveConnection:{isConnected:()=>true},
+    submissionController:{hasCapacityWaits:()=>false},
     resourceRefresh:{request:names=>requests.push([...names])}});
   new vm.Script(fallback).runInContext(context);
   return {c,context,requests};
@@ -98,15 +99,19 @@ function fallbackFixture() {
 test("actual application reconciles outstanding work even with healthy live connection",async()=>{
   const f=fallbackFixture();f.context.scheduleRunsRefresh();
   assert.equal([...f.c.timers.values()][0].delay,2500);
-  await f.c.tick();await f.c.tick();assert.deepEqual(f.requests,[["runs","queue"],["runs","queue"]]);
+  await f.c.tick();await f.c.tick();assert.deepEqual(f.requests,[
+    ["runs","queue","queueCapacity"],["runs","queue","queueCapacity"]]);
   f.context.document.hidden=true;f.context.scheduleRunsRefresh();assert.equal(f.c.timers.size,0);
 });
 test("queued messages keep reconciliation alive without an active run; idle live view does no polling",async()=>{
   const f=fallbackFixture();f.context.runsStore.get=()=>({data:{active_runs:0}});
   f.context.scheduleRunsRefresh();assert.equal(f.c.timers.size,0);
   f.context.promptQueue.hasUnsettled=()=>true;f.context.scheduleRunsRefresh();await f.c.tick();
-  assert.deepEqual(f.requests,[["runs","queue"]]);
+  assert.deepEqual(f.requests,[["runs","queue","queueCapacity"]]);
   f.context.promptQueue.hasUnsettled=()=>false;f.context.scheduleRunsRefresh();assert.equal(f.c.timers.size,0);
+  f.context.submissionController.hasCapacityWaits=()=>true;
+  f.context.scheduleRunsRefresh();await f.c.tick();
+  assert.deepEqual(f.requests,[["runs","queue","queueCapacity"],["runs","queue","queueCapacity"]]);
 });
 
 const run={terminal:false,agent_run_id:1,project_id:"p",session_id:"s",started_at:1000};
