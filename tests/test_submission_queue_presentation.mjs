@@ -113,6 +113,20 @@ test("the remaining queue describes a steering handoff while cancellation settle
   assert.deepEqual(f.writes, []);
 });
 
+test("capacity waits and drafts behind them have distinct statuses without duplicating chat rows", async context => {
+  const f = fixture(context);
+  const first = { ...message("a"), state: "waiting_capacity" };
+  const later = { ...message("b"), state: "prepared", waitingPredecessor: true };
+  f.active(true);
+  f.drafts([first, later]);
+  assert.deepEqual(f.pending.querySelectorAll(".prompt-queue-state").map(node => node.textContent),
+    ["queue.waitingCapacity", "queue.waitingPredecessor"]);
+  f.active(false);
+  assert.deepEqual(f.shown(), [later.id]);
+  assert.equal(f.conversation.querySelector(".submission-status").textContent, "queue.waitingCapacity");
+  assert.deepEqual(f.writes, []);
+});
+
 test("later messages stay editable in the queue and move into chat on their own turn", async context => {
   const f = fixture(context); f.data.items = [message("a"), message("b"), message("c")];
   await f.load();

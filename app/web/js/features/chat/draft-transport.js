@@ -62,9 +62,10 @@ export function createDraftTransport({ matchesSnapshot, createRecovery = createR
       }, { retry: false }); }
       catch (error) {
         if (error?.name === "AbortError" || (!uncertain(error) && !conflicts.includes(error?.code))) throw error;
-        return recovery.request(async signal => {
+        const response = await recovery.request(async signal => {
           assertOwner(signal); return checked(await api.get(draftEndpoint(key), { signal }), signal);
         });
+        return { ...response, reconciled: true };
       }
     }, { key });
   }

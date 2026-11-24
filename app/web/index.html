@@ -228,7 +228,7 @@
         <div class="prompt-queue" id="prompt-queue" aria-live="polite" hidden></div>
         <form class="composer" id="composer">
           <label class="sr-only" for="prompt" data-i18n="composer.describe">向 Agent 描述任务</label>
-          <textarea id="prompt" name="prompt" rows="1" maxlength="65536" placeholder="向墨斗描述任务…" data-i18n-placeholder="shell.prompt" autocomplete="off" aria-describedby="composer-hint"></textarea>
+          <textarea id="prompt" name="prompt" rows="1" placeholder="向墨斗描述任务…" data-i18n-placeholder="shell.prompt" autocomplete="off" aria-describedby="composer-hint"></textarea>
           <div class="composer-images" id="composer-images" aria-live="polite" hidden></div>
           <div id="composer-contexts" aria-live="polite" hidden></div>
           <p id="composer-files-status" class="composer-image-uploading" role="status" data-i18n="file.saving" hidden>正在添加文件…</p>
@@ -833,7 +833,7 @@
         </div>
       </header>
       <div class="dialog-fields message-edit-fields">
-        <label><span data-i18n="messageEdit.content">消息内容</span> <textarea id="message-edit-input" name="message" aria-describedby="message-edit-help" required maxlength="65536" rows="8"></textarea></label>
+        <label><span data-i18n="messageEdit.content">消息内容</span> <textarea id="message-edit-input" name="message" aria-describedby="message-edit-help" required rows="8"></textarea></label>
         <div id="message-edit-contexts" hidden></div>
         <button class="secondary-button" id="message-edit-add" type="button" data-i18n="context.add">添加上下文</button>
         <input id="message-edit-text-file" type="file" accept="text/*,.txt,.md,.csv,.json,.log,.yaml,.yml,.xml,.toml" multiple hidden>

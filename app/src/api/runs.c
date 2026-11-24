@@ -346,7 +346,8 @@ bool MdoApiRunStartRoute(MdoApiContext* Context)
     if ( !MdoApiRunSessionPath(Context, Project, SessionId) )
         return MdoApiReplyError(Context, 400u, "invalid_run_path",
             "The project or session ID is invalid", NULL);
-    BodyStatus = MdoApiJsonBodyRead(Context, &Body);
+    BodyStatus = MdoApiJsonBodyReadBounded(Context, &Body,
+        MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
     if ( BodyStatus != MDO_API_BODY_OK )
         return MdoApiReplyBodyError(Context, BodyStatus);
     MdoRunStartOptionsInit(&Options);
@@ -356,7 +357,6 @@ bool MdoApiRunStartRoute(MdoApiContext* Context)
     Valid = xrtValueType(Body.Value) == XVALUE_OBJECT &&
         PromptValue != NULL && xrtValueType(PromptValue) == XVALUE_STRING &&
         xrtValueGetString(PromptValue, &Prompt) &&
-        Prompt.Size < MDO_RUN_PROMPT_CAPACITY &&
         memchr(Prompt.Data, 0, Prompt.Size) == NULL &&
         xrtUtf8Valid(Prompt, NULL);
     if ( PromptValue != NULL ) Present++;

@@ -114,16 +114,14 @@ static xvalue* MdoDraftSubmissionValue(const MdoDraftSubmission* Submission,
     if ( Value != NULL &&
          MdoApiValueSetString(Value, "id", Submission->Id) &&
          MdoApiValueSetStringView(Value, "text",
-            xrtStrViewN(Submission->Text, Submission->TextSize)) &&
+            xrtStrViewN(Submission->Text ? Submission->Text : "", Submission->TextSize)) &&
          MdoAttachmentIdsWriteValue(Value, Submission->Attachments,
             Submission->AttachmentCount) &&
          MdoApiValueSetBool(Value, "interrupt",
             Submission->Interrupt) &&
          MdoApiProfileSet(Value, "profile", &Submission->Profile) &&
          (Legacy || MdoApiValueSetString(Value, "state",
-            Submission->State == MDO_DRAFT_POSTING ? "posting" :
-            (Submission->State == MDO_DRAFT_REJECTED ? "rejected" :
-                "prepared"))) ) return Value;
+            MdoDraftSubmissionStateName(Submission->State))) ) return Value;
     xrtValueRelease(Value);
     return NULL;
 }
@@ -161,7 +159,7 @@ static void MdoDraftReplaceSubmissions(MdoDraft* Target, MdoDraft* Source)
 {
     size_t i;
     for ( i = 0u; i < Target->SubmissionCount; ++i )
-        xrtFree(Target->Submissions[i]);
+        MdoDraftSubmissionRelease(Target->Submissions[i]);
     memset(Target->Submissions, 0, sizeof(Target->Submissions));
     Target->SubmissionCount = Source->SubmissionCount;
     for ( i = 0u; i < Source->SubmissionCount; ++i ) {
@@ -345,7 +343,8 @@ static MdoDraftGlobalPinResult MdoDraftGlobalWritePin(const MdoDraft* Incoming,
     return Found ? MDO_DRAFT_GLOBAL_PIN_OK : MDO_DRAFT_GLOBAL_PIN_MISSING;
 }
 
-static bool MdoDraftWrite(const char* Path, const MdoDraft* Draft)
+static bool MdoDraftWriteWithLimitStatus(const char* Path, const MdoDraft* Draft,
+    bool* DocumentTooLarge)
 {
     bool Global = strcmp(Path, "data/draft.json") == 0;
     bool Project = strncmp(Path, "data/project-drafts/",
@@ -361,7 +360,7 @@ static bool MdoDraftWrite(const char* Path, const MdoDraft* Draft)
         (Global || Project || MdoApiValueSetString(Root, "queue_restore_id", Draft->QueueRestoreId)) &&
         MdoApiValueSetUInt(Root, "revision", Draft->Revision) &&
         MdoApiValueSetStringView(Root, "text",
-            xrtStrViewN(Draft->Text, Draft->TextSize)) &&
+            xrtStrViewN(Draft->Text ? Draft->Text : "", Draft->TextSize)) &&
         MdoAttachmentIdsWriteValue(Root, Draft->Attachments,
             Draft->AttachmentCount) &&
         MdoApiValueSetBool(Root, "run_admission_uncertain",
@@ -371,6 +370,8 @@ static bool MdoDraftWrite(const char* Path, const MdoDraft* Draft)
         MdoApiValueSetTake(Root, "submissions", &Submissions) &&
         (!Global || MdoApiValueSetTake(Root, "new_task", &NewTask));
     if ( Ok ) Json = xrtJsonStringify(Root, false, &Size);
+    if ( DocumentTooLarge && Json && Size > MDO_DRAFT_FILE_MAX )
+        *DocumentTooLarge = true;
     if ( Json != NULL && Size <= MDO_DRAFT_FILE_MAX )
         Ok = MdoHomeAtomicWrite(Path, Json, Size, false);
     else Ok = false;
@@ -379,6 +380,11 @@ static bool MdoDraftWrite(const char* Path, const MdoDraft* Draft)
     xrtValueRelease(NewTask);
     xrtValueRelease(Root);
     return Ok;
+}
+
+static bool MdoDraftWrite(const char* Path, const MdoDraft* Draft)
+{
+    return MdoDraftWriteWithLimitStatus(Path, Draft, NULL);
 }
 
 /* The queue's durable editing row pins its images before entering here. Never
@@ -400,11 +406,10 @@ int MdoApiDraftQueueRestore(const char* Project, const char* Session,
         if ( !strcmp(Draft->QueueRestoreId, Id) ) Result = 1;
         else if ( Draft->Revision != Revision || Draft->TextSize || Draft->AttachmentCount ||
                   Draft->SubmissionCount || Draft->RunAdmissionUncertain ) Result = -1;
-        else if ( Draft->Revision < UINT64_C(9007199254740991) && Text.Size <= MDO_DRAFT_TEXT_MAX ) {
+        else if ( Draft->Revision < UINT64_C(9007199254740991) &&
+                  MdoDraftTextSet(&Draft->Text, &Draft->TextSize, Text) ) {
             Draft->Revision++;
             memcpy(Draft->QueueRestoreId, Id, 33u);
-            memcpy(Draft->Text, Text.Data, Text.Size);
-            Draft->Text[Text.Size] = '\0'; Draft->TextSize = Text.Size;
             memcpy(Draft->Attachments, Attachments, sizeof(Draft->Attachments));
             Draft->AttachmentCount = Count;
             if ( Profile->Present ) Draft->ComposerProfile = *Profile;
@@ -427,7 +432,7 @@ static xvalue* MdoDraftResponse(const MdoDraft* Draft, bool Global)
          NewTask != NULL &&
          MdoApiValueSetUInt(Data, "revision", Draft->Revision) &&
          MdoApiValueSetStringView(Data, "text",
-            xrtStrViewN(Draft->Text, Draft->TextSize)) &&
+            xrtStrViewN(Draft->Text ? Draft->Text : "", Draft->TextSize)) &&
          MdoAttachmentIdsWriteValue(Data, Draft->Attachments,
             Draft->AttachmentCount) &&
          MdoApiValueSetBool(Data, "run_admission_uncertain",
@@ -443,6 +448,13 @@ static xvalue* MdoDraftResponse(const MdoDraft* Draft, bool Global)
     xrtValueRelease(NewTask);
     xrtValueRelease(Data);
     return NULL;
+}
+
+static bool MdoDraftReply(MdoApiContext* Context, uint16 Status, xvalue* Data)
+{
+    /* The compatibility submission field duplicates the first intent. */
+    return MdoApiReplySuccessTakeBounded(Context, Status, Data, NULL,
+        2u * MDO_DRAFT_FILE_MAX + 16384u);
 }
 
 bool MdoApiDraftRoute(MdoApiContext* Context)
@@ -470,6 +482,7 @@ bool MdoApiDraftRoute(MdoApiContext* Context)
     bool ComposerProfilePresent = false;
     bool Ok;
     bool Conflict = false;
+    bool DocumentTooLarge = false;
     bool AttachmentLocked = false;
     int Written;
     xvalue* Data;
@@ -512,7 +525,8 @@ bool MdoApiDraftRoute(MdoApiContext* Context)
                 "The draft could not be allocated", NULL);
         }
         memset(Incoming, 0, sizeof(*Incoming));
-        BodyStatus = MdoApiJsonBodyRead(Context, &Body);
+        BodyStatus = MdoApiJsonBodyReadBounded(Context, &Body,
+            MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
         if ( BodyStatus != MDO_API_BODY_OK ) {
             MdoDraftRelease(Incoming);
             MdoDraftRelease(Draft);
@@ -623,12 +637,9 @@ bool MdoApiDraftRoute(MdoApiContext* Context)
              Draft->HasNewTask && strcmp(Draft->NewTask.ProjectId, GlobalProject) != 0 )
             Ok = false;
         if ( !Conflict && Draft->Revision == UINT64_MAX ) Ok = false;
+        if ( Ok && !Conflict ) Ok = MdoDraftTextSet(&Draft->Text, &Draft->TextSize, IncomingText);
         if ( Ok && !Conflict ) {
             Draft->Revision++;
-            if ( IncomingText.Size != 0u )
-                memcpy(Draft->Text, IncomingText.Data, IncomingText.Size);
-            Draft->Text[IncomingText.Size] = '\0';
-            Draft->TextSize = IncomingText.Size;
             memcpy(Draft->Attachments, IncomingAttachments,
                 sizeof(Draft->Attachments));
             Draft->AttachmentCount = IncomingCount;
@@ -645,7 +656,7 @@ bool MdoApiDraftRoute(MdoApiContext* Context)
             if ( Draft->HasNewTask && Draft->SubmissionCount != 0u &&
                  strcmp(Draft->Submissions[0]->Id,
                     Draft->NewTask.SessionId) != 0 ) Ok = false;
-            if ( Ok ) Ok = MdoDraftWrite(Path, Draft);
+            if ( Ok ) Ok = MdoDraftWriteWithLimitStatus(Path, Draft, &DocumentTooLarge);
         }
     }
     Data = Ok && !Conflict ? MdoDraftResponse(Draft,
@@ -659,6 +670,8 @@ bool MdoApiDraftRoute(MdoApiContext* Context)
     MdoDraftRelease(Draft);
     if ( Conflict ) return MdoApiReplyError(Context, 409u,
         "draft_conflict", "The draft changed in another window", NULL);
+    if ( DocumentTooLarge ) return MdoApiReplyError(Context, 413u,
+        "input_document_too_large", "Session input storage capacity exceeded", NULL);
     if ( Data == NULL ) return MdoApiReplyError(Context, 503u,
         "draft_unavailable", "The draft could not be read or saved", NULL);
     if ( Context->ParamCount == 2u &&
@@ -668,7 +681,7 @@ bool MdoApiDraftRoute(MdoApiContext* Context)
         (void)MdoApiAttachmentSweepExpired(ProjectId, SessionId);
         xrtClearError();
     }
-    return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+    return MdoDraftReply(Context, 200u, Data);
 }
 
 /* Append an intent under the same lock as draft PUT. A stale tab cannot
@@ -686,13 +699,13 @@ bool MdoApiDraftSubmissionAppendRoute(MdoApiContext* Context)
     xwork_error Error;
     xvalue* Data = NULL;
     size_t i;
-    size_t Total = 0u;
     int Written;
     bool Ok;
     bool AttachmentLocked;
     bool Duplicate = false;
     bool Collision = false;
     bool Full = false;
+    bool DocumentTooLarge = false;
     bool Added = false;
 
     if ( Context->ParamCount != 2u ||
@@ -713,16 +726,17 @@ bool MdoApiDraftSubmissionAppendRoute(MdoApiContext* Context)
         "session_not_found", "The requested session does not exist", NULL);
     MdoSessionRelease(Session);
     Draft = (MdoDraft*)xrtMalloc(sizeof(*Draft));
-    Incoming = (MdoDraftSubmission*)xrtMalloc(sizeof(*Incoming));
+    Incoming = (MdoDraftSubmission*)xrtCalloc(1u, sizeof(*Incoming));
     if ( Draft == NULL || Incoming == NULL ) {
         xrtFree(Draft);
         xrtFree(Incoming);
         return MdoApiReplyError(Context, 503u, "draft_unavailable",
             "The draft could not be allocated", NULL);
     }
-    BodyStatus = MdoApiJsonBodyRead(Context, &Body);
+    BodyStatus = MdoApiJsonBodyReadBounded(Context, &Body,
+        MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
     if ( BodyStatus != MDO_API_BODY_OK ) {
-        xrtFree(Incoming);
+        MdoDraftSubmissionRelease(Incoming);
         xrtFree(Draft);
         return MdoApiReplyBodyError(Context, BodyStatus);
     }
@@ -731,15 +745,15 @@ bool MdoApiDraftSubmissionAppendRoute(MdoApiContext* Context)
         Incoming->State == MDO_DRAFT_PREPARED;
     if ( !Ok ) {
         MdoApiJsonBodyUnit(&Body);
-        xrtFree(Incoming);
+        MdoDraftSubmissionRelease(Incoming);
         xrtFree(Draft);
         return MdoApiReplyError(Context, 422u, "draft_submission_invalid",
-            "Expected a prepared submission with bounded text", NULL);
+            "Expected a prepared submission with valid text", NULL);
     }
     AttachmentLocked = MdoApiAttachmentLock();
     if ( !AttachmentLocked ) {
         MdoApiJsonBodyUnit(&Body);
-        xrtFree(Incoming);
+        MdoDraftSubmissionRelease(Incoming);
         xrtFree(Draft);
         return MdoApiReplyError(Context, 503u, "attachment_unavailable",
             "Image storage is unavailable", NULL);
@@ -748,7 +762,7 @@ bool MdoApiDraftSubmissionAppendRoute(MdoApiContext* Context)
             Incoming->Attachments, Incoming->AttachmentCount) ) {
         MdoApiAttachmentUnlock();
         MdoApiJsonBodyUnit(&Body);
-        xrtFree(Incoming);
+        MdoDraftSubmissionRelease(Incoming);
         xrtFree(Draft);
         return MdoApiReplyError(Context, 422u, "draft_submission_invalid",
             "The submission references an unavailable image", NULL);
@@ -758,10 +772,7 @@ bool MdoApiDraftSubmissionAppendRoute(MdoApiContext* Context)
     if ( Ok ) {
         for ( i = 0u; i < Draft->SubmissionCount; ++i ) {
             const MdoDraftSubmission* Existing = Draft->Submissions[i];
-            if ( strcmp(Existing->Id, Incoming->Id) != 0 ) {
-                Total += Existing->TextSize;
-                continue;
-            }
+            if ( strcmp(Existing->Id, Incoming->Id) != 0 ) continue;
             Duplicate = true;
             Collision = Existing->TextSize != Incoming->TextSize ||
                 (Incoming->TextSize != 0u &&
@@ -777,14 +788,12 @@ bool MdoApiDraftSubmissionAppendRoute(MdoApiContext* Context)
         }
         if ( !Duplicate ) {
             Full = Draft->SubmissionCount >= MDO_DRAFT_SUBMISSIONS_MAX ||
-                Incoming->TextSize >
-                    MDO_DRAFT_SUBMISSIONS_TEXT_MAX - Total ||
                 Draft->Revision == UINT64_MAX;
             if ( !Full ) {
                 Draft->Submissions[Draft->SubmissionCount++] = Incoming;
                 Incoming = NULL;
                 Draft->Revision++;
-                Ok = MdoDraftWrite(Path, Draft);
+                Ok = MdoDraftWriteWithLimitStatus(Path, Draft, &DocumentTooLarge);
                 Added = Ok;
             }
         }
@@ -794,16 +803,18 @@ bool MdoApiDraftSubmissionAppendRoute(MdoApiContext* Context)
     xrtMutexUnlock(g_MdoDraftLock);
     MdoApiAttachmentUnlock();
     MdoApiJsonBodyUnit(&Body);
-    xrtFree(Incoming);
+    MdoDraftSubmissionRelease(Incoming);
     MdoDraftRelease(Draft);
     if ( Collision ) return MdoApiReplyError(Context, 409u,
         "draft_submission_conflict",
         "The submission ID already has different content", NULL);
     if ( Full ) return MdoApiReplyError(Context, 422u,
         "draft_full", "The draft has reached its submission limit", NULL);
+    if ( DocumentTooLarge ) return MdoApiReplyError(Context, 413u,
+        "input_document_too_large", "Session input storage capacity exceeded", NULL);
     if ( !Ok || Data == NULL ) return MdoApiReplyError(Context, 503u,
         "draft_unavailable", "The draft could not be read or saved", NULL);
-    return MdoApiReplySuccessTake(Context, Added ? 201u : 200u, Data, NULL);
+    return MdoDraftReply(Context, Added ? 201u : 200u, Data);
 }
 
 /* Keyed transitions avoid rewriting a stale copy of the whole intent list. */
@@ -819,8 +830,9 @@ bool MdoApiDraftSubmissionRoute(MdoApiContext* Context)
     MdoApiBodyStatus BodyStatus;
     xwork_error Error;
     xvalue* Data = NULL;
-    xstrview StateText = { 0 };
     MdoDraftSubmissionState State = MDO_DRAFT_PREPARED;
+    MdoDraftSubmissionState Expected = MDO_DRAFT_PREPARED;
+    bool Claim = false;
     bool Change = Context->Request->head->MethodCode == XHTTP_METHOD_PUT;
     bool Ok;
     bool Missing = false;
@@ -861,20 +873,15 @@ bool MdoApiDraftSubmissionRoute(MdoApiContext* Context)
             return MdoApiReplyBodyError(Context, BodyStatus);
         const xvalue* Value = xrtValueObjectGet(Body.Value,
             XRT_STR_LITERAL("state"));
+        const xvalue* ExpectedValue = xrtValueObjectGet(Body.Value,
+            XRT_STR_LITERAL("expected_state"));
+        Claim = ExpectedValue != NULL;
         Ok = xrtValueType(Body.Value) == XVALUE_OBJECT &&
-            xrtValueCount(Body.Value) == 1u &&
-            xrtValueType(Value) == XVALUE_STRING &&
-            xrtValueGetString(Value, &StateText);
-        if ( Ok && StateText.Size == 8u &&
-             memcmp(StateText.Data, "prepared", 8u) == 0 )
-            State = MDO_DRAFT_PREPARED;
-        else if ( Ok && StateText.Size == 7u &&
-                  memcmp(StateText.Data, "posting", 7u) == 0 )
-            State = MDO_DRAFT_POSTING;
-        else if ( Ok && StateText.Size == 8u &&
-                  memcmp(StateText.Data, "rejected", 8u) == 0 )
-            State = MDO_DRAFT_REJECTED;
-        else Ok = false;
+            xrtValueCount(Body.Value) == (Claim ? 2u : 1u) &&
+            MdoDraftSubmissionStateRead(Value, &State) &&
+            (!Claim || (State == MDO_DRAFT_POSTING &&
+             MdoDraftSubmissionStateRead(ExpectedValue, &Expected) &&
+             (Expected == MDO_DRAFT_PREPARED || Expected == MDO_DRAFT_WAITING_CAPACITY)));
         MdoApiJsonBodyUnit(&Body);
         if ( !Ok ) return MdoApiReplyError(Context, 422u,
             "draft_state_invalid", "Expected a valid submission state", NULL);
@@ -891,14 +898,17 @@ bool MdoApiDraftSubmissionRoute(MdoApiContext* Context)
         if ( Change && !Missing ) {
             MdoDraftSubmissionState Previous =
                 Draft->Submissions[Index]->State;
-            InvalidTransition = Previous != State &&
-                !((Previous == MDO_DRAFT_PREPARED &&
+            InvalidTransition = (Claim && (Index != 0u || Expected != Previous)) ||
+                (Previous != State &&
+                !(((Previous == MDO_DRAFT_PREPARED ||
+                    Previous == MDO_DRAFT_WAITING_CAPACITY) &&
                    State == MDO_DRAFT_POSTING) ||
                   (Previous == MDO_DRAFT_POSTING &&
                    (State == MDO_DRAFT_REJECTED ||
+                    State == MDO_DRAFT_WAITING_CAPACITY ||
                     State == MDO_DRAFT_PREPARED)) ||
                   (Previous == MDO_DRAFT_REJECTED &&
-                   State == MDO_DRAFT_PREPARED));
+                   State == MDO_DRAFT_PREPARED)));
             if ( !InvalidTransition && Previous != State ) {
                 Draft->Submissions[Index]->State = State;
                 Modified = true;
@@ -906,17 +916,16 @@ bool MdoApiDraftSubmissionRoute(MdoApiContext* Context)
         } else if ( !Change && !Missing ) {
             const MdoDraftSubmission* Removed = Draft->Submissions[Index];
             if ( Draft->TextSize == Removed->TextSize &&
-                 memcmp(Draft->Text, Removed->Text,
-                    Removed->TextSize) == 0 &&
+                 (!Removed->TextSize || memcmp(Draft->Text, Removed->Text,
+                    Removed->TextSize) == 0) &&
                  Draft->AttachmentCount == Removed->AttachmentCount &&
                  memcmp(Draft->Attachments, Removed->Attachments,
                     sizeof(Draft->Attachments)) == 0 ) {
-                Draft->Text[0] = '\0';
-                Draft->TextSize = 0u;
+                (void)MdoDraftTextSet(&Draft->Text, &Draft->TextSize, (xstrview){0});
                 memset(Draft->Attachments, 0, sizeof(Draft->Attachments));
                 Draft->AttachmentCount = 0u;
             }
-            xrtFree(Draft->Submissions[Index]);
+            MdoDraftSubmissionRelease(Draft->Submissions[Index]);
             for ( ; Index + 1u < Draft->SubmissionCount; ++Index )
                 Draft->Submissions[Index] = Draft->Submissions[Index + 1u];
             Draft->Submissions[--Draft->SubmissionCount] = NULL;
@@ -942,7 +951,7 @@ bool MdoApiDraftSubmissionRoute(MdoApiContext* Context)
         "The submission state changed in another window", NULL);
     if ( !Ok || Data == NULL ) return MdoApiReplyError(Context, 503u,
         "draft_unavailable", "The draft could not be read or saved", NULL);
-    return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+    return MdoDraftReply(Context, 200u, Data);
 }
 
 #include "prompt_history.inc.c"

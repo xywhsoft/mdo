@@ -16,6 +16,8 @@ PROBE=r'''
 #include "src/security/secrets.c"
 #include "src/models/catalog.c"
 static unsigned Calls,Waiting,Mode,Changes;
+static unsigned QuotaWaits;
+static bool QuotaScheduleOk;
 static MdoModelLoginState ReadyState(void){return MDO_MODEL_LOGIN_READY;}
 static uint64 Revision, Balance;
 static void ReadFacts(const char* ModelId,MdoModelAccountFacts* Facts){
@@ -33,6 +35,13 @@ static xllm_result Attempt(void* D,xllm_client** C,const xllm_request* R,
   else if(Mode==4){E->eCode=XLLM_ERROR_PROTOCOL;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"empty_response");}
   else if(Mode==2||Mode==3){E->eCode=XLLM_ERROR_AUTH;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"insufficient_balance");}
   else if(Mode==6){E->eCode=XLLM_ERROR_RATE_LIMIT;E->iHttpStatus=429;E->tDiagnostics.uRetryAfterMs=500;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"rate_limit_exceeded");}
+  else if(Mode>=7){
+   if((Mode==7&&Calls==4)||(Mode==8&&Calls==2))return XLLM_RESULT_OK;
+   E->eCode=XLLM_ERROR_RATE_LIMIT;E->iHttpStatus=429;
+   E->tDiagnostics.uRetryAfterMs=Mode==8?35u:0u;
+   E->tDiagnostics.bModelDataDelivered=Mode==10;
+   snprintf(E->sProviderCode,sizeof(E->sProviderCode),"upstream_quota_exceeded");
+  }
   else MdoModelProfileErrorInit(E,"profile_credential_unavailable","Fixture missing credential");
   return XLLM_RESULT_ERROR;
  }
@@ -47,6 +56,13 @@ static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 Next,
   if(Mode==3||Mode==5)++Revision;
  }
  if(WaitKind&&!strcmp(WaitKind,"waiting_network")){++Waiting;if(StopWaiting)xrtCancelRequest(Cancel);}
+ if(Mode>=7&&Delay){
+  QuotaScheduleOk=QuotaScheduleOk&&WaitKind&&!strcmp(WaitKind,"waiting_quota_reset")&&
+    !strcmp(MdoModelErrorKind(E),"service_quota_exceeded")&&
+    Delay==(Mode==8?35u:MDO_RECOVERY_WAIT_MS);
+  ++QuotaWaits;
+  if(Mode==9)xrtCancelRequest(Cancel);
+ }
  return true;
 }
 void ServiceInit(XS_HostInfo* H){
@@ -94,6 +110,24 @@ void ServiceInit(XS_HostInfo* H){
  R.uDeadline=MdoDeadlineAfterUs(30000);
  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,&Route,1);
  Ok=Ok&&Result==XLLM_RESULT_TIMEOUT&&Calls==1;
+ R.uDeadline=MDO_DEADLINE_NEVER;
+ for(Mode=7;Mode<=10;Mode++){
+  Calls=QuotaWaits=0;QuotaScheduleOk=true;R.pCancel=Cancel=xrtCancelCreate();
+  uint64 Started=MdoMonotonicUs();
+  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,Mode==10,Attempt,NULL,&Observer,NULL,1);
+  bool CaseOk=Mode==7?Result==XLLM_RESULT_OK&&Calls==4&&QuotaWaits==3&&
+    MdoMonotonicUs()-Started>=3u*MDO_RECOVERY_WAIT_MS*1000u:
+    Mode==8?Result==XLLM_RESULT_OK&&Calls==2&&QuotaWaits==1:
+    Mode==9?Result==XLLM_RESULT_CANCELLED&&Calls==1&&QuotaWaits==1:
+    Result==XLLM_RESULT_ERROR&&Calls==1&&QuotaWaits==0;
+  printf("upstream_case=%u result=%d calls=%u waits=%u schedule_ok=%d\n",
+    Mode,Result,Calls,QuotaWaits,QuotaScheduleOk);
+  Ok=Ok&&CaseOk&&QuotaScheduleOk;
+  xrtCancelDestroy(Cancel);
+ }
+ Mode=7;Calls=0;R.pCancel=NULL;
+ Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,NULL,1);
+ Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==1;
  xllmRequestUnit(&R);MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
  printf("policy_passed=%d\nprobe_done=1\n",Ok);
 }
@@ -108,6 +142,6 @@ def main():
         (site/'probe.c').write_text(PROBE,encoding='utf-8')
         output=run_probe(args.host.resolve(),site,base/'home',timeout_seconds=20)
     assert 'policy_passed=1' in output,output
-    print('PASS configurable retries, retained recovery, cancellation, explicit deadline and bounded probes')
+    print('PASS retained recovery, quota probes with and without Retry-After, cancellation and explicit deadlines')
 
 if __name__=='__main__':main()

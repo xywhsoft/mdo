@@ -434,6 +434,8 @@ static xvalue* MdoQueueValue(const MdoQueue* Queue, bool IncludeClaim)
         xrtValueRelease(Action);
     }
     if ( Ok ) Ok = MdoApiValueSetUInt(Root, "revision", Queue->Revision) &&
+        (!IncludeClaim || MdoApiValueSetUInt(Root, "remaining_items",
+            MDO_QUEUE_MAX_ITEMS - Queue->Count)) &&
         MdoApiValueSetBool(Root, "managed", Queue->Managed) &&
         MdoApiValueSetBool(Root, "paused", Queue->Paused) &&
         MdoApiValueSetString(Root, "error", Queue->Error) &&
@@ -447,7 +449,8 @@ static xvalue* MdoQueueValue(const MdoQueue* Queue, bool IncludeClaim)
     return Root;
 }
 
-static bool MdoQueueWrite(const char* Path, MdoQueue* Queue)
+static bool MdoQueueWriteWithLimitStatus(const char* Path, MdoQueue* Queue,
+    bool* DocumentTooLarge)
 {
     if ( Queue->Revision >= UINT64_C(9007199254740991) ) return false;
     Queue->Revision++;
@@ -460,11 +463,18 @@ static bool MdoQueueWrite(const char* Path, MdoQueue* Queue)
         return false;
     }
     Json = xrtJsonStringify(Data, false, &Size);
+    if ( DocumentTooLarge && Json && Size > MDO_QUEUE_FILE_MAX )
+        *DocumentTooLarge = true;
     Ok = Json != NULL && Size <= MDO_QUEUE_FILE_MAX &&
         MdoHomeAtomicWrite(Path, Json, Size, false);
     xrtFree(Json);
     xrtValueRelease(Data);
     return Ok;
+}
+
+static bool MdoQueueWrite(const char* Path, MdoQueue* Queue)
+{
+    return MdoQueueWriteWithLimitStatus(Path, Queue, NULL);
 }
 
 static bool MdoQueueWithdrawPath(char* Path, const char* Project, const char* Session, const char* Id)
@@ -562,7 +572,9 @@ static bool MdoQueueReply(MdoApiContext* Context, uint16 Status,
     MdoQueueRelease(Queue);
     if ( Data == NULL ) return MdoApiReplyError(Context, 503u,
         "queue_unavailable", "The queue response could not be created", NULL);
-    return MdoApiReplySuccessTake(Context, Status, Data, NULL);
+    /* The snapshot adds admission fields and an envelope to the file data. */
+    return MdoApiReplySuccessTakeBounded(Context, Status, Data, NULL,
+        MDO_QUEUE_FILE_MAX + 16384u);
 }
 
 static bool MdoQueueRunPath(char Path[MDO_SESSION_PATH_CAPACITY],
@@ -792,6 +804,7 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
     bool AttachmentLocked = false;
     bool Duplicate = false;
     bool Full = false;
+    bool DocumentTooLarge = false;
     bool Consumed = false;
     size_t Index = SIZE_MAX;
 
@@ -803,7 +816,8 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
         if ( SessionStatus != MDO_SESSION_ACTIVE )
             return MdoApiReplyError(Context, 409u, "session_state_conflict",
                 "The session must be active before queueing a prompt", NULL);
-        BodyStatus = MdoApiJsonBodyRead(Context, &Body);
+        BodyStatus = MdoApiJsonBodyReadBounded(Context, &Body,
+            MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
         if ( BodyStatus != MDO_API_BODY_OK )
             return MdoApiReplyBodyError(Context, BodyStatus);
         AttachmentLocked = MdoApiAttachmentLock();
@@ -897,8 +911,7 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
                 &Consumed, RunId);
             if ( Ok && !Consumed ) Ok = MdoQueueWithdrawn(ProjectId, SessionId, Id, &Consumed);
             if ( Ok && !Consumed ) {
-                Full = Queue.Count >= MDO_QUEUE_MAX_ITEMS ||
-                    Text.Size > MDO_QUEUE_MAX_TOTAL_TEXT - Queue.TextBytes;
+                Full = Queue.Count >= MDO_QUEUE_MAX_ITEMS;
                 if ( !Queue.Count && Managed ) {
                     Queue.Paused = false; Queue.Error[0] = '\0';
                     /* Preserve the current predecessor even when it finishes
@@ -912,7 +925,10 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
                     Attachments, AttachmentCount, First, Priority,
                     Stage ? MDO_QUEUE_STAGED : MDO_QUEUE_PENDING,
                     &Profile);
-                if (Ok) { Queue.Items[MdoQueueFind(&Queue, Id)].HoldForEdit = HoldForEdit; Ok = MdoQueueWrite(Path, &Queue); }
+                    if ( Ok ) {
+                        Queue.Items[MdoQueueFind(&Queue, Id)].HoldForEdit = HoldForEdit;
+                        Ok = MdoQueueWriteWithLimitStatus(Path, &Queue, &DocumentTooLarge);
+                    }
                 }
             }
         }
@@ -920,6 +936,8 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
     xrtMutexUnlock(g_MdoQueueLock);
     if ( AttachmentLocked ) MdoApiAttachmentUnlock();
     if ( Add ) MdoApiJsonBodyUnit(&Body);
+    if ( DocumentTooLarge ) { MdoQueueRelease(&Queue); return MdoApiReplyError(Context,
+        413u, "input_document_too_large", "Session input storage capacity exceeded", NULL); }
     if ( !Ok ) { MdoQueueRelease(&Queue); return MdoApiReplyError(Context,
         503u, "queue_unavailable", "The queue could not be read or saved", NULL); }
     if ( Add && Index == SIZE_MAX && !Duplicate && !Full && !Consumed )
@@ -933,7 +951,7 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
                 (Duplicate ? "queue_id_conflict" : "queue_full"),
             Consumed ? "This queue item already started a run" :
                 (Duplicate ? "The queue item ID already has different text" :
-                    "The queue has reached its item or byte limit"), NULL);
+                    "The queue has reached its item limit"), NULL);
     }
     return MdoQueueReply(Context, Add && Index == SIZE_MAX ? 201u : 200u,
         &Queue);
@@ -1080,7 +1098,6 @@ bool MdoApiQueueItemRoute(MdoApiContext* Context)
                     }
             }
             if ( Ok && !CleanupFull ) {
-                Queue.TextBytes -= Queue.Items[Index].TextSize;
                 xrtFree(Queue.Items[Index].Text);
                 if ( Index + 1u < Queue.Count )
                     memmove(&Queue.Items[Index], &Queue.Items[Index + 1u],

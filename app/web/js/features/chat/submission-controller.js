@@ -29,6 +29,38 @@ export function createSubmissionController({ draftStore, promptQueue,
   const submitting = new Set();
   const unacknowledged = new Map();
   const reviewed = new Map();
+  const capacityWaits = new Map();
+
+  function capacityFor(key, submission) {
+    const { projectId, sessionId } = owner(key);
+    return promptQueue.capacityFor?.(projectId, sessionId, submission.text) ?? null;
+  }
+
+  function capacityKeys(origin = promptQueue.stamp?.()) {
+    for (const [key, stamp] of capacityWaits)
+      if (stamp !== origin) capacityWaits.delete(key);
+    return [...capacityWaits.keys()];
+  }
+
+  async function refreshCapacityWaits(selectedKey) {
+    if (isWritePaused()) return;
+    const origin = promptQueue.stamp?.();
+    await Promise.allSettled(capacityKeys(origin).filter(key => key !== selectedKey)
+      .map(async key => {
+        if (pumping.has(key)) return;
+        const first = draftStore.submissions(key)[0];
+        if (first?.state !== "waiting_capacity") { capacityWaits.delete(key); return; }
+        const { projectId, sessionId } = owner(key);
+        try { await promptQueue.select(projectId, sessionId); }
+        catch (error) {
+          if (error?.code === "session_not_found" && capacityWaits.get(key) === origin)
+            capacityWaits.delete(key);
+          return;
+        }
+        if (promptQueue.stamp?.() === origin && capacityFor(key, first) === true)
+          await reconcile(key);
+      }));
+  }
 
   function acknowledge(key, submission) {
     if (unacknowledged.get(key)?.id !== submission.id) return;
@@ -85,13 +117,23 @@ export function createSubmissionController({ draftStore, promptQueue,
   async function pump(key) {
     if (isWritePaused()) return false;
     if (!key || pumping.has(key)) return;
+    const origin = promptQueue.stamp?.();
+    const canWrite = () => !isWritePaused() && promptQueue.stamp?.() === origin;
     pumping.add(key);
     onChange(key);
     try {
       const { projectId, sessionId } = owner(key);
       if (!await draftStore.refreshSessionSubmissions(key)) return;
-      while (draftStore.submissions(key).length) {
+      if (!canWrite() || !draftStore.submissions(key).length) return;
+      try { await promptQueue.prepareAdmission?.(projectId, sessionId); }
+      catch { return; } // No claim was made; a queue read can be retried safely.
+      while (canWrite() && draftStore.submissions(key).length) {
         const submission = draftStore.submissions(key)[0];
+        const capacity = capacityFor(key, submission);
+        if (submission.state === "waiting_capacity") {
+          capacityWaits.set(key, origin);
+          if (capacity !== true) return;
+        } else capacityWaits.delete(key);
         if (promptQueue.hasStaged(projectId, sessionId)) return;
         if (submission.state === "posting" || submission.state === "rejected") {
           requestReview(key, submission);
@@ -99,13 +141,13 @@ export function createSubmissionController({ draftStore, promptQueue,
         }
         try {
           if (!await draftStore.changeSessionSubmissionState(key,
-              submission.id, "posting")) {
+              submission.id, "posting", capacity !== null ? submission.state : undefined)) {
             // Another tab may have claimed this intent and be staging it now.
             // Queue reconciliation will resolve its outcome; this tab must
             // neither send a second POST nor report a premature failure.
             const current = draftStore.submissions(key).find((item) =>
               item.id === submission.id);
-            if (current && current.state !== "posting")
+            if (current?.state === "rejected")
               requestReview(key, current);
             return;
           }
@@ -113,17 +155,13 @@ export function createSubmissionController({ draftStore, promptQueue,
           requestReview(key, submission, error);
           return;
         }
+        if (!canWrite()) return;
         const posting = { ...submission, state: "posting" };
         let admissionPending = true;
         try {
           if (!await promptQueue.stage(projectId, sessionId, posting,
-            { first: posting.interrupt })) {
-            const rejection = new Error(t("composer.queueFull", {},
-              "待发送队列已满（最多 20 条）"));
-            rejection.code = "queue_full";
-            rejection.status = 422;
-            throw rejection;
-          }
+            { first: posting.interrupt })) { requestReview(key, posting); return; }
+          if (!canWrite()) return;
           admissionPending = false;
           const item = promptQueue.find(projectId, sessionId, posting.id);
           if (!item) {
@@ -148,17 +186,21 @@ export function createSubmissionController({ draftStore, promptQueue,
                     posting.id))) continue;
             } catch { /* Keep the original admission error for review. */ }
           }
-          // A queue-full 422 is a definite rejection. Persist that fact so a
-          // refresh does not mislabel it as an admission with lost response.
-          // Other failures remain uncertain until the queue can be checked.
-          if (admissionPending && error?.status === 422 &&
-              error?.code === "queue_full") {
-            let rejected = false;
-            try { rejected = await draftStore.changeSessionSubmissionState(key,
-              posting.id, "rejected"); }
+          if (!canWrite()) return;
+          // Only a confirmed capacity rejection allows automatic replay.
+          const queueFull = error?.status === 422 && error?.code === "queue_full";
+          const documentTooLarge = error?.status === 413 &&
+            ["body_too_large", "input_document_too_large"].includes(error?.code);
+          if (admissionPending && (queueFull || documentTooLarge)) {
+            const state = queueFull && capacityFor(key, posting) !== null ? "waiting_capacity" : "rejected";
+            let saved = false;
+            try { saved = await draftStore.changeSessionSubmissionState(key,
+              posting.id, state); }
             catch { /* Keep the original admission error for review. */ }
-            if (rejected) {
-              requestReview(key, { ...posting, state: "rejected" }, error);
+            if (!canWrite()) return;
+            if (saved) {
+              if (state === "waiting_capacity") capacityWaits.set(key, origin);
+              else requestReview(key, { ...posting, state }, error);
               return;
             }
           }
@@ -166,6 +208,7 @@ export function createSubmissionController({ draftStore, promptQueue,
           return;
         }
       }
+      if (canWrite()) capacityWaits.delete(key);
     } finally {
       pumping.delete(key);
       onChange(key);
@@ -175,11 +218,17 @@ export function createSubmissionController({ draftStore, promptQueue,
   async function reconcile(key) {
     if (isWritePaused()) return false;
     if (!key || pumping.has(key)) return false;
+    const origin = promptQueue.stamp?.();
+    const canReconcile = () => !isWritePaused() && !pumping.has(key) &&
+      promptQueue.stamp?.() === origin;
     if (!await draftStore.ensureLoaded(key)) return false;
     if (!await draftStore.refreshSessionSubmissions(key)) return false;
+    if (!canReconcile()) return false;
     await verifyUnacknowledged(key);
+    if (!canReconcile()) return false;
     onChange(key);
     const first = draftStore.submissions(key)[0];
+    if (first?.state !== "waiting_capacity") capacityWaits.delete(key);
     if (!first) return true;
     const { projectId, sessionId } = owner(key);
     const item = promptQueue.find(projectId, sessionId, first.id);
@@ -193,13 +242,21 @@ export function createSubmissionController({ draftStore, promptQueue,
       if (item.state !== "staged") void pump(key);
       return true;
     }
+    if (first.state === "waiting_capacity") {
+      capacityWaits.set(key, origin);
+      onChange(key);
+      if (capacityFor(key, first) !== true) return true;
+    }
     try {
-      if (await consumeReceipt(key, first,
-          await promptQueue.receipt(projectId, sessionId, first.id))) {
+      const receipt = await promptQueue.receipt(projectId, sessionId, first.id);
+      if (!canReconcile()) return false;
+      if (await consumeReceipt(key, first, receipt)) {
         void pump(key);
         return true;
       }
     } catch (error) {
+      if (!canReconcile()) return false;
+      if (first.state === "waiting_capacity") return true;
       requestReview(key, first, error);
       return false;
     }
@@ -207,7 +264,7 @@ export function createSubmissionController({ draftStore, promptQueue,
       requestReview(key, first);
       return false;
     }
-    void pump(key);
+    if (!promptQueue.hasStaged(projectId, sessionId)) void pump(key);
     return true;
   }
 
@@ -224,7 +281,7 @@ export function createSubmissionController({ draftStore, promptQueue,
       draftStore.capture(key, text, attachments);
       if (!draftStore.appendSubmission(key, submission))
         throw new Error(t("composer.queueFull", {},
-          "待发送队列已满（最多 20 条）"));
+          "待入队草稿已达容量上限。请等已有消息入队后再发送。"));
       unacknowledged.set(key, submission);
       onChange(key);
       if (!await draftStore.flush(key)) {
@@ -300,7 +357,8 @@ export function createSubmissionController({ draftStore, promptQueue,
   }
 
   return Object.freeze({
-    submit, pump, reconcile, review,
+    submit, pump, reconcile, review, refreshCapacityWaits,
+    hasCapacityWaits: () => capacityKeys().length > 0,
     hasInFlight: () => Boolean(pumping.size || releasing.size || submitting.size),
     isBusy(key) { return pumping.has(key); },
     isSettling(key) { return submitting.has(key) || pumping.has(key) || releasing.has(key); },

@@ -31,7 +31,9 @@ test("a lost saved-text acknowledgement is confirmed by one read without another
   }
 });
 
-test("a lost remote submission response is reconciled by reads without repeating writes", async () => {
+for (const claim of [false, true]) test(claim
+  ? "observing a posting state after a lost claim cannot authorize a second client to post"
+  : "a lost remote submission response is reconciled by reads without repeating writes", async () => {
   const originalWindow = globalThis.window, originalFetch = globalThis.fetch;
   const id = "c".repeat(32);
   let writes = 0, reads = 0;
@@ -44,8 +46,12 @@ test("a lost remote submission response is reconciled by reads without repeating
       ++reads; return Response.json({ ok: true, data: saved });
     }
     ++writes;
-    if (options.method === "PUT") saved = { ...saved,
-      revision: saved.revision + 1, submissions: [{ ...saved.submissions[0], state: "posting" }] };
+    if (options.method === "PUT") {
+      assert.deepEqual(JSON.parse(options.body), claim
+        ? { state: "posting", expected_state: "prepared" } : { state: "posting" });
+      saved = { ...saved, revision: saved.revision + 1,
+        submissions: [{ ...saved.submissions[0], state: "posting" }] };
+    }
     else if (options.method === "DELETE") saved = { ...saved,
       revision: saved.revision + 1, submissions: [] };
     else throw new Error("Unexpected mutation");
@@ -57,7 +63,8 @@ test("a lost remote submission response is reconciled by reads without repeating
     const store = createDraftStore({ onRestore() {}, onError(error) { throw error; }, onSaved() {} });
     store.select(key); assert.equal(await store.ensureLoaded(key), true);
     const initialReads = reads;
-    assert.equal(await store.changeSessionSubmissionState(key,id,"posting"), true);
+    assert.equal(await store.changeSessionSubmissionState(key, id, "posting", claim ? "prepared" : undefined), !claim);
+    assert.equal(store.submissions(key)[0].state, "posting");
     assert.equal(writes,1); assert.equal(reads,initialReads+1);
     assert.equal(await store.removeSessionSubmission(key,id), true);
     assert.equal(writes,2); assert.equal(reads,initialReads+2);
@@ -142,7 +149,7 @@ test("a newer peer draft still blocks an unsaved image edit", async () => {
   }
 });
 
-test("an oversized draft stays unsaved without repeated retries and recovers after editing", async () => {
+test("drafts above the old text limit save unless the transport explicitly refuses", async () => {
   const originalWindow = globalThis.window;
   const originalFetch = globalThis.fetch;
   let saved = "";
@@ -154,7 +161,10 @@ test("an oversized draft stays unsaved without repeated retries and recovers aft
       return Response.json({ ok: true, data: { revision: 1, text: saved,
         attachments: [] } });
     puts += 1;
-    saved = JSON.parse(options.body).text;
+    const text = JSON.parse(options.body).text;
+    if (text === "transport refusal") return Response.json({ ok: false,
+      error: { code: "body_too_large", message: "request too large" } }, { status: 413 });
+    saved = text;
     return Response.json({ ok: true, data: { revision: 2, text: saved,
       attachments: [] } });
   };
@@ -165,20 +175,21 @@ test("an oversized draft stays unsaved without repeated retries and recovers aft
     }, onSaved() {} });
     store.select(key);
     assert.equal(await store.ensureLoaded(key), true);
-    store.edit(key, "界".repeat(22000), [], true);
+    store.edit(key, "transport refusal", [], true);
     assert.equal(await store.flush(key), false);
     assert.equal(errors.length, 1);
-    assert.equal(errors[0].code, "draft_too_large");
-    assert.equal(puts, 0);
+    assert.equal(errors[0].code, "body_too_large");
+    assert.equal(puts, 1);
     store.select("");
     store.select(key);
     assert.equal(errors.length, 2, "the unsaved error survives navigation");
     await new Promise((resolve) => setTimeout(resolve, 700));
     assert.equal(errors.length, 2, "oversized text is not retried on a timer");
-    store.edit(key, "smaller draft", [], true);
+    const longText = "界".repeat(100000);
+    store.edit(key, longText, [], true);
     assert.equal(await store.flush(key), true);
-    assert.equal(saved, "smaller draft");
-    assert.equal(puts, 1);
+    assert.equal(saved, longText);
+    assert.equal(puts, 2);
   } finally {
     globalThis.window = originalWindow;
     globalThis.fetch = originalFetch;

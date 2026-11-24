@@ -15,6 +15,8 @@ bool MdoSessionEventSinkRetrySafe(xwork_event_fn Sink);
 #define MDO_SESSION_REASONING_CAPACITY 33u
 #define MDO_SESSION_WORKSPACE_CAPACITY 2049u
 #define MDO_SESSION_PATH_CAPACITY 256u
+/* Serialized input records share the portable session file budget. */
+#define MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES (32u * 1024u * 1024u)
 #define MDO_SESSION_MEMBER_HISTORY_ERROR \
     "This conversation contains persistent member contexts. Editing, retrying, clearing or forking only one ledger is unsafe; continue with a new message or create a new conversation."
 

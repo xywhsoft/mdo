@@ -23,7 +23,7 @@ static xstrview MdoInputTrim(xstrview Text)
 
 bool MdoBackupInputPayloadEqual(const MdoQueueItem* Queue, const MdoDraftSubmission* Draft)
 {
-    xstrview Text = MdoInputTrim(xrtStrViewN(Draft->Text, Draft->TextSize));
+    xstrview Text = MdoInputTrim(xrtStrViewN(Draft->Text ? Draft->Text : "", Draft->TextSize));
     size_t i;
     if ( Queue->TextSize != Text.Size || memcmp(Queue->Text, Text.Data, Text.Size) != 0 ||
          Queue->Priority != Draft->Interrupt || Queue->AttachmentCount != Draft->AttachmentCount ||

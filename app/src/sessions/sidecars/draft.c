@@ -2,11 +2,43 @@
 #include "draft.h"
 #include "binding.h"
 
+static const char* const g_MdoDraftSubmissionStates[] = {
+    "prepared", "posting", "rejected", "waiting_capacity"
+};
+
+const char* MdoDraftSubmissionStateName(MdoDraftSubmissionState State)
+{
+    return g_MdoDraftSubmissionStates[State];
+}
+
+bool MdoDraftSubmissionStateRead(const xvalue* Value, MdoDraftSubmissionState* State)
+{
+    xstrview Text;
+    if ( xrtValueType(Value) != XVALUE_STRING || !xrtValueGetString(Value, &Text) )
+        return false;
+    for ( size_t i = 0; i < sizeof(g_MdoDraftSubmissionStates) / sizeof(g_MdoDraftSubmissionStates[0]); ++i ) {
+        const char* Name = g_MdoDraftSubmissionStates[i];
+        if ( Text.Size == strlen(Name) && memcmp(Text.Data, Name, Text.Size) == 0 ) {
+            *State = (MdoDraftSubmissionState)i;
+            return true;
+        }
+    }
+    return false;
+}
+void MdoDraftSubmissionRelease(MdoDraftSubmission* Submission)
+{
+    if ( Submission == NULL ) return;
+    xrtFree(Submission->Text);
+    xrtFree(Submission);
+}
+
 void MdoDraftUnit(MdoDraft* Draft)
 {
     size_t i;
     if ( Draft == NULL ) return;
-    for ( i = 0u; i < Draft->SubmissionCount; ++i ) xrtFree(Draft->Submissions[i]);
+    for ( i = 0u; i < Draft->SubmissionCount; ++i )
+        MdoDraftSubmissionRelease(Draft->Submissions[i]);
+    xrtFree(Draft->Text);
     memset(Draft, 0, sizeof(*Draft));
 }
 
@@ -54,20 +86,24 @@ bool MdoDraftTextView(const xvalue* Object, cstr Name,
     const xvalue* Value = xrtValueObjectGet(Object, xrtStrView(Name));
     if ( xrtValueType(Value) != XVALUE_STRING ||
          !xrtValueGetString(Value, Text) ||
-         Text->Size > MDO_DRAFT_TEXT_MAX ||
          (Text->Size != 0u &&
           memchr(Text->Data, 0, Text->Size) != NULL) ||
          !xrtUtf8Valid(*Text, NULL) ) return false;
     return true;
 }
 
-static bool MdoDraftText(const xvalue* Object, cstr Name,
-    char Output[MDO_DRAFT_TEXT_MAX + 1u], size_t* Size)
+bool MdoDraftTextSet(char** Output, size_t* Size, xstrview Text)
 {
-    xstrview Text;
-    if ( !MdoDraftTextView(Object, Name, &Text) ) return false;
-    if ( Text.Size != 0u ) memcpy(Output, Text.Data, Text.Size);
-    Output[Text.Size] = '\0';
+    char* Copy = NULL;
+    if ( Text.Size != 0u ) {
+        if ( Text.Size == SIZE_MAX ) return false;
+        Copy = xrtMalloc(Text.Size + 1u);
+        if ( Copy == NULL ) return false;
+        memcpy(Copy, Text.Data, Text.Size);
+        Copy[Text.Size] = '\0';
+    }
+    xrtFree(*Output);
+    *Output = Copy;
     *Size = Text.Size;
     return true;
 }
@@ -151,7 +187,7 @@ bool MdoDraftSubmissionRead(const xvalue* Value,
     const xvalue* StateValue;
     const xvalue* ProfileValue;
     xstrview Id;
-    xstrview State;
+    xstrview Text;
     size_t i;
     memset(Submission, 0, sizeof(*Submission));
     ProfileValue = xrtValueObjectGet(Value, XRT_STR_LITERAL("profile"));
@@ -170,41 +206,29 @@ bool MdoDraftSubmissionRead(const xvalue* Value,
                (Byte >= 'a' && Byte <= 'f')) ) return false;
     }
     memcpy(Submission->Id, Id.Data, Id.Size);
-    if ( !MdoDraftText(Value, "text", Submission->Text,
-            &Submission->TextSize) ||
+    if ( !MdoDraftTextView(Value, "text", &Text) ||
          !MdoImageIdsRead(xrtValueObjectGet(Value,
             XRT_STR_LITERAL("attachments")), Submission->Attachments,
             &Submission->AttachmentCount) ||
          !MdoDraftBool(Value, "interrupt", &Submission->Interrupt) ||
-         (Submission->TextSize == 0u &&
+         (Text.Size == 0u &&
           Submission->AttachmentCount == 0u) ) return false;
     if ( Legacy ) {
         Submission->State = MDO_DRAFT_POSTING;
     } else {
         StateValue = xrtValueObjectGet(Value,
             XRT_STR_LITERAL("state"));
-        if ( xrtValueType(StateValue) != XVALUE_STRING ||
-             !xrtValueGetString(StateValue, &State) ) return false;
-        if ( State.Size == 7u &&
-             memcmp(State.Data, "posting", 7u) == 0 )
-            Submission->State = MDO_DRAFT_POSTING;
-        else if ( State.Size == 8u &&
-                  memcmp(State.Data, "prepared", 8u) == 0 )
-            Submission->State = MDO_DRAFT_PREPARED;
-        else if ( AllowRejected && State.Size == 8u &&
-                  memcmp(State.Data, "rejected", 8u) == 0 )
-            Submission->State = MDO_DRAFT_REJECTED;
-        else
-            return false;
+        if ( !MdoDraftSubmissionStateRead(StateValue, &Submission->State) ||
+             (!AllowRejected && (Submission->State == MDO_DRAFT_REJECTED ||
+                Submission->State == MDO_DRAFT_WAITING_CAPACITY)) ) return false;
     }
-    return true;
+    return MdoDraftTextSet(&Submission->Text, &Submission->TextSize, Text);
 }
 
 bool MdoDraftSubmissionsRead(const xvalue* Value,
     MdoDraft* Draft, bool Legacy, bool AllowRejected, bool AllowProfile)
 {
     size_t Count;
-    size_t Total = 0u;
     size_t i;
     if ( Legacy ) {
         if ( xrtValueType(Value) == XVALUE_NULL ) return true;
@@ -221,18 +245,15 @@ bool MdoDraftSubmissionsRead(const xvalue* Value,
         size_t j;
         if ( Submission == NULL ) return false;
         if ( !MdoDraftSubmissionRead(Item, Submission, Legacy,
-                AllowRejected, AllowProfile) ||
-             Submission->TextSize >
-                MDO_DRAFT_SUBMISSIONS_TEXT_MAX - Total ) {
-            xrtFree(Submission);
+                AllowRejected, AllowProfile) ) {
+            MdoDraftSubmissionRelease(Submission);
             return false;
         }
         for ( j = 0u; j < Draft->SubmissionCount; ++j )
             if ( strcmp(Draft->Submissions[j]->Id, Submission->Id) == 0 ) {
-                xrtFree(Submission);
+                MdoDraftSubmissionRelease(Submission);
                 return false;
             }
-        Total += Submission->TextSize;
         Draft->Submissions[Draft->SubmissionCount++] = Submission;
     }
     return true;
@@ -245,6 +266,7 @@ bool MdoDraftParse(xstrview Json, MdoDraftScope Scope, MdoDraft* Draft)
     xjsonreadconfig Config;
     xvalue* Root = NULL;
     const xvalue* ComposerProfile;
+    xstrview Text;
     uint64 Schema;
     bool Ok = false;
     if ( Draft == NULL ) return false;
@@ -252,6 +274,7 @@ bool MdoDraftParse(xstrview Json, MdoDraftScope Scope, MdoDraft* Draft)
     if ( Scope != MDO_DRAFT_SESSION && Scope != MDO_DRAFT_GLOBAL && Scope != MDO_DRAFT_PROJECT ) return false;
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = MDO_DRAFT_FILE_MAX;
+    Config.MaxStringBytes = MDO_DRAFT_FILE_MAX;
     Config.MaxDepth = 6u;
     Config.MaxValues = 256u;
     Config.MaxContainerItems = MDO_DRAFT_SUBMISSIONS_MAX;
@@ -273,7 +296,8 @@ bool MdoDraftParse(xstrview Json, MdoDraftScope Scope, MdoDraft* Draft)
           !Draft->ComposerProfile.Present)) ||
          !MdoDraftUInt(Root, "revision", &Draft->Revision) ||
          Draft->Revision == 0u ||
-         !MdoDraftText(Root, "text", Draft->Text, &Draft->TextSize) ||
+         !MdoDraftTextView(Root, "text", &Text) ||
+         !MdoDraftTextSet(&Draft->Text, &Draft->TextSize, Text) ||
          (Schema >= 2u &&
           !MdoImageIdsRead(xrtValueObjectGet(Root,
                 XRT_STR_LITERAL("attachments")), Draft->Attachments,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createPromptQueue } from "../app/web/js/features/chat/prompt-queue.js";
+import { queueResponse } from "../app/web/js/features/chat/prompt-queue-transport.js";
 import { createRequestRecovery } from "../app/web/js/api/request-recovery.js";
 
 globalThis.document = { activeElement: null };
@@ -52,6 +53,15 @@ test("coalesced queue loads recover two temporary failures without writes", asyn
   assert.equal(env.queue.find("default", "one", id).text, "saved");
   assert.equal(env.queue.hasUnsettled("default", "one"), true);
   assert.equal(env.timers.size, 0);
+});
+
+test("a full 256-item queue is a valid snapshot", () => {
+  const items = Array.from({ length: 256 }, (_, index) => ({
+    ...item(), id: index.toString(16).padStart(32, "0"),
+  }));
+  assert.equal(queueResponse({ data: { items } }).data.items.length, 256);
+  items.push({ ...item(), id });
+  assert.throws(() => queueResponse({ data: { items } }), { code: "invalid_response" });
 });
 
 test("failed refresh retains the saved queue and releases its load gate", async context => {

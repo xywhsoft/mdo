@@ -32,8 +32,10 @@ def check(packed):
                 entered[index].set()
             if index in (0, 2):
                 release[index].wait(20)
-            status = 400 if index == 0 else 200
-            body = {"error": {"message": "Controlled invalid request", "type": "invalid_request_error"}} if index == 0 else {
+            # A 400 may retain the run while its model route is repaired.
+            # A gateway configuration refusal exercises the terminal-failure handoff.
+            status = 401 if index == 0 else 200
+            body = {"error": {"message": "Controlled gateway refusal", "code": "upstream_configuration_error"}} if index == 0 else {
                 "id": "continuation", "choices": [{"index": 0, "message": {
                     "role": "assistant", "content": "Next queued message completed."}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
@@ -91,7 +93,7 @@ def check(packed):
             wait(lambda: call("GET", queue) and entered[1].is_set())
             wait(lambda: all(row["terminal"] for row in call("GET", "/runs")["items"]))
             assert len(calls) == 2, calls
-            state = call("GET", queue)
+            state = wait(lambda: state if not (state := call("GET", queue))["items"] else None)
             assert not state["paused"] and not state["items"], state
             events_path = queue.removesuffix("/queue") + "/events"
             starts = [row for row in call("GET", events_path)["items"] if row["kind"] == "agent_start"]

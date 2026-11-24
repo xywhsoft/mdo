@@ -2,6 +2,7 @@
  * shares the draft lock and shutdown ordering; project routes hold a lease. */
 #include "../sessions/sidecars/queue.h"
 #define MDO_PROMPT_HISTORY_MAX 30u
+#define MDO_PROMPT_HISTORY_ENTRY_BYTES 65535u
 #define MDO_PROMPT_HISTORY_BYTES (192u * 1024u)
 
 static xvalue* MdoPromptHistoryRead(const char* Path)
@@ -37,7 +38,8 @@ static xvalue* MdoPromptHistoryRead(const char* Path)
         xstrview Id, Text; char Parsed[33];
         Ok = xrtValueType(Item) == XVALUE_OBJECT && xrtValueCount(Item) == 2u &&
             MdoQueueString(Item, "id", &Id) && MdoQueueId(Id, Parsed) &&
-            MdoQueueString(Item, "text", &Text) && Text.Size && MdoQueueText(Text, false);
+            MdoQueueString(Item, "text", &Text) &&
+            Text.Size <= MDO_PROMPT_HISTORY_ENTRY_BYTES && MdoQueueText(Text, false);
         for ( size_t j = 0u; Ok && j < i; ++j ) {
             xstrview Previous;
             MdoQueueString(xrtValueArrayGet(Items, j), "id", &Previous);
@@ -66,7 +68,8 @@ bool MdoApiPromptHistoryRoute(MdoApiContext* Context)
         if ( Status != MDO_API_BODY_OK ) return MdoApiReplyBodyError(Context, Status);
         bool Valid = xrtValueType(Body.Value) == XVALUE_OBJECT && xrtValueCount(Body.Value) == 2u &&
             MdoQueueString(Body.Value, "id", &Id) && MdoQueueId(Id, Parsed) &&
-            MdoQueueString(Body.Value, "text", &Text) && Text.Size && MdoQueueText(Text, false);
+            MdoQueueString(Body.Value, "text", &Text) &&
+            Text.Size <= MDO_PROMPT_HISTORY_ENTRY_BYTES && MdoQueueText(Text, false);
         if ( !Valid ) { MdoApiJsonBodyUnit(&Body); return MdoApiReplyError(Context, 422u,
             "draft_invalid", "Invalid input history entry", NULL); }
     }

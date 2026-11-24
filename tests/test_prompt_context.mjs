@@ -27,10 +27,11 @@ test("invalid, duplicate or incomplete envelopes remain ordinary editable text",
 
 test("limits use actual serialized UTF-8 bytes and never silently cut attached content", () => {
   const item = newPromptContext("text", "file", { content: "长".repeat(2000) });
-  assert.equal(canAddPromptContext("", [], item), true);
-  assert.equal(canAddPromptContext("x".repeat(MAX_PROMPT_BYTES), [], item), false);
-  assert.equal(canAddPromptContext("", Array.from({ length: 16 }, () => newPromptContext("text", "one", { content: "a" })), item), false);
-  assert.equal(canAddPromptContext("", [], { ...item, label: "x".repeat(513) }), false);
+  assert.equal(canAddPromptContext([], item), true);
+  const text = "x".repeat(MAX_PROMPT_BYTES + 1);
+  assert.equal(parsePromptContext(serializePromptContext(text, [item])).text, text);
+  assert.equal(canAddPromptContext(Array.from({ length: 16 }, () => newPromptContext("text", "one", { content: "a" })), item), false);
+  assert.equal(canAddPromptContext([], { ...item, label: "x".repeat(513) }), false);
 });
 
 test("input history deduplicates only consecutive equal inputs and rejects malformed records", () => {

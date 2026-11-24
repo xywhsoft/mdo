@@ -24,7 +24,7 @@ export function createComposerContext({ input, strip, owner = () => "", onChange
     // predate initialization of the service's write token.
     if (input.disabled || input.readOnly) return false;
     const text = start === undefined ? input.value : input.value.slice(0, start) + input.value.slice(end);
-    if (!canAddPromptContext(text, contexts, item)) { toast(t("context.limit"), "error"); return false; }
+    if (!canAddPromptContext(contexts, item)) { toast(t("context.limit"), "error"); return false; }
     if (start !== undefined) { input.value = text; input.setSelectionRange(start, start); }
     contexts = [...contexts, item]; render(); onChange(); return true;
   }
@@ -35,11 +35,9 @@ export function createComposerContext({ input, strip, owner = () => "", onChange
     const text = event.clipboardData?.getData("text/plain") || "";
     if (text.length < 2000 && text.split("\n").length < 30) return;
     const item = newPromptContext("text", t("context.pastedText", { count: text.length }), { content: text });
-    // Preserve native paste on overflow; the ordinary draft limit then keeps
-    // the user's full text available instead of silently losing the paste.
+    // A paste too large for an inline context stays as ordinary editor text.
     const range = { start: input.selectionStart, end: input.selectionEnd };
-    const replaced = input.value.slice(0, range.start) + input.value.slice(range.end);
-    if (!canAddPromptContext(replaced, contexts, item)) return;
+    if (!canAddPromptContext(contexts, item)) return;
     event.preventDefault(); add(item, range);
   });
   return Object.freeze({
@@ -51,7 +49,7 @@ export function createComposerContext({ input, strip, owner = () => "", onChange
       contexts = parsed.contexts; render();
     },
     add, render,
-    canAdd: item => canAddPromptContext(input.value, contexts, item),
+    canAdd: item => canAddPromptContext(contexts, item),
     clear() { input.value = ""; contexts = []; render(); },
   });
 }

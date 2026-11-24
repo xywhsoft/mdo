@@ -1,7 +1,7 @@
 import { setUiAttribute as writeUiAttribute, setUiText as writeUiText, uiMessage, t as uiText, subscribeLocale, t } from "../../i18n.js";
 
 import { api, resourceId } from "../../api/client.js";
-import { createPromptQueueTransport, queueResponse } from "./prompt-queue-transport.js";
+import { createPromptQueueTransport, MAX_QUEUE_ITEMS, queueResponse } from "./prompt-queue-transport.js";
 
 import { clear, element, errorMessage, toast } from "../../utils/dom.js";
 import { createUnusedImageCleanup } from "./unused-image-cleanup.js";
@@ -17,6 +17,13 @@ function sessionKey(projectId, sessionId) {
 function newId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),
     (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function stagedStatus(entry) {
+  if (entry?.state === "rejected") return "queue.rejected";
+  if (entry?.state === "waiting_capacity") return "queue.waitingCapacity";
+  if (entry?.waitingPredecessor) return "queue.waitingPredecessor";
+  return "queue.awaitingAdmission";
 }
 
 export function createPromptQueue({ container, navigation, isRunActive, stagedEntries,
@@ -110,9 +117,11 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     if (!key) return;
     if (!force && queues.has(key)) return;
     if (loads.has(key)) return loads.get(key);
+    const origin = transport.stamp();
     const version = versions.get(key) ?? 0;
     const request = (async () => {
       const response = await transport.readQueue(key);
+      if (transport.stamp() !== origin) throw new DOMException("Queue target changed", "AbortError");
       if ((versions.get(key) ?? 0) === version) {
         update(key, response);
         unusedImages.remember(key, response.data?.discard_images);
@@ -130,7 +139,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     if (!key || (!text.trim() && !attachments.length)) return null;
     const origin = transport.stamp();
     await load(key);
-    if ((queues.get(key) ?? []).length >= 20 &&
+    if (!stage && (queues.get(key) ?? []).length >= MAX_QUEUE_ITEMS &&
         !(queues.get(key) ?? []).some((item) => item.id === id)) return null;
     const body = { id, text: text.trim(), attachments, first, priority, managed: true };
     if (stage) body.stage = true;
@@ -241,8 +250,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
           acceptedRun ? "queue.runAccepted" : claimedRun
           ? "queue.runStarting" : reviewPending
           ? "queue.reviewRun" : waitingForProfile ? "queue.waitForProfile" : saved.length
-          ? (waitingForRun && isRunFinishing() ? "queue.waitForRelease" : "queue.waitForRun") : entries[0]?.rejected
-            ? "queue.rejected" : "queue.awaitingAdmission") }),
+          ? (waitingForRun && isRunFinishing() ? "queue.waitForRelease" : "queue.waitForRun") : stagedStatus(entries[0])) }),
     ]);
     let reviewRemove = null;
     if (reviewHead) {
@@ -288,8 +296,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
               text: promptContextSummary(entry.text) || uiMessage("queue.imageMessage"),
               attrs: { title: promptContextText(entry.text) || uiMessage("queue.imageMessage") } }),
             element("span", { className: "prompt-queue-state",
-              text: uiMessage(entry.rejected ? "queue.rejected" :
-                "queue.awaitingAdmission") }),
+              text: uiMessage(stagedStatus(entry)) }),
           ]),
         ]));
         continue;
@@ -442,6 +449,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     newId,
     stamp: () => transport.stamp(),
     isManaged(projectId, sessionId) { return metadata.get(sessionKey(projectId, sessionId))?.managed === true; },
+    prepareAdmission: (projectId, sessionId) => load(sessionKey(projectId, sessionId)),
     async resume(projectId, sessionId) { return performAction(sessionKey(projectId, sessionId), "resume"); },
     async select(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
@@ -469,6 +477,14 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     snapshot(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
       return { ...(metadata.get(key) ?? {}), items: [...(queues.get(key) ?? [])] };
+    },
+    capacityFor(projectId, sessionId, text) {
+      const queue = metadata.get(sessionKey(projectId, sessionId));
+      if (queue?.remaining_items === undefined) return null;
+      // Older peers also advertise a text budget for their own queue.
+      return queue.remaining_items > 0 &&
+        (queue.remaining_text_bytes === undefined ||
+          queue.remaining_text_bytes >= new TextEncoder().encode(text.trim()).length);
     },
     receipt(projectId, sessionId, id) {
       return transport.readReceipt(sessionKey(projectId, sessionId), id);

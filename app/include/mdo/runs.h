@@ -8,7 +8,6 @@
 #include "sessions.h"
 
 #define MDO_RUN_ID_CAPACITY 49u
-#define MDO_RUN_PROMPT_CAPACITY (64u * 1024u + 1u)
 #define MDO_RUN_FINAL_TEXT_LIMIT (64u * 1024u)
 
 typedef struct MdoRunSnapshot MdoRunSnapshot;

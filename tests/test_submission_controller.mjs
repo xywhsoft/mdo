@@ -671,7 +671,9 @@ test("receipt read failure cannot turn review into a duplicate queue POST", asyn
   assert.equal(reviews, 1);
 });
 
-test("a definite queue-full rejection stays blocked across reconciliation", async () => {
+for (const modern of [false, true]) test(modern
+  ? "confirmed capacity wait survives reload and drains in order when space opens"
+  : "older peers keep the explicit review path for queue rejection", async () => {
   const key = "default/rejected";
   const items = [
     { id: "a".repeat(32), text: "first", attachments: [],
@@ -682,6 +684,7 @@ test("a definite queue-full rejection stays blocked across reconciliation", asyn
   const queue = [];
   const reviews = [];
   let posts = 0;
+  let capacity = modern ? true : null;
   let completed;
   const done = new Promise((resolve) => { completed = resolve; });
   const draftStore = {
@@ -703,6 +706,7 @@ test("a definite queue-full rejection stays blocked across reconciliation", asyn
   };
   const promptQueue = {
     async select() {},
+    capacityFor() { return capacity; },
     hasStaged() { return false; },
     receipt() { return null; },
     find(_project, _session, id) {
@@ -710,7 +714,10 @@ test("a definite queue-full rejection stays blocked across reconciliation", asyn
     },
     async stage(_project, _session, item) {
       posts += 1;
-      if (posts === 1) throw { status: 422, code: "queue_full" };
+      if (posts === 1) {
+        if (modern) capacity = false;
+        throw { status: 422, code: "queue_full" };
+      }
       queue.push({ id: item.id, text: item.text, attachments: [],
         priority: item.interrupt, state: "staged" });
       return item.id;
@@ -719,21 +726,31 @@ test("a definite queue-full rejection stays blocked across reconciliation", asyn
       queue.find((item) => item.id === id).state = "pending";
     },
   };
-  const controller = createSubmissionController({ draftStore, promptQueue,
+  const options = { draftStore, promptQueue,
     onPersisted() {}, onPromoted() {
       if (queue.length === 2) completed();
     },
     onReview(_key, item) { reviews.push(item.state); },
     onRestored() {}, onChange() {},
-  });
+  };
+  const controller = createSubmissionController(options);
   await controller.pump(key);
-  assert.deepEqual(items.map((item) => item.state), ["rejected", "prepared"]);
-  assert.deepEqual(reviews, ["rejected"]);
-  assert.equal(await controller.reconcile(key), false);
+  assert.deepEqual(items.map((item) => item.state),
+    [modern ? "waiting_capacity" : "rejected", "prepared"]);
+  assert.deepEqual(reviews, modern ? [] : ["rejected"]);
+  const reloaded = createSubmissionController(options);
+  assert.equal(await reloaded.reconcile(key), modern);
   assert.equal(posts, 1);
-  assert.equal(await controller.review(key), true);
+  if (modern) {
+    assert.equal(reloaded.hasCapacityWaits(), true);
+    await reloaded.refreshCapacityWaits("default/another-session");
+    assert.equal(posts, 1);
+    capacity = true;
+    await reloaded.refreshCapacityWaits("default/another-session");
+  } else assert.equal(await reloaded.review(key), true);
   await done;
   assert.equal(posts, 3);
-  assert.deepEqual(queue.map((item) => item.text), ["first", "second"]);
+  assert.deepEqual(queue.map(({ id, text }) => [id, text]),
+    [["a".repeat(32), "first"], ["b".repeat(32), "second"]]);
   assert.deepEqual(items, []);
 });

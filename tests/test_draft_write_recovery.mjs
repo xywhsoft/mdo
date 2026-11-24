@@ -258,16 +258,18 @@ test("an oversized next edit cannot prevent confirmation of an already saved sub
   const env = fixture(), key = "default/oversized-next"; let saved = seed(), writes = 0, offline = false;
   env.fetcher = async (_url, options) => {
     if (options.method === "GET") return offline ? new Promise(() => {}) : reply(saved);
-    ++writes; saved = { ...JSON.parse(options.body), revision: 1 }; offline = true; throw new TypeError("lost reply");
+    ++writes;
+    if (writes === 2) return denied("input_document_too_large", 413);
+    saved = { ...JSON.parse(options.body), revision: 1 }; offline = true; throw new TypeError("lost reply");
   };
   try {
     env.store.select(key); await env.store.ensureLoaded(key); env.store.edit(key, intent.text);
     env.store.appendSubmission(key, intent); assert.equal(await env.run(env.store.flush(key)), false);
     const next = "大".repeat(22000); env.store.edit(key, next); offline = false;
-    assert.equal(await env.run(env.store.flush(key)), false, "the next edit still exceeds the save limit");
+    assert.equal(await env.run(env.store.flush(key)), false, "the server refused the newer edit");
     assert.equal(env.store.isSubmissionDurable(key, intent), true, "the earlier send has been confirmed");
-    assert.equal(writes, 1); assert.equal(saved.text, intent.text); assert.equal(env.store.text(key), next);
-    assert.deepEqual(env.errors.map(row => row.code), ["draft_save_unconfirmed", "draft_too_large"]);
+    assert.equal(writes, 2); assert.equal(saved.text, intent.text); assert.equal(env.store.text(key), next);
+    assert.deepEqual(env.errors.map(row => row.code), ["draft_save_unconfirmed", "input_document_too_large"]);
     assert.equal(env.timers.size, 0);
   } finally { await env.restore(); }
 });

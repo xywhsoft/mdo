@@ -3,6 +3,7 @@
 Uses one disposable Home and a bounded loopback model. Never contacts a provider.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -131,6 +132,11 @@ def check(host, temp_root=None):
                     return status, reply, body
                 raise AssertionError("Queue never reached a stable revision")
 
+            def disk_queue():
+                state = call("GET", q)
+                return {key: value for key, value in state.items()
+                        if key not in {"remaining_items", "remaining_text_bytes"}}
+
             wait(lambda: call("GET", q)["last_run_id"] == run["id"])
             status, moved, move = action("move", ids[2], ids[0])
             assert status == 200, moved
@@ -184,7 +190,7 @@ def check(host, temp_root=None):
             # Replay the on-disk handoff state immediately after draft commit,
             # including a subsequent user edit. Recovery must never overwrite it.
             wait(lambda: all(row["terminal"] for row in call("GET", "/api/v1/runs")["items"]))
-            saved = call("GET", q)
+            saved = disk_queue()
             stop()
             saved["schema_version"] = 8
             saved["items"] = [{"id": ids[1], "text": "queued-1", "attachments": [image_id],
@@ -203,7 +209,7 @@ def check(host, temp_root=None):
             assert call("POST", q, {"id": ids[1], "text": "queued-1", "first": False}, 409)["error"]["code"] == "queue_item_consumed"
             # A paused, obsolete steering reservation must permit replanning.
             # Explicit resume clears its old cancellation target and priorities.
-            saved = call("GET", q)
+            saved = disk_queue()
             stop()
             saved.update(schema_version=8, managed=True, paused=True, error="queue_run_changed",
                 cancel_run_id=second["id"], last_run_id=second["id"], items=[
@@ -264,7 +270,83 @@ def check(host, temp_root=None):
             assert len(Model.calls) == before_held, "a crash between edit phases cannot execute an unconfirmed replacement"
             call("POST", q + "/" + held + "/cancel")
             assert not call("GET", q)["items"][0].get("hold_for_edit")
-            print("Queue runtime: ordering, extraction, headless dispatch, cancellation fences, draft recovery, backup and restart: PASS")
+
+            capacity_session = call("POST", "/api/v1/sessions", {
+                "project_id": "default", "title": "Queue capacity QA", "agent_id": "mdo.default",
+                "model_id": "queue-fixture", "protocol": "openai-chat-completions"}, 201)
+            capacity_path = f'/api/v1/projects/default/sessions/{capacity_session["id"]}'
+            capacity_queue = capacity_path + "/queue"
+            draft_path = capacity_path + "/draft/submissions"
+            intent_id = "a" * 32
+            long_text = "abcd " * 62000 + "容量测试"
+            stage = {"id": intent_id, "text": long_text, "first": False, "stage": True}
+            saved_draft = call("GET", capacity_path + "/draft")
+            call("PUT", capacity_path + "/draft", {"revision": saved_draft["revision"], "text": long_text})
+            for item in ids:
+                call("POST", draft_path, {"id": item, "text": long_text,
+                    "attachments": [], "interrupt": False, "state": "prepared"}, 201)
+                call("POST", capacity_queue, {**stage, "id": item}, 201)
+            snapshot = call("GET", capacity_queue)
+            assert snapshot["remaining_items"] == 253 and "remaining_text_bytes" not in snapshot
+            assert all(item["text"] == long_text for item in snapshot["items"])
+            stop(); start()
+            drafts = call("GET", capacity_path + "/draft")
+            assert drafts["text"] == long_text and len(drafts["submissions"]) == 3
+            assert all(item["text"] == long_text for item in drafts["submissions"])
+            for item in ids:
+                call("DELETE", draft_path + "/" + item)
+                call("DELETE", capacity_queue + "/" + item)
+
+            # The normal managed queue dispatch sends the complete long input
+            # to the provider. The fixture has a sufficiently large window.
+            previous_calls = len(Model.calls)
+            call("POST", capacity_queue, {**stage, "stage": False, "managed": True}, 201)
+            wait(lambda: len(Model.calls) > previous_calls)
+            assert next(msg["content"] for msg in reversed(Model.calls[-1]["messages"])
+                        if msg["role"] == "user") == long_text
+            wait(lambda: all(row["terminal"] for row in call("GET", "/api/v1/runs")["items"]))
+
+            # Fill the item budget. Restart with an on-disk queue that already
+            # exceeds the former byte budget when the last input is appended.
+            stop()
+            capacity_file = home / "sessions/default" / capacity_session["id"] / "queue.json"
+            rows = [{"id": f"{i:032x}", "text": '"' * 700 + "x", "state": "staged",
+                     "attachments": [], "priority": False} for i in range(1, 256)]
+            capacity_file.write_text(json.dumps({"schema_version": 7, "items": rows,
+                "discard_images": []}), encoding="utf-8")
+            start()
+            assert call("GET", capacity_queue)["remaining_items"] == 1
+            last = {**stage, "id": f"{256:032x}"}
+            overflow = {**stage, "id": f"{257:032x}"}
+            assert call("POST", capacity_queue, last, 201)["remaining_items"] == 0
+            call("POST", draft_path, {"id": overflow["id"], "text": long_text,
+                "attachments": [], "interrupt": False, "state": "prepared"}, 201)
+            intent_id = overflow["id"]
+            claim_path = draft_path + "/" + intent_id
+            call("PUT", claim_path, {"state": "posting", "expected_state": "prepared"})
+            assert call("POST", capacity_queue, overflow, 422)["error"]["code"] == "queue_full"
+            call("PUT", claim_path, {"state": "waiting_capacity"})
+            stop(); start()
+            assert call("GET", capacity_path + "/draft")["submissions"][0]["state"] == "waiting_capacity"
+            assert [item["id"] for item in call("GET", capacity_queue)["items"]] == [
+                row["id"] for row in rows] + [last["id"]]
+            call("DELETE", capacity_queue + "/" + rows[0]["id"])
+            claim = {"state": "posting", "expected_state": "waiting_capacity"}
+
+            def try_claim():
+                return request(port, "PUT", claim_path, body=json.dumps(claim).encode(),
+                               headers={"Content-Type": "application/json"})
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                attempts = [pool.submit(try_claim) for _ in range(2)]
+                claims = sorted((attempt.result(timeout=10) for attempt in attempts), key=lambda result: result[0])
+            assert [result[0] for result in claims] == [200, 409], claims
+            assert json.loads(claims[1][2])["error"]["code"] == "draft_state_conflict"
+            assert call("POST", capacity_queue, overflow, 201)["remaining_items"] == 0
+            call("DELETE", claim_path)
+            assert sum(item["id"] == intent_id for item in call("GET", capacity_queue)["items"]) == 1
+
+            print("Queue runtime: long draft recovery, full model input, count-only admission and exclusive claims: PASS")
         except BaseException:
             if process and process.poll() is None:
                 try:

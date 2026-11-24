@@ -4,6 +4,8 @@ import { createRequestRecovery } from "../../api/request-recovery.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 import { targetState } from "../../api/target.js";
 
+export const MAX_QUEUE_ITEMS = 256;
+
 const epoch = () => JSON.stringify([targetState().selected,
   targetState().runtimeChanged, currentPageWriteToken()]);
 const definite = new Set(["quota_exceeded", "daily_token_limit", "service_quota_exceeded", "insufficient_balance"]);
@@ -20,7 +22,7 @@ function path(key, id = "") {
 export function queueResponse(response) {
   const items = response?.data?.items;
   const ids = new Set();
-  if (!Array.isArray(items) || items.length > 20 || items.some(item => {
+  if (!Array.isArray(items) || items.length > MAX_QUEUE_ITEMS || items.some(item => {
     if (typeof item?.id !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(item.id) ||
         ids.has(item.id) || typeof item.text !== "string" ||
         !["pending", "staged", "sending", "editing", "cancelled"].includes(item.state) ||
@@ -31,6 +33,8 @@ export function queueResponse(response) {
   })) throw new ApiError(uiErrorText("error.detail.invalidPromptQueueResponse", {}, "Invalid prompt queue response"), { code: "invalid_response" });
   const data = response.data;
   if ((data.revision !== undefined && (!Number.isSafeInteger(data.revision) || data.revision < 0)) ||
+      [data.remaining_items, data.remaining_text_bytes].some(value =>
+        value !== undefined && (!Number.isSafeInteger(value) || value < 0)) ||
       (data.managed !== undefined && typeof data.managed !== "boolean") ||
       (data.actions !== undefined && (!Array.isArray(data.actions) || data.actions.length > 32)))
     throw new ApiError(uiErrorText("error.detail.invalidPromptQueueMetadata", {}, "Invalid prompt queue metadata"), { code: "invalid_response" });

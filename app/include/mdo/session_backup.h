@@ -6,7 +6,7 @@
 
 #define MDO_SESSION_BACKUP_SCHEMA 2u
 #define MDO_SESSION_BACKUP_MAX_FILES 1024u
-#define MDO_SESSION_BACKUP_MAX_FILE_BYTES (32u * 1024u * 1024u)
+#define MDO_SESSION_BACKUP_MAX_FILE_BYTES MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES
 #define MDO_SESSION_BACKUP_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
 #define MDO_SESSION_BACKUP_MAX_DOCUMENT_BYTES (96u * 1024u * 1024u)
 #define MDO_SESSION_BACKUP_PATH_CAPACITY 256u
@@ -179,7 +179,7 @@ MdoSessionBackup* MdoSessionBackupReconcileHistory(const MdoSessionBackup* Backu
     const MdoSessionBackupLimits* Limits, const xcancel* Cancel,
     MdoSessionBackupProjectionRepair* Facts, xwork_error* Error);
 
-#define MDO_SESSION_BACKUP_MAX_INPUTS 40u
+#define MDO_SESSION_BACKUP_MAX_INPUTS 276u
 typedef enum MdoSessionBackupInputDisposition {
     MDO_SESSION_BACKUP_INPUT_ACCEPTED = 1,
     MDO_SESSION_BACKUP_INPUT_QUEUE_REVIEW,

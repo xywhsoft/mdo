@@ -413,18 +413,19 @@ class Probe(DecodeProbe):
         assert not list(self.parent.iterdir())
         assert self.prepare(legacy, "review-inputs")["verified"] and self.fixture("discard")["ok"]
 
-        # Ordinary fixed API capacity: keep all 20 queue + 20 draft inputs.
+        # Restore review preserves all 256 queue + 20 draft inputs.
         capacity = copy.deepcopy(source)
         queue_rows = [{"id": f"{i:032x}", "text": f"Queue {i}", "state": "pending", "attachments": [], "priority": False}
-                      for i in range(1, 21)]
+                      for i in range(1, 257)]
         draft_rows = [{"id": f"{i:032x}", "text": f"Draft {i}", "state": "prepared", "attachments": [], "interrupt": False}
-                      for i in range(21, 41)]
+                      for i in range(257, 277)]
         replace(capacity, "queue.json", dump({"schema_version": 7, "items": queue_rows, "discard_images": []}))
         replace(capacity, "draft.json", dump({"schema_version": 7, "revision": 1, "text": "", "attachments": [],
                                              "run_admission_uncertain": False, "submissions": draft_rows}))
         result = self.prepare(capacity, "review-inputs")
-        assert result["verified"] and len(result["inputs"]) == 40 and result["queue_review"] == result["draft_review"] == 20, result
-        assert len({row["review_id"] for row in result["inputs"]}) == 40
+        assert (result["verified"] and len(result["inputs"]) == 276 and
+                result["queue_review"] == 256 and result["draft_review"] == 20), result
+        assert len({row["review_id"] for row in result["inputs"]}) == 276
         assert self.fixture("discard")["ok"]
 
         no_inputs = copy.deepcopy(source)

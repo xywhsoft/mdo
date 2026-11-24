@@ -910,19 +910,11 @@ export async function boot() {
     isSessionWritable: () => sessionWritable,
     isRunReviewPending: (key) => draftStore?.isRunUncertain(key) ?? false,
     stagedEntries: () => {
-      if (!navigation.get().sessionId)
-        return (draftStore?.submissions("") ?? []).map((item) => ({
-          id: item.id, text: item.text, attachments: item.attachments, staged: true,
-          rejected: item.state === "rejected", profile: item.profile,
-        }));
       const current = navigation.get();
-      const staged = current.sessionId ?
-        (draftStore?.submissions(selectedKey) ?? []).filter((item) =>
-          !promptQueue.find(current.projectId, current.sessionId, item.id))
-          .map((item) => ({ id: item.id, text: item.text,
-            attachments: item.attachments, staged: true,
-            rejected: item.state === "rejected", profile: item.profile })) : [];
-      return staged;
+      return (draftStore?.submissions(current.sessionId ? selectedKey : "") ?? [])
+        .map((item, index) => ({ ...item, staged: true, waitingPredecessor: index > 0 }))
+        .filter(item => !current.sessionId ||
+          !promptQueue.find(current.projectId, current.sessionId, item.id));
     },
     onRetry: async () => {
       if (!sessionWritable) return;
@@ -1220,7 +1212,9 @@ export async function boot() {
     () => projectDraftSelection.owner(),
     () => toast(t("composer.newTaskOtherProject"), "error"));
   submissionController = createSubmissionController({
-    isWritePaused: purgeRecovery.isPaused,
+    isWritePaused: () => purgeRecovery.isPaused() || localServiceReconnecting ||
+      (isRemoteTarget() && (!targetState().connected || targetState().runtimeChanged ||
+        targetState().selected.mode !== "control")),
     draftStore, promptQueue,
     onPersisted(key, submission) {
       submissionTimeline?.accepted(submission.id);
@@ -1268,6 +1262,7 @@ export async function boot() {
         setRun(activeRun);
       }
       promptQueue.render();
+      scheduleRunsRefresh();
     },
   });
   draftStore.select("");
@@ -1714,7 +1709,8 @@ export async function boot() {
       ? uiMessage("composer.hintLoadingDraft") : !route.sessionId && newTaskController?.isBlocked()
       ? uiMessage(draftStore.newTask()?.phase === "rejected"
         ? "composer.hintRejectedSubmission" : "composer.hintReviewSubmission") : firstSubmission?.state === "rejected"
-      ? uiMessage("composer.hintRejectedSubmission") : firstSubmission?.state === "posting" &&
+      ? uiMessage("composer.hintRejectedSubmission") : firstSubmission?.state === "waiting_capacity"
+      ? uiMessage("queue.waitingCapacity") : firstSubmission?.state === "posting" &&
           !submissionController?.isBusy(selectedKey)
       ? uiMessage("composer.hintReviewSubmission") : draftStore.submissions(selectedDraftKey).length
       ? uiMessage("composer.hintSavingSubmission") : activeRun
@@ -3124,7 +3120,9 @@ export async function boot() {
     const snapshot = runsStore.get();
     const selected = navigation.get();
     const outstanding = Number(snapshot.data?.active_runs ?? 0) > 0 || Boolean(activeRun) ||
-      promptQueue.hasUnsettled(selected.projectId, selected.sessionId);
+      promptQueue.hasUnsettled(selected.projectId, selected.sessionId) || submissionController?.hasCapacityWaits() ||
+      (selected.view === "workspace" && selected.sessionId &&
+        draftStore?.submission(`${selected.projectId}/${selected.sessionId}`)?.state === "prepared");
     if (document.hidden || (liveConnection.isConnected() && !outstanding)) {
       window.clearTimeout(runsTimer); runsTimer = 0; return;
     }
@@ -3133,7 +3131,7 @@ export async function boot() {
       runsTimer = 0;
       // Keep reconciliation independent of both the live channel and slow
       // peripheral reads. Each lane still permits only one in-flight GET.
-      resourceRefresh?.request(["runs", "queue"]);
+      resourceRefresh?.request(["runs", "queue", "queueCapacity"]);
       scheduleRunsRefresh();
     }, outstanding ? 2500 : 8000);
   }
@@ -3173,6 +3171,8 @@ export async function boot() {
           prompt.focus({ preventScroll: true });
       },
       queue: refreshSelectedQueue, tasks: loadTasks, approvals: loadApprovals,
+      queueCapacity: () => submissionController.refreshCapacityWaits(
+        navigation.get().view === "workspace" ? selectedKey : ""),
       asks: refreshSelectedAsks, recovery: loadRecovery, sessions: loadSessions,
       metadata: () => sessionMetadataSync.refresh(), task: refreshSelectedTask,
     },

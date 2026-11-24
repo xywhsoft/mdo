@@ -1,13 +1,13 @@
 {
-  "version_name": "0.9.8",
-  "version_code": "05000908",
-  "windows_build_id": 70000324,
-  "windows_server_build_id": 70000325,
-  "android_lite_build_id": 70000330,
-  "android_full_build_id": 70000331,
+  "version_name": "0.9.9",
+  "version_code": "05000909",
+  "windows_build_id": 70000332,
+  "windows_server_build_id": 70000333,
+  "android_lite_build_id": 70000338,
+  "android_full_build_id": 70000339,
   "toolpack_revision": 4,
-  "linux_glibc_gui_build_id": 70000326,
-  "linux_glibc_server_build_id": 70000327,
-  "linux_musl_gui_build_id": 70000328,
-  "linux_musl_server_build_id": 70000329
+  "linux_glibc_gui_build_id": 70000334,
+  "linux_glibc_server_build_id": 70000335,
+  "linux_musl_gui_build_id": 70000336,
+  "linux_musl_server_build_id": 70000337
 }

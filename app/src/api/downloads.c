@@ -24,6 +24,8 @@ typedef struct MdoDownloadState {
     xtaskpool* Pool;
     xfuture* Future;
     MdoDownloadJob* Job;
+    xtaskpool* Replies;
+    size_t ReplyCount;
     bool Stopping;
 } MdoDownloadState;
 
@@ -82,6 +84,92 @@ bool MdoApiDownloadSend(MdoApiContext* Context, const void* Data, size_t Bytes)
         Offset += Chunk;
     }
     return true;
+}
+
+typedef struct MdoLargeJsonReply {
+    MdoApiContext Context;
+    XS_HttpReq Request;
+    xhttp1head Head;
+    char* Json;
+    size_t Size;
+    uint16 Status;
+    bool Sent;
+} MdoLargeJsonReply;
+
+static void MdoLargeJsonDrop(ptr Value, ptr UserData)
+{
+    MdoLargeJsonReply* Reply = Value;
+    (void)UserData;
+    if ( Reply->Request.tls ) {
+        if ( Reply->Sent ) xrtTlsStreamClose(Reply->Request.tls);
+        else xrtTlsStreamAbort(Reply->Request.tls);
+        xrtTlsStreamDestroy(Reply->Request.tls);
+    }
+    if ( Reply->Request.tcp ) {
+        if ( Reply->Sent ) xrtNetStreamClose(Reply->Request.tcp);
+        else xrtNetStreamAbort(Reply->Request.tcp);
+        xrtNetStreamDestroy(Reply->Request.tcp);
+    }
+    xrtFree(Reply->Json);
+    xrtFree(Reply);
+    xrtMutexLock(g_MdoDownloads.Lock);
+    --g_MdoDownloads.ReplyCount;
+    xrtMutexUnlock(g_MdoDownloads.Lock);
+}
+
+static xtaskoutcome MdoLargeJsonRun(xcancel* Cancel, ptr Value, xtaskvalue* Output)
+{
+    MdoLargeJsonReply* Reply = Value;
+    (void)Output;
+    Reply->Context.SendCancel = Cancel;
+    if ( !MdoApiDownloadLive(&Reply->Context) ) return XTASK_CANCELLED;
+    Reply->Sent = MdoApiReplyJsonBytes(&Reply->Context, Reply->Status, Reply->Json, Reply->Size);
+    return Reply->Sent ? XTASK_SUCCESS : XTASK_FAILED;
+}
+
+bool MdoApiReplyLargeJsonTake(MdoApiContext* Context, uint16 Status, char* Json, size_t Size)
+{
+    MdoLargeJsonReply* Reply = xrtCalloc(1u, sizeof(*Reply));
+    xfuture* Future = NULL;
+    if ( Reply && g_MdoDownloads.Lock ) {
+        Reply->Head.MethodCode = Context->Request->head->MethodCode;
+        Reply->Request.head = &Reply->Head;
+        Reply->Context.Request = &Reply->Request;
+        Reply->Context.CloseResponse = true;
+        Reply->Context.UntrustedOrigin = Context->UntrustedOrigin;
+        Reply->Context.SendDeadline = MdoDeadlineAfterUs(MDO_DOWNLOAD_TIMEOUT_US);
+        memcpy(Reply->Context.RequestId, Context->RequestId, sizeof(Reply->Context.RequestId));
+        Reply->Json = Json; Reply->Size = Size; Reply->Status = Status;
+        if ( Context->Request->tls ) Reply->Request.tls = xrtTlsStreamRef(Context->Request->tls);
+        else if ( Context->Request->tcp ) Reply->Request.tcp = xrtNetStreamRef(Context->Request->tcp);
+        xrtMutexLock(g_MdoDownloads.Lock);
+        if ( !g_MdoDownloads.Stopping && g_MdoDownloads.ReplyCount < 4u &&
+             (Reply->Request.tls || Reply->Request.tcp) ) {
+            if ( !g_MdoDownloads.Replies ) {
+                xtaskpoolconfig Config = {0}; Config.Threads = 2u; Config.QueueLimit = 2u;
+                g_MdoDownloads.Replies = xrtTaskPoolCreate(&Config);
+            }
+            if ( g_MdoDownloads.Replies ) {
+                xtaskargs Args = {0}; Args.Destroy = MdoLargeJsonDrop;
+                ++g_MdoDownloads.ReplyCount;
+                Future = xrtTaskSubmit(g_MdoDownloads.Replies, MdoLargeJsonRun, Reply, &Args);
+                if ( !Future ) --g_MdoDownloads.ReplyCount;
+            }
+        }
+        xrtMutexUnlock(g_MdoDownloads.Lock);
+    }
+    if ( Future ) {
+        Context->Takeover = true;
+        xrtFutureDestroy(Future);
+        return true;
+    }
+    if ( Reply ) {
+        xrtTlsStreamDestroy(Reply->Request.tls); xrtNetStreamDestroy(Reply->Request.tcp);
+        xrtFree(Reply);
+    }
+    xrtFree(Json);
+    return MdoApiReplyError(Context, 503u, "input_reply_unavailable",
+        "The session input response is temporarily unavailable", NULL);
 }
 
 static void MdoDownloadDrop(ptr Value, ptr UserData)
@@ -192,14 +280,15 @@ bool MdoApiDownloadsInit(void)
 void MdoApiDownloadsUnit(void)
 {
     xmutex* Lock = g_MdoDownloads.Lock;
-    xtaskpool* Pool;
+    xtaskpool* Pools[2];
     if ( Lock == NULL ) return;
     xrtMutexLock(Lock); g_MdoDownloads.Stopping = true;
-    Pool = g_MdoDownloads.Pool; xrtMutexUnlock(Lock);
-    if ( Pool != NULL ) {
-        (void)xrtTaskPoolCancel(Pool);
-        (void)xrtTaskPoolWait(Pool);
-        (void)xrtTaskPoolDestroy(Pool);
+    Pools[0] = g_MdoDownloads.Pool; Pools[1] = g_MdoDownloads.Replies;
+    xrtMutexUnlock(Lock);
+    for ( size_t i = 0u; i < 2u; ++i ) if ( Pools[i] ) (void)xrtTaskPoolCancel(Pools[i]);
+    for ( size_t i = 0u; i < 2u; ++i ) if ( Pools[i] ) {
+        (void)xrtTaskPoolWait(Pools[i]);
+        (void)xrtTaskPoolDestroy(Pools[i]);
     }
     xrtFutureDestroy(g_MdoDownloads.Future);
     memset(&g_MdoDownloads, 0, sizeof(g_MdoDownloads));

@@ -342,9 +342,8 @@ test("bundled language packs cover the annotated shell and switch without stale 
       packs["en-US"]["error.scheduleBusy"]);
     assert.equal(errorMessage({ code: "toString", message: "Unknown server detail" }),
       "Unknown server detail");
-    assert.equal(t("draft.tooLarge"), "Draft exceeds the 64 KiB save limit");
-    assert.equal(errorMessage({ code: "draft_too_large", message: "草稿过长" }),
-      "Draft exceeds the 64 KiB save limit");
+    assert.equal(errorMessage({ code: "input_document_too_large" }),
+      "Session input exceeds local storage capacity.");
     assert.equal(t("draft.saveFailed", { error: "full" }), "Draft not saved: full");
     assert.equal(t("pane.loadFailed", { error: "offline" }),
       "Could not load panel layout: offline");

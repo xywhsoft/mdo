@@ -455,9 +455,13 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         bool WaitAllowance = Account && (!strcmp(Kind,"insufficient_balance") ||
             !strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"quota_exceeded") ||
             !strcmp(Kind,"membership_required"));
-        bool WaitReset = Error.tDiagnostics.uRetryAfterMs &&
+        bool UpstreamQuota = !strcmp(Kind,"service_quota_exceeded") &&
+            !Error.tDiagnostics.bModelDataDelivered &&
+            !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE);
+        bool WaitReset = (UpstreamQuota && (Error.iHttpStatus == 429 ||
+            Error.tDiagnostics.uRetryAfterMs)) || (Error.tDiagnostics.uRetryAfterMs &&
             (!strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"daily_spending_limit") ||
-             !strcmp(Kind,"quota_exceeded") || !strcmp(Kind,"service_quota_exceeded"));
+             !strcmp(Kind,"quota_exceeded")));
         bool WaitRoute = Route && !WaitAccount && !RenewAuthentication &&
             (!strncmp(Kind,"profile_",8) || !strcmp(Kind,"model_changed") ||
              !strcmp(Kind,"model_unavailable") || !strcmp(Kind,"authentication_failed") ||
@@ -525,7 +529,10 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         uint32 Delay = MdoModelsRetryDelay(Attempt,
             Error.tDiagnostics.uRetryAfterMs, PreviousDelay, &Jitter);
         if(Resource)Delay=MdoRecoveryResourceDelay(Attempt);
-        if(Waiting&&!WaitReset&&Delay<MDO_RECOVERY_WAIT_MS)Delay=MDO_RECOVERY_WAIT_MS;
+        /* A typed upstream quota rejection can clear even when the provider
+         * has no reset time to advertise. Probe at the recovery cadence. */
+        if (Waiting && (!WaitReset || !Error.tDiagnostics.uRetryAfterMs) &&
+            Delay < MDO_RECOVERY_WAIT_MS) Delay = MDO_RECOVERY_WAIT_MS;
         /* Low-frequency waiting is not active retry backoff. After a real
          * condition change, don't impose another five-minute delay on a
          * subsequent credential rotation. The failure streak is retained. */

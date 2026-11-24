@@ -464,6 +464,7 @@ xvalue* MdoBackupJson(const void* Data, size_t Bytes)
     xjsonreadconfig Config;
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = MDO_SESSION_BACKUP_MAX_FILE_BYTES;
+    Config.MaxStringBytes = MDO_SESSION_BACKUP_MAX_FILE_BYTES;
     Config.MaxDepth = 32u; Config.MaxValues = MDO_BACKUP_JSON_VALUES;
     return xrtJsonRead(xrtStrViewN((const char*)Data, Bytes), &Config);
 }

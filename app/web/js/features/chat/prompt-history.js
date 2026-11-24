@@ -36,7 +36,8 @@ export function createPromptHistory({ input, navigation, restore, hasContexts = 
   navigation.subscribe(reset); subscribeTarget(() => { caches.clear(); reset(); }); reset();
   return {
     record(projectId, entry) {
-      if (!entry.text || !/^[0-9a-f]{32}$/.test(entry.id)) return;
+      if (!entry.text || !/^[0-9a-f]{32}$/.test(entry.id) ||
+          new TextEncoder().encode(entry.text).length > MAX_PROMPT_BYTES) return;
       const origin = stamp(), owner = `${origin}/${projectId}`;
       const operation = (writes.get(owner) ?? Promise.resolve()).then(async () => {
         if (stamp() !== origin) return;

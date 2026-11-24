@@ -152,6 +152,11 @@ bool MdoApiReplyAccountHtml(MdoApiContext* Context, uint16 Status, cstr Html)
         "text/html; charset=utf-8", NULL);
 }
 
+bool MdoApiReplyJsonBytes(MdoApiContext* Context, uint16 Status, const char* Json, size_t Size)
+{
+    return MdoApiReplyRaw(Context, Status, Json, Size, NULL, NULL, NULL, NULL);
+}
+
 static bool MdoApiEnvelopeBase(xvalue* pEnvelope, MdoApiContext* pContext,
     bool Ok)
 {
@@ -180,7 +185,7 @@ static bool MdoApiReplySerializationFailure(MdoApiContext* pContext,
 }
 
 static bool MdoApiReplyValue(MdoApiContext* pContext, uint16 Status,
-    xvalue* pEnvelope, cstr Allow, cstr EntityTag)
+    xvalue* pEnvelope, cstr Allow, cstr EntityTag, size_t MaxBytes)
 {
     str Json;
     size_t JsonSize = 0u;
@@ -201,10 +206,14 @@ static bool MdoApiReplyValue(MdoApiContext* pContext, uint16 Status,
     /* Skill documents can contain 128 KiB of text; JSON escaping needs extra room. */
     if((pContext->Target.Path.Size>=14u&&!memcmp(pContext->Target.Path.Data,"/api/v1/skills",14u))||
         (pContext->Target.Path.Size>=25u&&!memcmp(pContext->Target.Path.Data,"/api/v1/extensions/skills",25u)))Limit=1024u*1024u;
+    if ( MaxBytes ) Limit = MaxBytes;
     if ( Json == NULL || JsonSize > Limit ) {
         xrtFree(Json);
         return MdoApiReplySerializationFailure(pContext, 500u);
     }
+    if ( MaxBytes && JsonSize > MDO_API_RESPONSE_MAX_BYTES && !Allow && !EntityTag &&
+         !pContext->ApplicationResponse && !pContext->SendDeadline )
+        return MdoApiReplyLargeJsonTake(pContext, Status, Json, JsonSize);
     Result = MdoApiReplyRaw(pContext, Status, Json, JsonSize, Allow,
         EntityTag, NULL, NULL);
     xrtFree(Json);
@@ -243,8 +252,8 @@ bool MdoApiReplyBackupDownload(MdoApiContext* Context, const void* Body,
         "application/json; charset=utf-8", Disposition);
 }
 
-bool MdoApiReplySuccessTake(MdoApiContext* pContext, uint16 Status,
-    xvalue* pData, cstr Allow)
+bool MdoApiReplySuccessTakeBounded(MdoApiContext* pContext, uint16 Status,
+    xvalue* pData, cstr Allow, size_t MaxBytes)
 {
     xvalue* Envelope = xrtValueObject();
 
@@ -258,7 +267,13 @@ bool MdoApiReplySuccessTake(MdoApiContext* pContext, uint16 Status,
         xrtValueRelease(Envelope);
         return MdoApiReplySerializationFailure(pContext, 500u);
     }
-    return MdoApiReplyValue(pContext, Status, Envelope, Allow, NULL);
+    return MdoApiReplyValue(pContext, Status, Envelope, Allow, NULL, MaxBytes);
+}
+
+bool MdoApiReplySuccessTake(MdoApiContext* pContext, uint16 Status,
+    xvalue* pData, cstr Allow)
+{
+    return MdoApiReplySuccessTakeBounded(pContext, Status, pData, Allow, 0u);
 }
 
 /* Private ticket reply: transfer, serialize once, then clear both the value
@@ -292,7 +307,7 @@ bool MdoApiReplySuccessTakeEntityTag(MdoApiContext* pContext, uint16 Status,
         xrtValueRelease(Envelope);
         return MdoApiReplySerializationFailure(pContext, 500u);
     }
-    return MdoApiReplyValue(pContext, Status, Envelope, NULL, EntityTag);
+    return MdoApiReplyValue(pContext, Status, Envelope, NULL, EntityTag, 0u);
 }
 
 bool MdoApiReplySuccessTakeRevision(MdoApiContext* pContext, uint16 Status,
@@ -341,7 +356,7 @@ static bool MdoApiReplyErrorImpl(MdoApiContext* pContext, uint16 Status, cstr Co
         xrtValueRelease(Envelope);
         return MdoApiReplySerializationFailure(pContext, 500u);
     }
-    return MdoApiReplyValue(pContext, Status, Envelope, Allow, NULL);
+    return MdoApiReplyValue(pContext, Status, Envelope, Allow, NULL, 0u);
 }
 
 bool MdoApiReplyError(MdoApiContext* Context, uint16 Status, cstr Code,

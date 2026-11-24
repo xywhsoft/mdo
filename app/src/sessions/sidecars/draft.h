@@ -2,20 +2,22 @@
 #define MDO_SIDECAR_DRAFT_H
 
 #include "profile.h"
-#define MDO_DRAFT_TEXT_MAX 65536u
-#define MDO_DRAFT_FILE_MAX (256u * 1024u)
+#define MDO_DRAFT_FILE_MAX MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES
 #define MDO_DRAFT_SUBMISSIONS_MAX 20u
-#define MDO_DRAFT_SUBMISSIONS_TEXT_MAX (192u * 1024u)
 
 typedef enum MdoDraftSubmissionState {
     MDO_DRAFT_PREPARED,
     MDO_DRAFT_POSTING,
-    MDO_DRAFT_REJECTED
+    MDO_DRAFT_REJECTED,
+    MDO_DRAFT_WAITING_CAPACITY
 } MdoDraftSubmissionState;
+
+const char* MdoDraftSubmissionStateName(MdoDraftSubmissionState State);
+bool MdoDraftSubmissionStateRead(const xvalue* Value, MdoDraftSubmissionState* State);
 
 typedef struct MdoDraftSubmission {
     char Id[33];
-    char Text[MDO_DRAFT_TEXT_MAX + 1u];
+    char* Text;
     size_t TextSize;
     char Attachments[4][33];
     size_t AttachmentCount;
@@ -45,7 +47,7 @@ typedef struct MdoDraft {
     uint64 Revision;
     char QueueRestoreId[33];
     bool RunAdmissionUncertain;
-    char Text[MDO_DRAFT_TEXT_MAX + 1u];
+    char* Text;
     size_t TextSize;
     char Attachments[4][33];
     size_t AttachmentCount;
@@ -61,6 +63,8 @@ typedef struct MdoDraft {
 typedef enum MdoDraftScope { MDO_DRAFT_SESSION, MDO_DRAFT_GLOBAL, MDO_DRAFT_PROJECT } MdoDraftScope;
 
 void MdoDraftUnit(MdoDraft* Draft);
+void MdoDraftSubmissionRelease(MdoDraftSubmission* Submission);
+bool MdoDraftTextSet(char** Output, size_t* Size, xstrview Text);
 bool MdoDraftParse(xstrview Json, MdoDraftScope Scope, MdoDraft* Draft);
 bool MdoDraftCaptureId(xstrview View, char* Output,
     size_t Capacity);

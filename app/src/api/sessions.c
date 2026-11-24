@@ -1213,7 +1213,8 @@ static bool MdoApiSessionLedgerMutation(MdoApiContext* Context,
     char HistoryToken[65] = { 0 };
 
     if ( !Clear ) {
-        BodyStatus = MdoApiJsonBodyRead(Context, &Body);
+        BodyStatus = MdoApiJsonBodyReadBounded(Context, &Body,
+            MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
         if ( BodyStatus != MDO_API_BODY_OK ) {
             return MdoApiReplyBodyError(Context, BodyStatus);
         }

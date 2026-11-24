@@ -7,7 +7,18 @@ void MdoQueueRelease(MdoQueue* Queue)
     size_t i;
     if ( Queue == NULL ) return;
     for ( i = 0u; i < Queue->Count; ++i ) xrtFree(Queue->Items[i].Text);
+    xrtFree(Queue->Items);
     memset(Queue, 0, sizeof(*Queue));
+}
+
+static bool MdoQueueReserve(MdoQueue* Queue, size_t Capacity)
+{
+    if ( Capacity <= Queue->Capacity ) return true;
+    MdoQueueItem* Items = xrtRealloc(Queue->Items, Capacity * sizeof(*Items));
+    if ( Items == NULL ) return false;
+    Queue->Items = Items;
+    Queue->Capacity = Capacity;
+    return true;
 }
 
 bool MdoQueueCaptureId(xstrview View, char* Output,
@@ -78,7 +89,6 @@ bool MdoQueueString(const xvalue* Object, cstr Key,
 bool MdoQueueText(xstrview Text, bool AllowEmpty)
 {
     return (AllowEmpty || Text.Size > 0u) &&
-        Text.Size <= MDO_QUEUE_MAX_TEXT &&
         (Text.Size == 0u || memchr(Text.Data, 0, Text.Size) == NULL) &&
         xrtUtf8Valid(Text, NULL);
 }
@@ -127,7 +137,6 @@ size_t MdoQueueFind(const MdoQueue* Queue, const char* Id)
 void MdoQueueRemove(MdoQueue* Queue, size_t Index)
 {
     if ( Index >= Queue->Count ) return;
-    Queue->TextBytes -= Queue->Items[Index].TextSize;
     xrtFree(Queue->Items[Index].Text);
     memmove(&Queue->Items[Index], &Queue->Items[Index + 1u],
         (Queue->Count - Index - 1u) * sizeof(Queue->Items[0]));
@@ -204,9 +213,13 @@ bool MdoQueueInsert(MdoQueue* Queue, const char* Id,
     size_t Position = First && Queue->Count != 0u &&
         Queue->Items[0].State == MDO_QUEUE_SENDING ? 1u :
         (First ? 0u : Queue->Count);
-    if ( Queue->Count >= MDO_QUEUE_MAX_ITEMS ||
-         Text.Size > MDO_QUEUE_MAX_TOTAL_TEXT - Queue->TextBytes )
+    if ( Queue->Count >= MDO_QUEUE_MAX_ITEMS )
         return false;
+    if ( Queue->Count == Queue->Capacity ) {
+        size_t Next = Queue->Capacity ? Queue->Capacity * 2u : 8u;
+        if ( Next > MDO_QUEUE_MAX_ITEMS ) Next = MDO_QUEUE_MAX_ITEMS;
+        if ( !MdoQueueReserve(Queue, Next) ) return false;
+    }
     Copy = (char*)xrtMalloc(Text.Size + 1u);
     if ( Copy == NULL ) return false;
     if ( Text.Size != 0u ) memcpy(Copy, Text.Data, Text.Size);
@@ -224,7 +237,6 @@ bool MdoQueueInsert(MdoQueue* Queue, const char* Id,
     Item->Priority = Priority;
     Item->State = State;
     if ( Profile != NULL ) Item->Profile = *Profile;
-    Queue->TextBytes += Text.Size;
     Queue->Count++;
     return true;
 }
@@ -241,9 +253,11 @@ bool MdoQueueParse(xstrview Json, MdoQueue* Queue)
     memset(Queue, 0, sizeof(*Queue));
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = MDO_QUEUE_FILE_MAX;
+    Config.MaxStringBytes = MDO_QUEUE_FILE_MAX;
     Config.MaxDepth = 5u;
     Config.MaxValues = MDO_QUEUE_DISCARD_MAX + MDO_QUEUE_MAX_ITEMS * 28u + MDO_QUEUE_ACTION_MAX * 8u + 16u;
-    Config.MaxContainerItems = MDO_QUEUE_DISCARD_MAX;
+    Config.MaxContainerItems = MDO_QUEUE_MAX_ITEMS > MDO_QUEUE_DISCARD_MAX ?
+        MDO_QUEUE_MAX_ITEMS : MDO_QUEUE_DISCARD_MAX;
     Root = xrtJsonRead(Json, &Config);
     Items = Root != NULL ? xrtValueObjectGet(Root,
         XRT_STR_LITERAL("items")) : NULL;
@@ -304,6 +318,7 @@ bool MdoQueueParse(xstrview Json, MdoQueue* Queue)
                  !MdoQueueDiscardAdd(Queue, Checked) ) goto done;
         }
     }
+    if ( !MdoQueueReserve(Queue, xrtValueCount(Items)) ) goto done;
     for ( i = 0u; i < xrtValueCount(Items); ++i ) {
         const xvalue* Entry = xrtValueArrayGet(Items, i);
         xstrview Id;

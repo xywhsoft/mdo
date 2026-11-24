@@ -184,8 +184,8 @@ static MdoApiBodyStatus MdoApiBodyDecode(MdoApiContext* Context,
     return MDO_API_BODY_OK;
 }
 
-MdoApiBodyStatus MdoApiJsonBodyRead(MdoApiContext* Context,
-    MdoApiJsonBody* Body)
+MdoApiBodyStatus MdoApiJsonBodyReadBounded(MdoApiContext* Context,
+    MdoApiJsonBody* Body, size_t Limit)
 {
     MdoApiBodyStatus Status;
 
@@ -194,17 +194,26 @@ MdoApiBodyStatus MdoApiJsonBodyRead(MdoApiContext* Context,
     memset(Body, 0, sizeof(*Body));
     Status = MdoApiBodyType(Context);
     if ( Status != MDO_API_BODY_OK ) return Status;
-    size_t Limit = xrtStrEqual(Context->Target.Path,XRT_STR_LITERAL("/api/v1/application/call"))
-        ? 2u*1024u*1024u : MDO_API_REQUEST_MAX_BYTES;
     Status = MdoApiBodyDecode(Context, Limit,
         &Body->Document, &Body->Size);
     if ( Status != MDO_API_BODY_OK ) return Status;
-    Body->Value = xrtJsonParse(xrtStrViewN(Body->Document, Body->Size));
+    xjsonreadconfig Config;
+    xrtJsonReadConfigInit(&Config);
+    Config.MaxInputBytes = Limit;
+    Config.MaxStringBytes = Limit;
+    Body->Value = xrtJsonRead(xrtStrViewN(Body->Document, Body->Size), &Config);
     if ( Body->Value == NULL ) {
         MdoApiJsonBodyUnit(Body);
         return MDO_API_BODY_INVALID;
     }
     return MDO_API_BODY_OK;
+}
+
+MdoApiBodyStatus MdoApiJsonBodyRead(MdoApiContext* Context, MdoApiJsonBody* Body)
+{
+    size_t Limit = Context && xrtStrEqual(Context->Target.Path, XRT_STR_LITERAL("/api/v1/application/call"))
+        ? 2u * 1024u * 1024u : MDO_API_REQUEST_MAX_BYTES;
+    return MdoApiJsonBodyReadBounded(Context, Body, Limit);
 }
 
 MdoApiBodyStatus MdoApiBinaryBodyRead(MdoApiContext* Context,

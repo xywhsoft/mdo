@@ -99,6 +99,10 @@ bool MdoApiValueSetStrings(xvalue* Object, cstr Key,
 
 bool MdoApiReplySuccessTake(MdoApiContext* pContext, uint16 Status,
     xvalue* pData, cstr Allow);
+bool MdoApiReplySuccessTakeBounded(MdoApiContext* pContext, uint16 Status,
+    xvalue* pData, cstr Allow, size_t MaxBytes);
+bool MdoApiReplyJsonBytes(MdoApiContext* Context, uint16 Status, const char* Json, size_t Size);
+bool MdoApiReplyLargeJsonTake(MdoApiContext* Context, uint16 Status, char* Json, size_t Size);
 bool MdoApiReplySuccessTakeEntityTag(MdoApiContext* pContext, uint16 Status,
     xvalue* pData, cstr EntityTag);
 bool MdoApiReplySuccessTakeRevision(MdoApiContext* pContext, uint16 Status,
@@ -118,6 +122,8 @@ bool MdoApiReplyErrorDetailsTake(MdoApiContext* pContext, uint16 Status,
 bool MdoApiReplyOptions(MdoApiContext* pContext, cstr Allow);
 MdoApiBodyStatus MdoApiJsonBodyRead(MdoApiContext* pContext,
     MdoApiJsonBody* pBody);
+MdoApiBodyStatus MdoApiJsonBodyReadBounded(MdoApiContext* Context,
+    MdoApiJsonBody* Body, size_t Limit);
 MdoApiBodyStatus MdoApiBinaryBodyRead(MdoApiContext* pContext,
     size_t Limit, char** pData, size_t* pSize);
 void MdoApiJsonBodyUnit(MdoApiJsonBody* pBody);

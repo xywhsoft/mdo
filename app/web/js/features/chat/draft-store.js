@@ -5,9 +5,7 @@ import { createRequestRecovery } from "../../api/request-recovery.js";
 import { createDraftTransport, draftEndpoint as endpoint } from "./draft-transport.js";
 
 const SAVE_DELAY_MS = 300;
-const MAX_DRAFT_BYTES = 65536;
 const MAX_SUBMISSIONS = 20;
-const MAX_SUBMISSION_BYTES = 192 * 1024;
 
 function imageIds(value) {
   return Array.isArray(value) ? value.filter((id) =>
@@ -42,10 +40,12 @@ function sameProfile(a, b) {
     a.permission_profile === b.permission_profile);
 }
 
+const submissionStates = ["prepared", "posting", "rejected", "waiting_capacity"];
+
 function submission(value) {
   if (!value || !/^[0-9a-f]{32}$/.test(value.id) ||
       typeof value.text !== "string" || typeof value.interrupt !== "boolean" ||
-      !["prepared", "posting", "rejected"].includes(value.state))
+      !submissionStates.includes(value.state))
     return null;
   const attachments = imageIds(value.attachments);
   const snapshot = profile(value.profile);
@@ -54,7 +54,6 @@ function submission(value) {
       (Object.hasOwn(value, "profile") && snapshot === null) ||
       attachments.length !== value.attachments.length ||
       attachments.length > 4 ||
-      new TextEncoder().encode(value.text).length > MAX_DRAFT_BYTES ||
       (!value.text && !attachments.length)) return null;
   return { id: value.id, text: value.text, attachments,
     interrupt: value.interrupt, state: value.state,
@@ -76,11 +75,8 @@ function sameSubmissionPayload(a, b) {
 function submissions(value) {
   if (!Array.isArray(value) || value.length > MAX_SUBMISSIONS) return null;
   const items = value.map(submission);
-  const encoder = new TextEncoder();
   if (items.some((item) => !item) ||
-      new Set(items.map((item) => item.id)).size !== items.length ||
-      items.reduce((total, item) => total + encoder.encode(item.text).length,
-        0) > MAX_SUBMISSION_BYTES) return null;
+      new Set(items.map((item) => item.id)).size !== items.length) return null;
   return items;
 }
 
@@ -283,15 +279,6 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
         const stagedNewTask = current.newTask && { ...current.newTask };
         const stagedProfile = current.composerProfile &&
           { ...current.composerProfile };
-        // Confirm the older immutable save before validating a newer edit.
-        // Its durable submission must not depend on the next draft's size.
-        if (!transport.hasPendingSave(key) && encoder.encode(text).length > MAX_DRAFT_BYTES) {
-          current.oversized = true;
-          current.error = Object.assign(new Error(t("draft.tooLarge", {},
-            "草稿超过 64 KiB 保存上限")), { code: "draft_too_large" });
-          if (selected === key) onError(current.error);
-          return;
-        }
         current.oversized = false;
         current.dirty = false;
         try {
@@ -326,6 +313,8 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
           current.dirty = true;
           if (error?.name === "AbortError") return;
           current.error = error;
+          current.oversized = error?.status === 413 && current.text === text &&
+            sameSubmissions(current.submissions, stagedSubmissions);
           if (error?.code === "draft_conflict") current.conflict = true;
           if (selected === key) onError(error, error?.code === "draft_save_unconfirmed" ? "confirm" : "save");
           return;
@@ -426,13 +415,16 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
     return true;
   }
 
-  async function changeSessionSubmissionState(key, id, state) {
+  async function changeSessionSubmissionState(key, id, state, expectedState) {
     const current = entry(key);
     if (current.saving) await current.saving;
     const path = `${endpoint(key)}/submissions/${resourceId(id, "submission")}`;
-    const response = await transport.mutate(key, signal => api.put(path, { state }, { signal }),
+    const body = expectedState ? { state, expected_state: expectedState } : { state };
+    const response = await transport.mutate(key, signal => api.put(path, body, { signal }),
       ["draft_state_conflict", "draft_submission_not_found"]);
     const items = applySessionResponse(key, response.data);
+    // A read can confirm a state, but cannot prove which page acquired it.
+    if (expectedState && response.reconciled) return false;
     return items.some((item) => item.id === id && item.state === state);
   }
 
@@ -505,8 +497,7 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
     if (!next || !Number.isInteger(index) || index < 0 ||
         index > current.submissions.length ||
         current.submissions.length >= MAX_SUBMISSIONS ||
-        current.submissions.some((item) => item.id === next.id) ||
-        !submissions([...current.submissions, next])) return false;
+        current.submissions.some((item) => item.id === next.id)) return false;
     current.submissions = [
       ...current.submissions.slice(0, index), next,
       ...current.submissions.slice(index),
@@ -670,7 +661,7 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
     updateSubmissionState(key, id, state) {
       const current = entry(key);
       const item = current.submissions.find((candidate) => candidate.id === id);
-      if (!item || !["prepared", "posting", "rejected"].includes(state)) return false;
+      if (!item || !submissionStates.includes(state)) return false;
       if (item.state === state) return true;
       current.submissions = current.submissions.map((candidate) =>
         candidate.id === id ? { ...candidate, state } : candidate);

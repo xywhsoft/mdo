@@ -74,6 +74,7 @@ export function createSubmissionTimeline({ container, host, snapshot, scope,
         unconfirmed: "confirming", edit_saved: "editSaved", accepted: "syncing", running: "syncing", completed: "syncing" }[row.displayPhase];
       setUiText(row.status, explicit === "cancelled" ? uiMessage("timeline.stopped") : explicit ? uiMessage(`submission.${explicit}`) : editPhase ? uiMessage(`messageEdit.${editPhase}`) : error || !row.durable
         ? error || uiMessage("submission.saving", {}, "正在保存消息…")
+        : row.state === "waiting_capacity" ? uiMessage("queue.waitingCapacity")
         : row.priority || row.interrupt
           ? uiMessage("submission.steering", {}, "正在应用新指令…")
         : row.state === "sending" || index === 0 && !state.active

@@ -4,6 +4,10 @@
 #include "backup_internal.h"
 #include "backup_inputs.h"
 
+#if MDO_SESSION_BACKUP_MAX_INPUTS < MDO_QUEUE_MAX_ITEMS + MDO_DRAFT_SUBMISSIONS_MAX
+#error Restore review must be able to hold all queued and draft inputs.
+#endif
+
 /* Restore preparation never uses the live queue adapters: their read paths
  * reconcile receipts and may recover a run. Only the owning pure codecs and
  * retained-history evidence are used here. Exact source intents and mappings
@@ -26,7 +30,7 @@ static bool MdoInputSet(xvalue* Root, const char* Key, xvalue* Value)
 
 static bool MdoInputString(xvalue* Root, const char* Key, const char* Text, size_t Bytes)
 {
-    return MdoInputSet(Root, Key, xrtValueString(xrtStrViewN(Text, Bytes)));
+    return MdoInputSet(Root, Key, xrtValueString(xrtStrViewN(Text ? Text : "", Bytes)));
 }
 
 static bool MdoInputImages(xvalue* Root, const char Images[4][33], size_t Count)

@@ -56,7 +56,7 @@ export function newPromptContext(kind, label, properties = {}) {
   return { id: [...data].map(byte => byte.toString(16).padStart(2, "0")).join(""), kind, label, ...properties };
 }
 
-export function canAddPromptContext(text, contexts, next) {
+export function canAddPromptContext(contexts, next) {
   return validPromptContext(next) && contexts.length < MAX_CONTEXTS &&
-    bytes(serializePromptContext(text, [...contexts, next])) <= MAX_PROMPT_BYTES;
+    bytes(serializePromptContext("", [...contexts, next])) <= MAX_PROMPT_BYTES;
 }

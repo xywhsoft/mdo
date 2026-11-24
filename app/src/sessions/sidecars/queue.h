@@ -3,10 +3,8 @@
 
 #include "profile.h"
 #include "../../../include/mdo/runs.h"
-#define MDO_QUEUE_MAX_ITEMS 20u
-#define MDO_QUEUE_MAX_TEXT (64u * 1024u - 1u)
-#define MDO_QUEUE_MAX_TOTAL_TEXT (192u * 1024u)
-#define MDO_QUEUE_FILE_MAX (256u * 1024u)
+#define MDO_QUEUE_MAX_ITEMS 256u
+#define MDO_QUEUE_FILE_MAX MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES
 #define MDO_QUEUE_ID_SIZE 32u
 #define MDO_QUEUE_RECEIPT_FILE_MAX 512u
 #define MDO_QUEUE_DISCARD_MAX 256u
@@ -42,9 +40,9 @@ typedef struct MdoQueueItem {
 } MdoQueueItem;
 
 typedef struct MdoQueue {
-    MdoQueueItem Items[MDO_QUEUE_MAX_ITEMS];
+    MdoQueueItem* Items;
+    size_t Capacity;
     size_t Count;
-    size_t TextBytes;
     char DiscardImages[MDO_QUEUE_DISCARD_MAX][33];
     size_t DiscardCount;
     uint64 Revision;

@@ -124,8 +124,7 @@ static bool MdoRunsPromptValid(const char* Prompt, bool AllowEmpty)
     size_t Size;
     if ( Prompt == NULL || (!AllowEmpty && Prompt[0] == '\0') ) return false;
     Size = strlen(Prompt);
-    return Size < MDO_RUN_PROMPT_CAPACITY &&
-        xrtUtf8Valid(xrtStrViewN(Prompt, Size), NULL);
+    return xrtUtf8Valid(xrtStrViewN(Prompt, Size), NULL);
 }
 
 static bool MdoRunsClientResumeIdValid(const char* Id)
