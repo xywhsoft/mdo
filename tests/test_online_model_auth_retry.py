@@ -38,10 +38,16 @@ static MdoModelLoginState State(void) {
     if(Case&&!strcmp(Case,"wait-unavailable"))return MDO_MODEL_LOGIN_UNAVAILABLE;
     return Case&&!strncmp(Case,"wait-",5)?MDO_MODEL_LOGIN_PENDING:MDO_MODEL_LOGIN_READY;
 }
+static void RecoveryFacts(const char* ModelId, MdoModelAccountFacts* Facts) {
+    (void)ModelId;
+    memset(Facts, 0, sizeof(*Facts));
+    Facts->LoginRevision = Fresh ? 2u : 1u;
+}
 static bool Pin(xcancel* Cancel,MdoModelOnlineAccess* Access) {
     Lease* L=xrtCalloc(1u,sizeof(*L));if(!L)return false;
     L->Cancel=xrtCancelChild(Cancel);L->Watch=xrtCancelWatch(AccountCancel,CancelLease,L->Cancel);
-    Access->Cancel=L->Cancel;Access->Handle=L;++Acquired;return L->Cancel&&L->Watch;
+    Access->Cancel=L->Cancel;Access->Handle=L;Access->MemberId=1u;
+    ++Acquired;return L->Cancel&&L->Watch;
 }
 static bool Acquire(xcancel* Cancel,uint64 Deadline,MdoModelOnlineAccess* Access) {
     if (Fresh && !strcmp(Case,"deadline")) {
@@ -61,7 +67,7 @@ static bool Acquire(xcancel* Cancel,uint64 Deadline,MdoModelOnlineAccess* Access
         xrtCancelUnwatch(L->Watch);xrtCancelDestroy(L->Cancel);xrtFree(L);return false;
     }
     Access->Token=Fresh?"fresh-fixture-token":"expired-fixture-token";
-    Access->Cancel=L->Cancel; Access->Handle=L; ++Acquired; return true;
+    Access->Cancel=L->Cancel; Access->Handle=L; Access->MemberId=1u; ++Acquired; return true;
 }
 static void Release(MdoModelOnlineAccess* Access,int Status) {
     Lease* L=Access->Handle;
@@ -85,7 +91,7 @@ void ServiceInit(XS_HostInfo* Host) {
     if (!MdoHomeInit() || !MdoConfigInit() || !MdoModelManagerInit()) {
         printf("init_failed=1\nprobe_done=1\n"); return;
     }
-    MdoModelOnlineAuthority Authority={getenv("MDO_AUTH_FIXTURE_ORIGIN"),Acquire,Release,State,Pin};
+    MdoModelOnlineAuthority Authority={getenv("MDO_AUTH_FIXTURE_ORIGIN"),Acquire,Release,State,Pin,RecoveryFacts};
     MdoModelManagerSetOnlineAuthority(&Authority);
     xvalue* Online=xrtJsonParse(xrtStrView("{\"version\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"models\":[{\"id\":\"ornith-1.5-35b\",\"title\":\"Fixture\",\"available\":true,\"member_only\":true,\"free\":false,\"vision\":false,\"output_limit_field\":\"max_tokens\",\"tool_calling\":true,\"context_window\":240128,\"max_output\":16384,\"reasoning_efforts\":\"none\",\"default_protocol\":\"chat\",\"protocols\":[\"chat\"]}]}"));
     if(!MdoModelManagerSetOnlineCatalog(Online))printf("catalog_failed=1\n");xrtValueRelease(Online);
