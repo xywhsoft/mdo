@@ -870,7 +870,15 @@ def project_lease_exclusion(port: int, home: Path, session_id: str) -> None:
                 for path in files}
 
     before = inventory()
-    assert request(port, "POST", fixture + "acquire")[0] == 200
+    # The background queue scan may briefly hold a shared project lease.
+    deadline = time.monotonic() + 2
+    while True:
+        status, _, body = request(port, "POST", fixture + "acquire")
+        if status == 200:
+            break
+        assert (status == 500 and json.loads(body)["error"]["code"] == "lease_fixture_failed"
+                and time.monotonic() < deadline), (status, body)
+        time.sleep(.02)
     try:
         assert request(port, "GET", fixture + "direct")[0] == 200
         assert request(port, "GET", fixture + "direct-sidecars")[0] == 200
@@ -3334,6 +3342,7 @@ def run_probe(host: Path) -> None:
                 status, _, body = request(port, "GET", queue_path)
                 assert status == 200 and json.loads(body)["data"] == {
                     "items": [], "discard_images": [], "revision": 0,
+                    "remaining_items": 256,
                     "managed": False, "paused": False, "error": "",
                     "cancel_run_id": "", "last_run_id": "", "actions": []}, (status, body)
                 assert not queue_file.exists(), queue_file
@@ -3530,6 +3539,7 @@ def run_probe(host: Path) -> None:
                 assert status == 200 and json.loads(body)["data"] == {
                     **queue_before_delete,
                     "revision": queue_before_delete["revision"] + 1,
+                    "remaining_items": queue_before_delete["remaining_items"] + 1,
                     "items": [], "discard_images": [image["id"]]}, (status, body)
                 assert json.loads(queue_file.read_text(encoding="utf-8"))[
                     "discard_images"] == [image["id"]]

@@ -717,7 +717,7 @@ class Probe(UploadProbe):
             replace(maximum, f"attachments/{image_id}.json", dump({"schema_version": 1,
                 "id": image_id, "mime_type": "image/png", "size": 8, "created_at": 1}))
         replace(maximum, "queue.json", dump({**queue, "items": [
-            {**item, "id": f"{i + 1:032x}", "attachments": images} for i in range(20)],
+            {**item, "id": f"{i + 1:032x}", "attachments": images} for i in range(256)],
             "discard_images": [f"{i + 2000:032x}" for i in range(256)]}))
         submission = {"text": "Prepared input", "attachments": [], "interrupt": False,
                       "state": "prepared", "profile": profile}
@@ -730,7 +730,7 @@ class Probe(UploadProbe):
             "submissions": [{**submission, "id": f"{i + 1:032x}"} for i in range(20)]}))
         assert self.validate(dump(maximum))["ok"]
         altered("over queue count", lambda doc: replace(doc, "queue.json", dump({**queue,
-            "items": [{**item, "id": f"{i + 1:032x}"} for i in range(21)]})))
+            "items": [{**item, "id": f"{i + 1:032x}"} for i in range(257)]})))
         altered("over submissions count", lambda doc: replace(doc, "draft.json", dump({**draft,
             "submissions": [{**submission, "id": f"{i + 1:032x}"} for i in range(21)]})))
         kinds = self.api("GET", DECODE + "kinds")[1]["data"]
