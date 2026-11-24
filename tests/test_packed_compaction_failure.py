@@ -56,6 +56,8 @@ class Model(BaseHTTPRequestHandler):
                     "completion_tokens": max(1, len(text) // 4)}}
         raw = json.dumps(value).encode()
         self.send_response(429 if failure else 200)
+        if summary and self.mode == "quota":
+            self.send_header("Retry-After", "2")
         if summary and self.mode == "wait":
             self.send_header("Retry-After", "10")
         self.send_header("Content-Type", "application/json")
@@ -157,6 +159,9 @@ def main():
                     events = session_events(port, "/api/v1" + path)
                     assert not any(e["kind"] == "error" for e in events), events
                     assert Model.calls == Counter(normal=1, summary=expected_calls), Model.calls
+                    if mode == "quota":
+                        assert any(e.get("model_wait_kind") == "waiting_quota_reset" and
+                                   e.get("model_error_kind") == "daily_token_limit" for e in events), events
                     if mode == "wait":
                         cancelled_at = time.monotonic()
                         call("DELETE", "/runs/" + run["id"])
@@ -172,10 +177,11 @@ def main():
                         assert resumed["state"] == "succeeded" and resumed["resume"], resumed
                     else:
                         Model.mode = "valid"
-                        current, fields = call("GET", "/models/config")
-                        current.pop("runtime_override", None)
-                        next(p for p in current["providers"] if p["id"] == "context-fixture")["name"] += " repaired"
-                        call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
+                        if mode == "quality":
+                            current, fields = call("GET", "/models/config")
+                            current.pop("runtime_override", None)
+                            next(p for p in current["providers"] if p["id"] == "context-fixture")["name"] += " repaired"
+                            call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
                         resumed = wait(run)
                         assert resumed["state"] == "succeeded" and not resumed["resume"], resumed
                     recovery, _ = call("GET", path + "/recovery")
