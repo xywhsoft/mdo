@@ -17,8 +17,9 @@ class RunManagerContractTests(unittest.TestCase):
             encoding="utf-8"
         )
 
-    def test_public_surface_has_bounded_start_cancel_and_owned_snapshots(self) -> None:
-        self.assertIn("#define MDO_RUN_PROMPT_CAPACITY (64u * 1024u + 1u)", self.header)
+    def test_public_surface_has_start_cancel_and_bounded_owned_snapshots(self) -> None:
+        self.assertIn("const char* Prompt;", self.header)
+        self.assertNotIn("MDO_RUN_PROMPT_CAPACITY", self.header)
         self.assertIn("#define MDO_RUN_FINAL_TEXT_LIMIT (64u * 1024u)", self.header)
         self.assertIn("bool MdoRunStart(", self.header)
         self.assertIn("bool MdoRunCancel(", self.header)
