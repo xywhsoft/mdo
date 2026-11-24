@@ -17,6 +17,8 @@ from test_responses_followup_runtime import api, setup_provider, terminal
 class Model(BaseHTTPRequestHandler):
     counts = {}
     requests = {}
+    interrupted = threading.Event()
+    release = threading.Event()
 
     def log_message(self, *_): pass
 
@@ -24,6 +26,9 @@ class Model(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         user = next(x['content'] for x in reversed(payload['input']) if x.get('role') == 'user')
         label = user if isinstance(user, str) else user[0]['text']
+        if label.startswith('The same file tools returned the same data repeatedly.'):
+            label = next(k for k in ('successful-repeated-read', 'repeat-then-change')
+                         if k in str(payload['input']))
         step = self.counts.get(label, 0)
         self.counts[label] = step + 1
         self.requests.setdefault(label, []).append(payload)
@@ -42,8 +47,10 @@ class Model(BaseHTTPRequestHandler):
             output = [call(args={'path': f'missing-{step}.txt'})]
         elif label == 'failure-reset' and step < 29:
             output = [call(args={'path': 'utf8.txt'})] if step in (9, 19) else [call()]
-        elif label == 'successful-repeated-read' and step < 12:
+        elif label == 'successful-repeated-read' and step < 24:
             output = [call(args={'path': 'utf8.txt'})]
+        elif label == 'repeat-then-change' and step < 12:
+            output = [call(args={'path': 'utf8.txt' if step < 6 else 'same-length.txt'})]
         elif label == 'mixed-tool-batches' and step < 12:
             output = [call(suffix='-failure'), call(args={'path': 'utf8.txt'}, suffix='-success')]
         elif label == 'boundary-batch':
@@ -51,6 +58,12 @@ class Model(BaseHTTPRequestHandler):
                 'path': 'boundary-marker.txt', 'content': 'EXECUTED_ONCE', 'mode': 'append'}, '-write')]
         elif label == 'utf8-midcursor' and step == 0:
             output = [call(args={'path': 'utf8.txt', 'offset': 1})]
+        elif label == 'crash-journal-write':
+            if step == 0:
+                output = [call('write', {'path':'journal-marker.txt', 'content':'ONCE', 'mode':'append'})]
+            elif step == 1:
+                Model.interrupted.set()
+                assert Model.release.wait(12), 'checkpoint fixture was not released'
         elif label in ('empty-then-recovery', 'tool-error-then-empty', 'write-then-empty'):
             empty_step = 0 if label == 'empty-then-recovery' else 1
             if label == 'tool-error-then-empty' and step == 0:
@@ -77,12 +90,17 @@ class Model(BaseHTTPRequestHandler):
         self.send_header('Content-Type', mime)
         self.send_header('X-Request-Id', body['id'])
         self.send_header('Content-Length', str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
 
 def run(packed, session_copy=None):
     Model.counts, Model.requests = {}, {}
+    Model.interrupted.clear()
+    Model.release.clear()
     model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     thread = threading.Thread(target=model.serve_forever, daemon=True)
     thread.start()
@@ -94,21 +112,23 @@ def run(packed, session_copy=None):
             workspace = home / 'workspace'
             workspace.mkdir(parents=True)
             (workspace / 'utf8.txt').write_text('慕晴🙂文本\n', encoding='utf-8')
+            (workspace / 'same-length.txt').write_text('New file observation\n', encoding='utf-8')
             for name in ('write-once.txt', 'boundary-marker.txt'):
                 (workspace / name).write_text('', encoding='utf-8')
-            process = start(directory, packed, home, dict(os.environ,
-                USE_WEBVIEW='0', USERPROFILE=str(base), HOME=str(base)))
+            env = dict(os.environ, USE_WEBVIEW='0', USERPROFILE=str(base), HOME=str(base))
+            process = start(directory, packed, home, env)
             try:
                 _, boot = wait_bootstrap(process, port, directory / 'packed.log')
                 assert boot['data']['ready'], boot
                 setup_provider(port, model.server_port)
                 cases = {'nine-identical-failures': (9, 'succeeded'),
-                         'ten-identical-failures': (10, 'failed'),
+                         'ten-identical-failures': (10, 'succeeded'),
                          'varying-failures': (9, 'succeeded'),
                          'failure-reset': (27, 'succeeded'),
-                         'successful-repeated-read': (0, 'succeeded'),
+                         'successful-repeated-read': (0, 'failed'),
+                         'repeat-then-change': (0, 'succeeded'),
                          'mixed-tool-batches': (12, 'succeeded'),
-                         'boundary-batch': (10, 'failed'),
+                         'boundary-batch': (10, 'succeeded'),
                          'utf8-midcursor': (0, 'succeeded'),
                          'empty-then-recovery': (0, 'succeeded'),
                          'tool-error-then-empty': (1, 'succeeded'),
@@ -127,14 +147,17 @@ def run(packed, session_copy=None):
                     assert value['state'] == state, (label, value, errors)
                     tool_done = [e for e in events if e.get('kind') == 6]
                     assert sum(not e.get('success') for e in tool_done) == failure_count, (label, tool_done)
-                    snap = json.loads((storage / 'snapshot.json').read_text(encoding='utf-8'))
-                    assistants = [e for e in snap['entries'] if e.get('role') == 2]
-                    assert all(e.get('content','').strip() or e.get('tool_calls') for e in assistants), label
-                    calls = {c['id'] for e in assistants for c in e.get('tool_calls',[])}
-                    results = {e['tool_call_id'] for e in snap['entries'] if e.get('role') == 3}
-                    assert calls == results, (label, calls-results)
+                    if state == 'succeeded':
+                        snap = json.loads((storage / 'snapshot.json').read_text(encoding='utf-8'))
+                        assistants = [e for e in snap['entries'] if e.get('role') == 2]
+                        assert all(e.get('content','').strip() or e.get('tool_calls') for e in assistants), label
+                        calls = {c['id'] for e in assistants for c in e.get('tool_calls',[])}
+                        results = {e['tool_call_id'] for e in snap['entries'] if e.get('role') == 3}
+                        assert calls == results, (label, calls-results)
                     if state == 'succeeded': assert not errors, (label, errors)
-                    else: assert errors == ['consecutive tool failure limit reached'], (label, errors)
+                    else:
+                        assert len(tool_done) == 8 and len(errors) == 1 and 'unchanged results' in errors[0], (label, errors)
+                        assert Model.counts[label] == 8
                     for e in events:
                         if e.get('kind') == 4:
                             assert e['model_attempts'] >= 1 and e['model_http_status'] == 200, (label, e)
@@ -152,6 +175,31 @@ def run(packed, session_copy=None):
                         assert (workspace / 'boundary-marker.txt').read_text() == 'EXECUTED_ONCE'
                         assert len(tool_done) == 11
                     print(f'Packed continuation PASS: {label}; failures={failure_count}; state={state}', flush=True)
+                session, _ = api(port, 'POST', '/api/v1/sessions', {
+                    'project_id': 'default', 'model_id': 'fixture-followup', 'protocol': 'openai-responses',
+                    'permission_profile': 'full-access', 'max_output_tokens': 1024})
+                path = '/api/v1/projects/default/sessions/' + session['id']
+                api(port, 'POST', path + '/runs', {'prompt': 'crash-journal-write'})
+                assert Model.interrupted.wait(10), 'write did not reach the next dispatch'
+                storage = home / 'sessions/default' / session['id']
+                marker = workspace / 'journal-marker.txt'
+                assert marker.read_text() == 'ONCE'
+                assert (storage / 'journal.jsonl').stat().st_size > 0
+                snap = json.loads((storage / 'snapshot.json').read_text(encoding='utf-8'))
+                assert not any(e.get('role') == 3 for e in snap['entries']), 'in-flight turns rewrote the base'
+                stop(process)
+                process = None
+                Model.release.set()
+                process = start(directory, packed, home, env)
+                wait_bootstrap(process, port, directory / 'packed.log')
+                recovery, _ = api(port, 'GET', path + '/recovery')
+                assert recovery['resume_required'] and not recovery['items'], recovery
+                operation, _ = api(port, 'POST', path + '/resume', {
+                    'recovery_token': recovery['recovery_token'], 'decisions': []})
+                assert terminal(port, operation)['state'] == 'succeeded'
+                assert marker.read_text() == 'ONCE'
+                assert not (storage / 'journal.jsonl').exists()
+                print('Packed continuation PASS: journal recovery retained the completed write without replay', flush=True)
                 if session_copy:
                     stop(process)
                     original = (session_copy / 'snapshot.json').read_bytes()
@@ -181,7 +229,8 @@ def run(packed, session_copy=None):
                 print((directory / 'packed.log').read_text(encoding='utf-8', errors='replace')[-3000:])
                 raise
             finally:
-                stop(process)
+                if process:
+                    stop(process)
                 release_packed_copies(directory / packed.name)
     finally:
         model.shutdown(); model.server_close(); thread.join(timeout=3)
