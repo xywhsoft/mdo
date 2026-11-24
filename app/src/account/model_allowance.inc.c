@@ -67,30 +67,37 @@ static MdoModelLoginState MdoAccountModelState(void)
     xrtMutexUnlock(g_MdoAccount.Lock);return State;
 }
 
-static uint64 MdoAccountModelRecoveryRevision(void)
+static void MdoAccountModelRecoveryFacts(const char* ModelId, MdoModelAccountFacts* Facts)
 {
-    if(!g_MdoAccount.Initialized)return 0;
+    if (!g_MdoAccount.Initialized) return;
     uint64 Hash=UINT64_C(1469598103934665603),Value=0;
     xrtMutexLock(g_MdoAccount.Lock);
-    Hash^=(uint64)MdoAccountModelStateLocked();Hash*=UINT64_C(1099511628211);
-    Hash^=g_MdoAccount.ModelCredentialRevision;Hash*=UINT64_C(1099511628211);
-    const char* Labels[]={g_MdoAccount.OnlineVersion,MdoAccountText(g_MdoAccount.Allowance,"plan_id",64),MdoAccountText(g_MdoAccount.Allowance,"group_id",64)};
-    for(size_t I=0;I<3;I++)for(const unsigned char* P=(const unsigned char*)(Labels[I]?Labels[I]:"");*P;P++){Hash^=*P;Hash*=UINT64_C(1099511628211);}
-    Value=0;(void)MdoAccountGetUInt(xrtValueObjectGet(g_MdoAccount.Allowance,XRT_STR_LITERAL("plan_expires_at")),&Value);Hash^=Value;Hash*=UINT64_C(1099511628211);
-    bool Vip=false;(void)xrtValueGetBool(xrtValueObjectGet(g_MdoAccount.Allowance,XRT_STR_LITERAL("is_vip")),&Vip);Hash^=(uint64)Vip;Hash*=UINT64_C(1099511628211);
-    (void)MdoAccountGetUInt(xrtValueObjectGet(g_MdoAccount.Balance,XRT_STR_LITERAL("available_micros")),&Value);Hash^=Value;Hash*=UINT64_C(1099511628211);
-    const xvalue* Quotas=xrtValueObjectGet(g_MdoAccount.Allowance,XRT_STR_LITERAL("daily_quotas"));
-    const char* Fields[]={"remaining_tokens","reserved_tokens","resets_at","limit_tokens"};
-    for(size_t I=0;I<xrtValueCount(Quotas);I++){
-      const xvalue* Q=xrtValueArrayGet(Quotas,I);cstr Id=MdoAccountText(Q,"model_id",128);
-      for(const unsigned char* P=(const unsigned char*)(Id?Id:"");*P;P++){Hash^=*P;Hash*=UINT64_C(1099511628211);}
-      bool Unlimited=false;(void)xrtValueGetBool(xrtValueObjectGet(Q,XRT_STR_LITERAL("unlimited")),&Unlimited);Hash^=(uint64)Unlimited;Hash*=UINT64_C(1099511628211);
-      for(size_t J=0;J<4;J++){
-        Value=0;(void)MdoAccountGetUInt(xrtValueObjectGet(xrtValueArrayGet(Quotas,I),xrtStrView(Fields[J])),&Value);
-        Hash^=Value;Hash*=UINT64_C(1099511628211);
-      }
+    Facts->LoginRevision = g_MdoAccount.ModelCredentialRevision;
+    const char* Labels[]={MdoAccountText(g_MdoAccount.Allowance,"plan_id",64),
+        MdoAccountText(g_MdoAccount.Allowance,"group_id",64)};
+    for(size_t I=0;I<2;I++){
+        for(const unsigned char* P=(const unsigned char*)(Labels[I]?Labels[I]:"");*P;P++){Hash^=*P;Hash*=UINT64_C(1099511628211);}
+        Hash ^= 0xffu; Hash *= UINT64_C(1099511628211);
     }
-    xrtMutexUnlock(g_MdoAccount.Lock);return Hash;
+    (void)MdoAccountGetUInt(xrtValueObjectGet(g_MdoAccount.Allowance,XRT_STR_LITERAL("plan_expires_at")),&Value);Hash^=Value;Hash*=UINT64_C(1099511628211);
+    bool Vip=false;(void)xrtValueGetBool(xrtValueObjectGet(g_MdoAccount.Allowance,XRT_STR_LITERAL("is_vip")),&Vip);Hash^=(uint64)Vip;Hash*=UINT64_C(1099511628211);
+    Facts->Membership = Hash;
+    (void)MdoAccountGetUInt(xrtValueObjectGet(g_MdoAccount.Balance,XRT_STR_LITERAL("available_micros")),&Facts->Balance);
+    const xvalue* Quotas=xrtValueObjectGet(g_MdoAccount.Allowance,XRT_STR_LITERAL("daily_quotas"));
+    if (ModelId && !strncmp(ModelId, "mdo-online.", 11u)) ModelId += 11u;
+    for (size_t I=0; ModelId && I<xrtValueCount(Quotas); I++) {
+        const xvalue* Q=xrtValueArrayGet(Quotas,I);
+        cstr Id=MdoAccountText(Q,"model_id",128);
+        if (!Id || strcmp(Id,ModelId)) continue;
+        bool Unlimited=false;
+        (void)xrtValueGetBool(xrtValueObjectGet(Q,XRT_STR_LITERAL("unlimited")),&Unlimited);
+        if (Unlimited) Facts->AvailableTokens=UINT64_MAX;
+        else if (!MdoAccountGetUInt(xrtValueObjectGet(Q,XRT_STR_LITERAL("available_model_tokens")),&Facts->AvailableTokens))
+            (void)MdoAccountGetUInt(xrtValueObjectGet(Q,XRT_STR_LITERAL("remaining_tokens")),&Facts->AvailableTokens);
+        (void)MdoAccountGetUInt(xrtValueObjectGet(Q,XRT_STR_LITERAL("resets_at")),&Facts->QuotaReset);
+        break;
+    }
+    xrtMutexUnlock(g_MdoAccount.Lock);
 }
 
 static bool MdoAccountModelPin(xcancel* Cancel,MdoModelOnlineAccess* Access)
@@ -113,7 +120,7 @@ static bool MdoAccountModelPin(xcancel* Cancel,MdoModelOnlineAccess* Access)
     }
     xrtMutexUnlock(g_MdoAccount.Lock);
     if(!Ok){MdoAccountRelease(Lease);xrtFree(Lease);return false;}
-    Access->Cancel=Lease->Cancel;Access->Handle=Lease;return true;
+    Access->Cancel=Lease->Cancel;Access->Handle=Lease;Access->MemberId=Lease->MemberId;return true;
 }
 
 static bool MdoAccountModelAccess(xcancel* Cancel,uint64 Deadline,MdoModelOnlineAccess* Access)
@@ -149,7 +156,7 @@ static bool MdoAccountModelAccess(xcancel* Cancel,uint64 Deadline,MdoModelOnline
     }
     --g_MdoAccount.Acquirers;xrtCondBroadcast(g_MdoAccount.Changed);xrtMutexUnlock(g_MdoAccount.Lock);
     if(!Ok){MdoAccountRelease(Lease);xrtFree(Lease);return false;}
-    Access->Token=Lease->AccessToken;Access->Cancel=Lease->Cancel;Access->Handle=Lease;return true;
+    Access->Token=Lease->AccessToken;Access->Cancel=Lease->Cancel;Access->Handle=Lease;Access->MemberId=Lease->MemberId;return true;
 }
 static void MdoAccountModelRelease(MdoModelOnlineAccess* Access,int Status)
 {

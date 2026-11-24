@@ -388,7 +388,7 @@ bool MdoAccountInit(void)
     (void)MdoAccountAuthorizationLoad(&g_MdoAccount.Authorization);
     if (g_MdoAccount.Authorization.State[0]) xrtSecureZero(&g_MdoAccount.Work, sizeof(g_MdoAccount.Work));
     xrtMutexUnlock(g_MdoAccount.Lock);
-    MdoModelOnlineAuthority authority={MDO_ACCOUNT_SERVICE_ORIGIN,MdoAccountModelAccess,MdoAccountModelRelease,MdoAccountModelState,MdoAccountModelPin,MdoAccountModelRecoveryRevision};
+    MdoModelOnlineAuthority authority={MDO_ACCOUNT_SERVICE_ORIGIN,MdoAccountModelAccess,MdoAccountModelRelease,MdoAccountModelState,MdoAccountModelPin,MdoAccountModelRecoveryFacts};
     MdoModelManagerSetOnlineAuthority(&authority);
     xtaskpoolconfig pool = {.Threads = MDO_ACCOUNT_READ_COUNT, .QueueLimit = MDO_ACCOUNT_READ_COUNT};
     g_MdoAccount.ReadPool = xrtTaskPoolCreate(&pool);

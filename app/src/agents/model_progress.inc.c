@@ -61,7 +61,7 @@ static void MdoAgentsProgressSnapshot(MdoAgentOwner* Owner, MdoAgentModelProgres
     xrtMutexUnlock(Owner->RouteLock);
 }
 
-static bool MdoAgentsRetryProgress(void* User, const xllm_error* Error,
+static bool MdoAgentsRetryProgress(void* User, const xllm_error* Error, const char* WaitKind,
     uint32 NextAttempt, uint32 DelayMs)
 {
     MdoAgentModelProgress* Progress = User;
@@ -71,6 +71,8 @@ static bool MdoAgentsRetryProgress(void* User, const xllm_error* Error,
     Event.iOccurredAtUs = MdoUtcUs();
     /* Retry events carry a stable product classification, never provider prose. */
     Event.sProviderCode = MdoModelErrorKind(Error);
+    Event.sFinishReason = WaitKind;
+    Event.sProviderRequestId = Error->sRequestId;
     Event.uHttpStatus = Error->iHttpStatus > 0 ? (uint32)Error->iHttpStatus : 0u;
     Event.tDiagnostics.uAttemptCount = NextAttempt ? NextAttempt - 1u : 0u;
     Event.tDiagnostics.uRetryAfterMs = DelayMs;

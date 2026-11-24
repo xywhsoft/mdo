@@ -98,6 +98,8 @@ class Model(BaseHTTPRequestHandler):
                 else:
                     if mode != 'failure':
                         assert 'GENERAL_CHILD_DONE' in text, 'parent received no child result'
+                    else:
+                        assert 'success: false' in text and 'rejected the request settings' in text
                     message = {'role': 'assistant', 'content': 'GENERAL_ROOT_DONE'}
             document = {'id': 'general-fixture', 'model': body['model'], 'choices': [{'index': 0,
                 'message': message, 'finish_reason': 'tool_calls' if 'tool_calls' in message else 'stop'}],
@@ -214,7 +216,8 @@ def check(packed, previous=None, report=None):
             assert status == 200 and body['data']['ready'], body
             value = body['data']
             status, body = request(port, 'POST', '/api/v1/ecosystem',
-                dict(action='apply_plan', plan_id=value['id'], revision=value['revision'], trust_code=True))
+                dict(action='apply_plan', plan_id=value['id'], revision=value['revision'], trust_code=True),
+                timeout=15)
             assert status == 200, body
             return body['data']
         boot()
@@ -282,7 +285,7 @@ def check(packed, previous=None, report=None):
         edited = original.decode('utf-8')+'\nUSER_ROLE_CHANGE_SENTINEL\n'
         status, body = request(port, 'PUT', '/api/v1/extensions/subagents/general', dict(
             manifest=general['manifest'], edits=[dict(path='agent.md', text=edited)],
-            expected_revision=general['revision'], trust_code=True))
+            expected_revision=general['revision'], trust_code=True), timeout=15)
         assert status == 200, body
         assert read_general()['source'] == 'manual'
         plan('disable')
@@ -298,7 +301,7 @@ def check(packed, previous=None, report=None):
         assert status != 200, body
         assert (home/'subagents/general/agent.md').read_text(encoding='utf-8') == edited
         status, body = request(port, 'POST', path, dict(action='restore_builtin',
-            expected_revision=general['revision'], trust_code=True))
+            expected_revision=general['revision'], trust_code=True), timeout=15)
         assert status == 200, body
         assert (home/'subagents/general/agent.md').read_bytes() == original
         assert read_general()['source'] == 'builtin' and not read_general()['desired_enabled']
@@ -306,7 +309,7 @@ def check(packed, previous=None, report=None):
         plan('enable')
         general = read_general()
         status, body = request(port, 'POST', path, dict(action='file.mkdir',
-            path='notes', expected_revision=general['revision']))
+            path='notes', expected_revision=general['revision']), timeout=15)
         assert status == 200, body
         assert read_general()['source'] == 'manual' and read_general()['effective_enabled']
         evidence['builtin_directory_file_edits_become_local_customizations'] = True

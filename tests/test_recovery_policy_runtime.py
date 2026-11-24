@@ -17,7 +17,10 @@ PROBE=r'''
 #include "src/models/catalog.c"
 static unsigned Calls,Waiting,Mode,Changes;
 static MdoModelLoginState ReadyState(void){return MDO_MODEL_LOGIN_READY;}
-static uint64 Revision;static uint64 ReadRevision(void){return Revision;}
+static uint64 Revision, Balance;
+static void ReadFacts(const char* ModelId,MdoModelAccountFacts* Facts){
+ (void)ModelId;Facts->LoginRevision=Revision;Facts->Balance=Balance;
+}
 static int32 StopCondition(void* D){xrtSleep(70);xrtCancelRequest((xcancel*)D);return 0;}
 static xcancel* Cancel;
 static bool StopWaiting;
@@ -28,21 +31,22 @@ static xllm_result Attempt(void* D,xllm_client** C,const xllm_request* R,
   if(Mode<4&&Calls==2)return XLLM_RESULT_OK;
   if(Mode==5){E->eCode=XLLM_ERROR_AUTH;E->iHttpStatus=401;E->tDiagnostics.uAttemptCount=1;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"login_required");}
   else if(Mode==4){E->eCode=XLLM_ERROR_PROTOCOL;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"empty_response");}
-  else if(Mode==2){E->eCode=XLLM_ERROR_AUTH;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"insufficient_balance");}
+  else if(Mode==2||Mode==3){E->eCode=XLLM_ERROR_AUTH;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"insufficient_balance");}
+  else if(Mode==6){E->eCode=XLLM_ERROR_RATE_LIMIT;E->iHttpStatus=429;E->tDiagnostics.uRetryAfterMs=500;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"rate_limit_exceeded");}
   else MdoModelProfileErrorInit(E,"profile_credential_unavailable","Fixture missing credential");
   return XLLM_RESULT_ERROR;
  }
  if(Calls==4&&!StopWaiting)return XLLM_RESULT_OK;
  E->eCode=XLLM_ERROR_NETWORK;return XLLM_RESULT_ERROR;
 }
-static bool Notify(void* D,const xllm_error* E,uint32 Next,uint32 Delay){
- (void)D;(void)Next;
- if(Mode&&Delay&&(!strcmp(MdoModelErrorKind(E),"waiting_model")||!strcmp(MdoModelErrorKind(E),"waiting_account"))){
+static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 Next,uint32 Delay){
+ (void)D;(void)Next;(void)E;
+ if(Mode&&Delay&&WaitKind&&(!strcmp(WaitKind,"waiting_allowance")||!strcmp(WaitKind,"waiting_account"))){
   ++Changes;
-  if(Mode==1)(void)MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":3}}}"));
-  if(Mode==2||Mode==4||Mode==5)++Revision;
+  if(Mode==2)++Balance;
+  if(Mode==3||Mode==5)++Revision;
  }
- if(!strcmp(MdoModelErrorKind(E),"waiting_network")){++Waiting;if(StopWaiting)xrtCancelRequest(Cancel);}
+ if(WaitKind&&!strcmp(WaitKind,"waiting_network")){++Waiting;if(StopWaiting)xrtCancelRequest(Cancel);}
  return true;
 }
 void ServiceInit(XS_HostInfo* H){
@@ -53,31 +57,43 @@ void ServiceInit(XS_HostInfo* H){
  MdoModelRetryObserver Observer={Notify,NULL,true};
  xllm_request R;xllmRequestInit(&R);xllm_error E;xllm_response* Out=NULL;
  R.pCancel=Cancel=xrtCancelCreate();Calls=Waiting=0;
- xllm_result Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer);
+ xllm_result Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
  Ok=Ok&&Result==XLLM_RESULT_OK&&Calls==4&&Waiting>=1;
  xrtCancelDestroy(Cancel);Calls=Waiting=0;StopWaiting=true;R.pCancel=Cancel=xrtCancelCreate();
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer);
+ Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
  Ok=Ok&&Result==XLLM_RESULT_CANCELLED&&Calls==3&&Waiting==1;
  xrtCancelDestroy(Cancel);Cancel=NULL;R.pCancel=NULL;
  Observer.WaitForRecovery=false;Calls=Waiting=0;
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer);
+ Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
  Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==3&&Waiting==0;
  const char* Bad="{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":101}}}";
  Ok=Ok&&!MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(Bad))&&MdoRecoveryRetryLimit()==2;
  R.uDeadline=MdoMonotonicUs()-1;Calls=0;Observer.WaitForRecovery=true;
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer);
+ Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
  Ok=Ok&&Result==XLLM_RESULT_TIMEOUT&&Calls==0;
  R.uDeadline=MDO_DEADLINE_NEVER;StopWaiting=false;Observer.WaitForRecovery=true;
+ g_MdoModelsOnline.RecoveryFacts=ReadFacts;g_MdoModelsOnline.State=ReadyState;
  for(Mode=1;Mode<=5;Mode++){
   Calls=Changes=0;R.pCancel=Cancel=xrtCancelCreate();
-  g_MdoModelsOnline.RecoveryRevision=ReadRevision;if(Mode==5)g_MdoModelsOnline.State=ReadyState;
-  xthread* Stopper=Mode>=3?xrtThreadCreate(StopCondition,Cancel,0):NULL;
-  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,Mode==4,Attempt,NULL,&Observer);
+  xthread* Stopper=(Mode==3||Mode==5)?xrtThreadCreate(StopCondition,Cancel,0):NULL;
+  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,Mode==4,Attempt,NULL,&Observer,NULL,1);
   if(Stopper){xrtThreadWait(Stopper);xrtThreadDestroy(Stopper);}
   printf("condition_case=%u result=%d calls=%u changes=%u base_ok=%d\n",Mode,Result,Calls,Changes,Ok);
-  Ok=Ok&&Changes==1&&(Mode>=3?(Result==XLLM_RESULT_CANCELLED&&Calls==(Mode>=4?MdoRecoveryRetryLimit()+1:1)):(Result==XLLM_RESULT_OK&&Calls==2));
+  if(Mode==1||Mode==4)Ok=Ok&&Changes==0&&Result==XLLM_RESULT_ERROR&&Calls==(Mode==1?1:3);
+  else if(Mode==2)Ok=Ok&&Changes==1&&Result==XLLM_RESULT_OK&&Calls==2;
+  else Ok=Ok&&Changes==1&&Result==XLLM_RESULT_CANCELLED&&Calls==(Mode==3?1:3);
   xrtCancelDestroy(Cancel);
  }
+ Mode=6;Calls=0;R.pCancel=NULL;
+ Ok=Ok&&MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":0}}}"));
+ MdoModelClientOptions Route={0};Route.ModelId="limited-fixture";
+ Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,&Route,1);
+ uint64 Now=MdoMonotonicUs(),End=MdoModelsCooldown(1,Route.ModelId,Now,0);
+ Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==1&&End>Now&&
+   !MdoModelsCooldown(2,Route.ModelId,Now,0)&&!MdoModelsCooldown(1,"other-model",Now,0);
+ R.uDeadline=MdoDeadlineAfterUs(30000);
+ Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,&Route,1);
+ Ok=Ok&&Result==XLLM_RESULT_TIMEOUT&&Calls==1;
  xllmRequestUnit(&R);MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
  printf("policy_passed=%d\nprobe_done=1\n",Ok);
 }

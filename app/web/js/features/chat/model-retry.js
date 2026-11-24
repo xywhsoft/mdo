@@ -1,10 +1,23 @@
 import { element } from "../../utils/dom.js";
 import { t } from "../../i18n.js";
+import { modelErrorMessage } from "../../utils/model-errors.js";
+
+const waitTitles = {
+  waiting_network: "network", waiting_resource: "resource", recovering_resource: "resource",
+  waiting_account: "account", waiting_allowance: "allowance", waiting_rate_limit: "rateLimit",
+  waiting_quota_reset: "quotaReset",
+  waiting_model: "model", waiting_storage: "storage", waiting_context: "context",
+  waiting_compaction: "compaction", waiting_callback: "callback",
+  waiting_verification: "verification", waiting_tools: "tools",
+};
+const conditionWaits = new Set(["waiting_model", "waiting_allowance", "waiting_context",
+  "waiting_compaction", "waiting_verification", "waiting_tools"]);
 
 export function modelRetryCopy(item, now = Date.now()) {
   const status = Number(item.httpStatus || 0);
   const limited = item.errorKind === "rate_limited" || status === 429;
-  const waiting = { waiting_network: "network", waiting_resource: "resource", recovering_resource: "resource", waiting_account: "account", waiting_model: "model", waiting_storage: "storage", waiting_context: "context", waiting_compaction: "compaction", waiting_callback: "callback", waiting_verification: "verification", waiting_tools: "tools" }[item.errorKind];
+  const waitKind = item.waitKind || item.errorKind;
+  const waiting = waitTitles[waitKind];
   const title = waiting ? t(`recovery.waiting.${waiting}`)
     : limited
     ? t("model.retry.rateLimited", {}, "模型服务暂时限流，正在重试…")
@@ -15,15 +28,19 @@ export function modelRetryCopy(item, now = Date.now()) {
         : t("model.retry.temporary", {}, "模型请求暂时失败，正在重试…");
   const seconds = Math.max(0, Math.ceil((item.retryAt - now) / 1000));
   const attempts = Math.max(0, Number(item.attempts) || 0);
-  const needsChange = ["waiting_model", "waiting_context", "waiting_compaction", "waiting_verification", "waiting_tools"].includes(item.errorKind);
-  const detail = needsChange
+  const reason = item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited"
+    ? modelErrorMessage(item.errorKind, "") : "";
+  const needsChange = conditionWaits.has(waitKind) ||
+    (waitKind === "waiting_account" && item.errorKind === "profile_login_required");
+  const progress = needsChange && item.retryWaiting
     ? t("recovery.waiting.condition")
     : item.retryWaiting && seconds > 0
     ? t("model.retry.waiting", { attempts, seconds }, `已尝试 ${attempts} 次，${seconds} 秒后再次尝试`)
     : item.retryWaiting
       ? t("model.retry.scheduled", { attempts }, `已尝试 ${attempts} 次，即将再次尝试…`)
       : t("model.retry.connecting", { attempt: attempts + 1 }, `正在进行第 ${attempts + 1} 次尝试…`);
-  return { title: status ? `${title} (${status})` : title, detail };
+  return { title: status ? `${title} (${status})` : title,
+    detail: reason ? `${reason} ${progress}` : progress };
 }
 
 export function modelRetryNode(item) {
@@ -32,7 +49,7 @@ export function modelRetryNode(item) {
     "data-kind": "retry", "data-state": "running", "data-model-retry": "",
     "data-retry-at": String(item.retryAt), "data-retry-waiting": String(item.retryWaiting),
     "data-retry-attempts": String(item.attempts), role: "status", "aria-live": "polite",
-    "data-retry-kind": item.errorKind || "",
+    "data-retry-kind": item.errorKind || "", "data-wait-kind": item.waitKind || "",
   } }, [element("span", { className: "model-retry-dot", attrs: { "aria-hidden": "true" } }),
     element("div", {}, [element("div", { className: "model-retry-title", text: copy.title }),
       element("div", { className: "model-retry-detail", text: copy.detail,
@@ -45,7 +62,7 @@ export function modelRetryInlineNode(item) {
   return element("span", { className: "conversation-process-retry", attrs: {
     "data-model-retry": "", "data-retry-at": String(item.retryAt),
     "data-retry-waiting": String(item.retryWaiting), "data-retry-attempts": String(item.attempts),
-    "data-retry-kind": item.errorKind || "",
+    "data-retry-kind": item.errorKind || "", "data-wait-kind": item.waitKind || "",
     role: "status", "aria-live": "polite",
   } }, [element("span", { className: "model-retry-title", text: copy.title }),
     element("span", { className: "model-retry-detail", text: copy.detail, attrs: { "aria-live": "off" } })]);
@@ -54,7 +71,8 @@ export function modelRetryInlineNode(item) {
 export function updateModelRetryCountdowns(container, now = Date.now()) {
   const notices = container.querySelectorAll("[data-model-retry]");
   for (const node of notices) {
-    const copy = modelRetryCopy({ errorKind: node.dataset.retryKind, retryAt: Number(node.dataset.retryAt),
+    const copy = modelRetryCopy({ errorKind: node.dataset.retryKind, waitKind: node.dataset.waitKind,
+      retryAt: Number(node.dataset.retryAt),
       retryWaiting: node.dataset.retryWaiting === "true", attempts: Number(node.dataset.retryAttempts) }, now);
     const detail = node.querySelector(".model-retry-detail");
     if (detail && detail.textContent !== copy.detail) detail.textContent = copy.detail;

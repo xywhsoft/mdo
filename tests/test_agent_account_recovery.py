@@ -19,6 +19,7 @@ class RecoveryService(Service):
     refresh_failures=2
     legacy_revocation=False
     profile_unavailable=False
+    relogin=False
 
     def handle(self):
         try:super().handle()
@@ -36,10 +37,14 @@ class RecoveryService(Service):
         return super().do_GET()
 
     def do_POST(self):
+        cls=type(self)
+        if self.path=="/api/v1/login" and cls.relogin and cls.refreshes:
+            self.rfile.read(int(self.headers.get("Content-Length",0)))
+            return self.reply({"id":1,"access_token":"fresh-fixture-token","refresh_token":"b"*64,
+                               "token_type":"Bearer","expires_in":900})
         if self.path not in ("/api/v1/token/refresh","/api/v1/ai/chat/completions"):
             return super().do_POST()
         body=json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))) or b"{}")
-        cls=type(self)
         if self.path=="/api/v1/token/refresh":
             cls.refreshes+=1;cls.renewing.set();assert cls.renew.wait(15)
             if cls.refreshes<=cls.refresh_failures:
@@ -81,6 +86,7 @@ def main():
     RecoveryService.refresh_failures=args.refresh_failures
     RecoveryService.legacy_revocation=args.relogin and args.refresh_status==401
     RecoveryService.profile_unavailable=args.relogin
+    RecoveryService.relogin=args.relogin
     Service.login.set();Service.catalog.set()
     for e in (RecoveryService.first,RecoveryService.advance,RecoveryService.renewing,RecoveryService.renew):e.clear()
     RecoveryService.calls=RecoveryService.refreshes=RecoveryService.tool_results=0
@@ -166,7 +172,7 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                     events=session_events(port,'/api/v1'+path)
                     state=call('GET','/runs/'+run['id'])
                     assert not state['terminal'], (state,[(e.get('kind'), e.get('model_error_kind')) for e in events[-12:]])
-                    return any(e.get('model_error_kind') in ('waiting_account','waiting_model') for e in events)
+                    return any(e.get('model_wait_kind') == 'waiting_account' for e in events)
                 until(waiting_for_account)
                 assert not call('GET','/runs/'+run['id'])['terminal']
                 assert RecoveryService.refreshes==1,"revoked credential was retried"
@@ -178,7 +184,7 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 RecoveryService.renew.set()
             if args.exhausted:
                 until(lambda:RecoveryService.refreshes>=args.retries+1)
-                until(lambda:any(e.get('model_error_kind')=='waiting_account' for e in session_events(port,'/api/v1'+path)))
+                until(lambda:any(e.get('model_wait_kind')=='waiting_account' for e in session_events(port,'/api/v1'+path)))
                 assert not call('GET','/runs/'+run['id'])['terminal']
                 assert call('GET','/account')['refresh_available']
                 call('DELETE','/runs/'+run['id'])

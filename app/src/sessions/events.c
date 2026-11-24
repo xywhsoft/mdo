@@ -9,7 +9,7 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/models.h"
 
-#define MDO_SESSION_EVENT_SCHEMA 11u
+#define MDO_SESSION_EVENT_SCHEMA 12u
 #define MDO_SESSION_EVENT_RECORD_LIMIT (96u * 1024u)
 #define MDO_SESSION_EVENT_TEXT_LIMIT (64u * 1024u)
 #define MDO_SESSION_EVENT_METADATA_LIMIT 4096u
@@ -376,7 +376,13 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
     }
     if (Event->eKind == MDO_AGENT_EVENT_MODEL_RETRY) {
         const char* Kind = Event->sProviderCode ? Event->sProviderCode : "unknown";
+        const char* WaitKind = Event->sFinishReason ? Event->sFinishReason : "";
+        xstrview RequestId = {0};
         if (!MdoEventsObjectString(Object, "model_error_kind", Kind, strlen(Kind)) ||
+            !MdoEventsObjectString(Object, "model_wait_kind", WaitKind, strlen(WaitKind)) ||
+            !MdoEventsBoundedView(Event->sProviderRequestId, SIZE_MAX,
+                128u, &RequestId, &Truncated) ||
+            !MdoEventsObjectString(Object, "model_request_id", RequestId.Data, RequestId.Size) ||
             !MdoEventsObjectTake(Object, "model_http_status", xrtValueUInt(Event->uHttpStatus)) ||
             !MdoEventsObjectTake(Object, "model_attempts", xrtValueUInt(Event->tDiagnostics.uAttemptCount)) ||
             !MdoEventsObjectTake(Object, "model_retry_after_ms", xrtValueUInt(Event->tDiagnostics.uRetryAfterMs)))
@@ -580,7 +586,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     if ( Root == NULL || xrtValueType(Root) != XVALUE_OBJECT ||
          (FieldCount != 25u && FieldCount != 28u &&
           FieldCount != 29u && FieldCount != 31u &&
-          FieldCount != 32u && FieldCount != 35u && FieldCount != 36u && FieldCount != 37u) ||
+          FieldCount != 32u && FieldCount != 35u && FieldCount != 36u &&
+          FieldCount != 37u && FieldCount != 38u) ||
          !MdoEventsValueUInt(Root, "schema_version", &Schema) ||
          !((Schema == 1u && FieldCount == 25u) ||
            (Schema == 2u && FieldCount == 28u) ||
@@ -590,7 +597,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
            (Schema == 6u && (FieldCount == 32u || FieldCount == 35u)) ||
            ((Schema >= 7u && Schema <= MDO_SESSION_EVENT_SCHEMA) &&
             (FieldCount == 32u || FieldCount == 35u || FieldCount == 37u ||
-             (Schema >= 9u && FieldCount == 36u)))) ||
+             (Schema >= 9u && Schema < 12u && FieldCount == 36u) ||
+             (Schema >= 12u && FieldCount == 38u)))) ||
          !MdoEventsValueUInt(Root, "event_id", &Result->Info.EventId) ||
          Result->Info.EventId == 0u ||
          !MdoEventsValueUInt(Root, "source_event_id",
@@ -724,7 +732,7 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     if (Kind == (uint64)MDO_AGENT_EVENT_MODEL_RETRY) {
         xstrview ErrorKind;
         uint64 HttpStatus, Attempts, Delay;
-        if (Schema < 9u || FieldCount != 36u ||
+        if (Schema < 9u || FieldCount != (Schema >= 12u ? 38u : 36u) ||
             !MdoEventsValueString(Root, "model_error_kind", &ErrorKind) ||
             ErrorKind.Size >= sizeof(Result->Info.ModelErrorKind) ||
             !MdoEventsValueUInt(Root, "model_http_status", &HttpStatus) || HttpStatus > 599u ||
@@ -734,7 +742,16 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         Result->Info.ModelHttpStatus = (uint32)HttpStatus;
         Result->Info.ModelAttempts = (uint32)Attempts;
         Result->Info.ModelRetryAfterMs = (uint32)Delay;
-    } else if (FieldCount == 36u) goto done;
+        if (Schema >= 12u) {
+            xstrview WaitKind, RequestId;
+            if (!MdoEventsValueString(Root, "model_wait_kind", &WaitKind) ||
+                WaitKind.Size >= sizeof(Result->Info.ModelWaitKind) ||
+                !MdoEventsValueString(Root, "model_request_id", &RequestId) ||
+                RequestId.Size >= sizeof(Result->Info.ModelRequestId)) goto done;
+            memcpy(Result->Info.ModelWaitKind, WaitKind.Data, WaitKind.Size);
+            memcpy(Result->Info.ModelRequestId, RequestId.Data, RequestId.Size);
+        }
+    } else if (FieldCount == 36u || FieldCount == 38u) goto done;
     if ( QueueItemId.Size != 0u ) {
         size_t Index;
         for ( Index = 0u; Index < QueueItemId.Size; ++Index ) {
@@ -1070,6 +1087,8 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         Event.tDiagnostics.uTotalDurationMs = Entry.Info.ModelRequestDurationMs;
         if (Entry.Info.Kind == MDO_AGENT_EVENT_MODEL_RETRY) {
             Event.sProviderCode = Entry.Info.ModelErrorKind;
+            Event.sFinishReason = Entry.Info.ModelWaitKind;
+            Event.sProviderRequestId = Entry.Info.ModelRequestId;
             Event.uHttpStatus = Entry.Info.ModelHttpStatus;
             Event.tDiagnostics.uAttemptCount = Entry.Info.ModelAttempts;
             Event.tDiagnostics.uRetryAfterMs = Entry.Info.ModelRetryAfterMs;

@@ -8,6 +8,7 @@ const kinds = new Set([
   "timeout", "network", "service_unavailable", "invalid_response", "empty_response", "invalid_request",
   "output_limit", "context_compaction",
   "service_quota_exceeded", "service_configuration", "request_configuration",
+  "upstream_rate_limited", "concurrency_limit",
   "profile_model_missing", "profile_protocol_unsupported", "profile_reasoning_unsupported",
   "profile_login_pending", "profile_login_required", "profile_login_unavailable",
   "profile_output_limit", "profile_context_limit", "profile_credential_unavailable",

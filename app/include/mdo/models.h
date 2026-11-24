@@ -81,7 +81,8 @@ typedef struct MdoModelInfo {
 /* Product-only progress; never inserted into the provider's messages. A zero
  * delay means the scheduled next attempt is starting, not that it succeeded. */
 typedef struct MdoModelRetryObserver {
-    bool (*Notify)(void*, const xllm_error*, uint32 NextAttempt, uint32 DelayMs);
+    bool (*Notify)(void*, const xllm_error*, const char* WaitKind,
+        uint32 NextAttempt, uint32 DelayMs);
     void* UserData;
     bool WaitForRecovery; /* Long-running Agent; probes keep their bounded result. */
 } MdoModelRetryObserver;
@@ -118,7 +119,20 @@ typedef struct MdoModelClientInfo {
 } MdoModelClientInfo;
 
 /* Account-owned authentication and cancellation for one online model call. */
-typedef struct MdoModelOnlineAccess { const char* Token; xcancel* Cancel; void* Handle; } MdoModelOnlineAccess;
+typedef struct MdoModelOnlineAccess {
+    const char* Token;
+    xcancel* Cancel;
+    void* Handle;
+    uint64 MemberId;
+} MdoModelOnlineAccess;
+
+typedef struct MdoModelAccountFacts {
+    uint64 LoginRevision;
+    uint64 Balance;
+    uint64 Membership;
+    uint64 AvailableTokens;
+    uint64 QuotaReset;
+} MdoModelAccountFacts;
 
 typedef enum MdoModelLoginState {
     MDO_MODEL_LOGIN_READY,
@@ -137,7 +151,7 @@ typedef struct MdoModelOnlineAuthority {
     bool (*Pin)(xcancel*,MdoModelOnlineAccess*);
     /* Changes only when recoverable account conditions (not poll timestamps)
      * change. Nonsecret, allocation-free readiness hint; not an access grant. */
-    uint64 (*RecoveryRevision)(void);
+    void (*RecoveryFacts)(const char* ModelId, MdoModelAccountFacts*);
 } MdoModelOnlineAuthority;
 void MdoModelManagerSetOnlineAuthority(const MdoModelOnlineAuthority* Authority);
 bool MdoModelManagerSetOnlineCatalog(const xvalue* Catalog);

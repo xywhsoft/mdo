@@ -187,6 +187,7 @@ export function eventsToTimeline(events, historyLost = false,
           items.push(notice);
         }
         Object.assign(notice, { time: event.time, errorKind: event.model_error_kind,
+          waitKind: event.model_wait_kind,
           httpStatus: Number(event.model_http_status || 0), attempts: Number(event.model_attempts || 0),
           retryWaiting: Number(event.model_retry_after_ms) > 0,
           retryAt: Number(event.time) / 1000 + Number(event.model_retry_after_ms || 0) });

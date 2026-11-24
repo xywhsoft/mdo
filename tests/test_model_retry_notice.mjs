@@ -109,3 +109,15 @@ test("condition waits do not promise another model call after a countdown", () =
   updateModelRetryCountdowns({querySelectorAll:()=>[{dataset:{retryKind:"waiting_model",retryAt:"1000",retryWaiting:"true",retryAttempts:"11"},querySelector:()=>detail}]},2000);
   assert.equal(detail.textContent,copy.detail);
 });
+
+test("waiting preserves the original diagnosis and the exact recovery stage", () => {
+  const notice = { errorKind: "invalid_request", waitKind: "waiting_model",
+    httpStatus: 400, attempts: 1, retryWaiting: true, retryAt: 1000 };
+  const copy = modelRetryCopy(notice, 2000);
+  assert.match(copy.title, /400/);
+  assert.match(copy.detail, /API/);
+  assert.doesNotMatch(copy.detail, /scheduled|try again in|秒后/);
+  const cooldown = modelRetryCopy({ ...notice, errorKind: "upstream_rate_limited",
+    waitKind: "waiting_rate_limit", httpStatus: 429, retryAt: 4000 }, 2000);
+  assert.match(cooldown.detail, /2/);
+});

@@ -165,7 +165,8 @@ xllm_result MdoModelOnlineComplete(const MdoModelCatalog* Catalog,const MdoModel
             }
         }
         if(Ready)Result=MdoModelsComplete(NULL,&Borrowed,Callbacks,Response,Error,
-            Options->RestartableStream,MdoModelsOnlineAttempt,&Call,Options->RetryObserver);
+            Options->RestartableStream,MdoModelsOnlineAttempt,&Call,Options->RetryObserver,
+            Options,Pinned.MemberId);
         else {Result=MdoModelsScope(&Borrowed,Error);if(Result==XLLM_RESULT_OK)Result=XLLM_RESULT_ERROR;}
         xrtFree(ExtraJson);xllmClientDestroy(Call.Client);
     }
@@ -207,6 +208,6 @@ xllm_result MdoModelConfiguredComplete(const MdoModelCatalog* Pinned,xllm_client
     if(!Options)return XLLM_RESULT_ERROR;
     MdoModelsConfiguredCall Call={Pinned,First,NULL,Options,false};
     xllm_result Result=MdoModelsComplete(First,Request,Callbacks,Response,Error,
-        Options->RestartableStream,MdoModelsConfiguredAttempt,&Call,Options->RetryObserver);
+        Options->RestartableStream,MdoModelsConfiguredAttempt,&Call,Options->RetryObserver,Options,0);
     xllmClientDestroy(Call.Replacement);return Result;
 }

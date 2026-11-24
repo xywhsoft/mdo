@@ -204,6 +204,7 @@ typedef struct MdoSessionEventInfo {
     char ModelFinishReason[129];
     uint32 ModelToolCallCount;
     uint32 ModelAttempts;
+    char ModelWaitKind[48];
     uint32 ModelRetryAfterMs; /* zero: the scheduled attempt has started */
     MdoSessionEventSource Source; /* Actual persistent member, empty for ordinary runs. */
     uint64 ModelFirstByteMs, ModelFirstTokenMs, ModelRequestDurationMs;

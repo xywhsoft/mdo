@@ -76,6 +76,11 @@ struct MdoModelCatalog {
     bool LoginCatalogReady;
 };
 
+typedef struct MdoModelCooldown {
+    uint64 Member, Until;
+    uint8 Key[XRT_SHA256_SIZE];
+} MdoModelCooldown;
+
 typedef struct MdoModelState {
     xmutex* Lock;
     xmutex* ReloadLock;
@@ -84,6 +89,7 @@ typedef struct MdoModelState {
     uint64 NextGeneration;
     bool Initialized;
     xvalue* OnlineCatalog;
+    MdoModelCooldown Cooldowns[64];
 } MdoModelState;
 
 typedef struct MdoCapabilityName {

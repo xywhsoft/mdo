@@ -449,8 +449,11 @@ static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
     for (MdoAgentActiveFrame* Active = Owner->ActiveFrames; Active; Active = Active->Next)
         if (Active->Thread == Thread) { RetainRecovery = true; break; }
     xrtMutexUnlock(Owner->InstanceLock);
-    MdoModelRetryObserver Observer = { MdoAgentsRetryProgress, &Progress, RetainRecovery };
     MdoAgentsProgressSnapshot(Owner, &Progress);
+    /* Delegation must be able to return a failed child to its supervisor.
+     * Bounded transient recovery still applies inside the child. */
+    MdoModelRetryObserver Observer = { MdoAgentsRetryProgress, &Progress,
+        RetainRecovery && !Progress.Identity.uAgentDepth };
     if ( Owner->ExternalComplete != NULL )
         return Owner->ExternalComplete(Owner->ExternalModelData, Request,
             Callbacks, Response, Error);

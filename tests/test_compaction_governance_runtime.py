@@ -38,6 +38,7 @@ class Model(BaseHTTPRequestHandler):
         if status==200:
             value.update(id='fixture',model=body['model'],usage={'prompt_tokens':19000 if self.mode in ('shrink','quality','wait') and not summary else 2000,'completion_tokens':50})
         raw=json.dumps(value).encode();self.send_response(status)
+        if self.mode=='wait' and status==429:self.send_header('Retry-After','60')
         self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.send_header('Connection','close');self.end_headers();self.wfile.write(raw)
 
 def main():
@@ -90,6 +91,8 @@ def main():
                     while not any(e['kind']=='model_retry' for e in session_events(port,'/api/v1'+path)):
                         assert time.monotonic()<until,(mode,Model.records)
                         time.sleep(.04)
+                    notice=next(e for e in session_events(port,'/api/v1'+path) if e['kind']=='model_retry')
+                    assert notice['model_error_kind']=='daily_token_limit' and notice['model_wait_kind']=='waiting_quota_reset',notice
                     state,_=call('GET','/runs/'+run['id']);assert not state['terminal'],state
                     started=time.monotonic();call('DELETE','/runs/'+run['id']);assert wait(run)['state']=='cancelled';assert time.monotonic()-started<2
                 else:

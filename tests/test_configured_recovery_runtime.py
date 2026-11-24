@@ -17,12 +17,22 @@ PROBE=r'''
 #include "src/security/secrets.c"
 #include "src/models/catalog.c"
 static unsigned Changes;
-static bool Notify(void* D,const xllm_error* E,uint32 N,uint32 Delay){
+static xthread* Repair;
+static int32 FixRoute(void* Data){
+ (void)Data;
+ xrtSleep(1250);
+ char* Json=xrtEnvGet("MDO_FIXED_FIXTURE_CONFIG");
+ bool Ok=Json&&MdoConfigImport(MDO_CONFIG_MODELS,xrtStrView(Json))&&MdoModelManagerReload();
+ xrtFree(Json);return Ok?0:1;
+}
+static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 N,uint32 Delay){
  (void)D;(void)N;
- if(Delay&&!strcmp(MdoModelErrorKind(E),"waiting_model")){
-  ++Changes;char* Json=xrtEnvGet("MDO_FIXED_FIXTURE_CONFIG");
-  bool Ok=Json&&MdoConfigImport(MDO_CONFIG_MODELS,xrtStrView(Json))&&MdoModelManagerReload();
-  xrtFree(Json);return Ok;
+ if(Delay&&WaitKind&&!strcmp(WaitKind,"waiting_model")){
+  if(strcmp(MdoModelErrorKind(E),"authentication_failed")||++Changes!=1)return false;
+  /* This used to reissue the invalid request immediately. */
+  if(!MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":99}}}")))return false;
+  Repair=xrtThreadCreate(FixRoute,NULL,0);
+  return Repair!=NULL;
  }return true;
 }
 void ServiceInit(XS_HostInfo* H){
@@ -33,6 +43,7 @@ void ServiceInit(XS_HostInfo* H){
  MdoModelRetryObserver Observer={Notify,NULL,true};O.RetryObserver=&Observer;
  xllm_error E;xllm_client* Old=MdoModelClientCreate(Pinned,&O,NULL,&E);
  xllm_request R;xllmRequestInit(&R);R.uMaxOutputTokens=64;R.bStream=false;
+ R.uDeadline=MdoDeadlineAfterUs(8000000u);
  xllmRequestAddTextMessage(&R,XLLM_ROLE_USER,"Fixture greeting");
  for(unsigned I=0;I<2;I++){
   xllm_response* Out=NULL;
@@ -40,6 +51,7 @@ void ServiceInit(XS_HostInfo* H){
   Ok=Ok&&Code==XLLM_RESULT_OK&&Out&&Out->sContent&&!strcmp(Out->sContent,"fixture ok");
   xllmResponseDestroy(Out);
  }
+ if(Repair){xrtThreadWait(Repair);xrtThreadDestroy(Repair);}
  Ok=Ok&&Changes==1;
  xllmRequestUnit(&R);xllmClientDestroy(Old);MdoModelCatalogRelease(Pinned);
  MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
@@ -77,7 +89,7 @@ def main():
             output=run_probe(args.host.resolve(),site,base/'home',{'MDO_FIXED_FIXTURE_KEY':'fixed-fixture-only','MDO_FIXED_FIXTURE_CONFIG':json.dumps({'schema_version':1,'patch':catalog})})
             assert 'configured_recovery_passed=1' in output,output
             assert Service.old==1 and Service.fixed==2,(Service.old,Service.fixed)
-            print('PASS credential repair resumes the retained call and later calls avoid the stale cached client')
+            print('PASS unrelated settings do not replay rejected requests; credential repair resumes the same call')
     finally:server.shutdown();server.server_close();worker.join(timeout=3)
 
 if __name__=='__main__':main()

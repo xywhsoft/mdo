@@ -24,6 +24,7 @@ PROBE = r'''
 typedef struct Seen {
     unsigned Waiting, Connecting, Replayed, Api, Attempts, Hooks;
     bool Bad, CancelOnRetry;
+    const char* ExpectedKind;
     uint64 Agent, Run;
     xcancel* Cancel;
     xllm_response Response;
@@ -41,7 +42,10 @@ static bool Collect(void* Data,const xwork_event* Event) {
     S->Bad|=!Good||strstr(Json?Json:"","private-provider-secret")!=NULL;
     if(Good){
         ++S->Replayed;
-        S->Bad|=Parsed.Info.ModelHttpStatus!=429||strcmp(Parsed.Info.ModelErrorKind,"rate_limited")||
+        S->Bad|=Parsed.Info.ModelHttpStatus!=429||
+            strcmp(Parsed.Info.ModelErrorKind,S->ExpectedKind?S->ExpectedKind:"rate_limited")||
+            strcmp(Parsed.Info.ModelRequestId,Event->sProviderRequestId?Event->sProviderRequestId:"")||
+            strcmp(Parsed.Info.ModelWaitKind,Event->sFinishReason?Event->sFinishReason:"")||
             Parsed.Info.ModelRetryAfterMs!=Event->tDiagnostics.uRetryAfterMs||
             Parsed.Info.ModelAttempts!=Event->tDiagnostics.uAttemptCount;
         xvalue* Api=NULL;
@@ -69,7 +73,8 @@ static xllm_result Attempt(void* Data,xllm_client** Client,const xllm_request* R
     const xllm_stream_callbacks* Callbacks,xllm_response** Response,xllm_error* Error){
     (void)Client;(void)Request;(void)Callbacks;Seen* S=Data;++S->Attempts;xllmErrorInit(Error);
     if(S->Attempts<3){Error->eCode=XLLM_ERROR_RATE_LIMIT;Error->iHttpStatus=429;
-        strcpy(Error->sMessage,"private-provider-secret");return XLLM_RESULT_ERROR;}
+        strcpy(Error->sMessage,"private-provider-secret");strcpy(Error->sRequestId,"fixture-retry");
+        return XLLM_RESULT_ERROR;}
     S->Response.sContent="OK";*Response=&S->Response;return XLLM_RESULT_OK;
 }
 static bool Access(xcancel* Cancel,uint64 Deadline,MdoModelOnlineAccess* Out){
@@ -86,7 +91,7 @@ void ServiceInit(XS_HostInfo* Host){
     MdoModelRetryObserver Observer={MdoAgentsRetryProgress,&Progress};
     xllm_request Request;xllmRequestInit(&Request);xllm_error Error;xllm_response* Response=NULL;
     xllm_hooks Hooks={0};Hooks.pOnRetry=RetryHook;Hooks.pUserData=&S;Request.pHooks=&Hooks;
-    xllm_result Result=MdoModelsComplete(NULL,&Request,NULL,&Response,&Error,true,Attempt,&S,&Observer);
+    xllm_result Result=MdoModelsComplete(NULL,&Request,NULL,&Response,&Error,true,Attempt,&S,&Observer,NULL,0);
     printf("recovery=%u attempts=%u waiting=%u connecting=%u replay=%u api=%u hooks=%u bad=%u\n",
         Result==XLLM_RESULT_OK,S.Attempts,S.Waiting,S.Connecting,S.Replayed,S.Api,S.Hooks,S.Bad);
     /* A second run's sink must never receive the first run's status. */
@@ -96,7 +101,7 @@ void ServiceInit(XS_HostInfo* Host){
     Start.uAgentId=12;Start.uRunId=22;MdoAgentsProgressRunEvent(&Run,&Start);
     MdoAgentModelProgress OtherProgress={0};MdoAgentsProgressSnapshot(&Owner,&OtherProgress);
     xllmErrorInit(&Error);Error.eCode=XLLM_ERROR_RATE_LIMIT;Error.iHttpStatus=429;
-    MdoAgentsRetryProgress(&OtherProgress,&Error,2,20);
+    MdoAgentsRetryProgress(&OtherProgress,&Error,NULL,2,20);
     printf("isolation=%u\n",Other.Waiting==1&&!Other.Bad&&S.Waiting==2);
     Start.eKind=XWORK_EVENT_MODEL_DONE;MdoAgentsProgressRunEvent(&Run,&Start);
     MdoAgentsProgressSnapshot(&Owner,&OtherProgress);
@@ -104,7 +109,7 @@ void ServiceInit(XS_HostInfo* Host){
     /* Stop during the waiting notice must not announce or run a next attempt. */
     S.Attempts=S.Waiting=S.Connecting=S.Replayed=S.Api=S.Hooks=0;
     S.Cancel=xrtCancelCreate();S.CancelOnRetry=true;Request.pCancel=S.Cancel;
-    Result=MdoModelsComplete(NULL,&Request,NULL,&Response,&Error,true,Attempt,&S,&Observer);
+    Result=MdoModelsComplete(NULL,&Request,NULL,&Response,&Error,true,Attempt,&S,&Observer,NULL,0);
     printf("cancel=%u attempts=%u waiting=%u connecting=%u\n",
         Result==XLLM_RESULT_CANCELLED,S.Attempts,S.Waiting,S.Connecting);
     xrtCancelDestroy(S.Cancel);Request.pCancel=NULL;
@@ -140,6 +145,7 @@ void ServiceInit(XS_HostInfo* Host){
     Route.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;Route.MaxOutputTokens=128;
     for(unsigned Online=0;Online<2&&Owner.Models;Online++){
         S.Attempts=S.Waiting=S.Connecting=S.Replayed=S.Api=S.Hooks=0;S.CancelOnRetry=false;
+        S.ExpectedKind="upstream_rate_limited";
         xllmRequestUnit(&Request);xllmRequestInit(&Request);
         xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,Online?"online":"configured");
         if(Online){

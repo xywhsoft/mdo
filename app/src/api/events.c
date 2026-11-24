@@ -241,6 +241,8 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetUInt(Item, "model_attempts", Event->ModelAttempts);
     if (Ok && Event->Kind == MDO_AGENT_EVENT_MODEL_RETRY)
         Ok = MdoApiValueSetString(Item, "model_error_kind", Event->ModelErrorKind) &&
+            MdoApiValueSetString(Item, "model_wait_kind", Event->ModelWaitKind) &&
+            MdoApiValueSetString(Item, "model_request_id", Event->ModelRequestId) &&
             MdoApiValueSetUInt(Item, "model_http_status", Event->ModelHttpStatus) &&
             MdoApiValueSetUInt(Item, "model_attempts", Event->ModelAttempts) &&
             MdoApiValueSetUInt(Item, "model_retry_after_ms", Event->ModelRetryAfterMs);

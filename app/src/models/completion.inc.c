@@ -78,6 +78,8 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (Profile != SIZE_MAX) return MdoModelsProfileErrors[Profile].Kind;
     if (MdoModelsCode(Error, "upstream_quota_exceeded")) return "service_quota_exceeded";
     if (MdoModelsCode(Error, "upstream_configuration_error")) return "service_configuration";
+    if (MdoModelsCode(Error, "concurrency_limit")) return "concurrency_limit";
+    if (MdoModelsCode(Error, "rate_limit_exceeded")) return "upstream_rate_limited";
     if (MdoModelsCode(Error, "daily_token_limit")) return "daily_token_limit";
     if (MdoModelsCode(Error, "daily_spending_limit")) return "daily_spending_limit";
     if (MdoModelsCode(Error, "insufficient_balance")) return "insufficient_balance";
@@ -157,7 +159,8 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "The request exceeds this model's context limit. Reduce the context or choose a model with a larger context window.";
     if (!strcmp(Kind, "request_too_large")) return
         "The model request exceeds the service's size limit. Reduce the context or attachments before continuing.";
-    if (!strcmp(Kind, "rate_limited")) return
+    if (!strcmp(Kind, "concurrency_limit")) return "Another online model request is still active. Wait for it to finish.";
+    if (!strcmp(Kind, "upstream_rate_limited") || !strcmp(Kind, "rate_limited")) return
         "The model service is still rate limiting requests after automatic retries. Please try again later.";
     if (!strcmp(Kind, "timeout")) return
         "The model did not finish within the allowed time. Your conversation is saved; you can continue when the service recovers.";
@@ -201,10 +204,12 @@ static bool MdoModelsStream(void* Data, const xllm_event* Event)
     return true;
 }
 
+#include "recovery_route.inc.c"
+
 static bool MdoModelsRetryable(const xllm_error* Error)
 {
     const char* Kind = MdoModelErrorKind(Error);
-    return !strcmp(Kind, "rate_limited") || !strcmp(Kind, "network") ||
+    return MdoModelsRateLimited(Kind) || !strcmp(Kind, "network") ||
         !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "timeout") ||
         (!strcmp(Kind, "unknown") && Error->eCode == XLLM_ERROR_UPSTREAM) ||
         Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE;
@@ -310,10 +315,45 @@ static xllm_result MdoModelsClientComplete(xllm_client* Client,const xllm_reques
  xllm_request View=*Request;View.sModel=(char*)Effective.sModel;View.pCancel=Cancel;xllm_result R=MdoModelsClientCompleteInner(Fresh,&View,Callbacks,Response,Error);g_MdoModelsLocal.End(Handle);xllmClientDestroy(Fresh);return R;
 }
 
+static xllm_result MdoModelsWaitCooldown(const xllm_request* Request,
+    const MdoModelRetryObserver* Observer, const char* Model, uint64 Member,
+    uint32 Attempt, uint64 Jitter, xllm_error* Error)
+{
+    if (!Member || !Model) return XLLM_RESULT_OK;
+    uint64 Now = MdoMonotonicUs();
+    for (;;) {
+        /* Account-wide gateway admission and model-specific upstream limits. */
+        uint64 End = MdoModelsCooldown(Member, "", Now, 0);
+        uint64 ModelEnd = MdoModelsCooldown(Member, Model, Now, 0);
+        const char* Cause = "concurrency_limit";
+        if (ModelEnd > End) { End = ModelEnd; Cause = "rate_limit_exceeded"; }
+        if (End <= Now) return XLLM_RESULT_OK;
+        End += (Jitter % 251u) * 1000u;
+        xllm_error Notice = {0};
+        Notice.eCode = XLLM_ERROR_RATE_LIMIT;
+        snprintf(Notice.sProviderCode, sizeof(Notice.sProviderCode), "%s", Cause);
+        uint64 Delay = (End - Now + 999u) / 1000u;
+        if (Observer && Observer->Notify &&
+            !Observer->Notify(Observer->UserData, &Notice, "waiting_rate_limit", Attempt,
+                Delay > UINT32_MAX ? UINT32_MAX : (uint32)Delay)) {
+            Error->eCode = XLLM_ERROR_HOOK;
+            return XLLM_RESULT_ERROR;
+        }
+        while (Now < End) {
+            xllm_result Scope = MdoModelsScope(Request, Error);
+            if (Scope != XLLM_RESULT_OK) return Scope;
+            uint64 Remaining = (End - Now + 999u) / 1000u;
+            xrtSleep(Remaining > 20u ? 20u : (uint32)Remaining);
+            Now = MdoMonotonicUs();
+        }
+    }
+}
+
 static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response,
     xllm_error* OutError, bool Restartable, MdoModelsAttemptFn Complete, void* Data,
-    const MdoModelRetryObserver* Observer)
+    const MdoModelRetryObserver* Observer, const MdoModelClientOptions* Route,
+    uint64 Member)
 {
     xllm_error Error;
     xllm_result Result = XLLM_RESULT_ERROR;
@@ -343,12 +383,17 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         Stream.pUserData = &Guard;
         Stream.OnEvent = MdoModelsStream;
         xllm_request AttemptRequest = *ActiveRequest;
-        MdoConfigSnapshot AttemptConfig={0};AttemptConfig.Size=sizeof(AttemptConfig);
-        (void)MdoConfigGetSnapshot(&AttemptConfig);
-        uint64 AttemptAccountRevision=Complete&&g_MdoModelsOnline.RecoveryRevision?g_MdoModelsOnline.RecoveryRevision():0;
-        uint64 AttemptModelGeneration=MdoModelManagerGeneration();
+        const char* Model = Route ? Route->ModelId : NULL;
+        MdoModelAccountFacts Before = {0};
+        bool Retain = Observer && Observer->WaitForRecovery;
+        bool Account = Member && g_MdoModelsOnline.RecoveryFacts;
+        uint8 AttemptRoute[XRT_SHA256_SIZE] = {0};
         Result = MdoModelsScope(Request, &Error);
         if (Result != XLLM_RESULT_OK) { Retryable = false; break; }
+        Result = MdoModelsWaitCooldown(Request, Observer, Model, Member, Attempt, Jitter, &Error);
+        if (Result != XLLM_RESULT_OK) { Retryable = false; break; }
+        if (Retain && Route) MdoModelsRouteStamp(Route, AttemptRoute);
+        if (Account) g_MdoModelsOnline.RecoveryFacts(Model, &Before);
         if (AttemptsMade != UINT32_MAX) ++AttemptsMade;
         xllmErrorInit(&Error);
         Result = Complete ? Complete(Data, &Client, &AttemptRequest,
@@ -391,28 +436,35 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
          * summary calls. Holding it here would wait forever for a settings
          * change while the safe history prefix remains available to compact. */
         if (!strcmp(Kind,"context_limit") || !strcmp(Kind,"request_too_large")) break;
-        bool RenewAuthentication = Complete &&
+        if (Member && Model && Error.iHttpStatus == 429 &&
+            (!strcmp(Kind, "concurrency_limit") || !strcmp(Kind, "upstream_rate_limited"))) {
+            uint64 Now = MdoMonotonicUs();
+            uint32 Delay = Error.tDiagnostics.uRetryAfterMs;
+            if (Delay < MDO_MODEL_RETRY_BASE_MS) Delay = MDO_MODEL_RETRY_BASE_MS;
+            MdoModelsCooldown(Member, !strcmp(Kind,"concurrency_limit") ? "" : Model,
+                Now, Now + (uint64)Delay * 1000u);
+        }
+        bool RenewAuthentication = Account &&
             (!strcmp(Kind,"login_required") ||
              !strcmp(Kind,"profile_login_pending") || !strcmp(Kind,"profile_login_unavailable")) && !*Response &&
             !Error.tDiagnostics.bModelDataDelivered &&
             !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE);
         bool Resource=Error.eCode==XLLM_ERROR_OUT_OF_MEMORY;
-        bool WaitAccount=Complete&&!strcmp(Kind,"profile_login_required");
-        bool WaitSettings=!strncmp(Kind,"profile_",8)&&!WaitAccount&&!RenewAuthentication;
-        bool WaitBusiness=!strcmp(Kind,"insufficient_balance")||!strcmp(Kind,"daily_token_limit")||
-            !strcmp(Kind,"daily_spending_limit")||!strcmp(Kind,"quota_exceeded")||
-            !strcmp(Kind,"membership_required")||!strcmp(Kind,"model_changed")||
-            !strcmp(Kind,"model_unavailable")||!strcmp(Kind,"authentication_failed")||
-            !strcmp(Kind,"permission_denied")||!strcmp(Kind,"service_configuration")||
-            !strcmp(Kind,"service_quota_exceeded")||!strcmp(Kind,"context_limit")||
-            !strcmp(Kind,"request_too_large")||!strcmp(Kind,"invalid_request")||!strcmp(Kind,"account_restricted");
-        bool ExternalWait=(WaitAccount||WaitSettings||WaitBusiness)&&Observer&&Observer->WaitForRecovery&&
+        bool WaitAccount = Account && !strcmp(Kind, "profile_login_required");
+        bool WaitAllowance = Account && (!strcmp(Kind,"insufficient_balance") ||
+            !strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"quota_exceeded") ||
+            !strcmp(Kind,"membership_required"));
+        bool WaitReset = Error.tDiagnostics.uRetryAfterMs &&
+            (!strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"daily_spending_limit") ||
+             !strcmp(Kind,"quota_exceeded") || !strcmp(Kind,"service_quota_exceeded"));
+        bool WaitRoute = Route && !WaitAccount && !RenewAuthentication &&
+            (!strncmp(Kind,"profile_",8) || !strcmp(Kind,"model_changed") ||
+             !strcmp(Kind,"model_unavailable") || !strcmp(Kind,"authentication_failed") ||
+             !strcmp(Kind,"invalid_request"));
+        bool ExternalWait=(WaitAccount||WaitAllowance||WaitRoute||WaitReset)&&Retain&&
             !*Response&&!xrtAtomic32Load(&Guard.Stopped,XMEMORY_ACQUIRE)&&
             (Restartable||(!Error.tDiagnostics.bModelDataDelivered&&!xrtAtomic32Load(&Guard.Delivered,XMEMORY_ACQUIRE)));
-        bool AccountChangeWakes=WaitAccount||RenewAuthentication||!strcmp(Kind,"insufficient_balance")||
-            !strcmp(Kind,"daily_token_limit")||!strcmp(Kind,"daily_spending_limit")||
-            !strcmp(Kind,"quota_exceeded")||!strcmp(Kind,"membership_required");
         Retryable = (Resource&&!*Response&&!xrtAtomic32Load(&Guard.Stopped,XMEMORY_ACQUIRE)&&
             (Restartable||!xrtAtomic32Load(&Guard.Delivered,XMEMORY_ACQUIRE))) || RenewAuthentication || ((MdoModelsRetryable(&Error) || (Restartable &&
             (!strcmp(MdoModelErrorKind(&Error), "invalid_response") ||
@@ -425,10 +477,10 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         if(!Retryable&&!ExternalWait)break;
         MaxAttempts=MdoRecoveryRetryLimit()+1u;
         bool Exhausted=Attempt>=MaxAttempts;
-        bool Waiting=(Exhausted||ExternalWait)&&Observer&&Observer->WaitForRecovery;
-        MdoConfigSnapshot WaitConfig=AttemptConfig;
-        bool NeedsChange=Waiting&&!Resource&&!RenewAuthentication&&!WaitAccount&&!MdoModelsRetryable(&Error);
-        uint64 AccountRevision=AttemptAccountRevision;
+        bool Waiting = Retain && (Exhausted || ExternalWait);
+        bool NeedsRouteChange = WaitRoute || (Exhausted && !Resource && !RenewAuthentication &&
+            !MdoModelsRetryable(&Error) && !WaitAllowance && !WaitAccount && !WaitReset);
+        if (NeedsRouteChange && !Route) Waiting = false;
         if(Exhausted&&!Waiting)break;
         if ((Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
              MdoModelsCode(&Error, "empty_response"))) {
@@ -473,7 +525,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         uint32 Delay = MdoModelsRetryDelay(Attempt,
             Error.tDiagnostics.uRetryAfterMs, PreviousDelay, &Jitter);
         if(Resource)Delay=MdoRecoveryResourceDelay(Attempt);
-        if(Waiting&&Delay<MDO_RECOVERY_WAIT_MS)Delay=MDO_RECOVERY_WAIT_MS;
+        if(Waiting&&!WaitReset&&Delay<MDO_RECOVERY_WAIT_MS)Delay=MDO_RECOVERY_WAIT_MS;
         /* Low-frequency waiting is not active retry backoff. After a real
          * condition change, don't impose another five-minute delay on a
          * subsequent credential rotation. The failure streak is retained. */
@@ -491,11 +543,14 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         }
         uint64 End = Now + (uint64)Delay * 1000u;
         uint64 NextProbe=Now;
-        xllm_error Notice=Error;
-        if(Waiting)snprintf(Notice.sProviderCode,sizeof(Notice.sProviderCode),"%s",Resource?"waiting_resource":
-            RenewAuthentication||WaitAccount?"waiting_account":MdoModelsRetryable(&Error)?"waiting_network":"waiting_model");
+        const char* WaitKind = !Waiting ? NULL : Resource ? "waiting_resource" :
+            RenewAuthentication || WaitAccount ? "waiting_account" :
+            WaitReset ? "waiting_quota_reset" :
+            WaitAllowance ? "waiting_allowance" :
+            MdoModelsRateLimited(Kind) ? "waiting_rate_limit" :
+            MdoModelsRetryable(&Error) ? "waiting_network" : "waiting_model";
         if (Observer && Observer->Notify && !Observer->Notify(Observer->UserData,
-                &Notice, Attempt == UINT32_MAX ? Attempt : Attempt + 1u, Delay)) {
+                &Error, WaitKind, Attempt == UINT32_MAX ? Attempt : Attempt + 1u, Delay)) {
             Error.eCode = XLLM_ERROR_HOOK;
             Retryable = false;
             break;
@@ -509,18 +564,23 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
                 /* Repeatedly issuing new tokens cannot bypass an exhausted
                  * streak of actual model-side 401s. Credential-only waits can
                  * still wake as soon as an account becomes usable. */
-                if((WaitAccount||(RenewAuthentication&&(!Exhausted||!Error.tDiagnostics.uAttemptCount)))&&g_MdoModelsOnline.State&&g_MdoModelsOnline.State()==MDO_MODEL_LOGIN_READY&&
-                    (!g_MdoModelsOnline.RecoveryRevision||g_MdoModelsOnline.RecoveryRevision()!=AccountRevision))break;
-                if(NeedsChange){
-                    MdoConfigSnapshot CurrentConfig={0};CurrentConfig.Size=sizeof(CurrentConfig);
-                    if((MdoConfigGetSnapshot(&CurrentConfig)&&CurrentConfig.Revision!=WaitConfig.Revision)||
-                        MdoModelManagerGeneration()!=AttemptModelGeneration||
-                        (AccountChangeWakes&&Complete&&g_MdoModelsOnline.RecoveryRevision&&g_MdoModelsOnline.RecoveryRevision()!=AccountRevision))break;
+                if (WaitAccount || RenewAuthentication || WaitAllowance) {
+                    MdoModelAccountFacts Facts = {0};
+                    g_MdoModelsOnline.RecoveryFacts(Model, &Facts);
+                    if (WaitAllowance && !WaitReset &&
+                        MdoModelsAccountConditionChanged(Kind, &Before, &Facts)) break;
+                    if ((WaitAccount || (RenewAuthentication && (!Exhausted || !Error.tDiagnostics.uAttemptCount))) &&
+                        g_MdoModelsOnline.State && g_MdoModelsOnline.State()==MDO_MODEL_LOGIN_READY &&
+                        Facts.LoginRevision != Before.LoginRevision) break;
+                }
+                if (NeedsRouteChange) {
+                    uint8 CurrentRoute[XRT_SHA256_SIZE];
+                    MdoModelsRouteStamp(Route, CurrentRoute);
+                    if (memcmp(CurrentRoute, AttemptRoute, sizeof(AttemptRoute))) break;
                 }
             }
             if (Current >= End) {
-                MdoConfigSnapshot CurrentConfig={0};CurrentConfig.Size=sizeof(CurrentConfig);
-                if(!NeedsChange||(MdoConfigGetSnapshot(&CurrentConfig)&&CurrentConfig.Revision!=WaitConfig.Revision))break;
+                if (!Waiting || WaitReset || (!NeedsRouteChange && !WaitAccount && !WaitAllowance)) break;
                 End=Current+(uint64)MDO_RECOVERY_WAIT_MS*1000u;
             }
             uint64 Remaining = End - Current;
@@ -528,7 +588,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
                 (uint32)((Remaining + 999u) / 1000u));
         }
         if (Observer && Observer->Notify && !Observer->Notify(Observer->UserData,
-                &Notice, Attempt == UINT32_MAX ? Attempt : Attempt + 1u, 0u)) {
+                &Error, WaitKind, Attempt == UINT32_MAX ? Attempt : Attempt + 1u, 0u)) {
             Error.eCode = XLLM_ERROR_HOOK;
             Retryable = false;
             break;
@@ -566,18 +626,18 @@ done:
 xllm_result MdoModelComplete(xllm_client* Client, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
-    return MdoModelsComplete(Client, Request, Callbacks, Response, Error, false, NULL, NULL, NULL);
+    return MdoModelsComplete(Client, Request, Callbacks, Response, Error, false, NULL, NULL, NULL, NULL, 0);
 }
 
 xllm_result MdoModelCompleteRestartable(xllm_client* Client, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
-    return MdoModelsComplete(Client, Request, Callbacks, Response, Error, true, NULL, NULL, NULL);
+    return MdoModelsComplete(Client, Request, Callbacks, Response, Error, true, NULL, NULL, NULL, NULL, 0);
 }
 
 xllm_result MdoModelCompleteRestartableObserved(xllm_client* Client, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error,
     const MdoModelRetryObserver* Observer)
 {
-    return MdoModelsComplete(Client, Request, Callbacks, Response, Error, true, NULL, NULL, Observer);
+    return MdoModelsComplete(Client, Request, Callbacks, Response, Error, true, NULL, NULL, Observer, NULL, 0);
 }
