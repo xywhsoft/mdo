@@ -25,11 +25,12 @@ static bool MdoParameterSet(xvalue* Fields, cstr Name, const xvalue* Value,
     xrtValueRelease(Field); return Ok;
 }
 
-static bool MdoParameterPositive(const xvalue* Value)
+static uint32 MdoParameterTokenCount(const xvalue* Value)
 {
     uint64 U; int64 I;
-    return (xrtValueGetUInt(Value, &U) && U > 0 && U <= UINT32_MAX) ||
-        (xrtValueGetInt(Value, &I) && I > 0 && I <= UINT32_MAX);
+    if (xrtValueGetUInt(Value, &U) && U <= UINT32_MAX) return (uint32)U;
+    if (xrtValueGetInt(Value, &I) && I > 0 && I <= UINT32_MAX) return (uint32)I;
+    return 0;
 }
 
 static xvalue* MdoParameterApiFields(const xvalue* Row)
@@ -37,22 +38,22 @@ static xvalue* MdoParameterApiFields(const xvalue* Row)
     xvalue* Fields = xrtValueObject(); xvalue* Reasoning = NULL;
     const xvalue* Top = xrtValueObjectGet(Row, XRT_STR_LITERAL("top_provider"));
     const xvalue* Context = xrtValueObjectGet(Top, XRT_STR_LITERAL("context_length"));
-    if (!MdoParameterPositive(Context)) Context = xrtValueObjectGet(Row, XRT_STR_LITERAL("context_length"));
-    if (!MdoParameterPositive(Context)) Context = xrtValueObjectGet(Row, XRT_STR_LITERAL("context_window"));
+    if (!MdoParameterTokenCount(Context)) Context = xrtValueObjectGet(Row, XRT_STR_LITERAL("context_length"));
+    if (!MdoParameterTokenCount(Context)) Context = xrtValueObjectGet(Row, XRT_STR_LITERAL("context_window"));
     const xvalue* Input = xrtValueObjectGet(Row, XRT_STR_LITERAL("max_input_tokens"));
     const xvalue* Output = xrtValueObjectGet(Top, XRT_STR_LITERAL("max_completion_tokens"));
-    if (!MdoParameterPositive(Output)) Output = xrtValueObjectGet(Row, XRT_STR_LITERAL("max_tokens"));
-    if (!MdoParameterPositive(Output)) Output = xrtValueObjectGet(Row, XRT_STR_LITERAL("max_output_tokens"));
+    if (!MdoParameterTokenCount(Output)) Output = xrtValueObjectGet(Row, XRT_STR_LITERAL("max_tokens"));
+    if (!MdoParameterTokenCount(Output)) Output = xrtValueObjectGet(Row, XRT_STR_LITERAL("max_output_tokens"));
     /* Anthropic publishes an input limit, not a shared input+output window. */
-    if (MdoParameterPositive(Input)) {
+    if (MdoParameterTokenCount(Input)) {
         xrtValueObjectSet(Fields, XRT_STR_LITERAL("max_input_tokens"), (xvalue*)Input);
-        if (!MdoParameterPositive(Context)) {
+        if (!MdoParameterTokenCount(Context)) {
             Context = Input;
             MdoApiValueSetString(Fields, "window_mode", "split-input-output");
         }
     }
-    if (MdoParameterPositive(Context)) xrtValueObjectSet(Fields, XRT_STR_LITERAL("context_tokens"), (xvalue*)Context);
-    if (MdoParameterPositive(Output)) xrtValueObjectSet(Fields, XRT_STR_LITERAL("max_output_tokens"), (xvalue*)Output);
+    if (MdoParameterTokenCount(Context)) xrtValueObjectSet(Fields, XRT_STR_LITERAL("context_tokens"), (xvalue*)Context);
+    if (MdoParameterTokenCount(Output)) xrtValueObjectSet(Fields, XRT_STR_LITERAL("max_output_tokens"), (xvalue*)Output);
     const xvalue* Caps = xrtValueObjectGet(Row, XRT_STR_LITERAL("capabilities"));
     const xvalue* Thinking = xrtValueObjectGet(Caps, XRT_STR_LITERAL("thinking"));
     const xvalue* Effort = xrtValueObjectGet(Caps, XRT_STR_LITERAL("effort"));
@@ -149,6 +150,19 @@ static xvalue* MdoParameterResolve(const xvalue* Registry, cstr Endpoint, cstr P
     }
     bool Recommendation = !Match && !KnownHost && !Ambiguous; if (Recommendation) Match = Upstream;
     const xvalue* Defaults = xrtValueObjectGet(Match, XRT_STR_LITERAL("fields"));
+    /* An explicitly verified shared window for this endpoint bounds discovery.
+     * Smaller API limits still apply, including account-specific restrictions. */
+    if (Match && !Recommendation && MdoParameterTextEqual(
+            xrtValueObjectGet(Defaults, XRT_STR_LITERAL("window_mode")), "shared-context")) {
+        const char* const Limits[] = { "context_tokens", "max_input_tokens", "max_output_tokens" };
+        xrtValueObjectRemove(Api, XRT_STR_LITERAL("window_mode"));
+        for (size_t i = 0; i < sizeof(Limits) / sizeof(Limits[0]); ++i) {
+            xstrview Key = xrtStrView(Limits[i]);
+            uint32 Ceiling = MdoParameterTokenCount(xrtValueObjectGet(Defaults, Key));
+            if (Ceiling && MdoParameterTokenCount(xrtValueObjectGet(Api, Key)) > Ceiling)
+                xrtValueObjectRemove(Api, Key);
+        }
+    }
     /* DeepSeek /models lists effort levels for thinking-on only. Its exact
      * service recommendation also declares the separate thinking-off mode. */
     if(Match && !Recommendation && !strncmp(Endpoint,"https://api.deepseek.com/",strlen("https://api.deepseek.com/")) &&

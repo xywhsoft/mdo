@@ -99,3 +99,29 @@ test("profiles outside the current runtime context limit are rejected before sav
   const r=record();r.fields.context_tokens=field(64000);r.fields.window_mode=field("split-input-output");
   const draft=parameterDraft(r);assert(parameterIssues(draft).includes("max_output_tokens"));
 });
+
+test("an exact shared window bounds discovered limits and preserves narrower API or manual values", () => {
+  const incoming = record({ kind: "provider-default" });
+  incoming.fields.context_tokens = field(1048576);
+  incoming.fields.max_input_tokens = field(1048576);
+  incoming.fields.max_output_tokens = field(1048576);
+  incoming.fields.window_mode = field("shared-context");
+  incoming.request_defaults = { output_tokens: 65536 };
+  const previous = { fields: {
+    context_tokens: { value: 2097152, source: "api" },
+    max_input_tokens: { value: 2097152, source: "api" },
+    max_output_tokens: { value: 131072, source: "api" },
+    window_mode: { value: "split-input-output", source: "api" },
+  } };
+  const profile = applyParameters(model, parameterDraft(mergeParameterRecord(previous, incoming)));
+  assert.equal(profile.window.mode, "shared-context");
+  assert.equal(profile.window.context_tokens, 1048576);
+  assert.equal(profile.window.max_input_tokens, 1048576);
+  assert.equal(profile.window.max_output_tokens, 131072);
+  assert.equal(profile.output_budget.tokens, 65536);
+  incoming.fields.window_mode.source = "upstream-recommendation";
+  assert.equal(mergeParameterRecord(previous, incoming).fields.context_tokens.value, 2097152);
+  incoming.fields.window_mode.source = "server";
+  previous.fields.context_tokens.source = "manual";
+  assert.equal(mergeParameterRecord(previous, incoming).fields.context_tokens.value, 2097152);
+});

@@ -26,12 +26,17 @@ export function applyInputModalities(model, record) {
   return normalizeMedia(result);
 }
 
-// A fresh public recommendation may replace only advisory fields. An API
-// declaration or an explicit user edit wins; legacy request limits stay intact.
+// An exact, verified shared window bounds API discovery. Manual fields and
+// smaller API limits still win, and upstream recommendations stay advisory.
 export function mergeParameterRecord(previous, incoming) {
   const result = structuredClone(incoming);
   result.fields ||= {};
-  for (const [key, field] of Object.entries(previous?.fields || {}))
+  const mode = result.fields.window_mode;
+  const shared = mode?.source === "server" && mode.value === "shared-context";
+  for (const [key, field] of Object.entries(previous?.fields || {})) {
+    if (shared && field.source === "api" && (key === "window_mode" ||
+        (["context_tokens", "max_input_tokens", "max_output_tokens"].includes(key) && field.value > result.fields[key]?.value))) continue;
     if (["manual", "api"].includes(field.source) || !result.fields[key]) result.fields[key] = structuredClone(field);
+  }
   return result;
 }

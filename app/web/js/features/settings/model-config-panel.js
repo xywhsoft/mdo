@@ -95,10 +95,12 @@ export function createModelConfigPanel(container) {
         first = false;
         for (const model of models) {
           const incoming = response.data.items.find(row => row.id === model.wire_model);
-          if (!incoming || incoming.catalog_stale || incoming.catalog_unavailable || incoming.registry_version === model.parameters.registry_version) continue;
+          if (!incoming || incoming.catalog_stale || incoming.catalog_unavailable) continue;
           const record = mergeParameterRecord(model.parameters, incoming), parameters = parameterDraft(record, model);
           if (parameterIssues(parameters).length) continue;
           const updated = applyParameters(model, parameters);
+          if (incoming.registry_version === model.parameters.registry_version &&
+              JSON.stringify(updated.window) === JSON.stringify(model.window)) continue;
           if (JSON.stringify(updated) !== JSON.stringify(model)) { next.items[next.items.indexOf(model)] = updated; changed = true; }
         }
       }
