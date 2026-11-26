@@ -158,9 +158,9 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
     xvalue* Item = xrtValueObject();
     char Attachments[4][33] = {{ 0 }};
     size_t AttachmentCount = 0u;
-    size_t TextSize = Event->Text != NULL ? strlen(Event->Text) : 0u;
-    bool Truncated = Event->TextTruncated;
-    xstrview Text = MdoApiEventText(Event->Text, TextSize,
+    size_t TextSize = Event->Text != NULL && !Event->GoalContinuation ? strlen(Event->Text) : 0u;
+    bool Truncated = Event->TextTruncated && !Event->GoalContinuation;
+    xstrview Text = MdoApiEventText(Event->GoalContinuation ? "" : Event->Text, TextSize,
         TextLimit,
         &Truncated);
     bool Ok = Item != NULL &&
@@ -202,6 +202,8 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetBool(Item,"stream_volatile",Event->StreamVolatile);
     if (Ok && Event->QueueItemId[0])
         Ok = MdoApiValueSetString(Item, "queue_item_id", Event->QueueItemId);
+    if (Ok && Event->GoalContinuation)
+        Ok = MdoApiValueSetBool(Item, "goal_continuation", true);
     if (Ok) Ok = MdoApiValueSetUInt(Item, "input_tokens", Event->InputTokens) &&
         MdoApiValueSetUInt(Item, "output_tokens", Event->OutputTokens) &&
         MdoApiValueSetUInt(Item, "total_tokens", Event->TotalTokens);

@@ -87,7 +87,7 @@ export function createConversationNavigation({ scroller, container, onReveal, on
     rows.get(previewFor)?.removeAttribute("aria-describedby");
     previewFor = turn.first_event_id;
     emphasize(button);
-    preview.replaceChildren(element("strong", { text: turn.question ||
+    preview.replaceChildren(element("strong", { text: (turn.goal_continuation ? t("goal.continuation") : turn.question) ||
       uiMessage("timeline.emptyPrompt", {}, "附件任务") }), element("p", {
       text: turn.answer || uiMessage("timeline.noReplyYet", {}, "尚无回复") }));
     preview.hidden = false;
@@ -205,7 +205,8 @@ export function createConversationNavigation({ scroller, container, onReveal, on
           button.addEventListener("click", () => { hide(); void jump(button, summaries.get(id)); });
           rows.set(id, button);
         }
-        writeUiAttribute(button, "aria-label", (turn.question || t("timeline.emptyPrompt", {}, "附件任务")).slice(0, 200));
+        writeUiAttribute(button, "aria-label", ((turn.goal_continuation ? t("goal.continuation") : turn.question) ||
+          t("timeline.emptyPrompt", {}, "附件任务")).slice(0, 200));
         if (button !== cursor) marks.insertBefore(button, cursor);
         cursor = button.nextSibling;
       }

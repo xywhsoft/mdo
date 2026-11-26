@@ -137,6 +137,7 @@ struct MdoAgentSession {
     xatomic32 Refs;
     xwork_agent* Agent;
     MdoAskBinding* AskBinding;
+    void* InteractiveToolData;
     MdoAgentOwner* Owner;
     char* AgentId;
     char* ModuleId;
@@ -1163,6 +1164,7 @@ static void MdoAgentSessionFree(MdoAgentSession* Session)
     xworkAgentDestroy(Session->Agent);
     MdoModuleAgentUnbindContext(Session->Agent);
     MdoAskBindingDestroy(Session->AskBinding);
+    xrtFree(Session->InteractiveToolData);
     MdoAgentOwnerRelease(Session->Owner);
     xrtFree(Session->AgentId);
     xrtFree(Session->ModuleId);
@@ -2039,6 +2041,16 @@ bool MdoAgentSessionDriveNative(MdoAgentSession* Session,MdoAgentNativeDriveFn D
         if(!MdoAgentLedgerCheckpoint(Session,&ModelError)){Ok=false;MdoAgentsModelError(Error,&ModelError,"Native Agent driver could not checkpoint its history");}}
     xworkAgentRunEnd(Session->Agent);
 done:MdoAgentSessionRelease(Session);return Ok;
+}
+
+bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
+    const xwork_tool_definition* Tool, xwork_agent** Owner, xwork_error* Error)
+{
+    if (!Session || !Tool || !Owner || Session->InteractiveToolData ||
+        !xworkAgentRegisterTool(Session->Agent, Tool, Error)) return false;
+    Session->InteractiveToolData = Tool->pUserData;
+    *Owner = Session->Agent;
+    return true;
 }
 
 #include "browser_use_native_tool_failure.inc.c"

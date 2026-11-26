@@ -1,0 +1,10 @@
+{
+  "kind": "commands",
+  "name": "goal",
+  "alias": "goal",
+  "entry": "command.c",
+  "description": "设置或查看会话的长期目标",
+  "platforms": ["any"],
+  "author": "墨斗",
+  "id": "command:goal"
+}

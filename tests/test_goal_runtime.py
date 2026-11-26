@@ -1,0 +1,235 @@
+"""Exercise session goals against a native host and an isolated model fixture."""
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from test_api_runtime import ROOT, free_port, request, wait_ready, write_site
+from test_packed_queue_start_recovery import configure_model
+
+
+def wait_for(probe, description):
+    deadline = time.monotonic() + 18
+    while time.monotonic() < deadline:
+        if result := probe():
+            return result
+        time.sleep(0.05)
+    raise AssertionError(description)
+
+
+def check(host):
+    calls = []
+    retry_attempts = 0
+    release = threading.Event()
+    release.set()
+
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            nonlocal retry_attempts
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            current = payload["messages"][-1]
+            content = current.get("content", "")
+            arguments = None
+            goal_tool = any(tool["function"]["name"] == "goal"
+                            for tool in payload.get("tools", []) if tool["type"] == "function")
+            if current["role"] == "user":
+                if content.startswith("开启一项长期任务") and goal_tool:
+                    arguments = dict(action="create", objective="Natural goal fixture")
+                elif "finish fixture" in content and goal_tool:
+                    arguments = dict(action="update", generation=1,
+                                     evidence="Fixture test exited with code 0.", result="complete")
+            calls.append((content, goal_tool))
+            release.wait(20)
+            if current["role"] == "user" and "temporary model error fixture" in content:
+                retry_attempts += 1
+                if retry_attempts == 1:
+                    data = b'{"error":{"message":"temporary fixture error"}}'
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Retry-After", "1")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+            message = {"role": "assistant", "content": "Fixture reply."}
+            safe_read = current["role"] == "user" and "safe read restart fixture" in content
+            if arguments or safe_read:
+                message.update(content=None, tool_calls=[{
+                    "id": f"call_{len(calls)}", "type": "function",
+                    "function": {"name": "read" if safe_read else "goal",
+                                 "arguments": json.dumps({"path": "fixture.txt"} if safe_read else arguments)},
+                }])
+            data = json.dumps({"id": "goal-fixture", "object": "chat.completion",
+                "choices": [{"index": 0, "message": message,
+                             "finish_reason": "tool_calls" if "tool_calls" in message else "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                pass
+
+    peer = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    thread = threading.Thread(target=peer.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="goal-runtime-", dir=ROOT / ".build") as raw:
+            folder = Path(raw)
+            port = free_port()
+            config = write_site(folder, port)
+            # Current development version intentionally gates the full 1.0
+            # build until legacy Home paths are removed. Isolate that gate.
+            unity = folder / "generated/mdo_unity.c"
+            unity.write_text("#define MDO_VERSION_CODE 0x05000909u\n" +
+                             unity.read_text(encoding="utf-8"), encoding="utf-8")
+            bridge = folder / "src/sessions/events.c"
+            source = bridge.read_text(encoding="utf-8")
+            injection = """    if (Event->eKind == XWORK_EVENT_TOOL_START && Event->sToolName &&
+            !strcmp(Event->sToolName, "read") && getenv("MDO_GOAL_PROBE_HOLD_READ")) {
+        (void)MdoHomeAtomicWrite("goal-probe-read-started", "1", 1u, false);
+        (void)xrtSleep(30000u);
+    }
+"""
+            assert source.count("    UserEvent = *Event;") == 1
+            bridge.write_text(source.replace("    UserEvent = *Event;", injection + "    UserEvent = *Event;"),
+                              encoding="utf-8")
+            env = dict(os.environ, MDO_HOME=str(folder / "home"), USE_WEBVIEW="0",
+                       MDO_QUEUE_FIXTURE_KEY="fixture")
+
+            def call(method, path, body=None, status=200, etag=None):
+                headers = {"Content-Type": "application/json"}
+                if etag:
+                    headers["If-Match"] = etag
+                code, response, raw = request(port, method, "/api/v1" + path, headers=headers,
+                    body=json.dumps(body).encode() if body is not None else None)
+                assert code == status, (method, path, code, raw)
+                return json.loads(raw), response
+
+            def session(title):
+                response, _ = call("POST", "/sessions", {
+                    "project_id": "default", "title": title, "model_id": "queue-fixture",
+                    "reasoning_effort": "none", "permission_profile": "balanced",
+                }, 201)
+                return f'/projects/default/sessions/{response["data"]["id"]}'
+
+            def create(path, objective, **options):
+                _, headers = call("GET", path + "/goal")
+                call("PUT", path + "/goal", {"action": "create", "objective": objective, **options},
+                     etag=headers["etag"])
+
+            def state(path, expected):
+                goal = call("GET", path + "/goal")[0]["data"]
+                return goal if goal["status"] == expected and not goal["running"] else None
+
+            def restart(previous, log):
+                if previous:
+                    previous.kill()
+                    previous.wait(timeout=15)
+                process = subprocess.Popen([str(host), str(config)], cwd=folder, env=env,
+                    stdout=log, stderr=log, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                try:
+                    wait_ready(port, process)
+                except BaseException:
+                    process.terminate()
+                    process.wait(timeout=15)
+                    raise
+                return process
+
+            with (folder / "xs.log").open("wb") as log:
+                process = restart(None, log)
+                try:
+                    configure_model(port, f"http://127.0.0.1:{peer.server_port}/v1/chat/completions")
+                    complete = session("Completion")
+                    create(complete, "finish fixture", criteria="Fixture test passes")
+                    finished = wait_for(lambda: state(complete, "complete"), "Goal never completed")
+                    assert finished["tokens"] == 30 and finished["rounds"] == 1, finished
+                    events = call("GET", complete + "/events")[0]["data"]["items"]
+                    markers = [item for item in events if item.get("goal_continuation")]
+                    assert len(markers) == 1 and markers[0]["text"] == "", markers
+
+                    natural = session("Natural language")
+                    call("POST", natural + "/runs", {"prompt": "开启一项长期任务，完成测试"}, 202)
+                    blocked = wait_for(lambda: state(natural, "blocked"), "Idle turns did not stop")
+                    assert blocked["objective"] == "Natural goal fixture" and blocked["reason"] == "no_progress"
+
+                    priority = session("Queue priority")
+                    before = len(calls)
+                    release.clear()
+                    create(priority, "priority fixture", token_budget=30)
+                    wait_for(lambda: len(calls) > before, "First goal turn not submitted")
+                    call("POST", priority + "/queue", {
+                        "id": "a" * 32, "text": "Process this user message first",
+                        "first": False, "managed": True,
+                    }, 201)
+                    release.set()
+                    wait_for(lambda: state(priority, "budget_limited"), "Goal did not honor its budget")
+                    assert [text.startswith("Continue the active goal") for text, _ in calls[before:]] == [True, False, True]
+
+                    transient = session("Transient recovery")
+                    create(transient, "temporary model error fixture", token_budget=15)
+                    recovered = wait_for(lambda: state(transient, "budget_limited"), "Network retry did not recover the goal")
+                    assert retry_attempts == 2 and recovered["rounds"] == 1, recovered
+
+                    stopped = session("Explicit stop")
+                    before = len(calls)
+                    release.clear()
+                    create(stopped, "stop fixture")
+                    wait_for(lambda: len(calls) > before, "Stop fixture never started")
+                    runs = call("GET", "/runs")[0]["data"]["items"]
+                    run = next(item for item in runs if item["goal_continuation"] and not item["terminal"])
+                    call("DELETE", "/runs/" + run["id"])
+                    release.set()
+                    wait_for(lambda: state(stopped, "paused"), "Stop did not pause the goal")
+                    assert len(calls) == before + 1, calls[before:]
+
+                    interrupted = session("Interrupted goal")
+                    before = len(calls)
+                    release.clear()
+                    create(interrupted, "restart fixture")
+                    wait_for(lambda: len(calls) > before, "Restart fixture never started")
+                    process = restart(process, log)
+                    release.set()
+                    wait_for(lambda: state(interrupted, "waiting"), "Uncertain model request was replayed")
+                    assert state(stopped, "paused") and state(complete, "complete")
+                    time.sleep(0.6)
+                    assert len(calls) == before + 1, calls[before:]
+
+                    safe = session("Safe tool recovery after restart")
+                    env["MDO_GOAL_PROBE_HOLD_READ"] = "1"
+                    process = restart(process, log)
+                    before = len(calls)
+                    create(safe, "safe read restart fixture", token_budget=30)
+                    wait_for(lambda: (folder / "home/goal-probe-read-started").is_file(),
+                             "Safe read was not interrupted")
+                    env.pop("MDO_GOAL_PROBE_HOLD_READ")
+                    process = restart(process, log)
+                    recovered = wait_for(lambda: state(safe, "budget_limited"),
+                                         "Safe read did not automatically recover")
+                    assert len(calls) == before + 2 and recovered["tokens"] == 30, (recovered, calls[before:])
+                finally:
+                    release.set()
+                    if process.poll() is None:
+                        process.terminate()
+                    process.wait(timeout=15)
+    finally:
+        peer.shutdown()
+        peer.server_close()
+        thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", required=True, type=Path)
+    check(parser.parse_args().host.resolve())
+    print("PASS: goal creation, completion, queue priority, budget, stop, transient retry and safe crash recovery")

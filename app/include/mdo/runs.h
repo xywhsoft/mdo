@@ -69,6 +69,7 @@ typedef struct MdoRunStartOptions {
     /* Publish the cancellable native identity before opening/preparing a
      * session. A false return fences a cancelled queue submission. */
     bool (*OnReserved)(void* UserData, const char* RunId, xwork_error* Error);
+    bool GoalContinuation; /* Internal only. Preserve any interrupted turn. */
 } MdoRunStartOptions;
 
 typedef struct MdoRunInfo {
@@ -99,6 +100,7 @@ typedef struct MdoRunInfo {
     bool Terminal;
     bool CancelRequested;
     bool Resume;
+    bool GoalContinuation;
     bool FinalTextAvailable;
     bool FinalTextTruncated;
     char Id[MDO_RUN_ID_CAPACITY];

@@ -198,7 +198,10 @@ export function eventsToTimeline(events, historyLost = false,
         runUsages.set(`${runKey}:${Number(event.event_id) || 0}`,
           { calls: 0, input: 0, output: 0, modelSeconds: 0,
             valid: true, durationValid: true });
-        if (event.agent_depth === 0 && Number(event.user_message_sequence) > 0) {
+        if (event.goal_continuation) {
+          latestMainPrompt = null;
+          promptsByRun.delete(runKey);
+        } else if (event.agent_depth === 0 && Number(event.user_message_sequence) > 0) {
           latestMainPrompt = {
             sourceEventId: Number(event.event_id),
             sequence: Number(event.user_message_sequence),
@@ -227,6 +230,10 @@ export function eventsToTimeline(events, historyLost = false,
             role: t("timeline.subagent", {}, "子 Agent"),
             text: event.text || t("timeline.subagentStarted", {}, "子 Agent 已启动"),
             state: "running", time: event.time, meta: `depth ${event.agent_depth}` });
+        } else if (event.goal_continuation) {
+          items.push({ key: `goal-${event.event_id}`, kind: "system",
+            role: t("goal.title"), text: t("goal.continuation"), state: "done", time: event.time,
+            sourceEventId: event.event_id });
         } else if (Number(event.schema_version) >= 3 &&
                    Number(event.user_message_sequence || 0) === 0) {
           const start = Number(event.event_id);
@@ -269,7 +276,7 @@ export function eventsToTimeline(events, historyLost = false,
         {
           const input = event.action_prompt;
           if (!(event.agent_depth > 0) && !promptsByRun.has(runKey) &&
-              input?.kind === "agent_start" && input.agent_depth === 0 && input.schema_version >= 3 &&
+              input?.kind === "agent_start" && !input.goal_continuation && input.agent_depth === 0 && input.schema_version >= 3 &&
               Number.isSafeInteger(input.event_id) && input.event_id > 0 && input.event_id < event.event_id &&
               Number.isSafeInteger(input.user_message_sequence) && input.user_message_sequence > 0 &&
               input.projection_epoch === event.projection_epoch) {

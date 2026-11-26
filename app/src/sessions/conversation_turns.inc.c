@@ -8,6 +8,7 @@ typedef struct MdoConversationSummary {
     uint64 End;
     int64 Time;
     const char* State;
+    bool GoalContinuation;
     char Question[MDO_CONVERSATION_SUMMARY_BYTES + 1u];
     char Answer[MDO_CONVERSATION_SUMMARY_BYTES + 1u];
 } MdoConversationSummary;
@@ -46,7 +47,9 @@ static xvalue* MdoConversationSummaryValue(const MdoConversationSummary* Turn)
          !MdoEventsObjectTake(Item, "time", xrtValueInt(Turn->Time)) ||
          !MdoEventsObjectString(Item, "state", Turn->State, strlen(Turn->State)) ||
          !MdoEventsObjectString(Item, "question", Turn->Question, strlen(Turn->Question)) ||
-         !MdoEventsObjectString(Item, "answer", Turn->Answer, strlen(Turn->Answer)) ) {
+         !MdoEventsObjectString(Item, "answer", Turn->Answer, strlen(Turn->Answer)) ||
+         (Turn->GoalContinuation &&
+          !MdoEventsObjectTake(Item, "goal_continuation", xrtValueBool(true))) ) {
         xrtValueRelease(Item);
         return NULL;
     }
@@ -128,10 +131,11 @@ xvalue* MdoSessionConversationTurns(const char* Project, const char* Session,
                 if ( Event->AgentTurn == FinalModelTurn && Event->RunId == FinalRun )
                     MdoConversationPrepend(Turn.Answer, Event->Text);
             } else if ( Event->Kind == XWORK_EVENT_AGENT_START &&
-                        (Event->UserMessageSequence > 0u || Event->SchemaVersion < 3u) ) {
+                        (Event->GoalContinuation || Event->UserMessageSequence > 0u || Event->SchemaVersion < 3u) ) {
                 Turn.First = Event->EventId;
                 Turn.Time = Event->OccurredAt;
-                MdoConversationPrefix(Turn.Question, Event->Text);
+                Turn.GoalContinuation = Event->GoalContinuation;
+                if (!Turn.GoalContinuation) MdoConversationPrefix(Turn.Question, Event->Text);
                 if ( Before == 0u || Turn.First < Before ) {
                     if ( Count == Limit ) HasMore = true;
                     else Turns[Count++] = Turn;

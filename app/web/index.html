@@ -216,6 +216,11 @@
       </section>
 
       <section class="composer-region" aria-label="发送消息" data-i18n-aria-label="composer.region">
+        <div class="goal-bar" id="goal-bar" hidden>
+          <button class="goal-summary" type="button" id="goal-open"><span class="icon" data-icon="flag" aria-hidden="true"></span><span id="goal-summary"></span></button>
+          <span class="goal-status" id="goal-status" role="status"></span>
+          <button class="secondary-button" type="button" id="goal-toggle"></button>
+        </div>
         <div class="conversation-docks" id="conversation-docks" aria-live="polite" hidden></div>
         <div class="account-search-notice" id="account-search-notice" hidden aria-live="polite"></div>
         <div class="composer-error" id="composer-error" role="alert" hidden></div>
@@ -378,6 +383,7 @@
               <button type="button" data-settings-section="models" data-i18n="settings.models">模型管理</button>
               <button type="button" data-settings-section="memory" data-i18n="settings.memoryManagement">记忆管理</button>
               <button type="button" data-settings-section="web" data-i18n="settings.web">网络</button>
+              <button type="button" data-settings-section="web-search" data-i18n="searchSettings.title">网络搜索</button>
             </div>
             <div data-settings-group>
               <p data-settings-group-label data-i18n="settings.extended">扩展能力</p>
@@ -490,13 +496,13 @@
                   <div><label for="setting-parallel-subagents" data-i18n="settings.parallelSubagents">并行子 Agent 数</label><p data-i18n="settings.parallelSubagentsDescription">设为 0 可关闭并行子 Agent。</p></div>
                   <input id="setting-parallel-subagents" name="max_parallel_subagents" type="number" min="0" max="16" required>
                 </div>
-                <label class="setting-switch"><span><strong data-i18n="settings.webSearchEnabled">允许联机搜索</strong><small data-i18n="settings.webSearchEnabledDescription">仅登录账号后可用，Agent 按权限策略调用联网搜索工具。</small></span><input name="web_search" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
+                <label class="setting-switch"><span><strong data-i18n="settings.webSearchEnabled">允许联机搜索</strong><small data-i18n="settings.webSearchEnabledDescription">Agent 按权限策略调用「网络搜索」所选的服务。</small></span><input name="web_search" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch"><span><strong data-i18n="settings.memoryEnabled">启用记忆</strong><small data-i18n="settings.memoryEnabledDescription">新会话固定当前全局和项目记忆快照。</small></span><input name="memory" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch"><span><strong data-i18n="settings.schedulesEnabled">启用计划任务</strong><small data-i18n="settings.schedulesEnabledDescription">允许宿主恢复并执行已配置的计划。</small></span><input name="schedules" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
               </section>
 
               <section class="settings-section" data-settings-panel="web" aria-labelledby="settings-web-title" hidden>
-                <div class="settings-section-heading"><h2 id="settings-web-title" data-i18n="settings.web">网络</h2><p data-i18n="settings.webDescription">配置模型请求的代理和证书；联网搜索使用已登录账号，无需单独配置。</p></div>
+                <div class="settings-section-heading"><h2 id="settings-web-title" data-i18n="settings.web">网络</h2><p data-i18n="settings.webDescription">配置模型请求和下载中心的全局代理与证书。</p></div>
                 <div class="setting-row setting-row-wide">
                   <div><label for="setting-ca-pem" data-i18n="settings.caPem">自定义 CA 证书</label><p data-i18n="settings.caPemDescription">模型 HTTPS 请求信任便携 Home 中的 PEM 文件，例如 certs/company.pem；留空使用系统证书。</p></div>
                   <input id="setting-ca-pem" name="ca_pem_path" type="text" maxlength="511" placeholder="certs/company.pem" autocomplete="off" spellcheck="false">
@@ -519,6 +525,37 @@
                 </div>
               </section>
             </form>
+
+              <section class="settings-section search-settings-section" data-settings-panel="web-search" aria-labelledby="settings-web-search-title" hidden>
+                <div class="settings-section-heading"><h2 id="settings-web-search-title" data-i18n="searchSettings.title">网络搜索</h2></div>
+                <form id="search-source-form">
+                  <div class="setting-row">
+                    <div><label for="search-source" data-i18n="searchSettings.source">使用的服务</label><p data-i18n="searchSettings.sourceDescription">墨斗搜索使用墨斗账号。自配服务使用对应平台的 API Key。</p></div>
+                    <select id="search-source" disabled><option value="mdo" data-i18n="searchSettings.managed">墨斗搜索</option><option value="bocha" data-i18n="searchSettings.bocha">博查</option><option value="glm" data-i18n="searchSettings.glm">智谱 GLM</option><option value="zai">Z.ai</option><option value="deepseek">DeepSeek</option></select>
+                  </div>
+                  <div class="search-settings-actions"><button class="primary-button" id="save-search-source" type="submit" data-i18n="searchSettings.apply" disabled>应用服务</button></div>
+                </form>
+                <form id="search-provider-form">
+                  <div class="setting-row">
+                    <div><label for="search-profile" data-i18n="searchSettings.profile">配置平台</label></div>
+                    <select id="search-profile" disabled><option value="bocha" data-i18n="searchSettings.bocha">博查</option><option value="glm" data-i18n="searchSettings.glm">智谱 GLM</option><option value="zai">Z.ai</option><option value="deepseek">DeepSeek</option></select>
+                  </div>
+                  <div class="setting-row setting-row-wide">
+                    <div><label for="search-api-key">API Key</label><p id="search-key-status"></p></div>
+                    <input id="search-api-key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" disabled>
+                  </div>
+                  <div class="setting-row" id="search-glm-engine-row" hidden>
+                    <label for="search-glm-engine" data-i18n="searchSettings.engine">搜索引擎</label>
+                    <select id="search-glm-engine"><option value="search_std">Search Std</option><option value="search_pro">Search Pro</option></select>
+                  </div>
+                  <div class="search-settings-actions">
+                    <button class="primary-button" id="save-search-profile" type="submit" data-i18n="searchSettings.save" disabled>保存平台配置</button>
+                    <button class="secondary-button" id="remove-search-key" type="button" data-i18n="searchSettings.remove" hidden>移除 API Key</button>
+                  </div>
+                </form>
+                <p id="search-settings-status" class="credential-state" role="status"></p>
+                <button class="secondary-button" id="reload-search-settings" type="button" data-i18n="searchSettings.retry" hidden>重新读取</button>
+              </section>
 
               <section class="settings-section resource-section" data-settings-panel="models" hidden><div class="settings-section-heading"><h2 data-i18n="settings.models">模型管理</h2><p data-i18n="modelConfig.description">管理 Provider、模型能力与默认模型。ornith-1.5-35b 始终保留为内置免费模型。</p></div><div id="settings-models-list"></div></section>
               <section class="settings-section resource-section" data-settings-panel="agents" hidden><div class="settings-section-heading"><h2>Agent</h2></div><div data-extension-manager="agents"></div></section>
@@ -550,7 +587,7 @@
               </aside>
             </section>
             <section class="settings-section resource-section account-panel" id="account-panel" data-settings-panel="account" hidden>
-              <div class="settings-section-heading"><h2 data-i18n="account.title">账号</h2><p data-i18n="account.description">登录网站账号以使用联网搜索。本地项目、会话和模型无需登录。</p></div>
+              <div class="settings-section-heading"><h2 data-i18n="account.title">账号</h2><p data-i18n="account.description">登录墨斗账号可使用在线模型、墨斗搜索和扩展商店。本地项目、会话、自配模型和自配搜索无需登录。</p></div>
               <div data-account-body></div>
             </section>
             <section class="settings-section resource-section memory-section" data-settings-panel="memory" aria-labelledby="settings-memory-title" hidden>
@@ -757,6 +794,28 @@
         </form>
       </div>
     </div>
+  </dialog>
+
+  <dialog class="app-dialog" id="goal-dialog" aria-labelledby="goal-dialog-title">
+    <form class="dialog-card" id="goal-form">
+      <header>
+        <h2 id="goal-dialog-title" data-i18n="goal.title">长期目标</h2>
+        <button class="icon-button" type="button" id="goal-close" aria-label="关闭" data-i18n-aria-label="layers.close"><span class="icon" data-icon="close" aria-hidden="true"></span></button>
+      </header>
+      <div class="dialog-fields">
+        <p class="goal-details" id="goal-details" hidden></p>
+        <label><span data-i18n="goal.objective">目标</span><textarea name="objective" rows="3" maxlength="8192" required></textarea></label>
+        <label><span data-i18n="goal.criteria">验收条件</span><textarea name="criteria" rows="2" maxlength="4096"></textarea></label>
+        <label><span data-i18n="goal.budget">Token 预算（可选）</span><input name="token_budget" type="number" min="1" step="1" max="9007199254740991" inputmode="numeric"></label>
+        <p class="goal-details" id="goal-evidence" hidden></p>
+        <p class="goal-details" id="goal-next" hidden></p>
+      </div>
+      <div class="dialog-error" id="goal-error" role="alert" hidden></div>
+      <footer>
+        <button class="secondary-button" type="button" id="goal-clear" data-i18n="goal.clear">清除目标</button>
+        <button class="primary-button" type="submit" id="goal-save"></button>
+      </footer>
+    </form>
   </dialog>
 
   <dialog class="app-dialog" id="session-action-dialog" aria-labelledby="session-action-title">

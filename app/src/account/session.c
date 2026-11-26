@@ -431,6 +431,16 @@ bool MdoAccountHasSession(void)
         !MdoDeadlineExpired(g_MdoAccount.Tokens.Expires)));
     xrtMutexUnlock(g_MdoAccount.Lock); return live;
 }
+
+uint64 MdoAccountMemberIdentity(void)
+{
+    if (!g_MdoAccount.Initialized) return 0u;
+    xrtMutexLock(g_MdoAccount.Lock);
+    uint64 Member = g_MdoAccount.Tokens.MemberId ?
+        g_MdoAccount.Tokens.MemberId : g_MdoAccount.ExpiredMemberId;
+    xrtMutexUnlock(g_MdoAccount.Lock);
+    return Member;
+}
 xvalue* MdoAccountSnapshot(void)
 {
     if (!g_MdoAccount.Initialized) return NULL;

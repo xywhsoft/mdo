@@ -70,6 +70,8 @@ bool MdoApplicationRunRoutePrepare(const MdoRunStartOptions* O,cstr Id,MdoSessio
     MdoApplicationContext(&R->Context,&R->Invocation,"run-router",R->Run,R->Project,R->Session,R->Run,R->Workspace,Deadline);R->Context.Origin=O->Origin;
     R->Facts=xrtValueObject();SdkPut(R->Facts,"run_id",Id);SdkPut(R->Facts,"agent_id",Info.AgentId);SdkPut(R->Facts,"prompt",O->Prompt);
     xrtValueObjectSetNew(R->Facts,XRT_STR_LITERAL("resume"),xrtValueBool(O->Resume));
+    if (O->GoalContinuation)
+        xrtValueObjectSetNew(R->Facts, XRT_STR_LITERAL("goal_continuation"), xrtValueBool(true));
     *Out=R;mdo_error_v1 E={0};bool Ok=R->Modules&&R->Facts;
     if(Ok&&O->MemberRoute){
         xrtValueObjectSet(R->Facts,XRT_STR_LITERAL("route"),O->MemberRoute);

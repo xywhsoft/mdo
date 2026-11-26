@@ -188,7 +188,17 @@ static xvalue* CommandHostCall(CommandJob* J,const xvalue* Q,char Error[512]) {
         if(!Ok){xrtValueRelease(Result);snprintf(Error,512,"Context compacted but its UI result is unavailable");return NULL;}
         return Result;
     }
-    static const char* Methods[]={"ui.new","ui.model","ui.settings","ui.theme","ui.help","ui.stop","ui.session","ui.mcp","skill.invoke"};
+    if (!strcmp(Method, "ui.goal")) {
+        uint64 Origin = 0u;
+        cstr Id = CommandText(J->Input, "command_id");
+        if (!Id || strcmp(Id, "goal") ||
+            !CommandUInt(xrtValueObjectGet(J->Input, XRT_STR_LITERAL("call_origin")), &Origin) ||
+            Origin != MDO_ORIGIN_USER) {
+            snprintf(Error, 512, "The goal command requires a direct user invocation");
+            return NULL;
+        }
+    }
+    static const char* Methods[]={"ui.new","ui.model","ui.settings","ui.theme","ui.help","ui.stop","ui.session","ui.mcp","ui.goal","skill.invoke"};
     for(size_t i=0;i<sizeof(Methods)/sizeof(*Methods);i++)if(!strcmp(Method,Methods[i])){
         xvalue* A=xrtValueObject();
         bool Ok=A&&xrtValueCount(J->Actions)<16&&CommandSet(A,"type",Method)&&

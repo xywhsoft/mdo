@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "../../include/mdo/goals.h"
 #include "../../include/mdo/runs.h"
 
 static cstr MdoApiRunStateName(xwork_run_state State)
@@ -51,6 +52,7 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
         MdoApiValueSetBool(Item, "terminal", Info->Terminal) &&
         MdoApiValueSetBool(Item, "cancel_requested", Info->CancelRequested) &&
         MdoApiValueSetBool(Item, "resume", Info->Resume) &&
+        MdoApiValueSetBool(Item, "goal_continuation", Info->GoalContinuation) &&
         MdoApiValueSetString(Item, "client_resume_id", Info->ClientResumeId) &&
         MdoApiValueSetInt(Item, "created_at", Info->CreatedAt) &&
         MdoApiValueSetInt(Item, "started_at", Info->StartedAt) &&
@@ -553,6 +555,8 @@ bool MdoApiRunRoute(MdoApiContext* Context)
     }
     if ( Context->Request->head->MethodCode == XHTTP_METHOD_DELETE ) {
         MdoRunSnapshotRelease(Snapshot);
+        if (!Info.Terminal && !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId))
+            return MdoApiReplyError(Context, 503u, "goal_unavailable", "The goal could not be paused before stopping", NULL);
         memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
         if ( !MdoRunCancel(RunId, &Info, &Error) )
             return MdoApiReplyError(Context, 404u, "run_not_found",

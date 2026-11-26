@@ -97,6 +97,12 @@ void MdoApiLiveChanged(void* Data)
     MdoApplicationEvent("product.changed",NULL,NULL);
 }
 
+static void MdoApiLiveRunChanged(void* Data)
+{
+    MdoApiQueueWake();
+    MdoApiLiveChanged(Data);
+}
+
 static void MdoLiveEvict(void)
 {
     MdoLiveRecord* Record = &g_MdoLive.Records[g_MdoLive.First];
@@ -516,7 +522,7 @@ bool MdoApiLiveInit(void)
     MdoSessionsObserve(MdoLivePublish, NULL);
     MdoApprovalObserve(MdoApiLiveChanged, NULL);
     MdoAskObserve(MdoApiLiveChanged, NULL);
-    MdoRunObserve(MdoApiLiveChanged, NULL);
+    MdoRunObserve(MdoApiLiveRunChanged, NULL);
     return true;
 }
 

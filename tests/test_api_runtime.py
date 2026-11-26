@@ -815,6 +815,51 @@ def assert_common(headers: dict[str, str], document: dict) -> None:
     assert document["request_id"] == request_id, document
 
 
+def web_search_settings_roundtrip(port: int, home: Path) -> None:
+    path = "/api/v1/settings/web-search"
+    providers = ("bocha", "glm", "zai", "deepseek")
+
+    def read():
+        status, headers, body = request(port, "GET", path)
+        assert status == 200 and "etag" in headers, (status, body)
+        data = json.loads(body)["data"]
+        assert set(data) == {"provider", "glm_engine", "configured"}, data
+        return headers["etag"], data
+
+    def update(etag, payload, expected=200):
+        status, _, body = request(port, "PUT", path, body=json.dumps(payload).encode(),
+                                  headers={"If-Match": etag, "Content-Type": "application/json"})
+        assert status == expected, (status, body)
+
+    original, data = read()
+    assert data == {"provider": "mdo", "glm_engine": "search_std",
+                    "configured": dict.fromkeys(providers, False)}, data
+    update(original, {"provider": "glm"}, 422)
+    update(original, {"profile": "glm", "key": "invalid\r\nkey"}, 422)
+    for provider in providers:
+        etag, data = read()
+        assert data["provider"] == "mdo", data
+        payload = {"profile": provider, "key": f"fixture-search-secret-{provider}"}
+        if provider == "glm":
+            payload["engine"] = "search_pro"
+        update(etag, payload)
+    etag, data = read()
+    assert all(data["configured"].values()) and data["glm_engine"] == "search_pro", data
+    update(original, {"provider": "glm"}, 412)
+    update(etag, {"provider": "zai"})
+    etag, data = read()
+    assert data["provider"] == "zai", data
+    update(etag, {"profile": "zai", "key": None}, 422)
+    update(etag, {"profile": "bocha", "key": None})
+    etag, data = read()
+    assert data["provider"] == "zai" and data["configured"] == {
+        "bocha": False, "glm": True, "zai": True, "deepseek": True}, data
+    update(etag, {"provider": "mdo"})
+    assert read()[1]["provider"] == "mdo"
+    for file in (home / "config").glob("*.json*"):
+        assert b"fixture-search-secret-" not in file.read_bytes(), file
+
+
 def project_lease_exclusion(port: int, home: Path, session_id: str) -> None:
     """One held exclusive lease, bounded API calls, and exact file evidence."""
     fixture = "/__fixture/project-lease/"
@@ -5270,6 +5315,7 @@ def run_probe(host: Path) -> None:
                     "PUT, PATCH, DELETE, OPTIONS"), headers
                 assert document["data"]["allow"] == headers["allow"], document
                 project_lease_roundtrip(port, home)
+                web_search_settings_roundtrip(port, home)
             except BaseException as error:
                 failure = error
             finally:

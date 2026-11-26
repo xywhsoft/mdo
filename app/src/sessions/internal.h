@@ -94,6 +94,8 @@ bool MdoSessionEventBridgeSingleLedger(MdoSessionEventBridge*,xwork_error*);
 bool MdoSessionEventBridgePendingSet(MdoSessionEventBridge* Bridge,
     uint64 RunId, const char Ids[4][33], size_t Count,
     bool EmptyPrompt, const char* QueueItemId);
+void MdoSessionEventBridgeGoalMark(MdoSessionEventBridge* Bridge, uint64 RunId,
+    const char* ManagedRunId, bool Continuation);
 void MdoSessionEventBridgePendingClear(MdoSessionEventBridge* Bridge,
     uint64 RunId);
 MdoSessionEventTrimPlan* MdoSessionEventTrimPrepare(

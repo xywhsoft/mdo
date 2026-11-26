@@ -172,6 +172,8 @@ typedef struct MdoSessionEventInfo {
     uint64 AgentId;
     uint64 RunId;
     char QueueItemId[33]; /* Present only on a queue-bound main Agent start. */
+    bool GoalContinuation; /* A host-created continuation, for presentation. */
+    char GoalHostRunId[49]; /* Durable receipt for goal-bound root execution. */
     uint64 TaskId;
     uint64 ArtifactId;
     uint64 ParentRunId;

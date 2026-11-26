@@ -6,6 +6,7 @@
 #include "../../include/mdo/attachments.h"
 #include "../../include/mdo/update.h"
 #include "../../include/mdo/application.h"
+#include "../../include/mdo/goals.h"
 
 #define MDO_RUN_POLL_DEFAULT 50u
 #define MDO_RUN_POLL_MIN 25u
@@ -647,8 +648,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
           (Options->ProfileReasoningEffort == NULL)) ||
          ((Options->ProfileModelId == NULL) !=
           (Options->ProfilePermissionProfile == NULL)) ||
-         ((Options->QueueItemId == NULL) !=
-          (Options->OnPrepared == NULL)) ||
+         ((Options->QueueItemId != NULL || Options->GoalContinuation) !=
+          (Options->OnPrepared != NULL)) ||
          (Options->Resume && Options->ProfileModelId != NULL) ||
          (Options->ClientResumeId != NULL && (!Options->Resume ||
              !MdoRunsClientResumeIdValid(Options->ClientResumeId))) ||
@@ -675,6 +676,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     Reserved.CreatedAt = MdoUtcUs();
     Reserved.CreatedMicroseconds = MdoMonotonicUs();
     Reserved.Resume = Options->Resume;
+    Reserved.GoalContinuation = Options->GoalContinuation;
     if ( Options->ClientResumeId != NULL )
         snprintf(Reserved.ClientResumeId, sizeof(Reserved.ClientResumeId),
             "%s", Options->ClientResumeId);
@@ -737,7 +739,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         MdoDeadlineAfterUs((uint64)Options->TimeoutMilliseconds *
             UINT64_C(1000)) : MDO_DEADLINE_NEVER;
     MdoSessionRuntimeOptionsInit(&RuntimeOptions);
-    RuntimeOptions.PrepareNewTurn = !Options->Resume;
+    RuntimeOptions.PrepareNewTurn = !Options->Resume && !Options->GoalContinuation;
     RuntimeOptions.Cancel = StartCancel;
     RuntimeOptions.Deadline = Deadline;
     RuntimeOptions.OnApproval = g_MdoRuns.Options.OnApproval;
@@ -772,6 +774,19 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     }
     if ( Options->Resume && !MdoApplicationRunRouteMember(Route) && !MdoRunsRecoveryTokenValid(Agent,
             Options, Error) ) goto publish;
+    if (Options->GoalContinuation && !Options->Resume) {
+        bool RecoveryRequired = false;
+        if (!MdoAgentSessionRecoveryRequired(Agent, &RecoveryRequired, Error)) goto publish;
+        if (RecoveryRequired) {
+            MdoRunsError(Error, XWORK_ERROR_CONTEXT, "goal_recovery_required");
+            goto publish;
+        }
+    }
+    bool GoalToolInstalled = false;
+    if (!Options->MemberRoute &&
+        !MdoGoalInstallTool(Agent, Options->ProjectId, Options->SessionId, Reserved.Id,
+            Options->Prompt, Options->Origin == MDO_ORIGIN_USER && !Options->Resume,
+            Options->GoalContinuation, &GoalToolInstalled, Error)) goto publish;
     MdoAgentRunOptionsInit(&RunOptions);
     RunOptions.Prompt = Options->Prompt;
     RunOptions.UserMessage = Options->UserMessage;
@@ -800,6 +815,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             "cannot register image references before starting the run");
         goto publish;
     }
+    if (GoalToolInstalled || Options->GoalContinuation)
+        MdoSessionGoalMark(Session, ImageRunId, Reserved.Id, Options->GoalContinuation);
     if ( Options->OnPrepared != NULL &&
          !Options->OnPrepared(Options->PreparedUserData, Reserved.Id,
             ImageRunId) ) {
@@ -830,7 +847,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         goto publish;
     }
     Ready = true;
-    if(!Options->Resume && !Member)MdoSessionTitleStart(Session,Options->Prompt,Options->UserMessage);
+    if(!Options->Resume && !Member && !Options->GoalContinuation)
+        MdoSessionTitleStart(Session,Options->Prompt,Options->UserMessage);
 
 publish:
     MdoAgentSessionRelease(Agent);

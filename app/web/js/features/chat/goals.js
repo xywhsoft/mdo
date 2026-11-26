@@ -1,0 +1,165 @@
+import { api, resourceId } from "../../api/client.js";
+import { setUiText, subscribeLocale, t } from "../../i18n.js";
+import { errorMessage, toast } from "../../utils/dom.js";
+
+export function createGoals({ ensureSession, canWrite, onChanged }) {
+  const find = id => document.getElementById(id);
+  const bar = find("goal-bar"), dialog = find("goal-dialog"), form = find("goal-form");
+  const summary = find("goal-summary"), status = find("goal-status"), toggle = find("goal-toggle");
+  const details = find("goal-details"), evidence = find("goal-evidence"), next = find("goal-next");
+  const clear = find("goal-clear"), save = find("goal-save"), feedback = find("goal-error");
+  let path = "", target = "", reader = null, snapshot = null, version = 0, saving = false;
+  let editSnapshot = null;
+
+  function stateText(goal) {
+    return t(`goal.state.${goal.status === "active" && goal.running ? "running" : goal.status}`);
+  }
+
+  function detail(node, text) {
+    node.hidden = !text;
+    setUiText(node, text);
+  }
+
+  function render() {
+    const goal = snapshot?.data;
+    const exists = goal && goal.status !== "none";
+    bar.hidden = !exists;
+    if (exists) {
+      setUiText(summary, goal.objective);
+      setUiText(status, stateText(goal));
+      toggle.hidden = goal.status === "complete";
+      toggle.disabled = saving || !canWrite();
+      setUiText(toggle, t(goal.status === "active" ? "goal.pause" : "goal.resume"));
+    }
+    setUiText(save, t(!exists || goal.status === "complete" ? "goal.start" : "goal.save"));
+    clear.hidden = !exists;
+    clear.disabled = save.disabled = saving || !canWrite();
+    if (dialog.open && goal && exists) {
+      const reason = goal.reason ? t(`goal.reason.${goal.reason}`) : "";
+      const usage = t("goal.usage", { rounds: goal.rounds, tokens: goal.tokens });
+      detail(details, [stateText(goal), usage, reason].filter(Boolean).join(" · "));
+      detail(evidence, goal.evidence && t("goal.evidence", { text: goal.evidence }));
+      detail(next, goal.next_step && t("goal.next", { text: goal.next_step }));
+    } else {
+      detail(details, "");
+      detail(evidence, "");
+      detail(next, "");
+    }
+  }
+
+  function load() {
+    if (!path || saving) return Promise.resolve(snapshot);
+    if (reader) return reader.promise;
+    const controller = new AbortController();
+    const owner = { controller, promise: null };
+    const current = version;
+    owner.promise = api.get(path, { signal: controller.signal }).then(result => {
+      if (version !== current) return null;
+      snapshot = result;
+      render();
+      return snapshot;
+    }).finally(() => { if (reader === owner) reader = null; });
+    reader = owner;
+    return owner.promise;
+  }
+
+  function select(project, session, device = target) {
+    const selected = session ? `/projects/${resourceId(project, "project")}/sessions/${resourceId(session, "session")}/goal` : "";
+    if (path === selected && target === device) { render(); return; }
+    ++version;
+    path = selected;
+    target = device;
+    reader?.controller.abort();
+    reader = snapshot = editSnapshot = null;
+    saving = false;
+    if (dialog.open) dialog.close();
+    render();
+    void load().catch(() => {});
+  }
+
+  async function apply(body, baseline) {
+    if (saving || !path || !canWrite()) throw new Error(t("goal.unavailable"));
+    const current = version;
+    const latest = await load();
+    if (current !== version || !latest || saving || !canWrite()) throw new Error(t("goal.unavailable"));
+    if (baseline && baseline.data.generation !== latest.data.generation)
+      throw new Error(t("goal.changed"));
+    const selected = path;
+    saving = true;
+    render();
+    try {
+      let result;
+      try { result = await api.put(selected, body, { ifMatch: latest.etag }); }
+      catch (error) {
+        if (error.status !== 412 || version !== current || !canWrite()) throw error;
+        const updated = await api.get(selected);
+        if (version !== current || !canWrite() || updated.data.generation !== latest.data.generation)
+          throw new Error(t("goal.changed"));
+        result = await api.put(selected, body, { ifMatch: updated.etag });
+      }
+      if (version === current) snapshot = result;
+      onChanged?.();
+    } finally {
+      if (version === current) {
+        saving = false;
+        render();
+        void load().catch(() => {});
+      }
+    }
+  }
+
+  async function open() {
+    const current = version;
+    const latest = await load();
+    if (!latest || version !== current) throw new Error(t("goal.selectSession"));
+    editSnapshot = latest;
+    const goal = latest.data;
+    form.elements.objective.value = goal.status === "complete" ? "" : goal.objective;
+    form.elements.criteria.value = goal.status === "complete" ? "" : goal.criteria;
+    form.elements.token_budget.value = goal.status === "complete" ? "" : goal.token_budget || "";
+    detail(feedback, "");
+    if (!dialog.open) dialog.showModal();
+    render();
+  }
+
+  find("goal-open").addEventListener("click", () => void open().catch(error => toast(errorMessage(error), "error")));
+  find("goal-close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => { editSnapshot = null; });
+  toggle.addEventListener("click", () => {
+    const baseline = snapshot;
+    void apply({ action: baseline.data.status === "active" ? "pause" : "resume" }, baseline)
+      .catch(error => toast(errorMessage(error), "error"));
+  });
+  clear.addEventListener("click", async () => {
+    try { await apply({ action: "clear" }, editSnapshot); dialog.close(); }
+    catch (error) { detail(feedback, errorMessage(error)); }
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const objective = form.elements.objective.value.trim();
+    if (!objective) { form.elements.objective.focus(); return; }
+    const action = ["none", "complete"].includes(editSnapshot?.data.status) ? "create" : "edit";
+    try {
+      await apply({ action, objective, criteria: form.elements.criteria.value.trim(),
+        token_budget: Number(form.elements.token_budget.value) }, editSnapshot);
+      dialog.close();
+    } catch (error) { detail(feedback, errorMessage(error)); }
+  });
+  subscribeLocale(render);
+
+  return {
+    select,
+    refresh: () => load().catch(() => {}),
+    async command(raw, scope) {
+      const text = raw.trim();
+      if (!text || text === "edit") return open();
+      const action = ["pause", "resume", "clear"].includes(text) ? text : "create";
+      if (action === "create" && !scope.sessionId) {
+        const owner = await ensureSession(text);
+        select(owner.projectId, owner.sessionId);
+      }
+      if (!path) throw new Error(t("goal.selectSession"));
+      await apply(action === "create" ? { action, objective: text } : { action }, snapshot);
+    },
+  };
+}

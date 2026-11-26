@@ -61,6 +61,9 @@ struct MdoSessionEventBridge {
     size_t PendingCount;
     bool PendingEmptyPrompt;
     char PendingQueueItemId[33];
+    uint64 GoalRunId;
+    bool GoalContinuation;
+    char GoalHostRunId[49];
     /* Serialized under Lock. Child and unrelated run events cannot change
      * the main summary phase; final classification survives journal replay. */
     bool MainCompacting;
@@ -320,6 +323,13 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
             !MdoEventsObjectString(Origin,"member",Source->Member,strlen(Source->Member))||
             !MdoEventsObjectString(Origin,"agent",Source->Agent,strlen(Source->Agent))){xrtValueRelease(Origin);goto done;}
         if(!MdoEventsObjectTake(Object,"source",Origin))goto done;
+    }
+    if (!Event->uAgentDepth && Bridge->GoalRunId && Event->uRunId == Bridge->GoalRunId) {
+        if ((Event->eKind == XWORK_EVENT_AGENT_START || Event->eKind == XWORK_EVENT_AGENT_DONE) &&
+            !MdoEventsObjectString(Object, "goal_host_run_id", Bridge->GoalHostRunId,
+                strlen(Bridge->GoalHostRunId))) goto done;
+        if (Event->eKind == XWORK_EVENT_AGENT_START && Bridge->GoalContinuation &&
+            !MdoEventsObjectTake(Object, "goal_continuation", xrtValueBool(true))) goto done;
     }
     if (Event->uAgentDepth == 0u && Event->tSessionStats.uContextWindowTokens) {
         const xllm_session_stats* Stats = &Event->tSessionStats;
@@ -583,6 +593,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     if (Root && xrtValueObjectGet(Root, xrtStrView("source"))) --FieldCount;
     if (Root && xrtValueObjectGet(Root, xrtStrView("model_timing"))) --FieldCount;
     if (Root && xrtValueObjectGet(Root, xrtStrView("stream"))) --FieldCount;
+    if (Root && xrtValueObjectGet(Root, xrtStrView("goal_continuation"))) --FieldCount;
+    if (Root && xrtValueObjectGet(Root, xrtStrView("goal_host_run_id"))) --FieldCount;
     if ( Root == NULL || xrtValueType(Root) != XVALUE_OBJECT ||
          (FieldCount != 25u && FieldCount != 28u &&
           FieldCount != 29u && FieldCount != 31u &&
@@ -752,6 +764,17 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
             memcpy(Result->Info.ModelRequestId, RequestId.Data, RequestId.Size);
         }
     } else if (FieldCount == 36u || FieldCount == 38u) goto done;
+    const xvalue* Goal = xrtValueObjectGet(Root, XRT_STR_LITERAL("goal_continuation"));
+    if (Goal && (Kind != XWORK_EVENT_AGENT_START || AgentDepth != 0u ||
+        !xrtValueGetBool(Goal, &Result->Info.GoalContinuation))) goto done;
+    const xvalue* GoalRun = xrtValueObjectGet(Root, XRT_STR_LITERAL("goal_host_run_id"));
+    if (GoalRun) {
+        xstrview Id;
+        if ((Kind != XWORK_EVENT_AGENT_START && Kind != XWORK_EVENT_AGENT_DONE) || AgentDepth ||
+            !xrtValueGetString(GoalRun, &Id) || !Id.Size ||
+            Id.Size >= sizeof(Result->Info.GoalHostRunId) || memchr(Id.Data, 0, Id.Size)) goto done;
+        memcpy(Result->Info.GoalHostRunId, Id.Data, Id.Size);
+    }
     if ( QueueItemId.Size != 0u ) {
         size_t Index;
         for ( Index = 0u; Index < QueueItemId.Size; ++Index ) {
@@ -1584,6 +1607,17 @@ bool MdoSessionEventBridgePendingSet(MdoSessionEventBridge* Bridge,
     return Ok;
 }
 
+void MdoSessionEventBridgeGoalMark(MdoSessionEventBridge* Bridge, uint64 RunId,
+    const char* ManagedRunId, bool Continuation)
+{
+    if (!Bridge) return;
+    xrtMutexLock(Bridge->Lock);
+    Bridge->GoalRunId = RunId;
+    Bridge->GoalContinuation = Continuation;
+    snprintf(Bridge->GoalHostRunId, sizeof(Bridge->GoalHostRunId), "%s", ManagedRunId);
+    xrtMutexUnlock(Bridge->Lock);
+}
+
 void MdoSessionEventBridgePendingClear(MdoSessionEventBridge* Bridge,
     uint64 RunId)
 {
@@ -1633,7 +1667,9 @@ bool MdoSessionEventBridgeOnEvent(void* Value, const xwork_event* Event)
     if ( Ok ) Ok = MdoEventsStreamAppend(Bridge, &UserEvent);
     if ( Ok && Event->eKind == XWORK_EVENT_AGENT_START && !Event->uAgentDepth )
         (void)MdoSessionRecordActivity(Bridge->ProjectId, Bridge->SessionId,
-            Event->uUserMessageSequence != 0u, MDO_SESSION_OUTCOME_NONE);
+            Event->uUserMessageSequence != 0u &&
+                (!Bridge->GoalContinuation || Bridge->GoalRunId != Event->uRunId),
+            MDO_SESSION_OUTCOME_NONE);
     if ( Ok && Event->eKind == XWORK_EVENT_AGENT_START &&
          Event->uAgentDepth == 0u &&
          Bridge->PendingRunId == Event->uRunId ) {

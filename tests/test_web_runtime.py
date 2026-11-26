@@ -43,6 +43,9 @@ typedef struct Probe {
     unsigned SawSecret;
     unsigned Permissions;
     unsigned PermissionResources;
+    MdoSearchProvider Direct;
+    bool DirectAuthorized;
+    bool DirectDestination;
 } Probe;
 
 static unsigned char *Copy(const char *text, size_t *size) {
@@ -79,7 +82,37 @@ static bool Fetch(void *data, const XS_FetchRequest *request,
         if (strcmp(request->Headers[i].Name, "Authorization") == 0 &&
             strcmp(request->Headers[i].Value, "Bearer probe-secret") == 0)
             ++probe->SawSecret;
-    if (strcmp(request->Url, "https://ai.xywhsoft.com/api/v1/search/requests") == 0) {
+    if (probe->Direct != MDO_SEARCH_MDO) {
+        static const char* const Urls[] = { NULL, "https://api.bochaai.com/v1/web-search",
+            "https://open.bigmodel.cn/api/paas/v4/web_search", "https://api.z.ai/api/paas/v4/web_search",
+            "https://api.deepseek.com/v1/tools/search" };
+        static const char* const Replies[] = { NULL,
+            "{\"code\":200,\"data\":{\"webPages\":{\"value\":[{\"name\":\"Direct result\",\"url\":\"https://example.com/\",\"snippet\":\"provider snippet\"}]}}}",
+            "{\"search_result\":[{\"title\":\"Direct result\",\"link\":\"https://example.com/\",\"content\":\"provider snippet\"}]}",
+            "{\"search_result\":[{\"title\":\"Direct result\",\"link\":\"https://example.com/\",\"content\":\"provider snippet\"}]}",
+            "{\"results\":[{\"title\":\"Direct result\",\"url\":\"https://example.com/\",\"snippet\":\"provider snippet\"}]}" };
+        bool glm = probe->Direct == MDO_SEARCH_GLM || probe->Direct == MDO_SEARCH_ZAI;
+        xvalue* parameters = xrtJsonParse(xrtStrViewN(request->Body, request->BodySize));
+        xstrview query, engine;
+        uint64 count;
+        char expected[64];
+        snprintf(expected, sizeof(expected), "Bearer fixture-%s", MdoConfigSearchProviderName(probe->Direct));
+        for (i = 0u; i < request->HeaderCount; ++i)
+            if (!strcmp(request->Headers[i].Name, "Authorization"))
+                probe->DirectAuthorized = !strcmp(request->Headers[i].Value, expected);
+        bool valid = !strcmp(request->Url, Urls[probe->Direct]) && !strcmp(request->Method, "POST") &&
+            !(request->Flags & XS_FETCH_FOLLOW_REDIRECTS) && !request->MaxRedirects &&
+            MdoWebString(xrtValueObjectGet(parameters, xrtStrView(glm ? "search_query" : "query")), 10u, 10u, &query) &&
+            xrtStrEqual(query, XRT_STR_LITERAL("alpha beta")) &&
+            MdoWebUnsigned(xrtValueObjectGet(parameters, XRT_STR_LITERAL("count")), &count) && count == 2u &&
+            (!glm || (MdoWebString(xrtValueObjectGet(parameters, XRT_STR_LITERAL("search_engine")), 1u, 32u, &engine) &&
+                xrtStrEqual(engine, xrtStrView(probe->Direct == MDO_SEARCH_GLM ? "search_pro" : "search-prime"))));
+        xrtValueRelease(parameters);
+        if (!valid) return false;
+        body = Replies[probe->Direct];
+        content_type = "application/json";
+        final_url = request->Url;
+    } else if (strcmp(request->Url, "https://ai.xywhsoft.com/api/v1/search/requests") == 0) {
         xvalue *arguments = xrtJsonParse(xrtStrViewN(request->Body, request->BodySize));
         xstrview query, id;
         uint64 count;
@@ -135,6 +168,10 @@ static xwork_permission_decision Permission(void *data,
         if (strcmp(request->sToolName, "open") == 0 &&
             request->pResources[i].eKind == XWORK_RESOURCE_NETWORK)
             printf("open_resource=%s\n", request->pResources[i].sResource);
+        else if (probe->Direct != MDO_SEARCH_MDO && !strcmp(request->sToolName, "search") &&
+                request->pResources[i].eKind == XWORK_RESOURCE_NETWORK)
+            probe->DirectDestination = !strcmp(request->pResources[i].sResource,
+                MdoWebSearchProviderUrl(probe->Direct));
     return XWORK_PERMISSION_ALLOW;
 }
 
@@ -264,6 +301,29 @@ void ServiceInit(XS_HostInfo *host) {
     printf("probe=fetches:%u public:%u secret:%u permissions:%u resources:%u\n",
         probe.Fetches, probe.PublicOnly, probe.SawSecret,
         probe.Permissions, probe.PermissionResources);
+    MdoAccountLogout();
+    for (MdoSearchProvider i = MDO_SEARCH_BOCHA; i < MDO_SEARCH_PROVIDER_COUNT; ++i) {
+        const char* name = MdoConfigSearchProviderName(i);
+        char key[64], reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY], settings[512];
+        snprintf(key, sizeof(key), "fixture-%s", name);
+        if (!MdoSecretStore(key, reference)) goto done;
+        snprintf(settings, sizeof(settings), "{\"schema_version\":1,\"patch\":{\"web\":"
+            "{\"search_provider\":\"%s\",\"search_glm_engine\":\"search_pro\",\"search_keys\":{\"%s\":\"%s\"}}}}",
+            name, name, reference);
+        if (!MdoConfigImport(MDO_CONFIG_SETTINGS, xrtStrView(settings)) || !MdoWebManagerReload()) goto done;
+        probe.Direct = i;
+        probe.DirectDestination = probe.DirectAuthorized = false;
+        /* The live catalog may reload between turns; an in-flight Agent
+         * keeps the catalog and credential scope it already acquired. */
+        xworkAgentDestroy(agent);
+        agent = xworkAgentCreateWithRuntime(runtime, definition, &options, &error);
+        if (!agent || !MdoWebManagerSyncAccount()) goto done;
+        char* result = NULL;
+        bool success = Execute(agent, "search", "{\"query\":\"alpha beta\",\"count\":2}", &result);
+        xrtFree(result);
+        if (!success || !probe.DirectAuthorized || !probe.DirectDestination) goto done;
+        printf("direct_%s=1\n", name);
+    }
     printf("probe_done=1\n");
 done:
     xrtFree(search); xrtFree(open); xrtFree(find); xrtFree(find_after);
@@ -403,6 +463,11 @@ def main() -> int:
         assert "reload=1" in output, output
         assert "snapshot=generation:2 enabled:1 docs:1/16 completed:2 failed:1" in output, output
         assert "probe=fetches:6 public:5 secret:1 permissions:5 resources:5" in output, output
+        for provider in ("bocha", "glm", "zai", "deepseek"):
+            assert f"direct_{provider}=1" in output, output
+        assert sum("provider snippet" in file.read_text(encoding="utf-8")
+                   for file in result_files) == 4, output
+        assert "Bearer fixture-" not in output, output
         assert "probe_done=1" in output, output
     print("PASS bounded Web search/open/find runtime")
     return 0

@@ -93,8 +93,10 @@ import { createComposerControls, needsModelSetup } from "./features/chat/compose
 import { createTokenMeter } from "./features/chat/token-meter.js";
 import { createTaskDialog } from "./features/tasks/task-dialog.js";
 import { createRecoveryDock } from "./features/chat/recovery-dock.js";
+import { createGoals } from "./features/chat/goals.js";
 import { recoveryMatchesWorkspace } from "./features/approvals/recovery-decisions.js";
 import { createSettingsView } from "./features/settings/settings-view.js";
+import { createWebSearchSettings } from "./features/settings/web-search-settings.js";
 import { openAboutWindow } from "./features/settings/about-window.js";
 import { createSchedulePanel } from "./features/schedules/schedule-panel.js";
 import { createProjectManagement, openProjectDirectory } from "./features/projects/project-management.js";
@@ -988,6 +990,18 @@ export async function boot() {
       }
     },
   });
+  const goals = createGoals({
+    ensureSession: async text => {
+      const owner = await ensureSession(text, composerProfile.selection(), { stageDraft: false });
+      const current = navigation.get();
+      if (current.view !== "workspace" || current.sessionId !== owner.sessionId ||
+          current.projectId !== owner.projectId) throw new Error(t("goal.changed"));
+      return owner;
+    },
+    canWrite: () => !purgeRecovery.isPaused() && !localServiceReconnecting &&
+      (!isRemoteTarget() || (targetState().connected && targetState().selected.mode === "control")),
+    onChanged: () => void loadRuns(),
+  });
   const executeApplicationActions = async (receipt, scope) => {
       const version = routeVersion;
       const isCurrent = () => version === routeVersion;
@@ -1012,6 +1026,7 @@ export async function boot() {
         "ui.settings": () => navigation.openSettings("general"),
         "ui.theme": () => toggleTheme(),
         "ui.help": () => shortcuts.openHelp(),
+        "ui.goal": () => goals.command(receipt.raw_arguments ?? "", scope),
         "ui.refresh": async () => {
           const selected=navigation.get();
           if(selected.projectId===scope.projectId&&selected.sessionId===scope.sessionId)
@@ -1475,9 +1490,16 @@ export async function boot() {
   const account = createAccount({ navigation, onModelsChange: loadModels });
   window.addEventListener("pagehide", () => account.dispose(), { once: true });
   const remotePanel = createRemotePanel();
+  const webSearchSettings = createWebSearchSettings($('[data-settings-panel="web-search"]'), {
+    onApplied: () => Promise.allSettled([loadSettings(), loadBootstrap(), loadCatalogs()]),
+  });
+  settingsStore.subscribe(({ status, data }) => {
+    if (status === "ready" && data?.etag) webSearchSettings.refreshRevision(data.etag);
+  });
   setTargetSwitchGuard(async ({ copyDrafts = false } = {}) => {
     if (!applicationUi.canLeave()) throw new ApiError(uiText("ui.app.saveWorkspaceEditsOrWaitForBrowserOperationsTo", {}, "请先保存工具工作区的编辑内容，或等待浏览器操作完成后再切换设备"), { code: "target_workbench_pending" });
-    if (settingsView.hasPendingChanges() || remotePanel.hasPendingChanges() || resourcePanels.hasPendingChanges())
+    if (settingsView.hasPendingChanges() || remotePanel.hasPendingChanges() ||
+        webSearchSettings.hasPendingChanges() || resourcePanels.hasPendingChanges())
       throw new ApiError(uiErrorText("error.detail.saveOrDiscardSettingsBeforeChangingDevices", {}, "Save or discard settings before changing devices"), { code: "target_settings_pending" });
     if (hasPendingApiWrites()) return false;
     if (copyDrafts) {
@@ -1920,6 +1942,9 @@ export async function boot() {
   let targetConnected = targetState().connected;
   let targetRoute = targetState().route;
   subscribeTarget(state => {
+    const route = navigation.get();
+    goals.select(route.projectId, route.view === "workspace" ? route.sessionId : "",
+      state.selected ? `${state.selected.owner}/${state.selected.id}` : "local");
     setRun(activeRun); syncRuntimeLabel();
     if (!isRemoteTarget()) return;
     if (state.connected && targetConnected && targetRoute && state.route !== targetRoute)
@@ -2212,6 +2237,7 @@ export async function boot() {
   }
 
   navigation.subscribe(async ({ view, projectId, sessionId, settingsSection }) => {
+    goals.select(projectId, view === "workspace" ? sessionId : "");
     shell.toggleAttribute("data-settings-open", view === "settings");
     $("#sidebar").inert = view === "settings" || shell.dataset.sidebar !== "open";
     const focusWasInSchedules = schedulesWorkspace.contains(document.activeElement);
@@ -2241,6 +2267,7 @@ export async function boot() {
       settingsWorkspace.hidden = true;
       for (const region of agentWorkspaceRegions) region.hidden = true;
       settingsView.setActive(false);
+      webSearchSettings.setActive(false);
       memoryManagement.setActive(false);
       settingsActive = false;
       skipLink.href = "#schedules-content";
@@ -2258,6 +2285,7 @@ export async function boot() {
       skipLink.href = "#settings-content";
       writeUiText(skipLink, uiMessage("shell.skipSettings"));
       const selectedSection = settingsView.selectSection(settingsSection);
+      webSearchSettings.setActive(selectedSection === "web-search");
       if (selectedSection === "account") void account.refresh();
       memoryManagement.setActive(selectedSection === "memory");
       resourcePanels.selectSection(selectedSection);
@@ -2269,6 +2297,7 @@ export async function boot() {
     const focusWasInSettings = settingsActive &&
       settingsWorkspace.contains(document.activeElement);
     memoryManagement.setActive(false);
+    webSearchSettings.setActive(false);
     resourcePanels.selectSection("");
     settingsWorkspace.hidden = true;
     for (const region of agentWorkspaceRegions) region.hidden = false;
@@ -3174,6 +3203,7 @@ export async function boot() {
       queueCapacity: () => submissionController.refreshCapacityWaits(
         navigation.get().view === "workspace" ? selectedKey : ""),
       asks: refreshSelectedAsks, recovery: loadRecovery, sessions: loadSessions,
+      goals: goals.refresh,
       metadata: () => sessionMetadataSync.refresh(), task: refreshSelectedTask,
     },
   });

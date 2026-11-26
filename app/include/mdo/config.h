@@ -2,6 +2,7 @@
 #define MDO_CONFIG_H
 
 #include <xsbase.h>
+#include "secrets.h"
 
 #define MDO_CONFIG_SCHEMA_VERSION 1u
 
@@ -48,6 +49,21 @@ typedef struct MdoConfigPowerSettings {
     bool PreventSleep;
 } MdoConfigPowerSettings;
 
+typedef enum MdoSearchProvider {
+    MDO_SEARCH_MDO = 0,
+    MDO_SEARCH_BOCHA,
+    MDO_SEARCH_GLM,
+    MDO_SEARCH_ZAI,
+    MDO_SEARCH_DEEPSEEK,
+    MDO_SEARCH_PROVIDER_COUNT
+} MdoSearchProvider;
+
+typedef struct MdoConfigSearchSettings {
+    MdoSearchProvider Provider;
+    char GlmEngine[16];
+    char SecretRefs[MDO_SEARCH_PROVIDER_COUNT][MDO_SECRET_VAULT_REFERENCE_CAPACITY];
+} MdoConfigSearchSettings;
+
 typedef struct MdoConfigWebSettings {
     uint32 Size;
     uint64 Revision;
@@ -59,6 +75,7 @@ typedef struct MdoConfigWebSettings {
     size_t MaxResponseBytes;
     size_t MaxTextBytes;
     size_t MaxDocuments;
+    MdoConfigSearchSettings Search;
 } MdoConfigWebSettings;
 
 typedef struct MdoConfigTransportSettings {
@@ -85,6 +102,9 @@ bool MdoConfigGetPowerSettings(MdoConfigPowerSettings* pSettings);
  * An empty string is a valid result; NULL indicates a configuration error. */
 char* MdoConfigAgentInstructions(void);
 bool MdoConfigGetWebSettings(MdoConfigWebSettings* pSettings);
+cstr MdoConfigSearchProviderName(MdoSearchProvider Provider);
+bool MdoConfigSearchProviderParse(xstrview Name, MdoSearchProvider* Provider);
+bool MdoConfigSearchGlmEngineValid(xstrview Engine);
 bool MdoConfigGetTransportSettings(MdoConfigTransportSettings* pSettings);
 /* Optional provider/model proxy descriptor. Only models may use "provider".
  * Does not resolve or expose a proxy password. */

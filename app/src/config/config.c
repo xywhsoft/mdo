@@ -456,6 +456,8 @@ static bool MdoConfigReplyLanguageValid(const xvalue* Value)
     return true;
 }
 
+static bool MdoConfigReadSearch(const xvalue* Web, MdoConfigSearchSettings* Search);
+
 static bool MdoConfigSettingsValidate(const xvalue* pSettings)
 {
     static const char* const Themes[] = { "system", "light", "dark" };
@@ -486,6 +488,7 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
     uint64 WebMaxResponse;
     uint64 WebMaxText;
     uint64 WebMaxDocuments;
+    MdoConfigSearchSettings Search;
 
     if ( xrtValueType(pSettings) != XVALUE_OBJECT ||
          !MdoConfigString(xrtValueObjectGet(pSettings,
@@ -552,6 +555,7 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
             MdoConfigKey("max_parallel_subagents")), &iValue) ||
          iValue > 16u ||
          xrtValueType(pWeb) != XVALUE_OBJECT ||
+         !MdoConfigReadSearch(pWeb, &Search) ||
          !MdoConfigBool(pWeb, "allow_http") ||
          !MdoConfigBool(pWeb, "allow_private_networks") ||
          !MdoConfigUnsigned(xrtValueObjectGet(pWeb,
@@ -1545,6 +1549,62 @@ char* MdoConfigAgentInstructions(void)
     return Result;
 }
 
+cstr MdoConfigSearchProviderName(MdoSearchProvider Provider)
+{
+    static const char* const Names[MDO_SEARCH_PROVIDER_COUNT] = {
+        "mdo", "bocha", "glm", "zai", "deepseek"
+    };
+    return (unsigned)Provider < MDO_SEARCH_PROVIDER_COUNT ? Names[Provider] : NULL;
+}
+
+bool MdoConfigSearchProviderParse(xstrview Name, MdoSearchProvider* Provider)
+{
+    for (MdoSearchProvider i = MDO_SEARCH_MDO; i < MDO_SEARCH_PROVIDER_COUNT; ++i) {
+        if (xrtStrEqual(Name, xrtStrView(MdoConfigSearchProviderName(i)))) {
+            *Provider = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MdoConfigSearchGlmEngineValid(xstrview Engine)
+{
+    return xrtStrEqual(Engine, XRT_STR_LITERAL("search_std")) ||
+        xrtStrEqual(Engine, XRT_STR_LITERAL("search_pro"));
+}
+
+static bool MdoConfigReadSearch(const xvalue* Web, MdoConfigSearchSettings* Search)
+{
+    const xvalue* Provider = xrtValueObjectGet(Web, MdoConfigKey("search_provider"));
+    const xvalue* Keys = xrtValueObjectGet(Web, MdoConfigKey("search_keys"));
+    const xvalue* Engine = xrtValueObjectGet(Web, MdoConfigKey("search_glm_engine"));
+    xstrview Text;
+    size_t KnownKeys = 0;
+    memset(Search, 0, sizeof(*Search));
+    memcpy(Search->GlmEngine, "search_std", sizeof("search_std"));
+    if (Provider && (!MdoConfigString(Provider, &Text) ||
+            !MdoConfigSearchProviderParse(Text, &Search->Provider))) return false;
+    if (Engine) {
+        if (!MdoConfigString(Engine, &Text) || !MdoConfigSearchGlmEngineValid(Text)) return false;
+        memcpy(Search->GlmEngine, Text.Data, Text.Size + 1u);
+    }
+    if (Keys && xrtValueType(Keys) != XVALUE_OBJECT) return false;
+    for (MdoSearchProvider i = MDO_SEARCH_BOCHA; Keys && i < MDO_SEARCH_PROVIDER_COUNT; ++i) {
+        const xvalue* Entry = xrtValueObjectGet(Keys, MdoConfigKey(MdoConfigSearchProviderName(i)));
+        if (!Entry) continue;
+        ++KnownKeys;
+        if (!MdoConfigString(Entry, &Text)) return false;
+        if (Text.Size == 0u) continue;
+        if (Text.Size != MDO_SECRET_VAULT_REFERENCE_CAPACITY - 1u ||
+            memcmp(Text.Data, "vault:", 6u) ||
+            strspn(Text.Data + 6u, "0123456789abcdef") != 64u) return false;
+        memcpy(Search->SecretRefs[i], Text.Data, Text.Size + 1u);
+    }
+    return (!Keys || KnownKeys == xrtValueCount(Keys)) &&
+        (Search->Provider == MDO_SEARCH_MDO || Search->SecretRefs[Search->Provider][0]);
+}
+
 bool MdoConfigGetWebSettings(MdoConfigWebSettings* pSettings)
 {
     const xvalue* pSettingsValue;
@@ -1559,6 +1619,7 @@ bool MdoConfigGetWebSettings(MdoConfigWebSettings* pSettings)
     bool AgentEnabled;
     bool AllowHttp;
     bool AllowPrivate;
+    MdoConfigSearchSettings Search;
     bool Ok = false;
 
     if ( pSettings == NULL || pSettings->Size < sizeof(*pSettings) ||
@@ -1594,7 +1655,7 @@ bool MdoConfigGetWebSettings(MdoConfigWebSettings* pSettings)
             MdoConfigKey("max_documents")), &MaxDocuments) &&
          Timeout <= UINT32_MAX && IdleTimeout <= UINT32_MAX &&
          MaxResponse <= SIZE_MAX && MaxText <= SIZE_MAX &&
-         MaxDocuments <= SIZE_MAX ) {
+         MaxDocuments <= SIZE_MAX && MdoConfigReadSearch(pWeb, &Search) ) {
         memset(pSettings, 0, sizeof(*pSettings));
         pSettings->Size = Size;
         pSettings->Revision = g_MdoConfig.Revision;
@@ -1606,6 +1667,7 @@ bool MdoConfigGetWebSettings(MdoConfigWebSettings* pSettings)
         pSettings->MaxResponseBytes = (size_t)MaxResponse;
         pSettings->MaxTextBytes = (size_t)MaxText;
         pSettings->MaxDocuments = (size_t)MaxDocuments;
+        pSettings->Search = Search;
         Ok = true;
     }
     xrtMutexUnlock(g_MdoConfig.Lock);

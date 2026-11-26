@@ -62,6 +62,7 @@ MDO_EXPORT mdo_result mdoCommandRun(
 | `ui.model` | 数组；空数组循环模型，一个字符串选择模型 ID |
 | `ui.session` | `{"action":"fork"}`、`clear` 或 `export`；沿用原有对话框和完整 Markdown 导出 |
 | `ui.stop` | 停止本浏览器的待执行命令，以及调用时捕获的当前运行；不会误停随后开始的新运行 |
+| `ui.goal` | 打开或管理当前会话的长期目标，由用户直接运行 `/goal` 时调用 |
 | `ui.settings` / `ui.theme` / `ui.help` | 设置、主题切换、快捷键帮助 |
 | `ui.mcp` | 读取 MCP 提示词到草稿；保留旧文本参数形式，也支持 JSON 数组形式 |
 | `skill.invoke` | `{"id":"skill-id","arguments":"..."}`；未提供 arguments 时使用命令原始参数 |
@@ -86,6 +87,8 @@ MDO_EXPORT mdo_result mdoCommandRun(
 `/new`、`/model`、`/fork`、`/export`、`/clear`、`/stop`、`/settings`、`/theme`、`/help`、`/mcp` 均为独立 C 文件；新增 `/compact`。聊天层不再按命令名硬编码业务分派。
 
 `/compact` 只使用当前会话的模型进行摘要，不制造用户回合。运行中、存在待恢复响应或没有安全压缩前缀的会话会返回具体原因。模型拒绝、质量不合格和取消不会删除原始对话；成功通过现有压缩事件刷新上下文统计。
+
+`/goal <目标>` 在当前会话开启长期目标。单独输入 `/goal` 打开目标详情，`/goal edit` 编辑目标，`/goal pause`、`/goal resume`、`/goal clear` 管理续跑。点输入框的停止按钮会停止当前轮并暂停目标。用户消息优先，宿主在会话空闲时继续目标。
 
 ## 隔离和恢复
 

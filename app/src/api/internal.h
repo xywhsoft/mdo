@@ -156,6 +156,7 @@ bool MdoApiRemoteRoute(MdoApiContext* Context);
 bool MdoApiReplySecretSuccessTake(MdoApiContext* Context, xvalue* Data);
 bool MdoApiReplyAccountHtml(MdoApiContext* Context, uint16 Status, cstr Html);
 bool MdoApiSettingsRoute(MdoApiContext* pContext);
+bool MdoApiWebSearchSettingsRoute(MdoApiContext* Context);
 bool MdoApiWorkspaceStateRoute(MdoApiContext* pContext);
 bool MdoApiWorkspaceStateInit(void);
 void MdoApiWorkspaceStateUnit(void);
@@ -251,6 +252,14 @@ bool MdoApiQueueCommitReplacement(const char* Project, const char* Session, cons
 bool MdoApiQueueRunRecordReserved(const char* ProjectId,
     const char* SessionId, const char* Id, const char* RunId, xwork_error* Error);
 bool MdoApiQueueStart(void);
+bool MdoApiGoalRoute(MdoApiContext* Context);
+void MdoApiQueueWake(void);
+typedef enum MdoApiPreconditionStatus {
+    MDO_API_PRECONDITION_OK = 0,
+    MDO_API_PRECONDITION_MISSING,
+    MDO_API_PRECONDITION_INVALID
+} MdoApiPreconditionStatus;
+MdoApiPreconditionStatus MdoApiExpectedRevision(const MdoApiContext* Context, uint64* Revision);
 void MdoApiQueueStop(void);
 int MdoApiDraftQueueRestore(const char* Project, const char* Session,
     const char* Id, uint64 Revision, xstrview Text,

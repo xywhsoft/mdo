@@ -9,8 +9,21 @@
 #include "../../include/mdo/runs.h"
 #include "../../include/mdo/sessions.h"
 #include "../../include/mdo/project_lifecycle.h"
+#include "../../include/mdo/goals.h"
 
 static xmutex* g_MdoQueueLock;
+static xmutex* g_MdoQueueWakeLock;
+static xcond* g_MdoQueueChanged;
+static bool g_MdoQueuePending;
+
+void MdoApiQueueWake(void)
+{
+    if (!g_MdoQueueWakeLock || !g_MdoQueueChanged) return;
+    xrtMutexLock(g_MdoQueueWakeLock);
+    g_MdoQueuePending = true;
+    xrtCondSignal(g_MdoQueueChanged);
+    xrtMutexUnlock(g_MdoQueueWakeLock);
+}
 
 /* Cancellation is a durable fence independent of a run's admission receipt.
  * It also prevents a late queue POST or a second tab from reviving the ID. */
@@ -61,13 +74,22 @@ bool MdoApiQueueInit(void)
 {
     if ( g_MdoQueueLock != NULL ) return true;
     g_MdoQueueLock = xrtMutexCreate();
-    return g_MdoQueueLock != NULL;
+    g_MdoQueueWakeLock = xrtMutexCreate();
+    g_MdoQueueChanged = xrtCondCreate();
+    if (g_MdoQueueLock && g_MdoQueueWakeLock && g_MdoQueueChanged) return true;
+    MdoApiQueueUnit();
+    return false;
 }
 
 void MdoApiQueueUnit(void)
 {
     if ( g_MdoQueueLock != NULL ) xrtMutexDestroy(g_MdoQueueLock);
+    if (g_MdoQueueChanged) xrtCondDestroy(g_MdoQueueChanged);
+    if (g_MdoQueueWakeLock) xrtMutexDestroy(g_MdoQueueWakeLock);
     g_MdoQueueLock = NULL;
+    g_MdoQueueChanged = NULL;
+    g_MdoQueueWakeLock = NULL;
+    g_MdoQueuePending = false;
 }
 
 bool MdoApiQueueCaptureTryLock(void)
@@ -1120,4 +1142,5 @@ bool MdoApiQueueItemRoute(MdoApiContext* Context)
 }
 
 #include "queue_actions.inc.c"
+#include "goal.inc.c"
 #include "queue_dispatch.inc.c"

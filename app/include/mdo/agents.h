@@ -180,6 +180,8 @@ typedef struct MdoAgentNativeContext {
 } MdoAgentNativeContext;
 typedef bool (*MdoAgentNativeDriveFn)(void*,const MdoAgentNativeContext*,xwork_error*);
 bool MdoAgentSessionDriveNative(MdoAgentSession*,MdoAgentNativeDriveFn,void*,xwork_error*);
+bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
+    const xwork_tool_definition* Tool, xwork_agent** Owner, xwork_error* Error);
 /* SDK UI lifecycle only: record one observed failed call after its driver drains. */
 bool MdoAgentSessionRecordToolFailure(MdoAgentSession*,const xwork_event*,xwork_error*);
 bool MdoAgentSessionLastSequence(MdoAgentSession* Session,

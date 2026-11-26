@@ -33,6 +33,7 @@ static void MdoQueueDispatchSession(const MdoSessionInfo* Session)
         (void)MdoQueueFinishEdit(Session->ProjectId, Session->Id, &Queue.Items[i]);
         MdoQueueRelease(&Queue); goto done;
     }
+    if (!Active.Id[0]) MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, Queue.CancelRunId);
     if ( !Queue.Managed || !Queue.Count || Queue.Paused ) { MdoQueueRelease(&Queue); goto done; }
     /* Refresh after reading run state. All changes below are under the same
      * queue lock as reorder, extraction and HTTP run claims. */
@@ -171,7 +172,11 @@ static int32 MdoQueueThread(ptr User)
     (void)User;
     size_t Cursor = 0u;
     while ( !xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) ) {
-        (void)xrtSleep(250u);
+        xrtMutexLock(g_MdoQueueWakeLock);
+        if (!g_MdoQueuePending) (void)xrtCondWaitFor(g_MdoQueueChanged, g_MdoQueueWakeLock, 250u);
+        g_MdoQueuePending = false;
+        xrtMutexUnlock(g_MdoQueueWakeLock);
+        if (xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE)) break;
         if ( MdoUpdateInstalling() || MdoUpdateBlocked() ) continue;
         /* Participate in purge/restore admission just like an HTTP writer. */
         char Token[MDO_API_WRITE_TOKEN_CAPACITY];
@@ -211,6 +216,7 @@ bool MdoApiQueueStart(void)
 void MdoApiQueueStop(void)
 {
     xrtAtomic32Store(&g_MdoQueueStopping, 1, XMEMORY_RELEASE);
+    MdoApiQueueWake();
     if ( g_MdoQueueThread ) { (void)xrtThreadWait(g_MdoQueueThread); xrtThreadDestroy(g_MdoQueueThread); }
     g_MdoQueueThread = NULL;
 }

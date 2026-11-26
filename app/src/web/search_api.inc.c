@@ -1,6 +1,5 @@
 #include "../../include/mdo/time.h"
-/* xadmin is the only search protocol. Provider credentials stay on its server;
- * this client sends a member access token only to its account service.
+/* For managed search, provider credentials stay on the account service.
  * One opaque ID is reused on the dedicated durable endpoint. A legacy service
  * is used only after a definitive route 404 and never blindly replayed. */
 #define MDO_WEB_SEARCH_MAX_RESULTS 10u
@@ -96,6 +95,29 @@ static xwork_result MdoWebSearchInterrupted(xwork_tool_result_writer* Writer,
     return MdoWebToolFail(Writer, Error, Message);
 }
 
+static bool MdoWebSearchWriteResults(const xwork_tool_context* Context,
+    xwork_tool_result_writer* Writer, xwork_error* Error, xvalue** Results,
+    xstrview Query, xstrview Provider, xstrview RequestId, int64 FetchedAt, bool Truncated)
+{
+    xvalue* Output = xrtValueObject();
+    bool Built = Output &&
+        MdoWebObjectString(Output, "type", "web_search_results", 18u) &&
+        MdoWebObjectString(Output, "query", Query.Data, Query.Size) &&
+        MdoWebObjectBool(Output, "untrusted", true) &&
+        MdoWebObjectString(Output, "source", Provider.Data, Provider.Size) &&
+        MdoWebObjectString(Output, "request_id", RequestId.Data, RequestId.Size) &&
+        MdoWebObjectUInt(Output, "count", xrtValueCount(*Results)) &&
+        MdoWebObjectBool(Output, "truncated", Truncated) &&
+        MdoWebObjectInt(Output, "fetched_at", FetchedAt) &&
+        xrtValueObjectSetTake(Output, XRT_STR_LITERAL("results"), Results);
+    bool Ok = Built && MdoWebWriteFileResult(Context, Writer, Output, Error);
+    if (!Built) MdoWebError(Error, XWORK_ERROR_OUT_OF_MEMORY, "Cannot build search results");
+    xrtValueRelease(Output);
+    return Ok;
+}
+
+#include "search_providers.inc.c"
+
 static xwork_result MdoWebSearchExecute(void* pUserData,
     const xwork_tool_context* pContext, const char* ArgumentsJson,
     xwork_tool_result_writer* pWriter, xwork_error* pError)
@@ -104,7 +126,6 @@ static xwork_result MdoWebSearchExecute(void* pUserData,
     MdoWebState* State = (MdoWebState*)pUserData;
     xvalue* Arguments = NULL;
     xvalue* Envelope = NULL;
-    xvalue* Output = NULL;
     xvalue* Results = NULL;
     const xvalue* Data;
     const xvalue* Items;
@@ -152,6 +173,10 @@ static xwork_result MdoWebSearchExecute(void* pUserData,
     if ( CountValue != NULL && (!MdoWebUnsigned(CountValue, &Count) ||
          Count == 0u || Count > MDO_WEB_SEARCH_MAX_RESULTS) ) {
         Result = MdoWebToolFail(pWriter, pError, "search count must be an integer from 1 to 10");
+        goto done;
+    }
+    if (State->Settings.Search.Provider != MDO_SEARCH_MDO) {
+        Result = MdoWebDirectSearch(State, pContext, pWriter, pError, Query, Count);
         goto done;
     }
     if (snprintf(Endpoint,sizeof(Endpoint),"%s/requests",MdoAccountSearchEndpoint()) >= (int)sizeof(Endpoint)) {
@@ -329,27 +354,13 @@ fetch_search:
     for ( i = 0u; i < RequestId.Size; ++i )
         if ( !isxdigit((unsigned char)RequestId.Data[i]) ) goto invalid_response;
     if (Registered && memcmp(RequestId.Data,RequestKey,32u)!=0) goto invalid_response;
-    Output = xrtValueObject();
     Results = xrtValueArray();
-    if ( Output == NULL || Results == NULL ) goto memory_failed;
+    if ( Results == NULL ) goto memory_failed;
     for ( i = 0u; i < xrtValueCount(Items); ++i )
         if ( !MdoWebSearchApiItem(Results, xrtValueArrayGet(Items, i), Provider, Response.FetchedAt) )
             goto invalid_response;
-    if ( !MdoWebObjectString(Output, "type", "web_search_results", 18u) ||
-         !MdoWebObjectString(Output, "query", Query.Data, Query.Size) ||
-         !MdoWebObjectBool(Output, "untrusted", true) ||
-         !MdoWebObjectString(Output, "source", Provider.Data, Provider.Size) ||
-         !MdoWebObjectString(Output, "request_id", RequestId.Data, RequestId.Size) ||
-         !MdoWebObjectUInt(Output, "count", xrtValueCount(Results)) ||
-         !MdoWebObjectBool(Output, "truncated", Truncated) ||
-         !MdoWebObjectInt(Output, "fetched_at", Response.FetchedAt) ) goto memory_failed;
-    /* MdoWebObjectTake releases on failure too; clear the local owner first. */
-    {
-        xvalue* Owned = Results;
-        Results = NULL;
-        if ( !MdoWebObjectTake(Output, "results", Owned) ) goto memory_failed;
-    }
-    if ( !MdoWebWriteFileResult(pContext, pWriter, Output, pError) ) { Result = XWORK_RESULT_ERROR; goto done; }
+    if (!MdoWebSearchWriteResults(pContext, pWriter, pError, &Results,
+            Query, Provider, RequestId, Response.FetchedAt, Truncated)) goto done;
     Success = true;
     Result = XWORK_RESULT_OK;
     goto done;
@@ -366,7 +377,6 @@ done:
     xrtFree(Body);
     State->Transport.ResponseUnit(State->Transport.Context, &Response);
     xrtValueRelease(Results);
-    xrtValueRelease(Output);
     xrtValueRelease(Envelope);
     xrtValueRelease(Arguments);
     return Result;

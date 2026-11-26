@@ -24,6 +24,7 @@ const ICONS = Object.freeze({
   code: '<path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/>',
   review: '<path d="M4 5h16v12H8l-4 3Z"/><path d="M8 9h8M8 13h5"/>',
   activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  flag: '<path d="M5 21V4m0 1c5-5 9 5 14 0v9c-5 5-9-5-14 0"/>',
   spark: '<path d="m12 3 1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5ZM5 15l.7 2.3L8 18l-2.3.7L5 21l-.7-2.3L2 18l2.3-.7Z"/>',
   folder: '<path d="M3 6h7l2 2h9v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   "folder-open": '<path d="M3 10V6h7l2 2h9v3M3 10h18l-3 9H5Z"/>',

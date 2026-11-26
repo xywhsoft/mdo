@@ -1746,6 +1746,12 @@ bool MdoSessionAttachmentPendingSet(MdoSession* Session, uint64 AgentRunId,
     return Ok;
 }
 
+void MdoSessionGoalMark(MdoSession* Session, uint64 AgentRunId,
+    const char* ManagedRunId, bool Continuation)
+{
+    if (Session) MdoSessionEventBridgeGoalMark(Session->Bridge, AgentRunId, ManagedRunId, Continuation);
+}
+
 void MdoSessionAttachmentPendingClear(MdoSession* Session,
     uint64 AgentRunId)
 {

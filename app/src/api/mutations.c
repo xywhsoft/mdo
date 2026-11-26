@@ -211,13 +211,7 @@ bool MdoApiSettingsPreviewRoute(MdoApiContext* Context)
     return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
 }
 
-typedef enum MdoApiPreconditionStatus {
-    MDO_API_PRECONDITION_OK = 0,
-    MDO_API_PRECONDITION_MISSING,
-    MDO_API_PRECONDITION_INVALID
-} MdoApiPreconditionStatus;
-
-static MdoApiPreconditionStatus MdoApiExpectedRevision(
+MdoApiPreconditionStatus MdoApiExpectedRevision(
     const MdoApiContext* Context, uint64* Revision)
 {
     static const char Prefix[] = "\"mdo-config-";
@@ -472,5 +466,6 @@ bool MdoApiMcpReloadRoute(MdoApiContext* Context)
     return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
 }
 #include "model_setup.inc.c"
+#include "web_search_settings.inc.c"
 #include "model_probe.inc.c"
 #include "local_model_probe.inc.c"

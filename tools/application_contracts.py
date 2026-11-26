@@ -240,6 +240,17 @@ INPUTS['LocalModels']=document('action:s id:s name:s path:s mode:s plan_id:s rev
 DEFS['LocalModelsInput']=INPUTS['LocalModels']
 BODY['LocalModelsRoute']='LocalModels'
 RESULT['LocalModelsRoute']='Document'
+INPUTS['WebSearchSettings']=obj({
+    'provider': S, 'profile': S, 'key': {'type':['string','null'], 'writeOnly':True}, 'engine': S,
+}, closed=True)
+DEFS['WebSearchSettingsInput']=INPUTS['WebSearchSettings']
+DEFS['WebSearchSettings']=document('provider:s glm_engine:s configured:o', ('provider','glm_engine','configured'), True)
+BODY['WebSearchSettingsRoute']='WebSearchSettings'
+RESULT['WebSearchSettingsRoute']='WebSearchSettings'
+DEFS['GoalInput']=document('action:s objective:s criteria:s token_budget:u', ('action',), True)
+DEFS['Goal']=document('status:s objective:s criteria:s evidence:s next_step:s reason:s generation:u revision:u rounds:u tokens:u token_budget:u running:b', closed=True)
+BODY['GoalRoute']='Goal'
+RESULT['GoalRoute']='Goal'
 
 def contract(row):
     handler=row['handler'].removeprefix('MdoApi');method=row['method'];path=row['path']
@@ -272,6 +283,7 @@ def contract(row):
         properties['headers']['properties']={'Content-Type':{**S,'description':'Image media type, e.g. image/png'},'X-Mdo-File-Name':{**S,'description':'Optional original filename'}}
         if handler=='UploadsRoute':properties['headers']['properties']['Content-Type']['description']='application/octet-stream; generated immutable file leaf in path.file'
     result_name=RESULT.get(handler,'Snapshot')
+    if handler=='WebSearchSettingsRoute' and method=='PUT':result_name='Config'
     if handler not in RESULT and handler.endswith(('ConversationRoute','TurnsRoute','EventsRoute','HistoryRoute','SourcesRoute','PreviewsRoute','RestoresRoute')):result_name='Page'
     output=obj({'status':{**U,'minimum':100,'maximum':599},'data':ref(result_name),'revision':S,'content_type':S,
         'transport':{'type':'string','enum':['native','http-stream']},'base64':{**S,'contentEncoding':'base64'}},('status','revision','content_type','transport'))
