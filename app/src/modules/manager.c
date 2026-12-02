@@ -566,11 +566,14 @@ static bool MdoModulesDirectorySource(MdoModuleKind Kind,const xvalue* Meta,cstr
     S->Directory=xrtValueClone(Meta);S->RelativePath=xrtFormat("%s/%s",Root,Entry);S->VirtualPath=S->RelativePath?xrtFormat("/app/default-home/%s",S->RelativePath):NULL;
     if(!S->Directory||!S->RelativePath||!S->VirtualPath){MdoModulesSourceUnit(S);return false;}(*Count)++;return true;
 }
-static bool MdoModulesDiscoverDirectory(MdoModuleKind Kind,cstr Type,MdoModuleSource** Sources,size_t* Count,size_t* Capacity,MdoModuleDiagnostics* Diagnostics)
+static bool MdoModulesDiscoverDirectory(MdoModuleKind Kind,cstr Type,const xvalue* Rows,MdoModuleSource** Sources,size_t* Count,size_t* Capacity,MdoModuleDiagnostics* Diagnostics)
 {
-    char Error[512]={0};xvalue* Rows=MdoExtensionsList(Type,Error);bool Ok=Rows!=NULL;
+    char Error[512]={0};bool Ok=true;
     for(size_t I=0;Ok&&I<xrtValueCount(Rows);I++){
-        const xvalue* Meta=xrtValueArrayGet(Rows,I);bool Valid=false,Enabled=false;
+        const xvalue* Meta=xrtValueArrayGet(Rows,I);
+        cstr Category=MdoExtensionText(Meta,"kind",32);
+        if(!Category||strcmp(Category,Type))continue;
+        bool Valid=false,Enabled=false;
         xrtValueGetBool(xrtValueObjectGet(Meta,XRT_STR_LITERAL("valid")),&Valid);xrtValueGetBool(xrtValueObjectGet(Meta,XRT_STR_LITERAL("enabled")),&Enabled);
         if(!Valid){MdoModulesDiagnosticAdd(Diagnostics,MDO_MODULE_DIAGNOSTIC_DISCOVERY,MdoExtensionText(Meta,"directory_id",96),NULL,MdoExtensionText(Meta,"error",511));continue;}
         if(!Enabled)continue;
@@ -591,7 +594,7 @@ static bool MdoModulesDiscoverDirectory(MdoModuleKind Kind,cstr Type,MdoModuleSo
         Ok=MdoModulesDirectorySource(Kind,Meta,Entry,!Code,Sources,Count,Capacity);
         if(Ok&&Native&&strcmp(Native,Entry))Ok=MdoModulesDirectorySource(Kind,Meta,Native,false,Sources,Count,Capacity);
     }
-    xrtValueRelease(Rows);if(!Ok)MdoModulesDiagnosticAdd(Diagnostics,MDO_MODULE_DIAGNOSTIC_DISCOVERY,Type,NULL,Error[0]?Error:"Cannot enumerate extension directory entries");return Ok;
+    if(!Ok)MdoModulesDiagnosticAdd(Diagnostics,MDO_MODULE_DIAGNOSTIC_DISCOVERY,Type,NULL,Error[0]?Error:"Cannot enumerate extension directory entries");return Ok;
 }
 
 static bool MdoModulesDiscover(MdoModuleSource** ppSources, size_t* pCount,
@@ -601,20 +604,41 @@ static bool MdoModulesDiscover(MdoModuleSource** ppSources, size_t* pCount,
 
     *ppSources = NULL;
     *pCount = 0u;
-    if(!MdoModulesDiscoverDirectory(MDO_MODULE_TOOLS,"tools",ppSources,pCount,&iCapacity,pDiagnostics)||
-       !MdoModulesDiscoverDirectory(MDO_MODULE_AGENTS,"agents",ppSources,pCount,&iCapacity,pDiagnostics)||
-       !MdoModulesDiscoverDirectory(MDO_MODULE_SUBAGENTS,"subagents",ppSources,pCount,&iCapacity,pDiagnostics)){
+    char Error[512]={0};
+    xvalue* Rows=MdoExtensionsSnapshot(Error);
+    if(!Rows){
+        MdoModulesDiagnosticAdd(pDiagnostics,MDO_MODULE_DIAGNOSTIC_DISCOVERY,NULL,NULL,Error[0]?Error:"Cannot read extension directory snapshot");
+        return false;
+    }
+    bool Ok=MdoModulesDiscoverDirectory(MDO_MODULE_TOOLS,"tools",Rows,ppSources,pCount,&iCapacity,pDiagnostics)&&
+        MdoModulesDiscoverDirectory(MDO_MODULE_AGENTS,"agents",Rows,ppSources,pCount,&iCapacity,pDiagnostics)&&
+        MdoModulesDiscoverDirectory(MDO_MODULE_SUBAGENTS,"subagents",Rows,ppSources,pCount,&iCapacity,pDiagnostics);
+    if(!Ok){
+        xrtValueRelease(Rows);
         MdoModulesSourcesUnit(*ppSources,*pCount);*ppSources=NULL;*pCount=0;return false;
     }
     xvalue* Plugins=MdoApplicationPluginNativeSources();
     for(size_t I=0;I<xrtValueCount(Plugins);I++){
         const xvalue* Row=xrtValueArrayGet(Plugins,I);cstr Path=MdoExtensionText(Row,"path",4607);
-        if(!Path||!MdoModulesGrow((void**)ppSources,&iCapacity,*pCount+1,sizeof(**ppSources),MDO_MODULE_COUNT_LIMIT)){xrtValueRelease(Plugins);MdoModulesSourcesUnit(*ppSources,*pCount);*ppSources=NULL;*pCount=0;return false;}
+        if(!Path||!MdoModulesGrow((void**)ppSources,&iCapacity,*pCount+1,sizeof(**ppSources),MDO_MODULE_COUNT_LIMIT)){Ok=false;break;}
         MdoModuleSource* Source=&(*ppSources)[*pCount];memset(Source,0,sizeof(*Source));Source->Kind=MDO_MODULE_TOOLS;Source->External=true;
         Source->VirtualPath=xrtStrDup(Path);Source->RelativePath=xrtStrDup(Path+5);Source->Plugin=xrtValueClone(Row);
-        char Why[512];Source->Directory=MdoExtensionsRead("plugins",MdoExtensionText(Row,"directory_id",96),Why);
-        if(!Source->VirtualPath||!Source->RelativePath||!Source->Plugin||!Source->Directory){MdoModulesSourceUnit(Source);xrtValueRelease(Plugins);MdoModulesSourcesUnit(*ppSources,*pCount);*ppSources=NULL;*pCount=0;return false;}(*pCount)++;
-    }xrtValueRelease(Plugins);
+        cstr Directory=MdoExtensionText(Row,"directory_id",96);
+        for(size_t J=0;Directory&&J<xrtValueCount(Rows);J++){
+            const xvalue* Meta=xrtValueArrayGet(Rows,J);
+            cstr Category=MdoExtensionText(Meta,"kind",32),Id=MdoExtensionText(Meta,"directory_id",96);
+            if(Category&&Id&&!strcmp(Category,"plugins")&&!strcmp(Id,Directory)){
+                Source->Directory=xrtValueClone(Meta);
+                break;
+            }
+        }
+        Ok=Source->VirtualPath&&Source->RelativePath&&Source->Plugin&&Source->Directory;
+        if(!Ok){MdoModulesSourceUnit(Source);break;}
+        (*pCount)++;
+    }
+    xrtValueRelease(Plugins);
+    xrtValueRelease(Rows);
+    if(!Ok){MdoModulesSourcesUnit(*ppSources,*pCount);*ppSources=NULL;*pCount=0;return false;}
     if ( *pCount > 1u ) qsort(*ppSources, *pCount, sizeof(**ppSources),
         MdoModulesSourceCompare);
     return true;
@@ -820,6 +844,36 @@ static bool MdoModulesCopyDescriptor(MdoModuleGeneration* pGeneration,
     return true;
 }
 
+static mdo_result MdoModulesRegisterShippedTool(const mdo_host_services_v1* Host,
+    const mdo_registrar_v1* Registrar, void** Data, char* Error, size_t Capacity)
+{
+    (void)Data;
+    return Registrar->AddBuiltinTool(Registrar->Context,
+        Host->Application->DirectoryId, Error, Capacity);
+}
+
+/* Recognize only the exact checked-in registration declaration. A custom
+ * file, even in a tool with the same ID, follows the normal C entry path. */
+static cstr MdoModulesShippedTool(const MdoModuleSource* Source,
+    const char* Text, size_t Size)
+{
+    if ( Source->Plugin || Source->Kind != MDO_MODULE_TOOLS ) return NULL;
+    cstr Origin = MdoExtensionText(Source->Directory, "source", 16);
+    cstr Id = MdoExtensionText(Source->Directory, "directory_id", 96);
+    if ( !Origin || strcmp(Origin, "builtin") || !Id || !MdoBuiltinToolFind(Id) )
+        return NULL;
+    char Expected[180];
+    int Length = snprintf(Expected, sizeof(Expected),
+        "#include \"mdo/builtin_tool.h\"\n\nMDO_BUILTIN_TOOL(\"%s\")\n", Id);
+    if ( Length < 0 || (size_t)Length >= sizeof(Expected) ) return NULL;
+    size_t At = 0;
+    for ( size_t I = 0; I < Size; ++I ) {
+        if ( Text[I] == '\r' && I + 1u < Size && Text[I + 1u] == '\n' ) continue;
+        if ( At == (size_t)Length || Text[I] != Expected[At++] ) return NULL;
+    }
+    return At == (size_t)Length ? Id : NULL;
+}
+
 static MdoModuleGeneration* MdoModulesCompile(const MdoModuleSource* pSource,
     uint64 Generation, const void* pHeader, size_t iHeader,
     mdo_module_register_v1* pRegister, MdoModuleDiagnostics* pDiagnostics)
@@ -832,6 +886,8 @@ static MdoModuleGeneration* MdoModulesCompile(const MdoModuleSource* pSource,
     bytes pBytes = NULL;
     size_t iBytes = 0u;
     char sError[MDO_MODULE_ERROR_LIMIT];
+    char BuiltinId[112], BuiltinDescription[124];
+    mdo_module_v1 Builtin = {MDO_V1_HEADER(mdo_module_v1)};
     union {
         void* Pointer;
         mdo_module_entry_v1 Function;
@@ -875,71 +931,85 @@ static MdoModuleGeneration* MdoModulesCompile(const MdoModuleSource* pSource,
          !MdoModulesSourceHash(pSource->VirtualPath, pBytes, iBytes,
             pHeader, iHeader,pGeneration->DirectoryDigest, pGeneration->SourceHash) ) goto memory_failed;
 
-    xsTccConfigInit(&Config);
-    Config.ApplicationVfs = MdoHomeApplicationVfs();
-    Config.ApplicationRoot = MdoHomeApplicationRoot();
-    Config.Flags = 0; /* Trusted native extensions may use the public xs/xrt SDK. */
-    pGeneration->Tcc = xsCreateTCCEx(&Config, &pTccError);
-    if ( pGeneration->Tcc == NULL ) {
-        (void)MdoModulesDiagnosticAdd(pDiagnostics,
-            MDO_MODULE_DIAGNOSTIC_COMPILE, pSource->VirtualPath,
-            pGeneration->SourceHash,
-            pTccError != NULL ? xrtErrorMessage(pTccError) :
-            "restricted TCC state creation failed");
+    cstr ToolId = MdoModulesShippedTool(pSource, (const char*)pBytes, iBytes);
+    if ( ToolId ) {
+        snprintf(BuiltinId, sizeof(BuiltinId), "mdo.builtin.%s", ToolId);
+        snprintf(BuiltinDescription, sizeof(BuiltinDescription), "Host tool extension: %s", ToolId);
+        Builtin.Id = BuiltinId;
+        Builtin.Name = ToolId;
+        Builtin.Description = BuiltinDescription;
+        Builtin.Version = "1.0.0";
+        Builtin.Register = MdoModulesRegisterShippedTool;
+    } else {
+        xsTccConfigInit(&Config);
+        Config.ApplicationVfs = MdoHomeApplicationVfs();
+        Config.ApplicationRoot = MdoHomeApplicationRoot();
+        Config.Flags = 0; /* Trusted native extensions may use the public xs/xrt SDK. */
+        pGeneration->Tcc = xsCreateTCCEx(&Config, &pTccError);
+        if ( pGeneration->Tcc == NULL ) {
+            (void)MdoModulesDiagnosticAdd(pDiagnostics,
+                MDO_MODULE_DIAGNOSTIC_COMPILE, pSource->VirtualPath,
+                pGeneration->SourceHash,
+                pTccError != NULL ? xrtErrorMessage(pTccError) :
+                "restricted TCC state creation failed");
+            xrtErrorFree(pTccError);
+            xrtFree(pBytes);
+            MdoModulesGenerationRelease(pGeneration);
+            return NULL;
+        }
         xrtErrorFree(pTccError);
-        xrtFree(pBytes);
-        MdoModulesGenerationRelease(pGeneration);
-        return NULL;
-    }
-    xrtErrorFree(pTccError);
-    if(g_MdoModuleApplication&&g_MdoModuleApplication->BindNative&&!g_MdoModuleApplication->BindNative(pGeneration->Tcc)){
-        xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;
-    }
-    tcc_set_error_func(pGeneration->Tcc, pGeneration, MdoModulesTccError);
-    if ( tcc_set_options(pGeneration->Tcc, MDO_MODULE_COMPILE_OPTIONS) < 0 ||
-         tcc_add_quote_include_path(pGeneration->Tcc,
-            "/app/generated/module-sdk") < 0 ||
-         tcc_add_include_path(pGeneration->Tcc,"/app/generated/module-sdk") < 0 ) {
-        (void)MdoModulesDiagnosticAdd(pDiagnostics,
-            MDO_MODULE_DIAGNOSTIC_COMPILE, pSource->VirtualPath,
-            pGeneration->SourceHash,
-            pGeneration->CompilerLog[0] != '\0' ? pGeneration->CompilerLog :
-            "module compiler configuration failed");
-        xrtFree(pBytes);
-        MdoModulesGenerationRelease(pGeneration);
-        return NULL;
-    }
-    if(pSource->Directory){
-        char* Root=xrtFormat("/app/default-home/%s",MdoExtensionText(pSource->Directory,"root",MDO_EXTENSION_PATH_BYTES));
-        char* Parent=xrtPathParent(pSource->VirtualPath);
-        bool Includes=Root&&Parent&&tcc_add_quote_include_path(pGeneration->Tcc,Parent)>=0&&tcc_add_quote_include_path(pGeneration->Tcc,Root)>=0&&tcc_add_include_path(pGeneration->Tcc,Root)>=0;
-        xrtFree(Root);xrtFree(Parent);if(!Includes){xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;}
-    }
-    tcc_define_symbol(pGeneration->Tcc, "MDO_MODULE_BUILD", "1");
-    if(pSource->Plugin){char* Parent=xrtPathParent(pSource->VirtualPath);bool Ok=Parent&&tcc_add_quote_include_path(pGeneration->Tcc,Parent)>=0;xrtFree(Parent);if(!Ok){xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;}
-        cstr Physical=MdoExtensionText(pSource->Plugin,"id",96),Version=MdoExtensionText(pSource->Plugin,"version",128);char* Qualified=Physical?xrtFormat("plugin.%s",Physical):NULL;
-        xvalue* IdValue=Qualified?xrtValueString(xrtStrView(Qualified)):NULL,*VersionValue=xrtValueString(xrtStrView(Version&&Version[0]?Version:"0"));char* IdLiteral=IdValue?xrtJsonStringify(IdValue,false,NULL):NULL,*VersionLiteral=VersionValue?xrtJsonStringify(VersionValue,false,NULL):NULL;
-        bool Literals=IdLiteral&&VersionLiteral;if(Literals){tcc_define_symbol(pGeneration->Tcc,"MDO_PLUGIN_ID",IdLiteral);tcc_define_symbol(pGeneration->Tcc,"MDO_PLUGIN_VERSION",VersionLiteral);}xrtValueRelease(IdValue);xrtValueRelease(VersionValue);xrtFree(Qualified);xrtFree(IdLiteral);xrtFree(VersionLiteral);
-        if(!Literals){xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;}}
-    if ( tcc_compile_string(pGeneration->Tcc, (const char*)pBytes) < 0 ||
-         tcc_relocate(pGeneration->Tcc) < 0 ) {
-        (void)MdoModulesDiagnosticAdd(pDiagnostics,
-            MDO_MODULE_DIAGNOSTIC_COMPILE, pSource->VirtualPath,
-            pGeneration->SourceHash,
-            pGeneration->CompilerLog[0] != '\0' ? pGeneration->CompilerLog :
-            "module compilation or relocation failed");
-        xrtFree(pBytes);
-        MdoModulesGenerationRelease(pGeneration);
-        return NULL;
+        if(g_MdoModuleApplication&&g_MdoModuleApplication->BindNative&&!g_MdoModuleApplication->BindNative(pGeneration->Tcc)){
+            xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;
+        }
+        tcc_set_error_func(pGeneration->Tcc, pGeneration, MdoModulesTccError);
+        if ( tcc_set_options(pGeneration->Tcc, MDO_MODULE_COMPILE_OPTIONS) < 0 ||
+             tcc_add_quote_include_path(pGeneration->Tcc,
+                "/app/generated/module-sdk") < 0 ||
+             tcc_add_include_path(pGeneration->Tcc,"/app/generated/module-sdk") < 0 ) {
+            (void)MdoModulesDiagnosticAdd(pDiagnostics,
+                MDO_MODULE_DIAGNOSTIC_COMPILE, pSource->VirtualPath,
+                pGeneration->SourceHash,
+                pGeneration->CompilerLog[0] != '\0' ? pGeneration->CompilerLog :
+                "module compiler configuration failed");
+            xrtFree(pBytes);
+            MdoModulesGenerationRelease(pGeneration);
+            return NULL;
+        }
+        if(pSource->Directory){
+            char* Root=xrtFormat("/app/default-home/%s",MdoExtensionText(pSource->Directory,"root",MDO_EXTENSION_PATH_BYTES));
+            char* Parent=xrtPathParent(pSource->VirtualPath);
+            bool Includes=Root&&Parent&&tcc_add_quote_include_path(pGeneration->Tcc,Parent)>=0&&tcc_add_quote_include_path(pGeneration->Tcc,Root)>=0&&tcc_add_include_path(pGeneration->Tcc,Root)>=0;
+            xrtFree(Root);xrtFree(Parent);if(!Includes){xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;}
+        }
+        tcc_define_symbol(pGeneration->Tcc, "MDO_MODULE_BUILD", "1");
+        if(pSource->Plugin){char* Parent=xrtPathParent(pSource->VirtualPath);bool Ok=Parent&&tcc_add_quote_include_path(pGeneration->Tcc,Parent)>=0;xrtFree(Parent);if(!Ok){xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;}
+            cstr Physical=MdoExtensionText(pSource->Plugin,"id",96),Version=MdoExtensionText(pSource->Plugin,"version",128);char* Qualified=Physical?xrtFormat("plugin.%s",Physical):NULL;
+            xvalue* IdValue=Qualified?xrtValueString(xrtStrView(Qualified)):NULL,*VersionValue=xrtValueString(xrtStrView(Version&&Version[0]?Version:"0"));char* IdLiteral=IdValue?xrtJsonStringify(IdValue,false,NULL):NULL,*VersionLiteral=VersionValue?xrtJsonStringify(VersionValue,false,NULL):NULL;
+            bool Literals=IdLiteral&&VersionLiteral;if(Literals){tcc_define_symbol(pGeneration->Tcc,"MDO_PLUGIN_ID",IdLiteral);tcc_define_symbol(pGeneration->Tcc,"MDO_PLUGIN_VERSION",VersionLiteral);}xrtValueRelease(IdValue);xrtValueRelease(VersionValue);xrtFree(Qualified);xrtFree(IdLiteral);xrtFree(VersionLiteral);
+            if(!Literals){xrtFree(pBytes);MdoModulesGenerationRelease(pGeneration);return NULL;}}
+        if ( tcc_compile_string(pGeneration->Tcc, (const char*)pBytes) < 0 ||
+             tcc_relocate(pGeneration->Tcc) < 0 ) {
+            (void)MdoModulesDiagnosticAdd(pDiagnostics,
+                MDO_MODULE_DIAGNOSTIC_COMPILE, pSource->VirtualPath,
+                pGeneration->SourceHash,
+                pGeneration->CompilerLog[0] != '\0' ? pGeneration->CompilerLog :
+                "module compilation or relocation failed");
+            xrtFree(pBytes);
+            MdoModulesGenerationRelease(pGeneration);
+            return NULL;
+        }
     }
     xrtFree(pBytes);
     if(pSource->Directory){char Current[65];cstr Kind=MdoExtensionText(pSource->Directory,"kind",32),Id=MdoExtensionText(pSource->Directory,"directory_id",96);
         if(!MdoExtensionsFingerprint(Kind,Id,Current,NULL,sError)||strcmp(Current,pGeneration->DirectoryDigest)){
-            MdoModulesDiagnosticAdd(pDiagnostics,MDO_MODULE_DIAGNOSTIC_COMPILE,pSource->VirtualPath,pGeneration->SourceHash,"Extension directory changed during compilation");MdoModulesGenerationRelease(pGeneration);return NULL;}}
-    EntryCast.Pointer = tcc_get_symbol(pGeneration->Tcc,
-        MDO_MODULE_ENTRY_SYMBOL);
-    Entry = EntryCast.Function;
-    if ( Entry == NULL || (pModule = Entry()) == NULL ) {
+            MdoModulesDiagnosticAdd(pDiagnostics,MDO_MODULE_DIAGNOSTIC_COMPILE,pSource->VirtualPath,pGeneration->SourceHash,"Extension directory changed during loading");MdoModulesGenerationRelease(pGeneration);return NULL;}}
+    pModule = &Builtin;
+    if ( !ToolId ) {
+        EntryCast.Pointer = tcc_get_symbol(pGeneration->Tcc, MDO_MODULE_ENTRY_SYMBOL);
+        Entry = EntryCast.Function;
+        pModule = Entry ? Entry() : NULL;
+    }
+    if ( pModule == NULL ) {
         (void)MdoModulesDiagnosticAdd(pDiagnostics,
             MDO_MODULE_DIAGNOSTIC_ENTRY, pSource->VirtualPath,
             pGeneration->SourceHash,

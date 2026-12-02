@@ -13,8 +13,16 @@ static bool QaBuiltinLegacy(cstr Id,bool Approve,char E[512]){
 xvalue* QaProductContract(const xvalue* P,xvfs V){
  char Error[512]={0};xvalue* R=xrtValueObject();bool Home=QaProductHome(SdkField(P,"root"),SdkField(P,"app"),V);
  bool Ok=Home&&MdoExtensionsInit()&&MdoExtensionsRecover(Error)&&MdoExtensionsSeedBuiltins(Error);
+ xfileinfo Before={0},After={0};bool Receipt=false;
+ const char* ReceiptPath="data/extensions/builtins.json";
+ bool Reused=Ok&&MdoHomeExternalStat(ReceiptPath,&Receipt,&Before)&&Receipt&&MdoExtensionsSeedBuiltins(Error)&&
+    MdoHomeExternalStat(ReceiptPath,&Receipt,&After)&&Receipt&&Before.Modified==After.Modified;
+ xrtValueObjectSetNew(R,XRT_STR_LITERAL("unchanged_receipt_is_reused"),xrtValueBool(Reused));
  xvalue* Rows=Ok?MdoExtensionsList("commands",Error):NULL;
- xrtValueObjectSetNew(R,XRT_STR_LITERAL("installed"),xrtValueBool(Ok&&xrtValueCount(Rows)==11));xrtValueRelease(Rows);
+ size_t Expected=0;
+ for(size_t I=0;I<sizeof(MdoBuiltinExtensions)/sizeof(*MdoBuiltinExtensions);I++)
+    if(!strcmp(MdoBuiltinExtensions[I].Kind,"commands"))++Expected;
+ xrtValueObjectSetNew(R,XRT_STR_LITERAL("installed"),xrtValueBool(Ok&&Expected&&xrtValueCount(Rows)==Expected));xrtValueRelease(Rows);
  xvalue* Current=Ok?MdoExtensionsRead("commands","new",Error):NULL;
  Ok=Ok&&Current&&!strcmp(MdoExtensionText(Current,"source",16),"builtin")&&MdoExtensionsVerify("commands","new",NULL,Error);xrtValueRelease(Current);
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("builtin_verified"),xrtValueBool(Ok));
@@ -40,7 +48,7 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--url',required=True);p.add_argument('--home',type=Path,required=True);p.add_argument('--project',default='default');a=p.parse_args();out=ROOT/'.build/builtin-directory-native';out.mkdir(parents=True,exist_ok=True);fixture=out/('home-'+uuid.uuid4().hex[:12]);fixture.mkdir()
  try:
-  result=product(a,fixture,CONTRACT,out/'result.json');assert all(result.get(k) for k in ('installed','builtin_verified','uninstall_disable_survive_restart','skill_directories','normal_seed_migrates_unchanged_identity','explicit_builtin_migration_preserves_disabled_and_removed','edited_legacy_builtin_is_preserved','edited_builtin_preserves_startup_and_warns')),result;print(json.dumps(result))
+  result=product(a,fixture,CONTRACT,out/'result.json');assert all(result.get(k) for k in ('installed','builtin_verified','uninstall_disable_survive_restart','skill_directories','normal_seed_migrates_unchanged_identity','explicit_builtin_migration_preserves_disabled_and_removed','edited_legacy_builtin_is_preserved','edited_builtin_preserves_startup_and_warns','unchanged_receipt_is_reused')),result;print(json.dumps(result))
  finally:
   if fixture.resolve().parent==out.resolve() and fixture.name.startswith('home-'):shutil.rmtree(fixture)
 if __name__=='__main__':main()

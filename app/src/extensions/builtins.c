@@ -59,15 +59,27 @@ static bool MdoExtensionsSeedBuiltinsMode(bool Migrate,char Error[512])
     bool Missing=false;char* Text=MdoExtensionRead("data/extensions/builtins.json",true,128u*1024u,&Missing);
     xvalue* Receipts=Text?xrtJsonParse(xrtStrView(Text)):Missing?xrtValueObject():NULL;xrtFree(Text);
     if(!Receipts||xrtValueType(Receipts)!=XVALUE_OBJECT){xrtValueRelease(Receipts);snprintf(Error,512,"Cannot read builtin extension installation receipts");return false;}
-    bool Ok=true;
+    xvalue* Rows=NULL;
+    bool Ok=true,Changed=Missing;
     for(size_t I=0;Ok&&I<sizeof(MdoBuiltinExtensions)/sizeof(*MdoBuiltinExtensions);I++){
         cstr Kind=MdoBuiltinExtensions[I].Kind,Id=MdoBuiltinExtensions[I].Id,Sha=MdoBuiltinExtensions[I].Sha256;
         if(MdoExtensionsRecoveryBlocked(Kind,Id,NULL))continue;
         char* Key=xrtFormat("%s:%s",Kind,Id),*Root=MdoExtensionsRoot(Kind,Id);
         bool Exists=false;xfileinfo Info={0};Ok=Key&&Root&&MdoHomeExternalStat(Root,&Exists,&Info);
         const xvalue* Before=Key?xrtValueObjectGet(Receipts,xrtStrView(Key)):NULL;
-        xvalue* Installed=Ok&&Exists?MdoExtensionsRead(Kind,Id,Error):NULL;
-        if(Ok&&Exists&&!Installed){xvalue* Rows=MdoExtensionsList(Kind,Error);for(size_t J=0;J<xrtValueCount(Rows);J++){const xvalue* Row=xrtValueArrayGet(Rows,J);cstr Directory=MdoExtensionText(Row,"directory_id",96);if(Directory&&!strcmp(Directory,Id)){Installed=xrtValueClone(Row);break;}}xrtValueRelease(Rows);}
+        const xvalue* Installed=NULL;
+        if(Ok&&Exists){
+            if(!Rows){Rows=MdoExtensionsSnapshot(Error);Ok=Rows!=NULL;}
+            for(size_t J=0;J<xrtValueCount(Rows);J++){
+                const xvalue* Row=xrtValueArrayGet(Rows,J);
+                cstr Directory=MdoExtensionText(Row,"directory_id",96);
+                cstr Category=MdoExtensionText(Row,"kind",32);
+                if(Directory&&Category&&!strcmp(Directory,Id)&&!strcmp(Category,Kind)){
+                    Installed=Row;
+                    break;
+                }
+            }
+        }
         cstr Source=Installed?MdoExtensionText(Installed,"source",16):NULL;
         const xvalue* Record=xrtValueObjectGet(Installed,XRT_STR_LITERAL("installation"));
         cstr InstalledSha=MdoExtensionText(Record,"sha256",64);
@@ -105,12 +117,19 @@ static bool MdoExtensionsSeedBuiltinsMode(bool Migrate,char Error[512])
             char* Parent=Relative?xrtPathParent(Relative):NULL;if(Parent)(void)MdoHomeRemoveEmptyDirectory(Parent);
             xrtFree(Parent);xrtFree(Packaged);xrtFree(Task);xrtFree(Relative);
         }
-        if(Ok)Ok=xrtValueObjectSetNew(Receipts,xrtStrView(Key),xrtValueString(xrtStrView(Sha)));
-        xrtValueRelease(Installed);xrtFree(Key);xrtFree(Root);
+        xstrview PreviousSha={0};
+        if(Ok&&(!xrtValueGetString(Before,&PreviousSha)||!xrtStrEqual(PreviousSha,xrtStrView(Sha)))){
+            Ok=xrtValueObjectSetNew(Receipts,xrtStrView(Key),xrtValueString(xrtStrView(Sha)));
+            Changed=true;
+        }
+        xrtFree(Key);xrtFree(Root);
     }
-    Text=Ok?xrtJsonStringify(Receipts,false,NULL):NULL;
-    Ok=Text&&MdoHomeAtomicWrite("data/extensions/builtins.json",Text,strlen(Text),false);
-    xrtFree(Text);xrtValueRelease(Receipts);if(Ok)Error[0]=0;else if(!Error[0])snprintf(Error,512,"Cannot initialize builtin extension directories");return Ok;
+    if(Ok&&Changed){
+        Text=xrtJsonStringify(Receipts,false,NULL);
+        Ok=Text&&MdoHomeAtomicWrite("data/extensions/builtins.json",Text,strlen(Text),false);
+        xrtFree(Text);
+    }
+    xrtValueRelease(Rows);xrtValueRelease(Receipts);if(Ok)Error[0]=0;else if(!Error[0])snprintf(Error,512,"Cannot initialize builtin extension directories");return Ok;
 }
 bool MdoExtensionsSeedBuiltins(char Error[512]){return MdoExtensionsSeedBuiltinsMode(false,Error);}
 bool MdoExtensionsMigrateBuiltins(char Error[512]){return MdoExtensionsSeedBuiltinsMode(true,Error);}
