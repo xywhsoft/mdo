@@ -73,6 +73,8 @@ static bool MdoHomePurgePath(cstr Project, cstr Session, const MdoHomePurgeTarge
     if ( Session[0] != '\0' ) {
         snprintf(Path, sizeof(Path), "sessions/%s/%s", Project, Session);
         if ( strcmp(Target->Path, Path) == 0 ) return Target->Info.Type == XFILE_TYPE_DIRECTORY;
+        snprintf(Path, sizeof(Path), MDO_SESSION_LIST_CACHE_PATH, Project);
+        if ( strcmp(Target->Path, Path) == 0 ) return Target->Info.Type == XFILE_TYPE_FILE;
         snprintf(Path, sizeof(Path), "migration/session-prompts/%s/%s.txt", Project, Session);
         return strcmp(Target->Path, Path) == 0 && Target->Info.Type == XFILE_TYPE_FILE;
     }
@@ -113,7 +115,7 @@ static bool MdoHomePurgeTargets(const MdoHomePurgeManifest* Manifest)
     if ( !MdoHomePurgeId(Manifest->Project) || Manifest->Targets == NULL ||
          Manifest->Count == 0u || Manifest->Count > MDO_HOME_PURGE_TARGET_LIMIT ) return false;
     if ( Manifest->Session[0] != '\0' ) {
-        if ( !MdoHomePurgeId(Manifest->Session) || Manifest->HasRequest || Manifest->Count > 4u ) return false;
+        if ( !MdoHomePurgeId(Manifest->Session) || Manifest->HasRequest || Manifest->Count > 5u ) return false;
         snprintf(Required, sizeof(Required), "sessions/%s/%s", Manifest->Project, Manifest->Session);
     } else snprintf(Required, sizeof(Required), "projects/%s.json", Manifest->Project);
     for ( i = 0u; i < Manifest->Count; ++i ) {

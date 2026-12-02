@@ -12,6 +12,7 @@
 #include "../../include/mdo/runs.h"
 #include "../../include/mdo/schedules.h"
 #include "../../include/mdo/sessions.h"
+#include "../sessions/internal.h"
 
 #define MDO_API_INVENTORY_LIMIT 100u
 
@@ -77,7 +78,7 @@ static bool MdoApiProjectListRoute(MdoApiContext* Context)
         Project->Definition = Definitions[Index];
         Project->Managed = true;
     }
-    if ( Ok ) Sessions = MdoSessionCatalogSnapshot(&Error);
+    if ( Ok ) Sessions = MdoSessionsCatalogForList(&Error);
     if ( Sessions != NULL ) Schedules = MdoScheduleCatalogSnapshot(&Error);
     Ok = Ok && Sessions != NULL && Schedules != NULL;
     for ( Index = 0u; Ok && Index < MdoSessionCatalogCount(Sessions); Index++ ) {

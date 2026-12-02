@@ -4,5 +4,5 @@ import { createResourceStore } from "./store.js";
 export const bootstrapStore = createResourceStore();
 
 export function loadBootstrap() {
-  return bootstrapStore.load(async () => (await api.get("/bootstrap")).data);
+  return bootstrapStore.load(async () => (await api.get("/bootstrap?summary=1")).data);
 }

@@ -332,6 +332,9 @@ MdoSessionCatalog* MdoSessionCatalogSearch(const MdoSessionQuery* Query,
 MdoSessionCatalog* MdoSessionCatalogRef(MdoSessionCatalog* Catalog);
 void MdoSessionCatalogRelease(MdoSessionCatalog* Catalog);
 uint64 MdoSessionCatalogGeneration(const MdoSessionCatalog* Catalog);
+MdoSessionCatalog* MdoSessionDispatchCatalog(xwork_error* Error);
+uint64 MdoSessionDispatchRevision(void);
+bool MdoSessionRuntimeOpen(cstr Project, cstr Session);
 bool MdoSessionCatalogChanged(void);
 size_t MdoSessionCatalogCount(const MdoSessionCatalog* Catalog);
 bool MdoSessionCatalogAt(const MdoSessionCatalog* Catalog, size_t Index,

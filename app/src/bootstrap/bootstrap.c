@@ -305,7 +305,7 @@ void MdoBootstrapUnit(void)
     memset(&g_MdoBootstrap, 0, sizeof(g_MdoBootstrap));
 }
 
-bool MdoBootstrapGetSnapshot(MdoBootstrapSnapshot* pSnapshot)
+bool MdoBootstrapGetSnapshotWithSessions(MdoBootstrapSnapshot* pSnapshot, bool IncludeSessions)
 {
     if ( pSnapshot == NULL || pSnapshot->Size < sizeof(*pSnapshot) )
         return false;
@@ -438,9 +438,9 @@ bool MdoBootstrapGetSnapshot(MdoBootstrapSnapshot* pSnapshot)
             pSnapshot->ScheduleRunsFailed = Executor.RunsFailed;
         }
     }
-    {
+    if ( IncludeSessions ) {
         xwork_error Error;
-        MdoSessionCatalog* pCatalog = MdoSessionCatalogSnapshot(&Error);
+        MdoSessionCatalog* pCatalog = MdoSessionsCatalogForList(&Error);
         if ( pCatalog != NULL ) {
             pSnapshot->SessionGeneration =
                 MdoSessionCatalogGeneration(pCatalog);
@@ -464,6 +464,11 @@ bool MdoBootstrapGetSnapshot(MdoBootstrapSnapshot* pSnapshot)
     snprintf(pSnapshot->Home.Message, sizeof(pSnapshot->Home.Message), "%s",
         g_MdoBootstrap.Message);
     return true;
+}
+
+bool MdoBootstrapGetSnapshot(MdoBootstrapSnapshot* pSnapshot)
+{
+    return MdoBootstrapGetSnapshotWithSessions(pSnapshot, true);
 }
 
 xwork_runtime* MdoBootstrapRuntime(void)

@@ -5,6 +5,7 @@
 
 #define MDO_HOME_PURGE_PATH_CAPACITY 256u
 #define MDO_HOME_PURGE_TARGET_LIMIT 1024u
+#define MDO_SESSION_LIST_CACHE_PATH "sessions/%s/.list-cache-v1.json"
 #define MDO_HOME_PURGE_REQUEST_CAPACITY 33u
 
 typedef struct MdoHomePurgeTarget {

@@ -35,7 +35,7 @@ static cstr MdoApiPersistenceText(MdoPersistenceMode Mode)
     }
 }
 
-static xvalue* MdoApiBootstrapData(const MdoBootstrapSnapshot* Snapshot)
+static xvalue* MdoApiBootstrapData(const MdoBootstrapSnapshot* Snapshot, bool IncludeSessions)
 {
     xvalue* Data = xrtValueObject();
     xvalue* Home = xrtValueObject();
@@ -49,11 +49,11 @@ static xvalue* MdoApiBootstrapData(const MdoBootstrapSnapshot* Snapshot)
     xvalue* Mcp = xrtValueObject();
     xvalue* Modules = xrtValueObject();
     xvalue* Schedules = xrtValueObject();
-    xvalue* Sessions = xrtValueObject();
+    xvalue* Sessions = IncludeSessions ? xrtValueObject() : NULL;
     bool Ok = Data != NULL && Home != NULL && Config != NULL &&
         Patches != NULL && Resources != NULL && Models != NULL &&
         Skills != NULL && Memory != NULL && Web != NULL && Mcp != NULL &&
-        Modules != NULL && Schedules != NULL && Sessions != NULL;
+        Modules != NULL && Schedules != NULL && (!IncludeSessions || Sessions != NULL);
 
     if ( Ok ) Ok =
         MdoApiValueSetString(Data, "version", MDO_VERSION_TEXT) &&
@@ -115,7 +115,8 @@ static xvalue* MdoApiBootstrapData(const MdoBootstrapSnapshot* Snapshot)
         MdoApiValueSetUInt(Schedules, "active_runs", Snapshot->ScheduleActiveRuns) &&
         MdoApiValueSetUInt(Schedules, "runs_completed",
             Snapshot->ScheduleRunsCompleted) &&
-        MdoApiValueSetUInt(Schedules, "runs_failed", Snapshot->ScheduleRunsFailed) &&
+        MdoApiValueSetUInt(Schedules, "runs_failed", Snapshot->ScheduleRunsFailed);
+    if ( Ok && IncludeSessions ) Ok =
         MdoApiValueSetUInt(Sessions, "generation", Snapshot->SessionGeneration) &&
         MdoApiValueSetUInt(Sessions, "items", Snapshot->SessionCount) &&
         MdoApiValueSetUInt(Sessions, "diagnostics",
@@ -127,8 +128,8 @@ static xvalue* MdoApiBootstrapData(const MdoBootstrapSnapshot* Snapshot)
         MdoApiValueSetTake(Resources, "web", &Web) &&
         MdoApiValueSetTake(Resources, "mcp", &Mcp) &&
         MdoApiValueSetTake(Resources, "modules", &Modules) &&
-        MdoApiValueSetTake(Resources, "schedules", &Schedules) &&
-        MdoApiValueSetTake(Resources, "sessions", &Sessions);
+        MdoApiValueSetTake(Resources, "schedules", &Schedules);
+    if ( Ok && IncludeSessions ) Ok = MdoApiValueSetTake(Resources, "sessions", &Sessions);
     if ( Ok ) Ok = MdoApiValueSetTake(Data, "resources", &Resources);
 
     xrtValueRelease(Home);
@@ -154,14 +155,16 @@ bool MdoApiBootstrapRoute(MdoApiContext* pContext)
 {
     MdoBootstrapSnapshot Snapshot;
     xvalue* Data;
+    /* The workbench loads its session list separately. */
+    bool IncludeSessions = !xrtStrEqual(pContext->Target.Query, XRT_STR_LITERAL("summary=1"));
 
     memset(&Snapshot, 0, sizeof(Snapshot));
     Snapshot.Size = sizeof(Snapshot);
-    if ( !MdoBootstrapGetSnapshot(&Snapshot) ) {
+    if ( !MdoBootstrapGetSnapshotWithSessions(&Snapshot, IncludeSessions) ) {
         return MdoApiReplyError(pContext, 503u, "bootstrap_unavailable",
             "Bootstrap state is unavailable", NULL);
     }
-    Data = MdoApiBootstrapData(&Snapshot);
+    Data = MdoApiBootstrapData(&Snapshot, IncludeSessions);
     if ( Data == NULL ) {
         return MdoApiReplyError(pContext, 500u, "internal_error",
             "Bootstrap response could not be created", NULL);

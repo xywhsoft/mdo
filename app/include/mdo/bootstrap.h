@@ -69,6 +69,7 @@ typedef struct MdoBootstrapSnapshot {
 bool MdoBootstrapInit(XS_HostInfo* pHost);
 void MdoBootstrapUnit(void);
 bool MdoBootstrapGetSnapshot(MdoBootstrapSnapshot* pSnapshot);
+bool MdoBootstrapGetSnapshotWithSessions(MdoBootstrapSnapshot* pSnapshot, bool IncludeSessions);
 xwork_runtime* MdoBootstrapRuntime(void); /* borrowed */
 
 #endif

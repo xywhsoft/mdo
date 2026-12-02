@@ -18,6 +18,9 @@
 #define MDO_SESSION_CATALOG_MAX 10000u
 #define MDO_SESSION_DIAGNOSTIC_MAX 1024u
 #define MDO_SESSION_SOURCE_ROOT "sessions"
+/* Pick up files repaired by hand, outside the Home writer. */
+#define MDO_SESSION_LIST_CACHE_US (15u * 1000u * 1000u)
+#define MDO_SESSION_DISK_CACHE_LIMIT (16u * 1024u * 1024u)
 
 typedef struct MdoSessionActive {
     char ProjectId[MDO_PROJECT_ID_CAPACITY];
@@ -49,11 +52,15 @@ typedef struct MdoConversationIndexCache {
 
 typedef struct MdoSessionManagerState {
     xmutex* Lock;
+    xmutex* CatalogLock;
+    MdoSessionCatalog* ListCatalog;
+    uint64 ListCatalogExpires;
     MdoSessionEventObserver Observer;
     void* ObserverData;
     xwork_runtime* Runtime;
     void (*WorkspaceCapture)(cstr,cstr,cstr);
     uint64 Generation;
+    uint64 DispatchGeneration;
     MdoSessionActive* Active;
     size_t ActiveCount;
     size_t ActiveCapacity;
@@ -92,11 +99,13 @@ struct MdoSessionCatalog {
     size_t DiagnosticCount;
     size_t DiagnosticCapacity;
     bool Truncated;
+    bool ActiveOnly;
 };
 
 static MdoSessionManagerState g_MdoSessions;
 static bool MdoTitleInit(void);
 static void MdoTitleUnit(void);
+static void MdoSessionsCatalogUpdate(const MdoSessionInfo* Info);
 void MdoSessionsWorkspaceCaptureSet(void (*Capture)(cstr,cstr,cstr)){g_MdoSessions.WorkspaceCapture=Capture;}
 
 void MdoSessionsObserve(MdoSessionEventObserver Observer, void* Data)
@@ -788,13 +797,15 @@ bool MdoSessionManagerInit(xwork_runtime* Runtime)
     if ( Runtime == NULL ) return false;
     memset(&g_MdoSessions, 0, sizeof(g_MdoSessions));
     g_MdoSessions.Lock = xrtMutexCreate();
+    g_MdoSessions.CatalogLock = xrtMutexCreate();
     g_MdoSessions.Runtime = xworkRuntimeRef(Runtime);
-    if ( g_MdoSessions.Lock == NULL || g_MdoSessions.Runtime == NULL ||
+    if ( g_MdoSessions.Lock == NULL || g_MdoSessions.CatalogLock == NULL || g_MdoSessions.Runtime == NULL ||
          !MdoSessionDataInit() ) {
         MdoSessionManagerUnit();
         return false;
     }
     g_MdoSessions.Generation = 1u;
+    g_MdoSessions.DispatchGeneration = 1u;
     g_MdoSessions.Initialized = true;
     (void)MdoTitleInit(); /* A naming outage must never prevent application startup. */
     return true;
@@ -823,6 +834,8 @@ void MdoSessionManagerUnit(void)
         xworkRuntimeRelease(g_MdoSessions.Runtime);
     for(size_t I=0;I<8u;++I)xrtValueRelease(g_MdoSessions.IndexCache[I].Document);
     while(g_MdoSessions.Watermarks){MdoEventWatermark* W=g_MdoSessions.Watermarks;g_MdoSessions.Watermarks=W->Next;xrtFree(W);}
+    MdoSessionCatalogRelease(g_MdoSessions.ListCatalog);
+    if ( g_MdoSessions.CatalogLock != NULL ) xrtMutexDestroy(g_MdoSessions.CatalogLock);
     if ( g_MdoSessions.Lock != NULL ) xrtMutexDestroy(g_MdoSessions.Lock);
     xrtFree(g_MdoSessions.Active);
     memset(&g_MdoSessions, 0, sizeof(g_MdoSessions));
@@ -845,7 +858,10 @@ bool MdoSessionsProjectPurged(const char* ProjectId, const MdoProjectLease* Owne
          !MdoProjectLeaseProtects(Owner, ProjectId, MDO_PROJECT_LEASE_EXCLUSIVE) ) return false;
     xrtMutexLock(g_MdoSessions.Lock);
     Ok = g_MdoSessions.Generation != UINT64_MAX;
-    if ( Ok ) ++g_MdoSessions.Generation;
+    if ( Ok ) {
+        ++g_MdoSessions.Generation;
+        ++g_MdoSessions.DispatchGeneration;
+    }
     xrtMutexUnlock(g_MdoSessions.Lock);
     return Ok;
 }
@@ -860,7 +876,7 @@ bool MdoSessionsPurge(const char* ProjectId, const char* SessionId,
     const MdoHomePurgeTarget* References, size_t ReferenceCount,
     MdoSessionInfo* Info, bool* Committed, xwork_error* Error)
 {
-    MdoHomePurgeTarget Targets[4];
+    MdoHomePurgeTarget Targets[5];
     size_t Count = ReferenceCount;
     bool Exists, Ok = false;
     xworkErrorInit(Error);
@@ -897,12 +913,18 @@ bool MdoSessionsPurge(const char* ProjectId, const char* SessionId,
     snprintf(Targets[Count].Path, sizeof(Targets[Count].Path), "migration/session-prompts/%s/%s.txt", ProjectId, SessionId);
     if ( !MdoHomeExternalStat(Targets[Count].Path, &Exists, &Targets[Count].Info) ) goto storage_error;
     if ( Exists ) ++Count;
+    snprintf(Targets[Count].Path, sizeof(Targets[Count].Path), MDO_SESSION_LIST_CACHE_PATH, ProjectId);
+    if ( !MdoHomeExternalStat(Targets[Count].Path, &Exists, &Targets[Count].Info) ) goto storage_error;
+    if ( Exists ) ++Count;
     snprintf(Targets[Count].Path, sizeof(Targets[Count].Path), "sessions/%s/%s", ProjectId, SessionId);
     if ( !MdoHomeExternalStat(Targets[Count].Path, &Exists, &Targets[Count].Info) || !Exists ) goto storage_error;
     ++Count;
     qsort(Targets, Count, sizeof(*Targets), MdoSessionsPurgeTargetCompare);
     Ok = MdoHomePurgeSessionFiles(ProjectId, SessionId, Targets, Count, Committed);
-    if ( *Committed ) MdoSessionsGenerationAdvance();
+    if ( *Committed ) {
+        MdoSessionsGenerationAdvance();
+        ++g_MdoSessions.DispatchGeneration;
+    }
     if ( !Ok ) goto storage_error;
     goto done;
 storage_error:
@@ -1816,7 +1838,8 @@ static bool MdoSessionsCommit(MdoSession* Session,
         return false;
     }
     Session->Info = Merged;
-    MdoSessionsGenerationAdvance();
+    MdoSessionsCatalogUpdate(&Merged);
+    if (Current.Status != Merged.Status) ++g_MdoSessions.DispatchGeneration;
     return true;
 }
 
@@ -1852,7 +1875,7 @@ bool MdoSessionRecordActivity(const char* ProjectId, const char* SessionId,
         }
         Ok = MdoSessionsPath(Path, ProjectId, SessionId, "meta.json") &&
             MdoSessionsMetaWrite(Path, &Current);
-        if ( Ok ) MdoSessionsGenerationAdvance();
+        if ( Ok ) MdoSessionsCatalogUpdate(&Current);
     }
     xrtMutexUnlock(g_MdoSessions.Lock);
     /* Sidebar persistence must not poison the Agent event sink or its caller. */
@@ -1876,7 +1899,7 @@ bool MdoSessionActivate(MdoSession* Session, xwork_error* Error)
         if ( Now < Current.CreatedAt ) Now = Current.CreatedAt;
         if ( Now > Current.LastActivatedAt ) Current.LastActivatedAt = Now;
         Ok = MdoSessionsMetaWrite(Session->MetaPath, &Current);
-        if ( Ok ) { Session->Info = Current; MdoSessionsGenerationAdvance(); }
+        if ( Ok ) { Session->Info = Current; MdoSessionsCatalogUpdate(&Current); }
     }
     if ( !Ok ) MdoSessionsXrtError(Error, XWORK_ERROR_IO, "cannot save session activation");
     xrtMutexUnlock(g_MdoSessions.Lock);
@@ -2650,7 +2673,8 @@ static bool MdoSessionsCatalogItem(MdoSessionCatalog* Catalog,
     const MdoSessionInfo* Info)
 {
     if (!MdoDeviceTransferSessionVisible(Info->ProjectId,Info->Id)) return true;
-    if ( Catalog->Count >= MDO_SESSION_CATALOG_MAX ) {
+    if ( Catalog->ActiveOnly && Info->Status != MDO_SESSION_ACTIVE ) return true;
+    if ( !Catalog->ActiveOnly && Catalog->Count >= MDO_SESSION_CATALOG_MAX ) {
         Catalog->Truncated = true;
         return true;
     }
@@ -2673,8 +2697,127 @@ static int MdoSessionsCatalogCompare(const void* LeftValue,
     return strcmp(Left->Id, Right->Id);
 }
 
+/* The session manager lock protects the cached list, which readers can pin. */
+static void MdoSessionsCatalogUpdate(const MdoSessionInfo* Info)
+{
+    MdoSessionCatalog* Catalog = g_MdoSessions.ListCatalog;
+    uint64 Previous = g_MdoSessions.Generation;
+    MdoSessionsGenerationAdvance();
+    if ( !Catalog || Catalog->Generation != Previous ||
+         Catalog->Truncated ||
+         xrtAtomic32Load(&Catalog->Refs, XMEMORY_ACQUIRE) != 1u ) return;
+    for ( size_t I = 0u; I < Catalog->Count; ++I ) {
+        MdoSessionInfo* Row = &Catalog->Items[I];
+        if ( strcmp(Row->ProjectId, Info->ProjectId) || strcmp(Row->Id, Info->Id) )
+            continue;
+        bool Reorder = Row->Status != Info->Status || Row->Pinned != Info->Pinned ||
+            Row->LastMessageAt != Info->LastMessageAt;
+        *Row = *Info;
+        Row->RuntimeOpen = MdoSessionsActiveFind(Info->ProjectId, Info->Id) != SIZE_MAX;
+        Catalog->Generation = g_MdoSessions.Generation;
+        if ( Reorder ) qsort(Catalog->Items, Catalog->Count,
+            sizeof(*Catalog->Items), MdoSessionsCatalogCompare);
+        break;
+    }
+}
+
+typedef struct MdoSessionDiskList {
+    xvalue* Before;
+    xvalue* After;
+    size_t Bytes;
+    bool Changed;
+    char Path[128];
+} MdoSessionDiskList;
+
+static void MdoSessionsDiskListInit(MdoSessionDiskList* List, cstr Project)
+{
+    snprintf(List->Path, sizeof(List->Path), MDO_SESSION_LIST_CACHE_PATH, Project);
+    char* Bytes = NULL;
+    size_t Size = 0;
+    if ( MdoSessionsReadBounded(List->Path, MDO_SESSION_DISK_CACHE_LIMIT, &Bytes, &Size) ) {
+        xjsonreadconfig Config;
+        xrtJsonReadConfigInit(&Config);
+        Config.MaxInputBytes = MDO_SESSION_DISK_CACHE_LIMIT;
+        Config.MaxValues = 4u * MDO_SESSION_CATALOG_MAX + 1u;
+        Config.MaxDepth = 4u;
+        List->Before = xrtJsonRead(xrtStrViewN(Bytes, Size), &Config);
+        xrtFree(Bytes);
+    }
+    xrtClearError(); /* An absent or corrupt index is an ordinary cache miss. */
+    List->After = xrtValueObject();
+}
+
+static bool MdoSessionsDiskListRead(MdoSessionDiskList* List, cstr Project, cstr Session,
+    cstr MetaPath, MdoSessionInfo* Info)
+{
+    xfileinfo Stat = {0};
+    bool Exists = false;
+    char Stamp[140];
+    const uint32 Required = XFILE_INFO_IDENTITY | XFILE_INFO_SIZE | XFILE_INFO_MODIFY_TIME;
+    if ( !List->After ||
+         !MdoHomeExternalStat(MetaPath, &Exists, &Stat) || !Exists ||
+         Stat.Type != XFILE_TYPE_FILE || (Stat.Available & Required) != Required )
+        return MdoSessionsMetaRead(Project, Session, Info);
+    snprintf(Stamp, sizeof(Stamp), "%llx/%llx/%llx/%llx/%llx",
+        (unsigned long long)Stat.Device, (unsigned long long)Stat.Identity,
+        (unsigned long long)Stat.Size, (unsigned long long)Stat.Modified,
+        (unsigned long long)Stat.Changed);
+    xstrview Key = xrtStrView(Session), PreviousStamp, Meta;
+    const xvalue* Row = xrtValueObjectGet(List->Before, Key);
+    if ( xrtValueGetString(xrtValueArrayGet(Row, 0), &PreviousStamp) &&
+         xrtStrEqual(PreviousStamp, xrtStrView(Stamp)) &&
+         xrtValueGetString(xrtValueArrayGet(Row, 1), &Meta) &&
+         MdoSessionsInternalMetaParse(Project, Session, Meta, Info) ) {
+        List->Bytes += Meta.Size + Key.Size + PreviousStamp.Size;
+        if ( List->Bytes > MDO_SESSION_DISK_CACHE_LIMIT ||
+             !xrtValueObjectSet(List->After, Key, Row) ) {
+            xrtValueRelease(List->After); List->After = NULL; xrtClearError();
+        }
+        return true;
+    }
+    if ( !MdoSessionsMetaRead(Project, Session, Info) ) return false;
+    List->Changed = true;
+    size_t Size = 0;
+    char* Json = MdoSessionsInternalMetaJson(Info, &Size);
+    List->Bytes += Size + Key.Size + strlen(Stamp);
+    xvalue* Entry = xrtValueArray();
+    xvalue* StampValue = xrtValueString(xrtStrView(Stamp));
+    xvalue* MetaValue = Json ? xrtValueString(xrtStrViewN(Json, Size)) : NULL;
+    if ( List->Bytes > MDO_SESSION_DISK_CACHE_LIMIT || !Entry || !StampValue || !MetaValue ||
+         !xrtValueArrayAppendTake(Entry, &StampValue) ||
+         !xrtValueArrayAppendTake(Entry, &MetaValue) ||
+         !xrtValueObjectSet(List->After, Key, Entry) ) {
+        xrtValueRelease(List->After); List->After = NULL; xrtClearError();
+    }
+    xrtValueRelease(StampValue);
+    xrtValueRelease(MetaValue);
+    xrtValueRelease(Entry);
+    xrtFree(Json);
+    return true;
+}
+
+static void MdoSessionsDiskListFinish(MdoSessionDiskList* List,
+    const MdoSessionCatalog* Catalog, bool Complete)
+{
+    if ( Complete && List->After && !Catalog->Truncated && xrtValueCount(List->After) >= 32u &&
+         (List->Changed || xrtValueCount(List->Before) != xrtValueCount(List->After)) ) {
+        size_t Size = 0;
+        char* Json = xrtJsonStringify(List->After, false, &Size);
+        if ( Json && Size <= MDO_SESSION_DISK_CACHE_LIMIT ) {
+            xrtMutexLock(g_MdoSessions.Lock);
+            if ( Catalog->Generation == g_MdoSessions.Generation )
+                (void)MdoHomeAtomicWrite(List->Path, Json, Size, false);
+            xrtMutexUnlock(g_MdoSessions.Lock);
+        }
+        xrtFree(Json);
+        xrtClearError();
+    }
+    xrtValueRelease(List->Before);
+    xrtValueRelease(List->After);
+}
+
 static bool MdoSessionsScanProject(MdoSessionCatalog* Catalog,
-    const char* ProjectId)
+    const char* ProjectId, bool Concurrent, bool (*Candidate)(cstr, cstr))
 {
     if (!MdoDeviceTransferProjectVisible(ProjectId)) return true;
     char ProjectPath[MDO_SESSION_PATH_CAPACITY];
@@ -2686,6 +2829,8 @@ static bool MdoSessionsScanProject(MdoSessionCatalog* Catalog,
     if ( Written <= 0 || (size_t)Written >= sizeof(ProjectPath) ) return false;
     Directory = MdoHomeOpenDirectory(ProjectPath, XDIR_STAT);
     if ( Directory == NULL ) return false;
+    MdoSessionDiskList Disk = {0};
+    if ( Concurrent && !Catalog->ActiveOnly ) MdoSessionsDiskListInit(&Disk, ProjectId);
     while ( (Next = xrtDirNext(Directory, &Entry)) == XDIR_NEXT_ITEM ) {
         char SessionId[MDO_SESSION_ID_CAPACITY];
         char MetaPath[MDO_SESSION_PATH_CAPACITY];
@@ -2706,8 +2851,13 @@ static bool MdoSessionsScanProject(MdoSessionCatalog* Catalog,
                     "session directory identifier is invalid") ) goto fail;
             continue;
         }
-        if ( MdoSessionsPublishing(ProjectId, SessionId) ) continue;
-        if ( !MdoSessionsMetaRead(ProjectId, SessionId, &Info) ) {
+        if ( Candidate && !Candidate(ProjectId, SessionId) ) continue;
+        if ( Concurrent ) xrtMutexLock(g_MdoSessions.Lock);
+        bool Publishing = MdoSessionsPublishing(ProjectId, SessionId);
+        bool RuntimeOpen = MdoSessionsActiveFind(ProjectId, SessionId) != SIZE_MAX;
+        if ( Concurrent ) xrtMutexUnlock(g_MdoSessions.Lock);
+        if ( Publishing ) continue;
+        if ( !MdoSessionsDiskListRead(&Disk, ProjectId, SessionId, MetaPath, &Info) ) {
             Cause = xrtGetError();
             if ( !MdoSessionsCatalogDiagnostic(Catalog, MetaPath,
                     Cause != NULL ? xrtErrorMessage(Cause) :
@@ -2715,19 +2865,21 @@ static bool MdoSessionsScanProject(MdoSessionCatalog* Catalog,
             xrtClearError();
             continue;
         }
-        Info.RuntimeOpen =
-            MdoSessionsActiveFind(ProjectId, SessionId) != SIZE_MAX;
+        Info.RuntimeOpen = RuntimeOpen;
         if ( !MdoSessionsCatalogItem(Catalog, &Info) ) goto fail;
         if ( Catalog->Truncated ) break;
     }
-    if ( Next == XDIR_NEXT_ERROR || !xrtDirClose(Directory) ) return false;
-    return true;
+    bool Closed = xrtDirClose(Directory);
+    MdoSessionsDiskListFinish(&Disk, Catalog, Next != XDIR_NEXT_ERROR && Closed);
+    return Next != XDIR_NEXT_ERROR && Closed;
 fail:
     (void)xrtDirClose(Directory);
+    MdoSessionsDiskListFinish(&Disk, Catalog, false);
     return false;
 }
 
-MdoSessionCatalog* MdoSessionCatalogSnapshot(xwork_error* Error)
+static MdoSessionCatalog* MdoSessionsCatalogBuild(bool ActiveOnly,
+    bool Concurrent, uint64 Generation, bool (*Candidate)(cstr, cstr), xwork_error* Error)
 {
     MdoSessionCatalog* Catalog;
     xdir Directory = NULL;
@@ -2736,31 +2888,22 @@ MdoSessionCatalog* MdoSessionCatalogSnapshot(xwork_error* Error)
     xfileinfo Info;
     bool Exists = false;
     xworkErrorInit(Error);
-    if ( !g_MdoSessions.Initialized ) {
-        MdoSessionsError(Error, XWORK_ERROR_CONTEXT,
-            "session manager is not initialized");
-        return NULL;
-    }
     Catalog = (MdoSessionCatalog*)xrtCalloc(1u, sizeof(*Catalog));
     if ( Catalog == NULL ) goto memory;
+    Catalog->ActiveOnly = ActiveOnly;
     xrtAtomic32Init(&Catalog->Refs, 1u);
-    xrtMutexLock(g_MdoSessions.Lock);
-    Catalog->Generation = g_MdoSessions.Generation;
+    Catalog->Generation = Generation;
     if ( !MdoHomeExternalStat(MDO_SESSION_SOURCE_ROOT, &Exists, &Info) )
-        goto io_locked;
-    if ( !Exists ) {
-        xrtMutexUnlock(g_MdoSessions.Lock);
-        return Catalog;
-    }
+        goto io;
+    if ( !Exists ) return Catalog;
     if ( Info.Type != XFILE_TYPE_DIRECTORY ) {
         if ( !MdoSessionsCatalogDiagnostic(Catalog,
                 MDO_SESSION_SOURCE_ROOT,
-                "sessions path is not a directory") ) goto memory_locked;
-        xrtMutexUnlock(g_MdoSessions.Lock);
+                "sessions path is not a directory") ) goto memory;
         return Catalog;
     }
     Directory = MdoHomeOpenDirectory(MDO_SESSION_SOURCE_ROOT, XDIR_STAT);
-    if ( Directory == NULL ) goto io_locked;
+    if ( Directory == NULL ) goto io;
     while ( (Next = xrtDirNext(Directory, &Entry)) == XDIR_NEXT_ITEM ) {
         char ProjectId[MDO_PROJECT_ID_CAPACITY];
         if ( Entry.Info.Type != XFILE_TYPE_DIRECTORY ) continue;
@@ -2769,7 +2912,7 @@ MdoSessionCatalog* MdoSessionCatalogSnapshot(xwork_error* Error)
             if ( !MdoSessionsCatalogDiagnostic(Catalog,
                     MDO_SESSION_SOURCE_ROOT,
                     "project directory name is invalid") )
-                goto memory_locked;
+                goto memory;
             continue;
         }
         memcpy(ProjectId, Entry.Name.Data, Entry.Name.Size);
@@ -2778,42 +2921,116 @@ MdoSessionCatalog* MdoSessionCatalogSnapshot(xwork_error* Error)
             if ( !MdoSessionsCatalogDiagnostic(Catalog,
                     MDO_SESSION_SOURCE_ROOT,
                     "project directory identifier is invalid") )
-                goto memory_locked;
+                goto memory;
             continue;
         }
-        if ( !MdoSessionsScanProject(Catalog, ProjectId) ) goto io_locked;
+        if ( !MdoSessionsScanProject(Catalog, ProjectId, Concurrent, Candidate) ) goto io;
         if ( Catalog->Truncated ) {
             if ( !MdoSessionsCatalogDiagnostic(Catalog,
                     MDO_SESSION_SOURCE_ROOT,
                     "session catalog limit reached; remaining entries omitted") )
-                goto memory_locked;
+                goto memory;
             break;
         }
     }
-    if ( Next == XDIR_NEXT_ERROR || !xrtDirClose(Directory) ) {
-        Directory = NULL;
-        goto io_locked;
-    }
+    bool Closed = xrtDirClose(Directory);
     Directory = NULL;
-    if ( Catalog->Count > 1u ) qsort(Catalog->Items, Catalog->Count,
+    if ( Next == XDIR_NEXT_ERROR || !Closed ) goto io;
+    if ( !ActiveOnly && Catalog->Count > 1u ) qsort(Catalog->Items, Catalog->Count,
         sizeof(*Catalog->Items), MdoSessionsCatalogCompare);
-    xrtMutexUnlock(g_MdoSessions.Lock);
     return Catalog;
-memory_locked:
-    if ( Directory != NULL ) (void)xrtDirClose(Directory);
-    xrtMutexUnlock(g_MdoSessions.Lock);
 memory:
+    if ( Directory != NULL ) (void)xrtDirClose(Directory);
     MdoSessionCatalogRelease(Catalog);
     MdoSessionsError(Error, XWORK_ERROR_OUT_OF_MEMORY,
         "cannot allocate the session catalog");
     return NULL;
-io_locked:
+io:
     if ( Directory != NULL ) (void)xrtDirClose(Directory);
-    xrtMutexUnlock(g_MdoSessions.Lock);
     MdoSessionCatalogRelease(Catalog);
     MdoSessionsXrtError(Error, XWORK_ERROR_IO,
         "cannot scan the session catalog");
     return NULL;
+}
+
+static MdoSessionCatalog* MdoSessionsCatalogSnapshot(bool ActiveOnly, xwork_error* Error)
+{
+    if ( !g_MdoSessions.Initialized ) {
+        MdoSessionsError(Error, XWORK_ERROR_CONTEXT, "session manager is not initialized");
+        return NULL;
+    }
+    xrtMutexLock(g_MdoSessions.Lock);
+    uint64 Generation = ActiveOnly ? g_MdoSessions.DispatchGeneration : g_MdoSessions.Generation;
+    MdoSessionCatalog* Catalog = MdoSessionsCatalogBuild(ActiveOnly, false, Generation, NULL, Error);
+    xrtMutexUnlock(g_MdoSessions.Lock);
+    return Catalog;
+}
+
+MdoSessionCatalog* MdoSessionsCatalogForList(xwork_error* Error)
+{
+    if ( !g_MdoSessions.Initialized ) {
+        MdoSessionsError(Error, XWORK_ERROR_CONTEXT, "session manager is not initialized");
+        return NULL;
+    }
+    xworkErrorInit(Error);
+    xrtMutexLock(g_MdoSessions.CatalogLock);
+    xrtMutexLock(g_MdoSessions.Lock);
+    uint64 Generation = g_MdoSessions.Generation;
+    MdoSessionCatalog* Cached = g_MdoSessions.ListCatalog;
+    if ( Cached && Cached->Generation == Generation &&
+         MdoMonotonicUs() < g_MdoSessions.ListCatalogExpires ) {
+        MdoSessionCatalog* Result = MdoSessionCatalogRef(Cached);
+        xrtMutexUnlock(g_MdoSessions.Lock);
+        xrtMutexUnlock(g_MdoSessions.CatalogLock);
+        return Result;
+    }
+    xrtMutexUnlock(g_MdoSessions.Lock);
+    MdoSessionCatalog* Result = MdoSessionsCatalogBuild(false, true, Generation, NULL, Error);
+    xrtMutexLock(g_MdoSessions.Lock);
+    if ( g_MdoSessions.Generation != Generation ) {
+        /* A concurrent publication invalidated the scan. Use the serialized
+         * read to make progress even while writes continue. */
+        MdoSessionCatalogRelease(Result);
+        Result = MdoSessionsCatalogBuild(false, false, g_MdoSessions.Generation, NULL, Error);
+    }
+    g_MdoSessions.ListCatalog = MdoSessionCatalogRef(Result);
+    g_MdoSessions.ListCatalogExpires = MdoMonotonicUs() + MDO_SESSION_LIST_CACHE_US;
+    xrtMutexUnlock(g_MdoSessions.Lock);
+    xrtMutexUnlock(g_MdoSessions.CatalogLock);
+    MdoSessionCatalogRelease(Cached);
+    return Result;
+}
+
+MdoSessionCatalog* MdoSessionCatalogSnapshot(xwork_error* Error)
+{
+    return MdoSessionsCatalogSnapshot(false, Error);
+}
+
+MdoSessionCatalog* MdoSessionDispatchCatalog(xwork_error* Error)
+{
+    return MdoSessionsCatalogSnapshot(true, Error);
+}
+
+MdoSessionCatalog* MdoSessionsPendingCatalog(bool (*Candidate)(cstr, cstr))
+{
+    if ( !g_MdoSessions.Initialized ) return NULL;
+    return MdoSessionsCatalogBuild(true, true, MdoSessionDispatchRevision(), Candidate, NULL);
+}
+
+uint64 MdoSessionDispatchRevision(void)
+{
+    xrtMutexLock(g_MdoSessions.Lock);
+    uint64 Revision = g_MdoSessions.DispatchGeneration;
+    xrtMutexUnlock(g_MdoSessions.Lock);
+    return Revision;
+}
+
+bool MdoSessionRuntimeOpen(cstr Project, cstr Session)
+{
+    xrtMutexLock(g_MdoSessions.Lock);
+    bool Open = MdoSessionsActiveFind(Project, Session) != SIZE_MAX;
+    xrtMutexUnlock(g_MdoSessions.Lock);
+    return Open;
 }
 
 static unsigned char MdoSessionsAsciiFold(unsigned char Byte)
@@ -2889,7 +3106,7 @@ MdoSessionCatalog* MdoSessionCatalogSearch(const MdoSessionQuery* Query,
     StatusFlags = Query->StatusFlags != 0u ? Query->StatusFlags :
         MDO_SESSION_STATUS_ALL_FLAGS;
     Limit = Query->Limit != 0u ? Query->Limit : MDO_SESSION_SEARCH_DEFAULT;
-    Source = MdoSessionCatalogSnapshot(Error);
+    Source = MdoSessionsCatalogForList(Error);
     if ( Source == NULL ) return NULL;
     Result = (MdoSessionCatalog*)xrtCalloc(1u, sizeof(*Result));
     if ( Result == NULL ) goto memory;
@@ -2951,7 +3168,10 @@ uint64 MdoSessionCatalogGeneration(const MdoSessionCatalog* Catalog)
 bool MdoSessionCatalogChanged(void) {
     if (!g_MdoSessions.Initialized) return false;
     xrtMutexLock(g_MdoSessions.Lock); bool Ok=g_MdoSessions.Generation!=UINT64_MAX;
-    if (Ok) g_MdoSessions.Generation++;
+    if (Ok) {
+        g_MdoSessions.Generation++;
+        g_MdoSessions.DispatchGeneration++;
+    }
     xrtMutexUnlock(g_MdoSessions.Lock); return Ok;
 }
 

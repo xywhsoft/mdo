@@ -48,6 +48,10 @@ static void Count(size_t N) {
     Ok=Ok&&C&&MdoSessionCatalogCount(C)==N&&MdoSessionCatalogDiagnosticCount(C)==ExpectedDiagnostics;
     MdoSessionCatalogRelease(C);
 }
+static bool CachedTitle(const MdoSessionCatalog* C, cstr Title) {
+    MdoSessionInfo Info={0};Info.Size=sizeof(Info);
+    return MdoSessionCatalogCount(C)==1&&MdoSessionCatalogAt(C,0,&Info)&&!strcmp(Info.Title,Title);
+}
 void ServiceInit(XS_HostInfo* Host) {
     (void)Host;xwork_error E;xwork_runtime_config RC;xwork_runtime* R=NULL;
     MdoSession *S=NULL,*F=NULL,*Other=NULL,*Retry=NULL;char* Meta=NULL;size_t Bytes=0;
@@ -59,7 +63,24 @@ void ServiceInit(XS_HostInfo* Host) {
     xworkRuntimeConfigInit(&RC);R=xworkRuntimeCreate(&RC,&E);
     if(!R||!MdoMemoryManagerInit(R)||!MdoModuleManagerInit(R)||!MdoSessionManagerInit(R))goto done;
     MdoSessionsWorkspaceCaptureSet(Capture);
-    S=Create(&A,false);if(!S)goto done;Count(1);
+    MdoSessionCatalog* Empty=MdoSessionsCatalogForList(&E);
+    S=Create(&A,false);
+    Ok=Ok&&Empty&&MdoSessionCatalogCount(Empty)==0;
+    MdoSessionCatalogRelease(Empty);
+    if(!S)goto done;
+    Count(1);
+    MdoSessionCatalog* Cached=MdoSessionsCatalogForList(&E);
+    MdoSessionCatalog* Shared=MdoSessionsCatalogForList(&E);
+    Ok=Ok&&Cached==Shared&&CachedTitle(Cached,"Publication probe");
+    MdoSessionCatalogRelease(Shared);
+    Ok=MdoSessionRename(S,"Updated title",&E)&&Ok;
+    Shared=MdoSessionsCatalogForList(&E);
+    Ok=Ok&&CachedTitle(Cached,"Publication probe")&&CachedTitle(Shared,"Updated title");
+    MdoSessionCatalogRelease(Cached);MdoSessionCatalogRelease(Shared);
+    Ok=MdoSessionRename(S,"Updated in cache",&E)&&Ok;
+    Cached=MdoSessionsCatalogForList(&E);
+    Ok=Ok&&CachedTitle(Cached,"Updated in cache");
+    MdoSessionCatalogRelease(Cached);
     MdoSessionForkOptions Fork;MdoSessionForkOptionsInit(&Fork);Fork.RequestedId=B.Session;Fork.ThroughSequence=0;
     Fork.Runtime.OwnerUserData=&B;Fork.Runtime.OnOwnerRetain=Retain;Fork.Runtime.OnOwnerRelease=Release;
     F=MdoSessionFork(S,&Fork,&E);if(!F){printf("fork_error=%s\n",E.sMessage);goto done;}Count(2);
@@ -108,4 +129,4 @@ if __name__ == "__main__":
         (base / "site/probe.c").write_text(SOURCE, encoding="utf-8")
         output = run_probe(args.host.resolve(), base / "site", base / "home")
         assert "publication_diagnostics=1" in output and "publication_complete=1" in output, output
-    print("PASS creation, fork, preparation, rollback, retry and genuine session diagnostics")
+    print("PASS creation, fork, rollback, diagnostics and session snapshot reuse")
