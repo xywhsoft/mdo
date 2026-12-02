@@ -41,7 +41,9 @@ test("background inspections preserve known state and coalesce during quiet reco
 });
 
 test("exhaustion retains an actual interrupted response and only explicit retry bypasses cooldown", async context => {
-  const saved = data("one", { resume_required: true }); selectRecovery("qa", "one"); recoveryStore.setData(saved);
+  const saved = data("one", { resume_required: true, total: 1,
+    items: [{ tool_call_id: "a", tool_available: true, automatic_retry_safe: false }] });
+  selectRecovery("qa", "one"); recoveryStore.setData(saved);
   let calls = 0;
   context.mock.method(globalThis, "fetch", async () => { calls++; return failure(429); });
   await loadRecovery();

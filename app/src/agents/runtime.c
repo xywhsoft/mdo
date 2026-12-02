@@ -21,6 +21,7 @@
 #include "../../include/mdo/agent_file.h"
 #include "../../include/mdo/prompt_contribution.h"
 #include "../../include/mdo/sessions.h"
+#include "../sessions/internal.h"
 
 #define MDO_AGENT_DEFAULT_ID "mdo.default"
 #define MDO_AGENT_PROMPT_LIMIT (512u * 1024u)
@@ -122,6 +123,12 @@ typedef struct MdoAgentOwner {
     xwork_tool_catalog* DelegationTools;
     xwork_agent* RootAgent;
     MdoAgentResolvedModel RootModel;
+    MdoAgentResolvedModel NextModel;
+    bool ModelChangePending;
+    MdoAgentRoute* LiveRoute;
+    uint64 GoalAgentId;
+    uint64 GoalRemaining;
+    bool GoalToolInstalled;
     xwork_approval_mode DelegationApproval;
     xwork_tool_effects DelegationEffects;
     bool IndependentDelegation;
@@ -175,6 +182,21 @@ struct MdoAgentRun {
 static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,void* Data,const xwork_event* Event){
     xwork_event Recovery;
     if(Event->eKind==XWORK_EVENT_RECOVERY_WAIT){Recovery=*Event;Recovery.eKind=MDO_AGENT_EVENT_MODEL_RETRY;Event=&Recovery;}
+    if (Owner->GoalToolInstalled && (Event->eKind == XWORK_EVENT_AGENT_START ||
+        Event->eKind == XWORK_EVENT_MODEL_DONE)) {
+        xrtMutexLock(Owner->InstanceLock);
+        if (Event->eKind == XWORK_EVENT_AGENT_START && !Event->uAgentDepth)
+            Owner->GoalAgentId = Event->uAgentId;
+        if (Event->eKind == XWORK_EVENT_MODEL_DONE && Event->bSuccess && Owner->GoalRemaining != UINT64_MAX) {
+            uint64 Used = Event->tUsage.uTotalTokens;
+            if (!Used) {
+                uint64 Input = Event->tUsage.uInputTokens, Output = Event->tUsage.uOutputTokens;
+                Used = Input <= UINT64_MAX - Output ? Input + Output : UINT64_MAX;
+            }
+            Owner->GoalRemaining = Used >= Owner->GoalRemaining ? 0u : Owner->GoalRemaining - Used;
+        }
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
     if(Event->eKind==XWORK_EVENT_AGENT_START&&Event->uAgentId&&
         !MdoModuleAgentIdentityBegin(Owner,Event->uAgentId,Owner->ProductProject,Owner->ProductSession))xrtClearError();
     if(Event->eKind==XWORK_EVENT_AGENT_START&&Event->uAgentId)MdoModuleAgentSetMemberContext(NULL,Owner,Event->uAgentId,Owner->Namespace,Owner->MemberId);
@@ -197,6 +219,20 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
     if(Ok)MdoAgentsLifecycleRuntime(Owner,Event);
     if(Event->eKind==XWORK_EVENT_AGENT_DONE&&Event->uAgentId)MdoModuleAgentIdentityEnd(Owner,Event->uAgentId);
     return Ok;
+}
+
+static xwork_permission_decision MdoAgentsOwnedPermission(void* Data, const xwork_permission_request* Request)
+{
+    MdoAgentOwner* Owner = Data;
+    bool Goal = false;
+    xrtMutexLock(Owner->InstanceLock);
+    if (Request && Owner->GoalToolInstalled && Owner->GoalAgentId &&
+        Request->uAgentId == Owner->GoalAgentId && Request->uEffects == XWORK_TOOL_EFFECT_SCHEDULE &&
+        Request->sToolName && !strcmp(Request->sToolName, "goal") &&
+        (!Request->pCancel || !xrtCancelRequested(Request->pCancel)) &&
+        (!Request->uDeadline || !MdoDeadlineExpired(Request->uDeadline))) Goal = true;
+    xrtMutexUnlock(Owner->InstanceLock);
+    return Goal ? XWORK_PERMISSION_ALLOW : MdoApprovalOnPermission(Owner->ApprovalScope, Request);
 }
 static bool MdoAgentsOwnerEvent(void* User,const xwork_event* Event){MdoAgentOwner* Owner=User;return MdoAgentsForwardEvent(Owner,Owner->ExternalEvent,Owner->ExternalEventData,Event);}
 static bool MdoAgentsRunEvent(void* User,const xwork_event* Event){MdoAgentRun* Run=User;return MdoAgentsForwardEvent(Run->Session->Owner,Run->ExternalEvent,Run->ExternalEventData,Event);}
@@ -645,6 +681,99 @@ static bool MdoAgentOwnerEnsureRoute(MdoAgentOwner* Owner,const MdoAgentResolved
     xrtMutexLock(Owner->RouteLock);
     bool Ok=Owner->RouteCount<4096u && MdoAgentOwnerEnsureRouteLocked(Owner,Model,Error);
     xrtMutexUnlock(Owner->RouteLock);return Ok;
+}
+
+bool MdoAgentSessionStageModel(MdoAgentSession* Session, cstr ModelId, cstr Reasoning,
+    bool (*Commit)(void*, const MdoAgentSessionInfo*), void* Data, xwork_error* Error)
+{
+    MdoAgentOwner* Owner = Session->Owner;
+    MdoAgentResolvedModel Model;
+    MdoModuleAgentInfo Definition = {0};
+    xllm_model_profile Profile;
+    xllm_session_config Config;
+    xllm_error ModelError;
+    Definition.Size = sizeof(Definition);
+    if (!MdoAgentsResolveModel(Owner->Models, ModelId, 0, Reasoning, 0, &Model, Error) ||
+        !MdoAgentOwnerEnsureRoute(Owner, &Model, Error)) return false;
+    if (!MdoModuleCatalogAgentFind(Owner->Modules, Session->AgentId, &Definition)) {
+        MdoAgentsError(Error, XWORK_ERROR_CONTEXT, "the conversation Agent is unavailable");
+        return false;
+    }
+    if (!MdoModelCatalogProfile(Owner->Models, Model.Info.Id, Model.Protocol, &Profile, &ModelError) ||
+        !MdoAgentsSessionConfig(&Profile, &Definition, Model.MaxOutputTokens, &Config, &ModelError)) {
+        MdoAgentsModelError(Error, &ModelError, "cannot prepare the new model profile");
+        return false;
+    }
+    xllm_session* Validated = xllmSessionCreateForProfile(&Config, &Profile, &ModelError);
+    if (!Validated) {
+        MdoAgentsModelError(Error, &ModelError, "cannot validate the new model profile");
+        return false;
+    }
+    xllmSessionDestroy(Validated);
+    MdoAgentSessionInfo Info = {0};
+    Info.ModelId = Model.Info.Id;
+    Info.Protocol = Model.Protocol;
+    Info.ReasoningEffort = Model.ReasoningEffort;
+    Info.MaxOutputTokens = Model.MaxOutputTokens;
+    xrtMutexLock(Owner->InstanceLock);
+    bool Ok = Commit(Data, &Info);
+    if (Ok) {
+        Owner->NextModel = Model;
+        Owner->ModelChangePending = true;
+    }
+    xrtMutexUnlock(Owner->InstanceLock);
+    return Ok;
+}
+
+static bool MdoAgentsApplyPendingModel(MdoAgentOwner* Owner, MdoAgentInstance* Instance,
+    xllm_session* Session, xwork_error* Error)
+{
+    if (Instance->Agent != Owner->RootAgent) return true;
+    xrtMutexLock(Owner->InstanceLock);
+    bool Pending = Owner->ModelChangePending;
+    MdoAgentResolvedModel Model = Owner->NextModel;
+    Owner->ModelChangePending = false;
+    xrtMutexUnlock(Owner->InstanceLock);
+    if (!Pending) return true;
+
+    xllm_model_profile Profile;
+    xllm_session_config Config;
+    xllm_error ModelError;
+    if (!MdoModelCatalogProfile(Owner->Models, Model.Info.Id, Model.Protocol, &Profile, &ModelError) ||
+        !MdoAgentsSessionConfig(&Profile, &Instance->Definition, Model.MaxOutputTokens, &Config, &ModelError) ||
+        !xllmSessionApplyProfile(Session, &Config, &Profile, &ModelError)) {
+        MdoAgentsModelError(Error, &ModelError, "cannot apply the new model at the request boundary");
+        return false;
+    }
+    MdoAgentRoute* Match = NULL;
+    xrtMutexLock(Owner->RouteLock);
+    for (size_t i = 0; i < Owner->RouteCount; ++i) {
+        MdoAgentRoute* Route = &Owner->Routes[i];
+        if (Route->Protocol == Model.Protocol && !strcmp(Route->ModelId, Model.Info.Id) &&
+            !strcmp(Route->ReasoningEffort, Model.ReasoningEffort)) {
+            Match = Route;
+            break;
+        }
+    }
+    xrtMutexUnlock(Owner->RouteLock);
+    xrtMutexLock(Owner->InstanceLock);
+    Instance->Model = Owner->RootModel = Model;
+    Owner->LiveRoute = Match;
+    xrtMutexUnlock(Owner->InstanceLock);
+    if (MdoSessionEventSinkRetrySafe(Owner->ExternalEvent))
+        (void)MdoSessionEventBridgeSetProfile(Owner->ExternalEventData,
+            Model.Info.Id, Config.uContextWindowTokens);
+    return true;
+}
+
+static bool MdoAgentsLiveRequest(MdoAgentOwner* Owner, MdoAgentInstance* Instance,
+    xllm_request* Request, xwork_error* Error)
+{
+    if (Instance->Agent != Owner->RootAgent || !Owner->LiveRoute) return true;
+    if (xllmRequestSetModel(Request, Instance->Model.Info.WireModel) &&
+        xllmRequestSetReasoningEffort(Request, Instance->Model.ReasoningEffort)) return true;
+    MdoAgentsError(Error, XWORK_ERROR_OUT_OF_MEMORY, "cannot build the selected model request");
+    return false;
 }
 
 static bool MdoAgentsToolSelected(const MdoModuleAgentInfo* Agent,
@@ -1641,6 +1770,10 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
      * their original user data. */
     AgentOptions.pPermissionUserData = Options->UseRunPermissionScope ?
         Owner->ApprovalScope : Options->PermissionUserData;
+    if (Options->UseRunPermissionScope && Options->OnPermission == MdoApprovalOnPermission) {
+        AgentOptions.OnPermission = MdoAgentsOwnedPermission;
+        AgentOptions.pPermissionUserData = Owner;
+    }
     AgentOptions.OnHook = Options->OnHook;
     AgentOptions.pHookUserData = Options->HookUserData;
     AgentOptions.OnEvent = MdoAgentsProgressOwnerEvent;
@@ -2044,11 +2177,13 @@ done:MdoAgentSessionRelease(Session);return Ok;
 }
 
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
-    const xwork_tool_definition* Tool, xwork_agent** Owner, xwork_error* Error)
+    const xwork_tool_definition* Tool, xwork_agent** Owner, uint64 GoalRemaining, xwork_error* Error)
 {
     if (!Session || !Tool || !Owner || Session->InteractiveToolData ||
         !xworkAgentRegisterTool(Session->Agent, Tool, Error)) return false;
     Session->InteractiveToolData = Tool->pUserData;
+    Session->Owner->GoalToolInstalled = true;
+    Session->Owner->GoalRemaining = GoalRemaining;
     *Owner = Session->Agent;
     return true;
 }
@@ -2331,6 +2466,15 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->WireModel = Run->Session->WireModel;
     Info->ReasoningEffort = Run->Session->ReasoningEffort;
     Info->Protocol = Run->Session->Protocol;
+    MdoAgentOwner* Owner = Run->Session->Owner;
+    xrtMutexLock(Owner->InstanceLock);
+    if (Owner->LiveRoute) {
+        Info->ModelId = Owner->LiveRoute->ModelId;
+        Info->WireModel = Owner->LiveRoute->WireModel;
+        Info->ReasoningEffort = Owner->LiveRoute->ReasoningEffort;
+        Info->Protocol = Owner->LiveRoute->Protocol;
+    }
+    xrtMutexUnlock(Owner->InstanceLock);
     xworkRunInfoInit(&Info->Run);
     return xworkRunGetInfo(Run->Run, &Info->Run);
 }

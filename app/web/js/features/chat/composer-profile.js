@@ -41,6 +41,7 @@ export function createComposerProfile({ modelSelect, reasoningSelect,
   permissionSelect, navigation, sessionStore, modelsStore, agentsStore,
   projectsStore, settingsStore, draftStore, status, resetButton, isRunActive,
   hasPendingSubmission = () => false, onBusyChange,
+  activeRunForModelChange, onRunningModelChange,
   onSelectionChange, onProfileUpdated, updateProfile = updateSessionProfile,
   updatePermission = updateSessionPermission, selectedAgent = () => "mdo.default" }) {
   // Blank tasks have no session metadata. Keep manual choices per project, but
@@ -192,6 +193,7 @@ export function createComposerProfile({ modelSelect, reasoningSelect,
 
   async function changed(field) {
     const session = current();
+    const running = field === "model" ? activeRunForModelChange?.() : null;
     const execution = session?.execution;
     if (field !== "permission" && (execution?.target || execution?.available === false)) { sync(); return; }
     const projectId = navigation.get().projectId || "default";
@@ -241,6 +243,7 @@ export function createComposerProfile({ modelSelect, reasoningSelect,
     busy.add(key);
     onBusyChange(true);
     let stopSaving = () => {};
+    let offerSwitch = false;
     try {
       if (field !== "permission" && (runActive || isRunActive() || hasPendingSubmission(session))) {
         // A queued submission already froze its profile. Do not change the
@@ -252,6 +255,8 @@ export function createComposerProfile({ modelSelect, reasoningSelect,
         if (!await draftStore.flush(key))
           throw new Error(t("profile.deferredSaveFailed", {},
             "后续消息配置未能保存，请检查草稿状态"));
+        offerSwitch = running?.project_id === session.project_id && running.session_id === session.id &&
+          (running.model_id || session.model_id) !== profile.model_id;
         return;
       }
       if (field === "permission" ? profile.permission_profile === session.permission_profile :
@@ -321,6 +326,7 @@ export function createComposerProfile({ modelSelect, reasoningSelect,
       busy.delete(key);
       onBusyChange(false);
       sync();
+      if (offerSwitch) onRunningModelChange?.(running, profile, model);
     }
   }
 

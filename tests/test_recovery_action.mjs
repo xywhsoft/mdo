@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runRecoveryAction } from "../app/web/js/features/chat/recovery-action.js";
-import { withSessionRuntime } from "../app/web/js/state/session-runtime.js";
 
 const owner = { project_id: "default", session_id: "original", revision: 3,
   last_sequence: 7, resume_required: true };
@@ -51,41 +50,41 @@ test("lost resume acknowledgement is confirmed by exact identity after quiet rea
   assert.equal(posts, 1); assert.equal(reads, 3); assert.deepEqual(env.waits, [500, 1000]);
 });
 
-test("a successful resume and close need no confirmation reads", async () => {
-  for (const kind of ["resume", "abandon"]) {
-    const env = environment(); let posts = 0, reads = 0;
-    const result = kind === "resume" ? run : { resume_required: false, revision: 4, last_sequence: 8 };
-    assert.equal(await env.settle(action(env, { kind,
-      submitResume: async () => { ++posts; return result; },
-      submitAbandon: async () => { ++posts; return result; },
-      inspectRuns: async () => { ++reads; }, inspectRecovery: async () => { ++reads; },
-    })), result);
-    assert.equal(posts, 1); assert.equal(reads, 0);
-  }
-});
-
-test("six unreadable confirmations produce one accurate uncertainty without repeating the write", async () => {
-  for (const kind of ["resume", "abandon"]) {
-    const env = environment(); let posts = 0, reads = 0;
-    const submit = async () => { ++posts; throw lost("remote_result_unconfirmed"); };
-    const inspect = async () => { ++reads; throw lost(); };
-    await assert.rejects(env.settle(action(env, { kind, submitResume: submit, submitAbandon: submit,
-      inspectRuns: inspect, inspectRecovery: inspect })), error =>
-      error.code === `recovery_${kind}_unconfirmed` && error.recoveryActionUncertain === true);
-    assert.equal(posts, 1); assert.equal(reads, 6); assert.equal(env.elapsed(), 15500);
-  }
-});
-
-test("an ending is confirmed only by a newer, closed boundary in its original session", async () => {
+test("a successful resume needs no confirmation reads", async () => {
   const env = environment(); let posts = 0, reads = 0;
-  const result = { ...owner, resume_required: false, revision: 4, last_sequence: 8 };
-  const variants = [{ ...result, session_id: "other" }, { ...result, last_sequence: 7 },
-    { ...result, revision: 3 }, { ...result, resume_required: true }, result];
-  assert.equal(await env.settle(action(env, { kind: "abandon",
-    submitAbandon: async () => { ++posts; throw lost(); },
-    inspectRecovery: async () => ({ data: variants[reads++] }),
+  assert.equal(await env.settle(action(env, {
+    submitResume: async () => { ++posts; return run; },
+    inspectRuns: async () => { ++reads; },
+  })), run);
+  assert.equal(posts, 1); assert.equal(reads, 0);
+});
+
+test("a resume with a selected profile confirms only its actual model and reasoning effort", async () => {
+  const env = environment(); let posts = 0, reads = 0;
+  const expectedProfile = { model_id: "replacement", reasoning_effort: "high", permission_profile: "balanced" };
+  const result = { ...run, model_id: "replacement", reasoning_effort: "high" };
+  assert.equal(await env.settle(action(env, { expectedProfile,
+    async submitResume(_data, _choices, options) {
+      ++posts;
+      assert.equal(options.expectedProfile, expectedProfile);
+      return { ...result, model_id: "old" };
+    },
+    async inspectRuns() {
+      return { data: { items: [++reads === 1 ? { ...result, reasoning_effort: "low" } : result] } };
+    },
   })), result);
-  assert.equal(posts, 1); assert.equal(reads, 5); assert.deepEqual(env.waits, [500, 1000, 2000, 4000]);
+  assert.equal(posts, 1);
+  assert.equal(reads, 2);
+});
+
+test("six unreadable confirmations report uncertainty without repeating the write", async () => {
+  const env = environment(); let posts = 0, reads = 0;
+  await assert.rejects(env.settle(action(env, {
+    submitResume: async () => { ++posts; throw lost("remote_result_unconfirmed"); },
+    inspectRuns: async () => { ++reads; throw lost(); },
+  })), error => error.code === "recovery_resume_unconfirmed" &&
+    error.recoveryActionUncertain === true);
+  assert.equal(posts, 1); assert.equal(reads, 6); assert.equal(env.elapsed(), 15500);
 });
 
 test("definite refusals keep their actual error and do not inspect or repeat", async () => {
@@ -127,7 +126,7 @@ test("page exit aborts both submission and confirmation without another request"
 test("target changes and host epochs prevent an older acknowledgement from applying", async () => {
   for (const switched of [false, true]) {
     const env = environment(); let generation = "old", reads = 0;
-    const pending = action(env, { kind: "resume", token: "old-token", epoch: () => generation,
+    const pending = action(env, { token: "old-token", epoch: () => generation,
       submitResume: async () => { if (switched) generation = "new"; throw lost(); },
       inspectRuns: async () => { ++reads; return { data: { items: [run] }, writeToken: "new-token" }; },
     });
@@ -135,64 +134,4 @@ test("target changes and host epochs prevent an older acknowledgement from apply
       error.name === "AbortError" : error.code === "write_token_conflict");
     assert.equal(reads, switched ? 0 : 1);
   }
-});
-
-test("default ending confirmation releases a timed-out runtime before its next read", async context => {
-  const env = environment(), data = { ...owner, session_id: "ending-read-deadline" };
-  const closed = { ...data, resume_required: false, revision: 4, last_sequence: 8 };
-  let release, reads = 0, posts = 0, firstSignal;
-  const reply = () => Response.json({ ok: true, data: closed });
-  context.after(async () => { release?.(reply()); await new Promise(resolve => setImmediate(resolve)); });
-  context.mock.method(globalThis, "fetch", async (_path, options) => {
-    if (++reads === 1) {
-      firstSignal = options.signal;
-      return new Promise(resolve => { release = resolve; });
-    }
-    return reply();
-  });
-  assert.deepEqual(await env.settle(action(env, { kind: "abandon", data,
-    submitAbandon: async () => { ++posts; throw lost(); },
-  })), closed);
-  assert.equal(posts, 1); assert.equal(reads, 2); assert.equal(env.elapsed(), 8500);
-  assert(firstSignal.aborted);
-  assert.equal(await withSessionRuntime(data.project_id, data.session_id, async () => "available"), "available");
-});
-
-test("leaving during default ending confirmation releases its runtime and ignores late data", async context => {
-  const env = environment(), data = { ...owner, session_id: "ending-read-pagehide" };
-  let release, reads = 0, entered = false;
-  context.after(async () => { release?.(Response.json({ ok: true, data: owner }));
-    await new Promise(resolve => setImmediate(resolve)); });
-  context.mock.method(globalThis, "fetch", async () => {
-    ++reads; return new Promise(resolve => { release = resolve; });
-  });
-  const pending = action(env, { kind: "abandon", data, submitAbandon: async () => { throw lost(); } });
-  await new Promise(resolve => setImmediate(resolve));
-  env.page.dispatchEvent(new Event("pagehide"));
-  await assert.rejects(pending, error => error.name === "AbortError" && error.recoveryActionUncertain);
-  const follower = withSessionRuntime(data.project_id, data.session_id, async () => { entered = true; });
-  await new Promise(resolve => setImmediate(resolve));
-  assert(entered, "page exit must not leave the confirmation owning this runtime");
-  await follower; assert.equal(reads, 1); assert.equal(env.timers.size, 0);
-});
-
-test("a cancelled ending confirmation waiting behind an owner never opens a ghost runtime", async context => {
-  const env = environment(), data = { ...owner, session_id: "ending-wait-cancel" };
-  let release, reads = 0;
-  const active = withSessionRuntime(data.project_id, data.session_id,
-    () => new Promise(resolve => { release = resolve; }));
-  await new Promise(resolve => setImmediate(resolve));
-  context.after(async () => { release(); await active; });
-  context.mock.method(globalThis, "fetch", async () => {
-    ++reads; return Response.json({ ok: true, data: { ...data, resume_required: false, revision: 4, last_sequence: 8 } });
-  });
-  const pending = action(env, { kind: "abandon", data, submitAbandon: async () => { throw lost(); } });
-  await new Promise(resolve => setImmediate(resolve));
-  env.page.dispatchEvent(new Event("pagehide"));
-  await assert.rejects(pending, error => error.name === "AbortError" && error.recoveryActionUncertain);
-  assert.equal(reads, 0);
-  release(); await active;
-  for (let step = 0; step < 3; ++step) await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads, 0, "a cancelled waiter must not inspect after its predecessor exits");
-  assert.equal(await withSessionRuntime(data.project_id, data.session_id, async () => "available"), "available");
 });

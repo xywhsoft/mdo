@@ -285,8 +285,9 @@
               </button>
               <span class="sr-only" id="composer-hint" data-i18n="composer.hintIdle">Enter 发送 · Shift Enter 换行</span>
               <span class="composer-draft-status" id="draft-status" role="status" hidden></span>
-              <button class="send-button" id="send" type="submit" aria-label="发送任务" data-i18n-aria-label="shell.send">
+              <button class="send-button" id="send" type="submit" aria-label="发送任务">
                 <span class="icon" data-icon="arrow-up" aria-hidden="true"></span>
+                <span class="icon" data-icon="play" aria-hidden="true"></span>
                 <span class="composer-stop-icon" aria-hidden="true"></span>
               </button>
             </div>
@@ -814,6 +815,19 @@
       <footer>
         <button class="secondary-button" type="button" id="goal-clear" data-i18n="goal.clear">清除目标</button>
         <button class="primary-button" type="submit" id="goal-save"></button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="app-dialog" id="model-switch-dialog" aria-labelledby="model-switch-title" aria-describedby="model-switch-description">
+    <form class="dialog-card" method="dialog">
+      <header><div>
+        <h2 id="model-switch-title"></h2>
+        <p id="model-switch-description" data-i18n="profile.switchDescription"></p>
+      </div></header>
+      <footer>
+        <button class="secondary-button" type="submit" value="later" autofocus data-i18n="profile.switchLater"></button>
+        <button class="primary-button" type="submit" value="now" data-i18n="profile.switchNow"></button>
       </footer>
     </form>
   </dialog>

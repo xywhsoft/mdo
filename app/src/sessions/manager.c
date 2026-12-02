@@ -1961,6 +1961,34 @@ static bool MdoSessionsPermissionCommit(void* Data)
     MdoPermissionCommit* Commit = (MdoPermissionCommit*)Data;
     return MdoSessionsCommit(Commit->Session, Commit->Candidate, Commit->Error);
 }
+static bool MdoSessionsLiveModelCommit(void* Data, const MdoAgentSessionInfo* Profile)
+{
+    MdoPermissionCommit* Commit = Data;
+    MdoSessionInfo* Candidate = Commit->Candidate;
+    Candidate->Protocol = Profile->Protocol;
+    Candidate->MaxOutputTokens = Profile->MaxOutputTokens;
+    snprintf(Candidate->ModelId, sizeof(Candidate->ModelId), "%s", Profile->ModelId);
+    snprintf(Candidate->ReasoningEffort, sizeof(Candidate->ReasoningEffort), "%s", Profile->ReasoningEffort);
+    return MdoSessionsCommit(Commit->Session, Candidate, Commit->Error);
+}
+
+bool MdoSessionSetLiveModel(MdoSession* Session, cstr ModelId, cstr Reasoning, xwork_error* Error)
+{
+    MdoSessionInfo Candidate;
+    xworkErrorInit(Error);
+    xrtMutexLock(Session->Lock);
+    xrtMutexLock(g_MdoSessions.Lock);
+    MdoPermissionCommit Commit = { Session, &Candidate, Error };
+    bool Ok = Session->Agent && Session->Info.Status == MDO_SESSION_ACTIVE &&
+        MdoSessionsValidateCurrent(Session, Error) &&
+        MdoSessionsCandidate(Session, &Candidate, Error) &&
+        MdoAgentSessionStageModel(Session->Agent, ModelId, Reasoning,
+            MdoSessionsLiveModelCommit, &Commit, Error);
+    xrtMutexUnlock(g_MdoSessions.Lock);
+    xrtMutexUnlock(Session->Lock);
+    return Ok;
+}
+
 bool MdoSessionSetPermission(MdoSession* Session, const char* Permission,
     xwork_error* Error)
 {

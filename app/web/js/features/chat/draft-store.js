@@ -619,44 +619,6 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
     refreshSessionSubmissions,
     changeSessionSubmissionState,
     removeSessionSubmission,
-    async persistUnconfirmedSubmission(key, value) {
-      const current = entry(key);
-      if (!key || !submission(value) || value.state !== "prepared")
-        return false;
-      const local = current.submissions.find((item) => item.id === value.id);
-      if (local && !sameSubmissionPayload(local, value)) return false;
-      const path = `${endpoint(key)}/submissions`;
-      let response;
-      // Another tab may already have saved and advanced this ID. Check the
-      // durable record even if a concurrent refresh cleared unpersisted.
-      try { response = await transport.read(key, { retry: false }); }
-      catch { /* The keyed append below is safe to retry after a lost GET. */ }
-      if (response) {
-        const existing = submissions(response.data?.submissions)?.find(
-          (item) => item.id === value.id);
-        if (existing) {
-          if (!sameSubmissionPayload(existing, value)) return false;
-          applySessionResponse(key, response.data);
-          return true;
-        }
-      }
-      if (!current.unpersisted.has(value.id)) return false;
-      // The exact-ID append stays single attempt; its lost acknowledgement
-      // is checked by the transport's bounded draft read before returning.
-      try { response = await transport.mutate(key, signal => api.post(path, value, { signal })); }
-      catch (error) {
-        current.error = error;
-        // SubmissionController still checks its queue/receipt before one
-        // final review notice. Do not announce a failure partway through it.
-        return false;
-      }
-      const remote = response.data;
-      const persisted = submissions(remote?.submissions);
-      const match = persisted?.find((item) => item.id === value.id);
-      if (!match || !sameSubmissionPayload(match, value)) return false;
-      applySessionResponse(key, remote);
-      return true;
-    },
     insertSubmission,
     updateSubmissionState(key, id, state) {
       const current = entry(key);

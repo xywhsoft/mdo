@@ -16,7 +16,8 @@ test("background transport failures never imply an unfinished reply", () => {
 });
 
 test("managed steering owns the gap between the cancelled run and its next input", () => {
-  const recovery = { status: "ready", data: { project_id: "qa", session_id: "a", resume_required: true } };
+  const recovery = { status: "ready", data: { project_id: "qa", session_id: "a", resume_required: true,
+    items: [{ tool_available: true, automatic_retry_safe: false }] } };
   const queue = { managed: true, paused: false, items: [{ state: "pending", priority: true }] };
   for (const state of ["pending", "sending"]) {
     const continuing = conversationContinuing({ ...queue, items: [{ state }] }, [], "qa", "a");
@@ -84,15 +85,18 @@ test("an actual remote read deadline is recoverable while an admitted write rema
   } finally { transport.close(); }
 });
 
-test("a known interrupted response stays visible while its current inspection is offline", () => {
+test("only interrupted tool calls requiring review keep the recovery card", () => {
   const pending = { status: "error", error: { code: "network_error" },
-    data: { project_id: "qa", session_id: "a", resume_required: true } };
+    data: { project_id: "qa", session_id: "a", resume_required: true,
+      items: [{ tool_available: true, automatic_retry_safe: false }] } };
   assert.equal(needsRecoveryCard(pending, "qa", "a"), true);
   assert.equal(needsRecoveryCard(pending, "qa", "b"), false);
   assert.equal(needsRecoveryCard(pending, "other", "a"), false);
   assert.equal(needsRecoveryCard(pending, "qa", ""), false);
   assert.equal(needsRecoveryCard({ ...pending,
     data: { ...pending.data, unavailable: true } }, "qa", "a"), false);
+  for (const items of [[], [{ tool_available: true, automatic_retry_safe: true }]])
+    assert.equal(needsRecoveryCard({ status: "ready", data: { ...pending.data, items } }, "qa", "a"), false);
 });
 
 test("HTTP network detection signals recovery without replaying the original mutation", async () => {

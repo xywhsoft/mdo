@@ -150,6 +150,7 @@ static bool MdoGoalWrite(const char* Project, const char* Session, MdoGoal* Goal
     size_t Length = 0u;
     str Json = Value ? xrtJsonStringify(Value, false, &Length) : NULL;
     bool Ok = Json && Length <= MDO_GOAL_FILE_LIMIT && MdoHomeAtomicWrite(Path, Json, Length, false);
+    if (Ok) MdoQueueSchedule(Project, Session, true);
     xrtFree(Json);
     xrtValueRelease(Value);
     return Ok;
@@ -215,15 +216,17 @@ static bool MdoGoalRoundEvents(const char* Project, const char* Session,
         for (size_t i = 0u; Valid && i < MdoSessionEventSnapshotCount(Events); ++i) {
             MdoSessionEventInfo Event = {0}; Event.Size = sizeof(Event);
             Valid = MdoSessionEventSnapshotAt(Events, i, &Event);
-            if (!Valid || Event.AgentDepth || Event.RunId != Goal->AgentRun) continue;
-            if (Event.Kind == XWORK_EVENT_AGENT_START) Start = !strcmp(Goal->Run, Event.GoalHostRunId);
+            if (!Valid || Event.Source.Member[0] ||
+                (!Event.AgentDepth && Event.RunId != Goal->AgentRun)) continue;
+            if (!Event.AgentDepth && Event.Kind == XWORK_EVENT_AGENT_START)
+                Start = !strcmp(Goal->Run, Event.GoalHostRunId);
             if (!Start) continue;
             if (Event.Kind == XWORK_EVENT_MODEL_DONE && Event.Success) {
                 uint64 Usage = Event.TotalTokens ? Event.TotalTokens :
                     MdoGoalTokenSum(Event.InputTokens, Event.OutputTokens);
                 *Tokens = MdoGoalTokenSum(*Tokens, Usage);
             }
-            if (Event.Kind == XWORK_EVENT_AGENT_DONE && !strcmp(Goal->Run, Event.GoalHostRunId)) {
+            if (!Event.AgentDepth && Event.Kind == XWORK_EVENT_AGENT_DONE && !strcmp(Goal->Run, Event.GoalHostRunId)) {
                 *Done = true;
                 *Success = Event.Success;
                 break;
@@ -255,7 +258,9 @@ static void MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
     if (Failed) Success = false;
     /* A steering cancellation belongs to an arriving user instruction. */
     if (Goal->Status == MDO_GOAL_ACTIVE && !Steered) {
-        if (!Done || !Success)
+        if (Goal->Budget && MdoGoalTokenSum(Goal->Tokens, Tokens) >= Goal->Budget)
+            MdoGoalStatusSet(Goal, MDO_GOAL_BUDGET, "budget");
+        else if (!Done || !Success)
             MdoGoalStatusSet(Goal, MDO_GOAL_WAITING, Interrupted ? "interrupted" : "review_run");
         else if (Goal->FinishRequested)
             MdoGoalStatusSet(Goal, MDO_GOAL_COMPLETE, "");
@@ -381,6 +386,12 @@ static void MdoGoalRecoveryReviewed(const MdoGoalRun* Run)
     if (Changed) MdoGoalChanged();
 }
 
+static bool MdoGoalRecoverable(const MdoGoal* Goal)
+{
+    return Goal->Status == MDO_GOAL_WAITING && !Goal->RecoveryChecked &&
+        Goal->InterruptedRun[0] && !strcmp(Goal->Reason, "interrupted");
+}
+
 static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     const char* SteeringRun)
 {
@@ -389,20 +400,25 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     Run.Project = Session->ProjectId;
     Run.Session = Session->Id;
     bool Changed = false, Start = false;
+    bool Idle = AllowStart && !MdoSessionRuntimeOpen(Run.Project, Run.Session);
     xrtMutexLock(g_MdoQueueLock);
     if (MdoGoalRead(Run.Project, Run.Session, &Goal)) {
         if (Goal.Run[0]) {
             MdoRunInfo Info = {0}; Info.Size = sizeof(Info);
             bool Found = MdoRunGetInfo(Goal.Run, &Info);
             if (!Found || Info.Terminal) {
+                uint64 Revision = Goal.Revision;
+                xrtMutexUnlock(g_MdoQueueLock);
                 MdoGoalSettle(Run.Project, Run.Session, &Goal, !Found || Info.CancelRequested,
                     SteeringRun[0] && !strcmp(SteeringRun, Goal.Run),
                     Found && Info.State != XWORK_RUN_SUCCEEDED);
-                Changed = MdoGoalWrite(Run.Project, Run.Session, &Goal);
+                xrtMutexLock(g_MdoQueueLock);
+                MdoGoal Current;
+                Changed = MdoGoalRead(Run.Project, Run.Session, &Current) &&
+                    Current.Revision == Revision && MdoGoalWrite(Run.Project, Run.Session, &Goal);
             }
-        } else if (AllowStart && !Session->RuntimeOpen) {
-            bool Recoverable = Goal.Status == MDO_GOAL_WAITING && !Goal.RecoveryChecked &&
-                Goal.InterruptedRun[0] && !strcmp(Goal.Reason, "interrupted");
+        } else if (Idle) {
+            bool Recoverable = MdoGoalRecoverable(&Goal);
             if ((Goal.Status == MDO_GOAL_ACTIVE || Recoverable) && Goal.Budget && Goal.Tokens >= Goal.Budget) {
                 MdoGoalStatusSet(&Goal, MDO_GOAL_BUDGET, "budget");
                 Changed = MdoGoalWrite(Run.Project, Run.Session, &Goal);
@@ -411,8 +427,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
                 MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING, "account_changed");
                 Changed = MdoGoalWrite(Run.Project, Run.Session, &Goal);
             }
-            Run.Recover = Goal.Status == MDO_GOAL_WAITING && !Goal.RecoveryChecked &&
-                Goal.InterruptedRun[0] && !strcmp(Goal.Reason, "interrupted");
+            Run.Recover = MdoGoalRecoverable(&Goal);
             Run.Generation = Goal.Generation;
             Start = Goal.Status == MDO_GOAL_ACTIVE || Run.Recover;
         }
@@ -647,6 +662,17 @@ static bool MdoGoalExplicitPrompt(const char* Prompt)
     return false;
 }
 
+static xwork_result MdoGoalToolPermissions(void* Data, const xwork_tool_context* Context,
+    const char* Arguments, xwork_permission_resource_writer* Writer, xwork_error* Error)
+{
+    (void)Context;
+    (void)Arguments;
+    (void)Error;
+    const MdoGoalToolBinding* Binding = Data;
+    return xworkPermissionResourceWriterAdd(Writer, XWORK_RESOURCE_SCHEDULE,
+        XWORK_RESOURCE_ACCESS_CONTROL, Binding->Session) ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
+}
+
 static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Context,
     const char* Arguments, xwork_tool_output* Output, xwork_error* Error)
 {
@@ -757,14 +783,17 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         "\"criteria\":{\"type\":\"string\"},\"evidence\":{\"type\":\"string\"},"
         "\"next_step\":{\"type\":\"string\"},\"result\":{\"enum\":[\"progress\",\"complete\",\"blocked\"]}},"
         "\"required\":[\"action\"],\"additionalProperties\":false}";
-    Tool.uEffects = XWORK_TOOL_EFFECT_READ;
+    Tool.uEffects = XWORK_TOOL_EFFECT_SCHEDULE;
     Tool.sSource = "mdo-goals";
     Tool.sSerialGroup = "mdo.goal";
     Tool.iMaxResultBytes = 32768u;
     Tool.pUserData = Binding;
+    Tool.OnDescribePermissions = MdoGoalToolPermissions;
     Tool.OnExecute = MdoGoalToolExecute;
+    uint64 Remaining = !Goal.Budget || Create ? UINT64_MAX :
+        Goal.Tokens < Goal.Budget ? Goal.Budget - Goal.Tokens : 0u;
     if (MdoGoalAnchor(&Binding->Run) &&
-        MdoAgentSessionInstallInteractiveTool(Agent, &Tool, &Binding->Owner, Error)) {
+        MdoAgentSessionInstallInteractiveTool(Agent, &Tool, &Binding->Owner, Remaining, Error)) {
         *Installed = true;
         return true;
     }

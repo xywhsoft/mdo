@@ -24,6 +24,7 @@ def wait_for(probe, description):
 
 def check(host):
     calls = []
+    wire_models = []
     retry_attempts = 0
     release = threading.Event()
     release.set()
@@ -47,6 +48,7 @@ def check(host):
                     arguments = dict(action="update", generation=1,
                                      evidence="Fixture test exited with code 0.", result="complete")
             calls.append((content, goal_tool))
+            wire_models.append(payload["model"])
             release.wait(20)
             if current["role"] == "user" and "temporary model error fixture" in content:
                 retry_attempts += 1
@@ -88,11 +90,6 @@ def check(host):
             folder = Path(raw)
             port = free_port()
             config = write_site(folder, port)
-            # Current development version intentionally gates the full 1.0
-            # build until legacy Home paths are removed. Isolate that gate.
-            unity = folder / "generated/mdo_unity.c"
-            unity.write_text("#define MDO_VERSION_CODE 0x05000909u\n" +
-                             unity.read_text(encoding="utf-8"), encoding="utf-8")
             bridge = folder / "src/sessions/events.c"
             source = bridge.read_text(encoding="utf-8")
             injection = """    if (Event->eKind == XWORK_EVENT_TOOL_START && Event->sToolName &&
@@ -140,9 +137,10 @@ def check(host):
                     stdout=log, stderr=log, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 try:
                     wait_ready(port, process)
-                except BaseException:
+                except BaseException as error:
                     process.terminate()
                     process.wait(timeout=15)
+                    error.add_note((folder / "xs.log").read_text(encoding="utf-8", errors="replace")[-8000:])
                     raise
                 return process
 
@@ -150,13 +148,43 @@ def check(host):
                 process = restart(None, log)
                 try:
                     configure_model(port, f"http://127.0.0.1:{peer.server_port}/v1/chat/completions")
+                    raw, headers = call("GET", "/models/config")
+                    model_config = raw["data"]
+                    second = dict(next(item for item in model_config["items"] if item["id"] == "queue-fixture"))
+                    second.update(id="fixture-second", wire_model="fixture-second")
+                    model_config["items"].append(second)
+                    model_config.pop("runtime_override", None)
+                    model_config.pop("verification", None)
+                    call("PUT", "/settings/models", {"schema_version": 1, "patch": model_config},
+                         etag=headers["etag"])
+
+                    before = len(calls)
+                    release.clear()
                     complete = session("Completion")
                     create(complete, "finish fixture", criteria="Fixture test passes")
+                    wait_for(lambda: len(calls) > before, "Original model did not start")
+                    run = next(item for item in call("GET", "/runs")[0]["data"]["items"]
+                               if item["goal_continuation"] and not item["terminal"])
+                    call("PUT", "/runs/" + run["id"] + "/model", {
+                        "model_id": "fixture-second", "reasoning_effort": "none",
+                        "permission_profile": "balanced",
+                    })
+                    release.set()
                     finished = wait_for(lambda: state(complete, "complete"), "Goal never completed")
                     assert finished["tokens"] == 30 and finished["rounds"] == 1, finished
+                    assert wire_models[before:] == ["fixture", "fixture-second"], wire_models
+                    result = call("GET", "/runs/" + run["id"])[0]["data"]
+                    assert result["state"] == "succeeded" and result["model_id"] == "fixture-second", result
                     events = call("GET", complete + "/events")[0]["data"]["items"]
                     markers = [item for item in events if item.get("goal_continuation")]
                     assert len(markers) == 1 and markers[0]["text"] == "", markers
+
+                    capped = session("Within-round budget")
+                    before = len(calls)
+                    create(capped, "finish fixture", token_budget=1)
+                    result = wait_for(lambda: state(capped, "budget_limited"),
+                                      "Goal did not stop before the next model call")
+                    assert result["tokens"] == 15 and len(calls) == before + 1, result
 
                     natural = session("Natural language")
                     call("POST", natural + "/runs", {"prompt": "开启一项长期任务，完成测试"}, 202)

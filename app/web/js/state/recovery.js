@@ -90,23 +90,7 @@ export async function resumeRecovery(data, choices, options = {}) {
       recovery_token: token,
       decisions,
       ...(options.clientResumeId ? { client_resume_id: options.clientResumeId } : {}),
-    }, { signal: options.signal })).data;
-  }, { signal: options.signal });
-}
-
-export async function abandonRecovery(data, options = {}) {
-  const project = resourceId(data?.project_id, "project");
-  const session = resourceId(data?.session_id, "session");
-  const revision = Number(data?.revision);
-  const lastSequence = Number(data?.last_sequence);
-  if (!Number.isSafeInteger(revision) || revision < 1 ||
-      !Number.isSafeInteger(lastSequence) || lastSequence < 1 ||
-      data?.resume_required !== true)
-    throw new TypeError(uiErrorText("error.detail.onlyAnUnchangedInterruptedResponseCanBeEnded", {}, "only an unchanged interrupted response can be ended"));
-  return withSessionRuntime(project, session, async () => {
-    if (options.signal?.aborted) throw new DOMException("Recovery cancelled", "AbortError");
-    return (await api.post(`/projects/${project}/sessions/${session}/abandon`, {
-      revision, last_sequence: lastSequence,
+      ...(options.expectedProfile ? { expected_profile: options.expectedProfile } : {}),
     }, { signal: options.signal })).data;
   }, { signal: options.signal });
 }

@@ -265,6 +265,7 @@ void MdoSessionTitleStart(MdoSession* Session, const char* Prompt,
     const xllm_message* UserMessage);
 /* Revalidate a recovered idle session before atomically changing its next-run
  * model, reasoning and permission profile. NULL fields retain their value. */
+bool MdoSessionSetLiveModel(MdoSession* Session, cstr ModelId, cstr Reasoning, xwork_error* Error);
 bool MdoSessionSetProfile(MdoSession* Session, const char* ModelId,
     const char* ReasoningEffort, const char* PermissionProfile,
     const MdoSessionRuntimeOptions* Runtime, xwork_error* Error);

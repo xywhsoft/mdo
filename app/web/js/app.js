@@ -4,7 +4,7 @@ import { createDeliveryCenters } from "./features/shell/delivery-centers.js";
 import { createSkillAuthoringDraft } from "./features/settings/skill-authoring.js";
 import { liveConnection } from "./api/live.js";
 import { uploadImageWithRecovery } from "./api/image-upload.js";
-import { isTransientReadError, conversationContinuing } from "./api/read-recovery.js";
+import { isTransientReadError, conversationContinuing, needsRecoveryCard } from "./api/read-recovery.js";
 import { isRemoteTarget, targetState, subscribeTarget, setTargetSwitchGuard } from "./api/target.js";
 import { createRemotePanel } from "./features/settings/remote-panel.js";
 import { createResourcePanels } from "./features/settings/resource-panels.js";
@@ -197,6 +197,10 @@ export async function boot() {
   const composer = $("#composer");
   trackComposerMenuRoom(composer);
   const send = $("#send");
+  let recoveryDock;
+  const modelSwitchDialog = $("#model-switch-dialog");
+  let modelSwitchOffer = null;
+  let modelHandoff = null;
   let sendBlockedByState = true;
   let submissionTimeline = null;
   let submissionCoordinator = null;
@@ -287,7 +291,6 @@ export async function boot() {
   let routeSignature = "";
   let messageActionBusy = false;
   let pendingForkComposerFocus = "";
-  let interruptRequested = false;
   let themeToggleBusy = false;
   let composerAttachments = [];
   const promptComposition = createCompositionTracker(prompt);
@@ -323,7 +326,7 @@ export async function boot() {
   }
 
   function localPurgeBusy() {
-    return hasPendingApiWrites() || messageActionBusy || Boolean(messageEditingKey) ||
+    return hasPendingApiWrites() || Boolean(modelHandoff) || messageActionBusy || Boolean(messageEditingKey) ||
       composerImages?.hasInFlight() || composerFileImports?.hasInFlight() || composerProfile.hasInFlight() || composerAgent?.isBusy() ||
       submissionController?.hasInFlight() || promptQueue.hasInFlight() ||
       newTaskController?.isBusy() || newTaskController?.isPreparing() || newTaskController?.isMigrating();
@@ -897,7 +900,10 @@ export async function boot() {
     container: $("#prompt-queue"), navigation, modelsStore,
     isMessagePresented: id => submissionTimeline?.isPresented(id) ?? false,
     isRunFinishing: () => runAwaitingRelease(activeRun, timelineStore.get().data),
-    onUpdated: () => { submissionTimeline?.render(); conversationDocks.refresh(); scheduleRunsRefresh(); },
+    onUpdated: () => {
+      submissionTimeline?.render(); conversationDocks.refresh(); scheduleRunsRefresh();
+      if (recoveryDock) syncRecoveryAction();
+    },
     isRunActive: () => Boolean(activeRun),
     isProfileBusy: () => Boolean(composerProfile?.isBusy() || composerAgent?.isBusy()),
     isSessionRunActive: (key) => {
@@ -1293,11 +1299,16 @@ export async function boot() {
     sessionStore: sessionDetailStore, modelsStore, agentsStore, projectsStore, settingsStore,
     draftStore, status: composerProfileStatus, resetButton: composerProfileReset,
     isRunActive: () => Boolean(activeRun),
+    activeRunForModelChange: () => activeRun,
+    onRunningModelChange: offerModelSwitch,
     hasPendingSubmission(session) {
       const key = `${session.project_id}/${session.id}`;
-      return Boolean(draftStore.submissions(key).length ||
-        promptQueue.hasUnsettled(session.project_id, session.id) ||
-        (runsStore.get().data?.items ?? []).some((run) =>
+      const recovery = recoveryStore.get().data;
+      const paused = recovery?.resume_required &&
+        recovery.project_id === session.project_id && recovery.session_id === session.id;
+      return Boolean((!paused && (draftStore.submissions(key).length ||
+        promptQueue.hasUnsettled(session.project_id, session.id))) ||
+        (runsStore.get().data?.items ?? []).some(run =>
           run.project_id === session.project_id && run.session_id === session.id &&
           !terminalState(run)));
     },
@@ -1464,11 +1475,14 @@ export async function boot() {
     onError: showComposerError,
   });
   composerImages.set(composerAttachments);
-  createRecoveryDock({
+  recoveryDock = createRecoveryDock({
     ...conversationDocks.recovery,
     store: recoveryStore,
+    onStateChange: syncRecoveryAction,
     isContinuing: data => sessionContinuing(data?.project_id, data?.session_id),
-    canAutoResume: data => !composerProfile.loginBlock() && !purgeRecovery.isPaused() && !localServiceReconnecting &&
+    canAutoResume: data => !selectedModelHandoff() && !composerProfile.isBusy() &&
+      !modelLoginBlock(modelsStore.get().data, continuationProfile()?.model_id) &&
+      !purgeRecovery.isPaused() && !localServiceReconnecting &&
       (!isRemoteTarget() || (targetState().connected && !targetState().runtimeChanged &&
         targetState().selected.mode === "control")) && !activeRun && !submittingCurrent() &&
       recoveryMatchesWorkspace(data, navigation.get()) && !sessionContinuing(data.project_id, data.session_id),
@@ -1479,10 +1493,6 @@ export async function boot() {
         if (composerError.dataset.code === "recovery_required") hideComposerError();
       }
       void Promise.all([loadRuns(), loadTasks(), ...(ownsView ? [refreshSelectedTimeline()] : [])]);
-    },
-    onAbandon: async (owner) => {
-      queueBlocked.unblock(`${owner.project_id}/${owner.session_id}`);
-      if (recoveryMatchesWorkspace(owner, navigation.get())) await dispatchQueued();
     },
   });
 
@@ -1500,7 +1510,7 @@ export async function boot() {
     if (settingsView?.hasPendingChanges() || remotePanel.hasPendingChanges() ||
         webSearchSettings.hasPendingChanges() || resourcePanels.hasPendingChanges())
       throw new ApiError(uiErrorText("error.detail.saveOrDiscardSettingsBeforeChangingDevices", {}, "Save or discard settings before changing devices"), { code: "target_settings_pending" });
-    if (hasPendingApiWrites()) return false;
+    if (modelHandoff || hasPendingApiWrites()) return false;
     if (copyDrafts) {
       await copyText(JSON.stringify({ target: targetState().selected, drafts: draftStore.unsentSnapshots() }, null, 2));
       return true;
@@ -1611,6 +1621,20 @@ export async function boot() {
   navigation.subscribe(() => submissionTimeline.render());
   window.addEventListener("pagehide", () => { submissionCoordinator.destroy(); submissionTimeline.destroy(); }, { once: true });
 
+  function composerRecovery() {
+    const data = recoveryStore.get().data;
+    return sessionWritable && recoveryMatchesWorkspace(data, navigation.get()) ? recoveryDock?.action() : null;
+  }
+
+  function selectedModelHandoff() {
+    return modelHandoff?.current() ? modelHandoff : null;
+  }
+
+  function syncRecoveryAction() {
+    syncSendDisabled();
+    renderRunStatus();
+  }
+
   function syncSendDisabled() {
     const localCommand = slashCommands.isExact(prompt.value.trim());
     const extractingQueue = Boolean((queueEditKey && queueEditKey === selectedKey) ||
@@ -1619,6 +1643,8 @@ export async function boot() {
     composerContext?.render();
     $("#composer-attach").disabled = extractingQueue;
     const phase = runStops.phase(activeRun?.id);
+    const recovery = composerRecovery();
+    const handoff = selectedModelHandoff();
     const submissionStopping = submissionTimeline?.pending().some(row => row.displayPhase === "stopping");
     const stopLabel = submissionStopping ? uiMessage("submission.stopping") : phase === "waiting"
       ? uiMessage("shell.stopWaiting", {}, "连接恢复后停止任务")
@@ -1628,12 +1654,17 @@ export async function boot() {
       running: Boolean(activeRun || slashCommands.pendingCount() || submissionTimeline?.busy()),
       hasDraft: Boolean(prompt.value.trim() || composerContext?.hasContexts() ||
         composerAttachments.length || composerImages?.isUploading() || composerFileImports?.isBusy()),
-      sendDisabled: sendBlockedByState || extractingQueue || composerAgent?.isBusy() ||
+      sendDisabled: sendBlockedByState || composerProfile?.loginBlock() ||
+        extractingQueue || composerAgent?.isBusy() || recovery?.busy || handoff ||
         ((composerImages?.isUploading() || composerFileImports?.isBusy() ||
           composerImages?.hasUnsupportedDraft()) && !localCommand),
-      stopDisabled: composerStopDisabled(),
+      stopDisabled: composerStopDisabled() || handoff,
       stopBusy: Boolean(submissionStopping || activeRun &&
         (activeRun.cancel_requested || runStops.has(activeRun.id))),
+      resume: Boolean(recovery || handoff),
+      resumeDisabled: sendBlockedByState || extractingQueue || composerAgent?.isBusy() ||
+        composerProfile?.isBusy() || (!handoff && !recovery?.ready && !recovery?.busy),
+      resumeBusy: recovery?.busy || handoff,
       queue: Boolean(activeRun || (!navigation.get().sessionId && newTaskController?.isBusy())),
       stopLabel,
     });
@@ -1650,8 +1681,10 @@ export async function boot() {
       !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error);
     const shown = displayedRun ?? { state: sessionWritable ? "idle" : selectedSessionStatus };
     const stopPhase = runStops.phase(activeRun?.id);
-    runStatus.dataset.state = pending ? "preparing" : shown.state;
-    writeUiText(runStatus.lastElementChild, pending
+    const recovery = composerRecovery();
+    const handoff = selectedModelHandoff();
+    runStatus.dataset.state = handoff || pending || recovery?.busy ? "preparing" : recovery ? "cancelled" : shown.state;
+    writeUiText(runStatus.lastElementChild, handoff ? uiMessage("profile.switching") : pending
       ? uiMessage(pending.displayPhase === "stopping" ? "submission.stopping" :
           pending.displayPhase === "unconfirmed" ? "submission.confirming" :
           pending.displayPhase === "saving" ? "submission.saving" :
@@ -1659,7 +1692,8 @@ export async function boot() {
       : stopPhase === "waiting" ? uiMessage("shell.stopWaiting", {}, "连接恢复后停止任务")
       : stopPhase || activeRun?.cancel_requested ? uiMessage("task.stopping", {}, "正在停止…")
       : runAwaitingRelease(activeRun, timelineStore.get().data)
-        ? uiMessage("task.finishing", {}, "正在结束上一轮…") : runStateText(shown.state));
+        ? uiMessage("task.finishing", {}, "正在结束上一轮…") : recovery
+          ? uiMessage(recovery.busy ? "recovery.continuing" : "recovery.title") : runStateText(shown.state));
   }
 
   function setRun(run) {
@@ -1700,7 +1734,7 @@ export async function boot() {
       newTaskController?.isPreparing() ||
       (!sessionWritable && !creatingSession) || migratingNewTask;
     newTaskComposerFocus.restore();
-    sendBlockedByState = Boolean(loginBlock || pendingCatalog || pendingSettings) || serviceFailed || targetBlocked || localServiceReconnecting || purgeRecovery.isPaused() || !(sessionWritable || creatingSession) ||
+    sendBlockedByState = Boolean(pendingCatalog || pendingSettings) || serviceFailed || targetBlocked || localServiceReconnecting || purgeRecovery.isPaused() || !(sessionWritable || creatingSession) ||
       messageActionBusy ||
       !draftStore.isLoaded(selectedDraftKey) ||
       selectingProjectDraft ||
@@ -1715,7 +1749,7 @@ export async function boot() {
     composerImages?.setWritable(!serviceFailed && !targetBlocked && !localServiceReconnecting && !messageActionBusy && !purgeRecovery.isPaused() &&
       sessionWritable && !creatingSession && !pendingNewTask);
     composerProfile.setRunActive(Boolean(activeRun),
-      creatingNewTask || messageActionBusy || purgeRecovery.isPaused());
+      creatingNewTask || messageActionBusy || purgeRecovery.isPaused() || selectedModelHandoff());
     composerAgent?.sync();
     writeUiText(composerHint, purgeRecovery.isPaused()
       ? !purgeRecovery.requiresReview()
@@ -2133,7 +2167,8 @@ export async function boot() {
   }
 
   async function dispatchQueued() {
-    if (purgeRecovery.isPaused() || localServiceReconnecting || composerProfile.loginBlock()) return;
+    if (purgeRecovery.isPaused() || localServiceReconnecting ||
+        selectedModelHandoff()) return;
     const selected = navigation.get();
     if (promptQueue.isManaged(selected.projectId, selected.sessionId)) return;
     const key = `${selected.projectId}/${selected.sessionId}`;
@@ -2158,7 +2193,7 @@ export async function boot() {
         try {
           await ensurePromptReady(selected.projectId, selected.sessionId,
             Boolean(entry.priority));
-          if (!stillSelected() || messageActionBusy || composerProfile.isBusy() ||
+          if (!stillSelected() || messageActionBusy || composerProfile.isBusy() || selectedModelHandoff() ||
               draftStore.isRunUncertain(key)) return;
           await promptQueue.markSending(selected.projectId, selected.sessionId, entry.id);
           const run = await startRun(selected.projectId, selected.sessionId,
@@ -2463,7 +2498,7 @@ export async function boot() {
   }
   function recoveryRequiredError() {
     const error = new Error(t("composer.recoveryRequired", {},
-      "上次回复未完成。请在上方继续任务或结束本次回复；输入内容已保留。"));
+      "上次回复仍在收尾，草稿已保留。请稍后重试发送。"));
     error.code = "recovery_required";
     return error;
   }
@@ -2492,12 +2527,11 @@ export async function boot() {
     const required = !activeRun && recovery?.resume_required === true &&
       !recovery.unavailable && recovery.project_id === selected.projectId &&
       recovery.session_id === selected.sessionId;
-    // The inline unfinished-response card already explains the next step.
-    // Reserve the composer notice for an actual blocked Send attempt.
     if (!required && state.status === "ready" &&
                composerError.dataset.code === "recovery_required") {
       hideComposerError();
     }
+    syncRecoveryAction();
   }
   recoveryStore.subscribe(syncRecoveryNotice);
   function bindComposerReview(review, ownsContext, runReview,
@@ -2617,7 +2651,9 @@ export async function boot() {
         () => newTaskController.review(composerProfile.selection()));
       composerError.append(review);
     }
-    if (error?.code === "recovery_required") {
+    const selected = navigation.get();
+    if (error?.code === "recovery_required" && needsRecoveryCard(recoveryStore.get(),
+        selected.projectId, selected.sessionId, sessionContinuing(selected.projectId, selected.sessionId))) {
       const openDecisions = element("button", {
         className: "composer-error-action",
         text: uiMessage("composer.openRecovery", {}, "查看处理选项"),
@@ -2692,6 +2728,7 @@ export async function boot() {
 
   async function submitPrompt({ text, attachments = [], interrupt = false,
     fromComposer = true }) {
+    if (composerRecovery()?.busy || selectedModelHandoff()) return;
     if (composerAgent?.isBusy()) { showComposerError(localComposerError("composer.profileBusy", "请等待会话配置更新完成")); return; }
     if (messageActionBusy) {
       showComposerError(localComposerError("messageAction.busy",
@@ -2730,16 +2767,11 @@ export async function boot() {
       else submissionTimeline.fail(submissionId, error);
     };
     try {
-      if (!draftStore.isLoaded(selectedDraftKey) &&
+      if (!origin.sessionId && !draftStore.isLoaded(selectedDraftKey) &&
           !await draftStore.ensureLoaded(selectedDraftKey)) throw localComposerError("composer.newTaskSaveFailed");
       if (draftStore.isRunUncertain(selectedDraftKey)) { showFailure(uncertainRunError()); return; }
       if (routeVersion !== originVersion) { submissionTimeline.forget(submissionId); return; }
       if (unsupportedAttachments) { showFailure(unsupportedModelError()); return; }
-      if (origin.sessionId) {
-        const queue = promptQueue.snapshot(origin.projectId, origin.sessionId);
-        if (queue.paused && queue.error === "queue_stopped") await promptQueue.resume(origin.projectId, origin.sessionId);
-        queueBlocked.unblock(`${origin.projectId}/${origin.sessionId}`);
-      }
       if (!origin.sessionId && !attachments.length) {
         hideComposerError();
         await newTaskController.submit({ projectId: origin.projectId || "default",
@@ -2755,10 +2787,9 @@ export async function boot() {
 
   composer.addEventListener("submit", (event) => {
     event.preventDefault();
-    const interrupt = interruptRequested;
-    interruptRequested = false;
+    if (send.dataset.action !== "send") return;
     void submitPrompt({ text: prompt.value.trim(),
-      attachments: [...composerAttachments], interrupt });
+      attachments: [...composerAttachments] });
   });
 
   function onRunStopAccepted(run, owner) {
@@ -2793,10 +2824,86 @@ export async function boot() {
     if (activeRun) queueBlocked.block(`${activeRun.project_id}/${activeRun.session_id}`);
     if (activeRun) runStops.request(activeRun, document.activeElement === send);
   }
+
+  function offerModelSwitch(run, profile, model) {
+    if (modelSwitchDialog.open || modelHandoff || activeRun?.id !== run.id ||
+        !recoveryMatchesWorkspace(run, navigation.get())) return;
+    modelSwitchOffer = { run, profile, origin: promptQueue.stamp(), version: routeVersion };
+    writeUiText($("#model-switch-title"), uiMessage("profile.switchTitle",
+      { model: model?.name || profile.model_id }));
+    modelSwitchDialog.returnValue = "";
+    modelSwitchDialog.showModal();
+  }
+
+  modelSwitchDialog.addEventListener("close", () => {
+    const offer = modelSwitchOffer;
+    modelSwitchOffer = null;
+    if (modelSwitchDialog.returnValue === "now" && offer &&
+        offer.version === routeVersion && offer.origin === promptQueue.stamp())
+      void switchRunningModel(offer);
+  });
+
+  async function switchRunningModel({ run, profile, origin, version }) {
+    if (activeRun?.id !== run.id || selectedModelHandoff()) return;
+    const current = () => version === routeVersion && origin === promptQueue.stamp();
+    const request = createRequestRecovery();
+    modelHandoff = { current };
+    setRun(activeRun);
+    try {
+      await request.request(signal => api.put(`/runs/${encodeURIComponent(run.id)}/model`,
+        profile, { signal }), { retry: false });
+      if (!current()) return;
+      const key = `${run.project_id}/${run.session_id}`;
+      const deferred = draftStore.composerProfile(key);
+      if (deferred?.model_id === profile.model_id && deferred.reasoning_effort === profile.reasoning_effort) {
+        draftStore.setComposerProfile(key, null);
+        void draftStore.flush(key);
+      }
+      void loadSession(run.project_id, run.session_id);
+      toast(t("profile.switchScheduled"));
+    } catch (error) {
+      if (current() && error?.name !== "AbortError") showComposerError(error);
+    } finally {
+      request.dispose();
+      modelHandoff = null;
+      setRun(activeRun);
+    }
+  }
+
+  function continuationProfile() {
+    const { projectId, sessionId } = navigation.get();
+    const session = sessionDetailStore.get().data;
+    if (!session ||
+        session.project_id !== projectId || session.id !== sessionId) return;
+    // A selection postponed during a run belongs to the next user message.
+    // Model choices made while paused already update the session profile.
+    const key = `${projectId}/${sessionId}`;
+    return !session.execution?.target && draftStore.composerProfile(key) ? {
+      model_id: session.model_id, reasoning_effort: session.reasoning_effort,
+      permission_profile: session.permission_profile,
+    } : composerProfile.selection();
+  }
+
+  async function resumeWithSelectedModel() {
+    if (modelHandoff || navigation.get().view !== "workspace") return;
+    const expected = continuationProfile();
+    if (!expected) return;
+    const session = sessionDetailStore.get().data;
+    const loginBlock = modelLoginBlock(modelsStore.get().data, expected.model_id);
+    if (loginBlock) {
+      showComposerError(localComposerError("", modelErrorMessage(loginBlock), "model_" + loginBlock));
+      return;
+    }
+    await recoveryDock.resume(session.execution?.target ? undefined : expected);
+  }
+
   send.addEventListener("click", event => {
-    if (send.dataset.action !== "stop") return;
+    const action = send.dataset.action;
+    if (action === "send") return;
     event.preventDefault();
-    stopComposer();
+    if (action === "stop") stopComposer();
+    if (action === "resume" && !send.disabled && composerRecovery()?.ready)
+      void resumeWithSelectedModel();
   });
 
   function resizePrompt() {
@@ -2820,9 +2927,10 @@ export async function boot() {
       event.preventDefault();
       const modified = event.ctrlKey || event.metaKey;
       const guide = settingsStore.get().data?.composer?.submit_mode === "guide";
-      interruptRequested = Boolean(activeRun &&
-        (guide ? !modified : modified));
-      composer.requestSubmit();
+      if (send.dataset.action !== "send" || send.disabled || event.repeat) return;
+      const interrupt = Boolean(activeRun && (guide ? !modified : modified));
+      void submitPrompt({ text: prompt.value.trim(),
+        attachments: [...composerAttachments], interrupt });
     }
   });
 

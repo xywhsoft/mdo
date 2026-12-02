@@ -19,8 +19,8 @@ function matches(item, submission) {
           submission.profile.permission_profile));
 }
 
-// The draft is the write-ahead log. Only its first entry may enter the queue;
-// later entries remain durable and ordered while that request is unresolved.
+// Resume any saved draft intents in order. New sends go straight to the
+// queue when there is no older intent to recover.
 export function createSubmissionController({ draftStore, promptQueue,
   onPersisted, onPromoted, onConsumed, onReview, onRestored, onChange,
   isWritePaused = () => false }) {
@@ -65,6 +65,7 @@ export function createSubmissionController({ draftStore, promptQueue,
   function acknowledge(key, submission) {
     if (unacknowledged.get(key)?.id !== submission.id) return;
     unacknowledged.delete(key);
+    reviewed.delete(key);
     onPersisted(key, submission);
     onChange(key);
   }
@@ -73,9 +74,7 @@ export function createSubmissionController({ draftStore, promptQueue,
     const submission = unacknowledged.get(key);
     if (!submission) return;
     const { projectId, sessionId } = owner(key);
-    let confirmed = draftStore.isSubmissionDurable?.(key, submission) ?? false;
-    if (!confirmed) confirmed = matches(promptQueue.find(projectId,
-      sessionId, submission.id), submission);
+    let confirmed = matches(promptQueue.find(projectId, sessionId, submission.id), submission);
     if (!confirmed) {
       try { confirmed = Boolean(await promptQueue.receipt(projectId,
         sessionId, submission.id)); }
@@ -159,8 +158,12 @@ export function createSubmissionController({ draftStore, promptQueue,
         const posting = { ...submission, state: "posting" };
         let admissionPending = true;
         try {
-          if (!await promptQueue.stage(projectId, sessionId, posting,
-            { first: posting.interrupt })) { requestReview(key, posting); return; }
+          // Old saved intents use the same durable admission as a new send.
+          // Their existing ID is the deduplication key across application versions.
+          if (!await promptQueue.admit(projectId, sessionId, posting, { resumeStopped: false })) {
+            requestReview(key, posting);
+            return;
+          }
           if (!canWrite()) return;
           admissionPending = false;
           const item = promptQueue.find(projectId, sessionId, posting.id);
@@ -175,9 +178,8 @@ export function createSubmissionController({ draftStore, promptQueue,
             requestReview(key, posting);
             return;
           }
-          if (item.state === "cancelled") continue;
-          await promptQueue.promote(projectId, sessionId, posting.id);
-          onPromoted(key, posting);
+          if (item.state === "staged") return;
+          if (item.state !== "cancelled") onPromoted(key, posting);
         } catch (error) {
           if (["queue_item_consumed", "queue_state_conflict", "queue_run_conflict"].includes(error?.code)) {
             try {
@@ -278,47 +280,69 @@ export function createSubmissionController({ draftStore, promptQueue,
       const submission = { id: submissionId || promptQueue.newId(), text,
         attachments: [...attachments], interrupt, state: "prepared",
         ...(profile ? { profile: { ...profile } } : {}) };
-      draftStore.capture(key, text, attachments);
-      if (!draftStore.appendSubmission(key, submission))
-        throw new Error(t("composer.queueFull", {},
-          "待入队草稿已达容量上限。请等已有消息入队后再发送。"));
-      unacknowledged.set(key, submission);
-      onChange(key);
-      if (!await draftStore.flush(key)) {
-        let confirmed = false;
-        try { confirmed = await draftStore.persistUnconfirmedSubmission(key,
-          submission); }
-        catch { /* Query the queue and receipt before reporting uncertainty. */ }
-        if (!confirmed) {
-          // A peer may already have moved the ID out of the draft. Its queue
-          // item or accepted run receipt is durable proof of this submission.
-          try {
-            const { projectId, sessionId } = owner(key);
-            await promptQueue.select(projectId, sessionId);
-            confirmed = matches(promptQueue.find(projectId, sessionId,
-              submission.id), submission) || Boolean(await promptQueue.receipt(
-                projectId, sessionId, submission.id));
-          } catch { /* Keep the source text when durable proof is unavailable. */ }
-        }
-        if (confirmed) {
-          acknowledge(key, submission);
-          void pump(key);
-          return true;
-        }
-        requestReview(key, submission);
-        return false;
+      if (draftStore.submissions(key).length) {
+        await pump(key);
+        if (draftStore.submissions(key).length) throw new Error(t("composer.submissionBusy"));
       }
-      acknowledge(key, submission);
-      void pump(key);
-      return true;
+      return await admit(key, submission);
     } finally {
       submitting.delete(key);
     }
   }
 
+  async function admit(key, submission) {
+    const { projectId, sessionId } = owner(key);
+    const origin = promptQueue.stamp?.();
+    try {
+      await promptQueue.admit(projectId, sessionId, submission);
+    } catch (error) {
+      if (promptQueue.stamp?.() !== origin) return false;
+      const retryable = !error?.status || error.status >= 500 ||
+        error.code === "queue_item_consumed" || error.code === "remote_result_unconfirmed";
+      if (!retryable) {
+        unacknowledged.delete(key);
+        reviewed.delete(key);
+        throw error;
+      }
+      if (error.queueAdmissionUncertain) {
+        // The transport already used its confirmation budget for this ID.
+        unacknowledged.set(key, submission);
+        requestReview(key, submission, error);
+        return false;
+      }
+      let receipt = null;
+      try {
+        await promptQueue.select(projectId, sessionId);
+        if (promptQueue.stamp?.() === origin &&
+            !matches(promptQueue.find(projectId, sessionId, submission.id), submission))
+          receipt = await promptQueue.receipt(projectId, sessionId, submission.id);
+      } catch { /* Retain the exact ID when the queue cannot confirm delivery. */ }
+      if (promptQueue.stamp?.() !== origin) return false;
+      if (!receipt && !matches(promptQueue.find(projectId, sessionId, submission.id), submission)) {
+        unacknowledged.set(key, submission);
+        requestReview(key, submission, error);
+        return false;
+      }
+      if (receipt) onConsumed?.(key, receipt);
+    }
+    if (promptQueue.stamp?.() !== origin) return false;
+    unacknowledged.delete(key);
+    reviewed.delete(key);
+    onPersisted(key, submission);
+    onPromoted(key, submission);
+    return true;
+  }
+
   async function review(key) {
     if (isWritePaused()) return false;
-    if (!key || pumping.has(key) || releasing.has(key)) return false;
+    if (!key || pumping.has(key) || releasing.has(key) || submitting.has(key)) return false;
+    const pending = unacknowledged.get(key);
+    if (pending) {
+      submitting.add(key);
+      reviewed.delete(key);
+      try { return await admit(key, pending); }
+      finally { submitting.delete(key); }
+    }
     const first = draftStore.submissions(key)[0];
     if (!first) return true;
     reviewed.delete(key);

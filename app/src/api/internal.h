@@ -354,6 +354,7 @@ bool MdoAttachmentIdsExist(const char* Project, const char* Session,
 bool MdoAttachmentIdsWriteValue(xvalue* Object, const char Ids[4][33],
     size_t Count);
 bool MdoApiRunRoute(MdoApiContext* pContext);
+bool MdoApiRunModelRoute(MdoApiContext* pContext);
 bool MdoApiScheduleRoute(MdoApiContext* pContext);
 bool MdoApiScheduleEnabledRoute(MdoApiContext* pContext);
 bool MdoApiScheduleHistoryRoute(MdoApiContext* pContext);

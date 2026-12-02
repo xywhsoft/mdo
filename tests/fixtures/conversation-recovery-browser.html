@@ -51,7 +51,7 @@ const docks = createConversationDocks({ container: document.querySelector("#conv
 const originalFetch = window.fetch.bind(window);
 let submissions = 0;
 window.fetch = async (url, options = {}) => {
-  if (url.endsWith("/resume") || url.endsWith("/abandon")) {
+  if (url.endsWith("/resume")) {
     submissions += 1;
     document.querySelector("#submissions").textContent = `提交次数：${submissions}`;
     return Response.json({ ok: true, data: { id: "run", terminal: false } });

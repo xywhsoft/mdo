@@ -132,6 +132,8 @@ MdoAgentSession* MdoAgentSessionRef(MdoAgentSession* Session);
 void MdoAgentSessionRelease(MdoAgentSession* Session);
 bool MdoAgentSessionGetInfo(const MdoAgentSession* Session,
     MdoAgentSessionInfo* Info);
+bool MdoAgentSessionStageModel(MdoAgentSession* Session, cstr ModelId, cstr Reasoning,
+    bool (*Commit)(void*, const MdoAgentSessionInfo*), void* Data, xwork_error* Error);
 /* Capture unresolved durable tool calls while the Agent is idle. The caller
  * owns the returned snapshot and releases it with
  * xworkRecoverySnapshotRelease. */
@@ -181,7 +183,7 @@ typedef struct MdoAgentNativeContext {
 typedef bool (*MdoAgentNativeDriveFn)(void*,const MdoAgentNativeContext*,xwork_error*);
 bool MdoAgentSessionDriveNative(MdoAgentSession*,MdoAgentNativeDriveFn,void*,xwork_error*);
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
-    const xwork_tool_definition* Tool, xwork_agent** Owner, xwork_error* Error);
+    const xwork_tool_definition* Tool, xwork_agent** Owner, uint64 GoalRemaining, xwork_error* Error);
 /* SDK UI lifecycle only: record one observed failed call after its driver drains. */
 bool MdoAgentSessionRecordToolFailure(MdoAgentSession*,const xwork_event*,xwork_error*);
 bool MdoAgentSessionLastSequence(MdoAgentSession* Session,

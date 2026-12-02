@@ -53,8 +53,8 @@ typedef struct MdoRunStartOptions {
      * confirmation uses it, without automatically replaying the run. */
     const char* ClientResumeId;
     const xwork_resume_options* ResumeOptions;
-    /* Complete queue-bound profile, borrowed until start returns. Null for
-     * ordinary starts and recovery. */
+    /* Complete queue-bound profile, borrowed until start returns. During
+     * recovery these optional values assert the already-saved profile. */
     const char* ProfileModelId;
     const char* ProfileReasoningEffort;
     const char* ProfilePermissionProfile;
@@ -145,6 +145,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
 bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
     xwork_error* Error);
 bool MdoRunGetInfo(const char* RunId,MdoRunInfo* Info);
+bool MdoRunGetActive(cstr Project, cstr Session, MdoRunInfo* Info);
+bool MdoRunSetNextModel(cstr RunId, cstr ModelId, cstr Reasoning, xwork_error* Error);
 
 MdoRunSnapshot* MdoRunSnapshotCreate(xwork_error* Error);
 MdoRunSnapshot* MdoRunSnapshotRef(MdoRunSnapshot* Snapshot);

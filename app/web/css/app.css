@@ -1055,6 +1055,9 @@ select:focus-visible,
 .stop-button[aria-disabled="true"] { opacity: .5; cursor: wait; }
 .send-button .icon { width: 16px; height: 16px; }
 .stop-button .icon, .send-button .composer-stop-icon { display: none; }
+.send-button:not([data-action="resume"]) [data-icon="play"],
+.send-button[data-action="resume"] [data-icon="arrow-up"] { display: none; }
+.send-button[data-action="resume"][aria-disabled="true"] { opacity: .5; cursor: wait; }
 .stop-button .composer-stop-icon { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
 .composer-error { margin-bottom: 7px; padding: 8px 11px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--danger) 7%, var(--bg)); color: var(--danger); font-size: 12px; }
 .composer-error-action { display: inline-block; margin-left: 8px; padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
@@ -1114,8 +1117,6 @@ select:focus-visible,
 .approval-summary strong { color: var(--ink); font-size: 16px; }
 .approval-summary span { margin-left: auto; color: var(--warning); }
 .approval-list { display: grid; gap: 10px; }
-.recovery-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
-.recovery-actions button { min-height: 36px; flex: 1 1 128px; }
 .recovery-card { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
 .approval-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
 .approval-heading h3 { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
@@ -1130,12 +1131,7 @@ select:focus-visible,
 .recovery-option:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--border-strong); background: var(--surface-hover); }
 .recovery-option.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--ink); }
 .recovery-option:disabled { opacity: .45; cursor: not-allowed; }
-.recovery-option[aria-disabled="true"], .recovery-submit[aria-disabled="true"], .recovery-abandon[aria-disabled="true"] { opacity: .5; cursor: wait; }
-.recovery-submit { width: 100%; min-height: 36px; margin-top: 11px; font-size: 10px; }
-.recovery-actions .recovery-submit { width: auto; margin-top: 0; }
-.recovery-abandon { padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: 10px; cursor: pointer; }
-.recovery-abandon:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-hover); }
-.recovery-abandon:disabled { opacity: .45; cursor: not-allowed; }
+.recovery-option[aria-disabled="true"] { opacity: .5; cursor: wait; }
 
 .scrim { display: none; }
 
@@ -2212,9 +2208,6 @@ select:focus-visible,
 .recovery-dock .recovery-warning { margin: 8px 0; color: var(--muted); line-height: 1.55; }
 .recovery-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .recovery-option { padding: 8px; overflow-wrap: anywhere; }
-.recovery-dock .recovery-submit, .recovery-dock .recovery-abandon { font-size: 12px; }
-.recovery-actions { justify-content: flex-end; }
-.recovery-actions button { flex: 0 1 auto; padding-inline: 14px; }
 .ask-dock .ask-dock-question { color: var(--ink); font-size: 14px; line-height: 1.6; }
 .ask-dock-options button { border-radius: 9px; }
 .composer-error[data-code="recovery_required"] { border-color: var(--border-strong); background: var(--surface-raised); color: var(--muted); }
@@ -2240,8 +2233,7 @@ select:focus-visible,
 @media (max-width: 640px) {
   .approval-dock, .ask-dock, .recovery-dock { padding: 12px; }
   .approval-scope > summary { min-height: 40px; padding-block: 11px; }
-  .recovery-dock .recovery-option, .recovery-dock .recovery-submit,
-  .recovery-dock .recovery-abandon { min-height: 40px; }
+  .recovery-dock .recovery-option { min-height: 40px; }
   .recovery-options { gap: 6px; }
 }
 

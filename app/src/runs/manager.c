@@ -404,6 +404,8 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
             Entry->Info.State = AgentInfo.Run.eState;
         }
         Entry->Info.Result = AgentInfo.Run.eResult;
+        snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);
+        snprintf(Entry->Info.ReasoningEffort, sizeof(Entry->Info.ReasoningEffort), "%s", AgentInfo.ReasoningEffort);
         Entry->Info.CreatedMicroseconds = AgentInfo.Run.uCreatedUs;
         Entry->Info.StartedMicroseconds = AgentInfo.Run.uStartedUs;
         Entry->Info.EndedMicroseconds = AgentInfo.Run.uEndedUs;
@@ -650,7 +652,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
           (Options->ProfilePermissionProfile == NULL)) ||
          ((Options->QueueItemId != NULL || Options->GoalContinuation) !=
           (Options->OnPrepared != NULL)) ||
-         (Options->Resume && Options->ProfileModelId != NULL) ||
+         (Options->Resume && Options->MemberRoute && Options->ProfileModelId != NULL) ||
          (Options->ClientResumeId != NULL && (!Options->Resume ||
              !MdoRunsClientResumeIdValid(Options->ClientResumeId))) ||
          (Info != NULL && Info->Size < sizeof(*Info)) ) {
@@ -757,11 +759,11 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     RuntimeOptions.OwnerUserData = g_MdoRuns.Options.OwnerUserData;
     RuntimeOptions.OnOwnerRetain = g_MdoRuns.Options.OnOwnerRetain;
     RuntimeOptions.OnOwnerRelease = g_MdoRuns.Options.OnOwnerRelease;
-    RuntimeOptions.ProfileModelId = Options->ProfileModelId;
-    RuntimeOptions.ProfileReasoningEffort =
-        Options->ProfileReasoningEffort;
-    RuntimeOptions.ProfilePermissionProfile =
-        Options->ProfilePermissionProfile;
+    if ( !Options->Resume ) {
+        RuntimeOptions.ProfileModelId = Options->ProfileModelId;
+        RuntimeOptions.ProfileReasoningEffort = Options->ProfileReasoningEffort;
+        RuntimeOptions.ProfilePermissionProfile = Options->ProfilePermissionProfile;
+    }
     Session = MdoSessionOpen(Options->ProjectId, Options->SessionId,
         &RuntimeOptions, Error);
     if ( Session == NULL ) goto publish;
@@ -774,6 +776,22 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     }
     if ( Options->Resume && !MdoApplicationRunRouteMember(Route) && !MdoRunsRecoveryTokenValid(Agent,
             Options, Error) ) goto publish;
+    if ( Options->Resume && Options->ProfileModelId != NULL ) {
+        MdoAgentSessionInfo Profile = {0};
+        Profile.Size = sizeof(Profile);
+        /* The runtime reservation excludes another model edit between this
+         * check and starting the recovered turn. */
+        if ( MdoApplicationRunRouteMember(Route) ||
+             !MdoAgentSessionGetInfo(Agent, &Profile) ||
+             !Profile.ModelId || !Profile.ReasoningEffort || !Profile.PermissionProfile ||
+             strcmp(Profile.ModelId, Options->ProfileModelId) != 0 ||
+             strcmp(Profile.ReasoningEffort, Options->ProfileReasoningEffort) != 0 ||
+             strcmp(Profile.PermissionProfile, Options->ProfilePermissionProfile) != 0 ) {
+            MdoRunsError(Error, XWORK_ERROR_POLICY,
+                "the session model profile changed before recovery");
+            goto publish;
+        }
+    }
     if (Options->GoalContinuation && !Options->Resume) {
         bool RecoveryRequired = false;
         if (!MdoAgentSessionRecoveryRequired(Agent, &RecoveryRequired, Error)) goto publish;
@@ -968,6 +986,47 @@ bool MdoRunStart(const MdoRunStartOptions* Options, MdoRunInfo* Info,
     xwork_error* Error)
 {
     return MdoRunStartWithOutcome(Options, Info, Error, NULL);
+}
+
+bool MdoRunGetActive(cstr Project, cstr Session, MdoRunInfo* Info)
+{
+    if (!g_MdoRuns.Lock || !Info || Info->Size < sizeof(*Info) ||
+        !xrtMutexLock(g_MdoRuns.Lock)) return false;
+    bool Found = false;
+    for (size_t i = g_MdoRuns.Count; i > 0; --i) {
+        const MdoRunInfo* Candidate = &g_MdoRuns.Entries[i - 1].Info;
+        if (!Candidate->Terminal && !strcmp(Candidate->ProjectId, Project) &&
+            !strcmp(Candidate->SessionId, Session)) {
+            *Info = *Candidate;
+            Found = true;
+            break;
+        }
+    }
+    xrtMutexUnlock(g_MdoRuns.Lock);
+    return Found;
+}
+
+bool MdoRunSetNextModel(cstr RunId, cstr ModelId, cstr Reasoning, xwork_error* Error)
+{
+    MdoSession* Session = NULL;
+    xworkErrorInit(Error);
+    if (g_MdoRuns.Lock && xrtMutexLock(g_MdoRuns.Lock)) {
+        size_t Index = MdoRunsFindLocked(RunId);
+        if (Index != SIZE_MAX) {
+            MdoRunEntry* Entry = &g_MdoRuns.Entries[Index];
+            if (!Entry->Starting && !Entry->Finishing && !Entry->Info.Terminal &&
+                !Entry->Info.CancelRequested && !MdoApplicationRunRouteMember(Entry->Route))
+                Session = MdoSessionRef(Entry->Session);
+        }
+        xrtMutexUnlock(g_MdoRuns.Lock);
+    }
+    if (!Session) {
+        MdoRunsError(Error, XWORK_ERROR_CONTEXT, "the selected run is no longer available for a live model change");
+        return false;
+    }
+    bool Ok = MdoSessionSetLiveModel(Session, ModelId, Reasoning, Error);
+    MdoSessionRelease(Session);
+    return Ok;
 }
 
 bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,

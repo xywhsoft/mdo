@@ -77,7 +77,7 @@ INPUTS={
  'ProfileUpdate':document('agent_id:s model_id:s reasoning_effort:s permission_profile:s',('model_id','reasoning_effort','permission_profile'),True),
  'Permission':document('permission_profile:s',('permission_profile',),True),
  'RunStart':document('prompt:s attachments:ss automatic:b resume:b client_resume_id:s queue_item_id:s'),
- 'Resume':document('recovery_token:s client_resume_id:s decisions:a resume:b automatic:b'),
+ 'Resume':document('recovery_token:s client_resume_id:s decisions:a resume:b automatic:b expected_profile:Profile'),
  'Abandon':document('recovery_token:s'),
  'Fork':document('through_sequence:u title:s client_session_id:s'),
  'Truncate':document('through_sequence:u source_event_id:u client_edit_id:s history_token:s',('through_sequence',),True),
@@ -89,7 +89,7 @@ INPUTS={
  'Draft':deepcopy(DEFS['Draft']),
  'PromptHistoryEntry':document('id:s text:s',('id','text'),True),
  'Submission':document('id:s text:s attachments:ss profile:Profile state:s stage:s interrupt:b revision:u'),
- 'Queue':document('id:s text:s attachments:ss profile:Profile first:b priority:b stage:b managed:b',('id','text','first'),True),
+ 'Queue':document('id:s text:s attachments:ss profile:Profile first:b priority:b stage:b managed:b hold_for_edit:b resume_stopped:b',('id','text','first'),True),
  'QueueAction':document('id:s kind:s item:s before:s revision:u draft_revision:u',('id','kind','item','before','revision','draft_revision'),True),
  'QueueState':document('state:s',('state',),True),
  'Config':document('schema_version:u patch:o',('schema_version','patch'),True),
@@ -138,7 +138,7 @@ DEFS.update({name+'Input':schema for name,schema in INPUTS.items()})
 # fallback. GET/HEAD have no JSON body, while raw-byte routes are below.
 BODY_GROUPS={
  'Application':'ApplicationRoute', 'ProjectCreate':'ProjectsRoute', 'ProjectUpdate':'ProjectRoute',
- 'SessionCreate':'SessionsRoute','SessionUpdate':'SessionRoute','ProfileUpdate':'SessionProfileRoute',
+ 'SessionCreate':'SessionsRoute','SessionUpdate':'SessionRoute','ProfileUpdate':'SessionProfileRoute RunModelRoute',
  'Permission':'SessionPermissionRoute','RunStart':'RunStartRoute','Resume':'SessionResumeRoute','Abandon':'SessionAbandonRoute',
  'Fork':'SessionForkRoute','Truncate':'SessionTruncateRoute','Schedule':'SchedulesRoute ScheduleRoute',
  'Enabled':'ScheduleEnabledRoute McpEnabledRoute','Ask':'AskRoute TaskAskRoute','Approval':'ApprovalRoute',
@@ -251,6 +251,8 @@ DEFS['GoalInput']=document('action:s objective:s criteria:s token_budget:u', ('a
 DEFS['Goal']=document('status:s objective:s criteria:s evidence:s next_step:s reason:s generation:u revision:u rounds:u tokens:u token_budget:u running:b', closed=True)
 BODY['GoalRoute']='Goal'
 RESULT['GoalRoute']='Goal'
+DEFS['RunModelAcknowledgement']=obj({'accepted':{'type':'boolean','const':True}}, ('accepted',), True)
+RESULT['RunModelRoute']='RunModelAcknowledgement'
 
 def contract(row):
     handler=row['handler'].removeprefix('MdoApi');method=row['method'];path=row['path']

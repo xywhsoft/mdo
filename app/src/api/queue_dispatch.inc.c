@@ -1,4 +1,5 @@
 #include "../../include/mdo/update.h"
+#include "../sessions/internal.h"
 
 static xthread* g_MdoQueueThread;
 static xatomic32 g_MdoQueueStopping;
@@ -9,38 +10,53 @@ static void MdoQueueResponseUnit(MdoApplicationResponse* Response)
     memset(Response, 0, sizeof(*Response));
 }
 
-static void MdoQueueDispatchSession(const MdoSessionInfo* Session)
+static bool MdoQueueDispatchPaths(cstr Project, cstr Session,
+    char Path[MDO_SESSION_PATH_CAPACITY], bool* QueueExists, bool* GoalExists)
+{
+    char GoalPath[MDO_SESSION_PATH_CAPACITY];
+    xfileinfo Stored;
+    return MdoQueueRunPath(Path, Project, Session) &&
+        MdoGoalPath(GoalPath, Project, Session) &&
+        MdoHomeExternalStat(Path, QueueExists, &Stored) &&
+        MdoHomeExternalStat(GoalPath, GoalExists, &Stored);
+}
+
+static bool MdoQueueDispatchSession(const MdoSessionInfo* Session)
 {
     char Path[MDO_SESSION_PATH_CAPACITY];
+    bool QueueExists = false, GoalExists = false;
+    if (!MdoQueueDispatchPaths(Session->ProjectId, Session->Id, Path, &QueueExists, &GoalExists)) return true;
+    if (!QueueExists && !GoalExists) return false;
     MdoQueue Queue;
     MdoRunInfo Active = {0}, Last = {0};
     xwork_error Error;
     MdoProjectLease* Lease = MdoProjectLeaseAcquire(Session->ProjectId, MDO_PROJECT_LEASE_SHARED, NULL);
-    if ( !Lease ) return;
-    MdoRunSnapshot* Runs = MdoRunSnapshotCreate(&Error);
-    if ( !Runs ) { MdoProjectLeaseRelease(Lease); return; }
-    for ( size_t i = 0u; i < MdoRunSnapshotCount(Runs); ++i ) {
-        MdoRunInfo Run = {0}; Run.Size = sizeof(Run);
-        if ( MdoRunSnapshotAt(Runs, i, &Run) && !Run.Terminal &&
-             !strcmp(Run.ProjectId, Session->ProjectId) && !strcmp(Run.SessionId, Session->Id) ) Active = Run;
-    }
-    if ( !MdoQueueRunPath(Path, Session->ProjectId, Session->Id) ) goto done;
+    if ( !Lease ) return true;
+    bool RetryQueue = false, RetryGoal = false;
+    Active.Size = sizeof(Active);
+    (void)MdoRunGetActive(Session->ProjectId, Session->Id, &Active);
     xrtMutexLock(g_MdoQueueLock);
     bool Ok = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Queue);
     xrtMutexUnlock(g_MdoQueueLock);
-    if ( !Ok ) goto done;
+    if ( !Ok ) { RetryQueue = true; goto done; }
     for ( size_t i = 0u; i < Queue.Count; ++i ) if ( Queue.Items[i].State == MDO_QUEUE_EDITING ) {
         (void)MdoQueueFinishEdit(Session->ProjectId, Session->Id, &Queue.Items[i]);
+        RetryQueue = true;
         MdoQueueRelease(&Queue); goto done;
     }
-    if (!Active.Id[0]) MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, Queue.CancelRunId);
-    if ( !Queue.Managed || !Queue.Count || Queue.Paused ) { MdoQueueRelease(&Queue); goto done; }
+    if (GoalExists && !Active.Id[0])
+        MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, Queue.CancelRunId);
+    if (!Queue.Managed || !Queue.Count || Queue.Paused ||
+        (Queue.Items[0].State != MDO_QUEUE_SENDING && Queue.Items[0].State != MDO_QUEUE_PENDING)) {
+        MdoQueueRelease(&Queue); goto done;
+    }
     /* Refresh after reading run state. All changes below are under the same
      * queue lock as reorder, extraction and HTTP run claims. */
     MdoQueueRelease(&Queue);
     xrtMutexLock(g_MdoQueueLock);
     Ok = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Queue);
     if ( !Ok || !Queue.Managed || !Queue.Count || Queue.Paused ) {
+        RetryQueue = !Ok;
         xrtMutexUnlock(g_MdoQueueLock); MdoQueueRelease(&Queue); goto done;
     }
     MdoQueueItem* Head = &Queue.Items[0];
@@ -89,7 +105,7 @@ static void MdoQueueDispatchSession(const MdoSessionInfo* Session)
             }
         } else {
             Last.Size = sizeof(Last);
-            bool Found = Queue.LastRunId[0] && MdoRunSnapshotFind(Runs, Queue.LastRunId, &Last);
+            bool Found = Queue.LastRunId[0] && MdoRunGetInfo(Queue.LastRunId, &Last);
             if ( Queue.LastRunId[0] && (!Found || !Last.Terminal ||
                  ((Last.State == XWORK_RUN_CANCELLED || Last.CancelRequested) && !Head->Priority)) ) {
                 Queue.Paused = true;
@@ -104,6 +120,7 @@ static void MdoQueueDispatchSession(const MdoSessionInfo* Session)
             }
         }
     }
+    RetryQueue = !Queue.Paused && Queue.Count != 0u;
     xrtMutexUnlock(g_MdoQueueLock);
     if ( Outcome != MDO_SESSION_OUTCOME_KEEP )
         (void)MdoSessionRecordActivity(Session->ProjectId, Session->Id, false, Outcome);
@@ -164,13 +181,47 @@ static void MdoQueueDispatchSession(const MdoSessionInfo* Session)
     if ( Queue.Revision != Revision ) MdoApiLiveChanged(NULL);
     MdoQueueRelease(&Queue);
 done:
-    MdoRunSnapshotRelease(Runs); MdoProjectLeaseRelease(Lease);
+    if (GoalExists) {
+        MdoGoal Goal;
+        xrtMutexLock(g_MdoQueueLock);
+        RetryGoal = !MdoGoalRead(Session->ProjectId, Session->Id, &Goal) ||
+            Goal.Run[0] || Goal.Status == MDO_GOAL_ACTIVE || MdoGoalRecoverable(&Goal);
+        xrtMutexUnlock(g_MdoQueueLock);
+    }
+    MdoProjectLeaseRelease(Lease);
+    return RetryQueue || RetryGoal;
+}
+
+static bool MdoQueueHasWork(cstr Project, cstr Session)
+{
+    bool QueueExists = false, GoalExists = false;
+    char Path[MDO_SESSION_PATH_CAPACITY];
+    return !MdoQueueDispatchPaths(Project, Session, Path, &QueueExists, &GoalExists) ||
+        QueueExists || GoalExists;
+}
+
+static void MdoQueueDiscover(void)
+{
+    MdoSessionCatalog* Catalog = MdoSessionsPendingCatalog(MdoQueueHasWork);
+    if (!Catalog) {
+        xrtMutexLock(g_MdoQueueWakeLock);
+        g_MdoQueueRescan = true;
+        xrtMutexUnlock(g_MdoQueueWakeLock);
+        return;
+    }
+    for (size_t i = 0u; i < MdoSessionCatalogCount(Catalog) &&
+        !xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE); ++i) {
+        MdoSessionInfo Session = {0}; Session.Size = sizeof(Session);
+        if (MdoSessionCatalogAt(Catalog, i, &Session))
+            MdoQueueSchedule(Session.ProjectId, Session.Id, false);
+    }
+    MdoSessionCatalogRelease(Catalog);
 }
 
 static int32 MdoQueueThread(ptr User)
 {
     (void)User;
-    size_t Cursor = 0u;
+    uint64 Discovered = 0u;
     while ( !xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) ) {
         xrtMutexLock(g_MdoQueueWakeLock);
         if (!g_MdoQueuePending) (void)xrtCondWaitFor(g_MdoQueueChanged, g_MdoQueueWakeLock, 250u);
@@ -187,17 +238,49 @@ static int32 MdoQueueThread(ptr User)
         MdoApplicationResponse Response = {0};
         MdoApiContext Gate = {0}; Gate.Request = &Request; Gate.ApplicationResponse = &Response;
         if ( MdoApiWriteEnter(&Gate, false, false) ) {
-            xwork_error Error;
-            MdoSessionCatalog* Catalog = MdoSessionCatalogSnapshot(&Error);
-            size_t Count = MdoSessionCatalogCount(Catalog);
-            for ( size_t i = 0u; i < Count && i < 32u &&
-                    !xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE); ++i ) {
-                MdoSessionInfo Session = {0}; Session.Size = sizeof(Session);
-                if ( MdoSessionCatalogAt(Catalog, (Cursor + i) % Count, &Session) &&
-                     Session.Status == MDO_SESSION_ACTIVE ) MdoQueueDispatchSession(&Session);
+            uint64 Revision = MdoSessionDispatchRevision();
+            xrtMutexLock(g_MdoQueueWakeLock);
+            bool Rescan = g_MdoQueueRescan;
+            g_MdoQueueRescan = false;
+            xrtMutexUnlock(g_MdoQueueWakeLock);
+            if (Rescan || Discovered != Revision) {
+                MdoQueueDiscover();
+                Discovered = Revision;
             }
-            Cursor = Count ? (Cursor + 32u) % Count : 0u;
-            MdoSessionCatalogRelease(Catalog); MdoApiWriteLeave(&Gate);
+            MdoQueueWork* Batch;
+            MdoQueueWork* Tail = NULL;
+            size_t Count = 0u;
+            xrtMutexLock(g_MdoQueueWakeLock);
+            Batch = g_MdoQueueWork;
+            while (g_MdoQueueWork && Count < 32u) {
+                Tail = g_MdoQueueWork;
+                g_MdoQueueWork = g_MdoQueueWork->Next;
+                ++Count;
+            }
+            if (Tail) Tail->Next = NULL;
+            xrtMutexUnlock(g_MdoQueueWakeLock);
+            for (MdoQueueWork* Work = Batch; Work;) {
+                MdoQueueWork* Next = Work->Next;
+                xwork_error Error;
+                MdoSession* Stored = MdoSessionLoad(Work->Project, Work->Session, &Error);
+                MdoSessionInfo Session = {0}; Session.Size = sizeof(Session);
+                bool Active = Stored && MdoSessionGetInfo(Stored, &Session) && Session.Status == MDO_SESSION_ACTIVE;
+                bool RetryLoad = false;
+                if (!Stored && (Error.eCode == XWORK_ERROR_IO || Error.eCode == XWORK_ERROR_OUT_OF_MEMORY)) {
+                    char Path[MDO_SESSION_PATH_CAPACITY];
+                    bool QueueExists = false, GoalExists = false;
+                    snprintf(Session.ProjectId, sizeof(Session.ProjectId), "%s", Work->Project);
+                    snprintf(Session.Id, sizeof(Session.Id), "%s", Work->Session);
+                    RetryLoad = !MdoQueueDispatchPaths(Session.ProjectId, Session.Id, Path, &QueueExists, &GoalExists) ||
+                        QueueExists || GoalExists;
+                }
+                MdoSessionRelease(Stored);
+                if (RetryLoad || (Active && MdoQueueDispatchSession(&Session)))
+                    MdoQueueSchedule(Work->Project, Work->Session, false);
+                xrtFree(Work);
+                Work = Next;
+            }
+            MdoApiWriteLeave(&Gate);
         }
         MdoQueueResponseUnit(&Response);
     }

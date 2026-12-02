@@ -76,7 +76,7 @@ test("actual live-change wiring refreshes runs and queue while a task request ha
     liveConnection:{isConnected:()=>true},
     loadRuns:()=>reads.push(["runs",completed]),refreshSelectedQueue:()=>reads.push(["queue",completed]),
     loadTasks:()=>new Promise(()=>{}),loadApprovals(){},refreshSelectedAsks(){},loadRecovery(){},
-    loadSessions(){},sessionMetadataSync:{refresh(){}},refreshSelectedTask(){}});
+    loadSessions(){},goals:{refresh(){}},sessionMetadataSync:{refresh(){}},refreshSelectedTask(){}});
   new vm.Script(app.slice(begin,end)).runInContext(context);
   context.scheduleLiveRefresh();await c.tick();completed=true;
   context.scheduleLiveRefresh();await c.tick();

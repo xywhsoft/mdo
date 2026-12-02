@@ -134,15 +134,16 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
 
   async function postItem(projectId, sessionId, text,
     { id = newId(), first = false, priority = false, attachments = [],
-      stage = false, profile = null } = {}) {
+      stage = false, profile = null, direct = false, resumeStopped = direct } = {}) {
     const key = sessionKey(projectId, sessionId);
     if (!key || (!text.trim() && !attachments.length)) return null;
     const origin = transport.stamp();
-    await load(key);
-    if (!stage && (queues.get(key) ?? []).length >= MAX_QUEUE_ITEMS &&
+    if (!direct) await load(key);
+    if (!direct && !stage && (queues.get(key) ?? []).length >= MAX_QUEUE_ITEMS &&
         !(queues.get(key) ?? []).some((item) => item.id === id)) return null;
     const body = { id, text: text.trim(), attachments, first, priority, managed: true };
     if (stage) body.stage = true;
+    if (resumeStopped) body.resume_stopped = true;
     if (profile) body.profile = profile;
     const keepalive = new TextEncoder().encode(JSON.stringify(body)).length <= 60 * 1024;
     update(key, await transport.post(key, body, { keepalive, origin }));
@@ -468,6 +469,12 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
         id: submission.id, first, priority: submission.interrupt,
         attachments: submission.attachments, stage: true,
         profile: submission.profile,
+      });
+    },
+    async admit(projectId, sessionId, submission, { resumeStopped = true } = {}) {
+      return postItem(projectId, sessionId, submission.text, {
+        id: submission.id, first: submission.interrupt, priority: submission.interrupt,
+        attachments: submission.attachments, profile: submission.profile, direct: true, resumeStopped,
       });
     },
     find(projectId, sessionId, id) {

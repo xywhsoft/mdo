@@ -16,6 +16,14 @@ static xmutex* g_MdoQueueWakeLock;
 static xcond* g_MdoQueueChanged;
 static bool g_MdoQueuePending;
 
+typedef struct MdoQueueWork {
+    char Project[MDO_PROJECT_ID_CAPACITY];
+    char Session[MDO_SESSION_ID_CAPACITY];
+    struct MdoQueueWork* Next;
+} MdoQueueWork;
+static MdoQueueWork* g_MdoQueueWork;
+static bool g_MdoQueueRescan;
+
 void MdoApiQueueWake(void)
 {
     if (!g_MdoQueueWakeLock || !g_MdoQueueChanged) return;
@@ -23,6 +31,42 @@ void MdoApiQueueWake(void)
     g_MdoQueuePending = true;
     xrtCondSignal(g_MdoQueueChanged);
     xrtMutexUnlock(g_MdoQueueWakeLock);
+}
+
+static void MdoQueueSchedule(const char* Project, const char* Session, bool Wake)
+{
+    xrtMutexLock(g_MdoQueueWakeLock);
+    MdoQueueWork** Next = &g_MdoQueueWork;
+    while (*Next && (strcmp((*Next)->Project, Project) || strcmp((*Next)->Session, Session)))
+        Next = &(*Next)->Next;
+    if (!*Next) {
+        MdoQueueWork* Work = xrtCalloc(1u, sizeof(*Work));
+        if (Work) {
+            snprintf(Work->Project, sizeof(Work->Project), "%s", Project);
+            snprintf(Work->Session, sizeof(Work->Session), "%s", Session);
+            *Next = Work;
+        } else g_MdoQueueRescan = true;
+    }
+    if (Wake) {
+        g_MdoQueuePending = true;
+        xrtCondSignal(g_MdoQueueChanged);
+    }
+    xrtMutexUnlock(g_MdoQueueWakeLock);
+}
+
+static void MdoQueueSchedulePath(const char* Path)
+{
+    char Project[MDO_PROJECT_ID_CAPACITY], Session[MDO_SESSION_ID_CAPACITY];
+    if (strncmp(Path, "sessions/", sizeof("sessions/") - 1u)) return;
+    const char* Part = Path + sizeof("sessions/") - 1u;
+    size_t ProjectBytes = strcspn(Part, "/");
+    if (!Part[ProjectBytes] || !ProjectBytes || ProjectBytes >= sizeof(Project)) return;
+    memcpy(Project, Part, ProjectBytes); Project[ProjectBytes] = 0;
+    Part += ProjectBytes + 1u;
+    size_t SessionBytes = strcspn(Part, "/");
+    if (!Part[SessionBytes] || !SessionBytes || SessionBytes >= sizeof(Session)) return;
+    memcpy(Session, Part, SessionBytes); Session[SessionBytes] = 0;
+    MdoQueueSchedule(Project, Session, true);
 }
 
 /* Cancellation is a durable fence independent of a run's admission receipt.
@@ -83,6 +127,11 @@ bool MdoApiQueueInit(void)
 
 void MdoApiQueueUnit(void)
 {
+    while (g_MdoQueueWork) {
+        MdoQueueWork* Entry = g_MdoQueueWork;
+        g_MdoQueueWork = Entry->Next;
+        xrtFree(Entry);
+    }
     if ( g_MdoQueueLock != NULL ) xrtMutexDestroy(g_MdoQueueLock);
     if (g_MdoQueueChanged) xrtCondDestroy(g_MdoQueueChanged);
     if (g_MdoQueueWakeLock) xrtMutexDestroy(g_MdoQueueWakeLock);
@@ -90,6 +139,7 @@ void MdoApiQueueUnit(void)
     g_MdoQueueChanged = NULL;
     g_MdoQueueWakeLock = NULL;
     g_MdoQueuePending = false;
+    g_MdoQueueRescan = false;
 }
 
 bool MdoApiQueueCaptureTryLock(void)
@@ -489,6 +539,7 @@ static bool MdoQueueWriteWithLimitStatus(const char* Path, MdoQueue* Queue,
         *DocumentTooLarge = true;
     Ok = Json != NULL && Size <= MDO_QUEUE_FILE_MAX &&
         MdoHomeAtomicWrite(Path, Json, Size, false);
+    if (Ok) MdoQueueSchedulePath(Path);
     xrtFree(Json);
     xrtValueRelease(Data);
     return Ok;
@@ -820,6 +871,7 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
     bool Priority = false;
     bool Stage = false;
     bool HoldForEdit = false;
+    bool ResumeStopped = false;
     bool Managed = false;
     bool Add = Context->Request->head->MethodCode == XHTTP_METHOD_POST;
     bool Ok;
@@ -842,13 +894,6 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
             MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
         if ( BodyStatus != MDO_API_BODY_OK )
             return MdoApiReplyBodyError(Context, BodyStatus);
-        AttachmentLocked = MdoApiAttachmentLock();
-        if ( !AttachmentLocked ) {
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiReplyError(Context, 503u,
-                "attachment_unavailable", "Image storage is unavailable",
-                NULL);
-        }
         {
             const xvalue* References = xrtValueObjectGet(Body.Value,
                 XRT_STR_LITERAL("attachments"));
@@ -860,11 +905,13 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
                 XRT_STR_LITERAL("profile"));
             const xvalue* ManagedValue = xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("managed"));
             const xvalue* HoldValue = xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("hold_for_edit"));
+            const xvalue* ResumeValue = xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("resume_stopped"));
             Ok = xrtValueType(Body.Value) == XVALUE_OBJECT &&
                 xrtValueCount(Body.Value) == (References == NULL ? 3u : 4u) +
                     (PriorityValue == NULL ? 0u : 1u) +
                     (StageValue == NULL ? 0u : 1u) +
-                    (ProfileValue == NULL ? 0u : 1u) + (ManagedValue == NULL ? 0u : 1u) + (HoldValue == NULL ? 0u : 1u) &&
+                    (ProfileValue == NULL ? 0u : 1u) + (ManagedValue == NULL ? 0u : 1u) +
+                    (HoldValue == NULL ? 0u : 1u) + (ResumeValue == NULL ? 0u : 1u) &&
                 MdoQueueString(Body.Value, "id", &IdView) &&
                 MdoQueueString(Body.Value, "text", &Text) &&
                 MdoQueueBool(Body.Value, "first", &First) &&
@@ -874,6 +921,7 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
                 (StageValue == NULL ||
                  MdoQueueBool(Body.Value, "stage", &Stage)) &&
                 (HoldValue == NULL || (MdoQueueBool(Body.Value, "hold_for_edit", &HoldForEdit) && Stage)) &&
+                (ResumeValue == NULL || (MdoQueueBool(Body.Value, "resume_stopped", &ResumeStopped) && Managed && !Stage)) &&
                 (ProfileValue == NULL ||
                  (MdoApiProfileRead(ProfileValue, &Profile) &&
                   Profile.Present)) &&
@@ -881,12 +929,19 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
                 (References == NULL ||
                  MdoAttachmentIdsRead(References, Attachments,
                     &AttachmentCount)) &&
-                MdoQueueText(Text, AttachmentCount != 0u) &&
-                MdoAttachmentIdsExist(ProjectId, SessionId, Attachments,
-                    AttachmentCount);
+                MdoQueueText(Text, AttachmentCount != 0u);
+        }
+        if ( Ok && AttachmentCount ) {
+            AttachmentLocked = MdoApiAttachmentLock();
+            if ( !AttachmentLocked ) {
+                MdoApiJsonBodyUnit(&Body);
+                return MdoApiReplyError(Context, 503u, "attachment_unavailable",
+                    "Attachment storage is unavailable", NULL);
+            }
+            Ok = MdoAttachmentIdsExist(ProjectId, SessionId, Attachments, AttachmentCount);
         }
         if ( !Ok ) {
-            MdoApiAttachmentUnlock();
+            if ( AttachmentLocked ) MdoApiAttachmentUnlock();
             MdoApiJsonBodyUnit(&Body);
             return MdoApiReplyError(Context, 422u, "queue_item_invalid",
                 "Expected a bounded prompt, item ID and first flag", NULL);
@@ -894,21 +949,9 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
     }
     char Predecessor[MDO_RUN_ID_CAPACITY] = {0};
     if ( Add && Managed ) {
-        xwork_error Error;
-        MdoRunSnapshot* Runs = MdoRunSnapshotCreate(&Error);
-        if ( !Runs ) {
-            if ( AttachmentLocked ) MdoApiAttachmentUnlock();
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiReplyError(Context, 503u, "queue_unavailable",
-                "The current run could not be inspected", NULL);
-        }
-        for ( size_t i = 0u; i < MdoRunSnapshotCount(Runs); ++i ) {
-            MdoRunInfo Run = {0}; Run.Size = sizeof(Run);
-            if ( MdoRunSnapshotAt(Runs, i, &Run) && !Run.Terminal &&
-                 !strcmp(Run.ProjectId, ProjectId) && !strcmp(Run.SessionId, SessionId) )
-                snprintf(Predecessor, sizeof(Predecessor), "%s", Run.Id);
-        }
-        MdoRunSnapshotRelease(Runs);
+        MdoRunInfo Run = {0}; Run.Size = sizeof(Run);
+        if ( MdoRunGetActive(ProjectId, SessionId, &Run) )
+            snprintf(Predecessor, sizeof(Predecessor), "%s", Run.Id);
     }
     xrtMutexLock(g_MdoQueueLock);
     Ok = MdoQueueRead(Path, ProjectId, SessionId, &Queue);
@@ -934,7 +977,8 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
             if ( Ok && !Consumed ) Ok = MdoQueueWithdrawn(ProjectId, SessionId, Id, &Consumed);
             if ( Ok && !Consumed ) {
                 Full = Queue.Count >= MDO_QUEUE_MAX_ITEMS;
-                if ( !Queue.Count && Managed ) {
+                if ( Managed && (!Queue.Count ||
+                    (ResumeStopped && Queue.Paused && !strcmp(Queue.Error, "queue_stopped"))) ) {
                     Queue.Paused = false; Queue.Error[0] = '\0';
                     /* Preserve the current predecessor even when it finishes
                      * before the dispatcher next scans this new queue. */
@@ -943,10 +987,10 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
                 }
                 Queue.Managed = Queue.Managed || Managed;
                 if ( !Full ) {
-                Ok = MdoQueueInsert(&Queue, Id, Text,
-                    Attachments, AttachmentCount, First, Priority,
-                    Stage ? MDO_QUEUE_STAGED : MDO_QUEUE_PENDING,
-                    &Profile);
+                    Ok = MdoQueueInsert(&Queue, Id, Text,
+                        Attachments, AttachmentCount, First, Priority,
+                        Stage ? MDO_QUEUE_STAGED : MDO_QUEUE_PENDING,
+                        &Profile);
                     if ( Ok ) {
                         Queue.Items[MdoQueueFind(&Queue, Id)].HoldForEdit = HoldForEdit;
                         Ok = MdoQueueWriteWithLimitStatus(Path, &Queue, &DocumentTooLarge);
@@ -962,10 +1006,11 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
         413u, "input_document_too_large", "Session input storage capacity exceeded", NULL); }
     if ( !Ok ) { MdoQueueRelease(&Queue); return MdoApiReplyError(Context,
         503u, "queue_unavailable", "The queue could not be read or saved", NULL); }
-    if ( Add && Index == SIZE_MAX && !Duplicate && !Full && !Consumed )
+    if ( Add && Index == SIZE_MAX && !Duplicate && !Full && !Consumed ) {
         /* Queue admission can race a very fast run. Only the actual root start
          * clears its previous result; admission must not erase a later finish. */
         (void)MdoSessionRecordActivity(ProjectId, SessionId, true, MDO_SESSION_OUTCOME_KEEP);
+    }
     if ( Duplicate || Full || Consumed ) {
         MdoQueueRelease(&Queue);
         return MdoApiReplyError(Context, Full ? 422u : 409u,

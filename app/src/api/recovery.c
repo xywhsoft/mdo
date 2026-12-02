@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "profile.h"
 #include "../../include/mdo/tool_catalog.h"
 #include "../../include/mdo/agents.h"
 #include "../../include/mdo/runs.h"
@@ -418,6 +419,8 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
     xwork_error Error;
     char ClientResumeId[33] = {0};
     const xvalue* ClientIdValue;
+    const xvalue* ProfileValue;
+    MdoApiProfile ExpectedProfile = {0};
     xstrview ClientId;
 
     if ( !MdoApiRecoveryPath(Context, Project, SessionId) )
@@ -430,11 +433,16 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
         xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("decisions")) : NULL;
     ClientIdValue = xrtValueType(Body.Value) == XVALUE_OBJECT ?
         xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("client_resume_id")) : NULL;
+    ProfileValue = xrtValueType(Body.Value) == XVALUE_OBJECT ?
+        xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("expected_profile")) : NULL;
     Valid = xrtValueType(Body.Value) == XVALUE_OBJECT &&
-        xrtValueCount(Body.Value) == (ClientIdValue != NULL ? 3u : 2u) &&
+        xrtValueCount(Body.Value) == 2u + (ClientIdValue != NULL ? 1u : 0u) +
+            (ProfileValue != NULL ? 1u : 0u) &&
         MdoApiRecoveryToken(Body.Value, RecoveryToken) &&
         DecisionValues != NULL &&
-        xrtValueType(DecisionValues) == XVALUE_ARRAY;
+        xrtValueType(DecisionValues) == XVALUE_ARRAY &&
+        (ProfileValue == NULL ||
+         (MdoApiProfileRead(ProfileValue, &ExpectedProfile) && ExpectedProfile.Present));
     if ( Valid && ClientIdValue != NULL ) {
         Valid = xrtValueType(ClientIdValue) == XVALUE_STRING &&
             xrtValueGetString(ClientIdValue, &ClientId) && ClientId.Size == 32u;
@@ -477,6 +485,11 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
     Options.RecoveryToken = RecoveryToken;
     Options.ClientResumeId = ClientIdValue != NULL ? ClientResumeId : NULL;
     Options.ResumeOptions = &ResumeOptions;
+    if ( ExpectedProfile.Present ) {
+        Options.ProfileModelId = ExpectedProfile.ModelId;
+        Options.ProfileReasoningEffort = ExpectedProfile.ReasoningEffort;
+        Options.ProfilePermissionProfile = ExpectedProfile.PermissionProfile;
+    }
     memset(&Info, 0, sizeof(Info));
     Info.Size = sizeof(Info);
     memset(&Error, 0, sizeof(Error));
@@ -501,6 +514,8 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
              !MdoApiValueSetBool(Data, "terminal", false) ||
              !MdoApiValueSetBool(Data, "cancel_requested", false) ||
              !MdoApiValueSetBool(Data, "resume", true) ||
+             !MdoApiValueSetString(Data, "model_id", Info.ModelId) ||
+             !MdoApiValueSetString(Data, "reasoning_effort", Info.ReasoningEffort) ||
              !MdoApiValueSetString(Data, "client_resume_id", Info.ClientResumeId) ) {
             xrtValueRelease(Data);
             return MdoApiReplyError(Context, 500u,

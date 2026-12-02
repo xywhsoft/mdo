@@ -332,6 +332,8 @@ static const MdoApiRoute g_MdoApiRoutes[] = {
     { "/api/v1/runs/{run}",
       XHTTP_METHOD_GET | XHTTP_METHOD_HEAD | XHTTP_METHOD_DELETE,
       "GET, HEAD, DELETE, OPTIONS", MdoApiRunRoute, false },
+    { "/api/v1/runs/{run}/model", XHTTP_METHOD_PUT,
+      "PUT, OPTIONS", MdoApiRunModelRoute, true },
     { "/api/v1/schedules/{schedule}",
       XHTTP_METHOD_GET | XHTTP_METHOD_HEAD | XHTTP_METHOD_PUT |
         XHTTP_METHOD_DELETE,

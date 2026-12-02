@@ -1,10 +1,12 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/app/web/css/app.css">
 <style>body{height:100dvh}main{height:100%;display:flex;flex-direction:column}.conversation{flex:1}#result{font-size:11px;white-space:pre-wrap}</style>
-<main class="workspace"><section class="conversation">Steering handoff</section><section class="composer-region"><div id="docks" class="conversation-docks"></div><form class="composer"><textarea id="prompt"></textarea></form></section><output id="result">Preparing</output></main>
+<main class="workspace"><section class="conversation">Steering handoff</section><section class="composer-region"><div id="docks" class="conversation-docks"></div><form class="composer"><textarea id="prompt"></textarea><button class="send-button" id="action"><span class="icon" data-icon="arrow-up"></span><span class="icon" data-icon="play"></span><span class="composer-stop-icon"></span></button></form></section><output id="result">Preparing</output></main>
 <script type="module">
 import {createConversationDocks} from '/app/web/js/features/chat/conversation-docks.js';
 import {createRecoveryDock} from '/app/web/js/features/chat/recovery-dock.js';
+import {renderComposerAction} from '/app/web/js/features/chat/composer-action.js';
+import {mountIcons} from '/app/web/js/components/icons.js';
 import {createResourceStore} from '/app/web/js/state/store.js';
 import {conversationContinuing} from '/app/web/js/api/read-recovery.js';
 import {loadLocale} from '/app/web/js/i18n.js';
@@ -16,23 +18,59 @@ try{
  const continuing=()=>conversationContinuing(queue,runs.get().data?.items,'qa','a');
  const docks=createConversationDocks({container:document.querySelector('#docks'),navigation:{get:()=>({view:'workspace',projectId:'qa',sessionId:'a'}),subscribe:()=>()=>{}},
  tasksStore:empty(),approvalsStore:empty(),asksStore:empty(),todoStore:empty(),runsStore:runs,recoveryStore:recovery,isContinuing:continuing});
- createRecoveryDock({...docks.recovery,store:recovery,isContinuing:continuing});
+ const send = document.querySelector('#action'), prompt = document.querySelector('#prompt');
+ const controller = createRecoveryDock({...docks.recovery, store:recovery,
+   isContinuing:continuing, onStateChange:renderButton,
+   onResume:() => recovery.setData({resume_required:false,items:[]})});
+ function renderButton() {
+   const action = controller.action();
+   renderComposerAction(send, {running:runs.get().data?.items.some(run => !run.terminal),
+     hasDraft:Boolean(prompt.value.trim()), resume:Boolean(action), resumeBusy:action?.busy,
+     resumeDisabled:!action?.ready && !action?.busy});
+ }
+ recovery.subscribe(renderButton);runs.subscribe(renderButton);prompt.addEventListener('input',renderButton);
+ send.addEventListener('click', event => {
+   if (send.dataset.action !== 'resume') return;
+   event.preventDefault();
+   void controller.resume();
+ });
+ mountIcons();
  const data={project_id:'qa',session_id:'a',resume_required:true,items:[],total:0,revision:1,last_sequence:2,recovery_token:'a'.repeat(64),history_epoch:'b'.repeat(64)};
  recovery.setData(data);const paint=()=>new Promise(requestAnimationFrame);await paint();
  const card=docks.recovery.container.closest('.conversation-dock');
- const staleResume=document.querySelector('.recovery-submit'),staleAbandon=document.querySelector('.recovery-abandon');
- checks.manualStopVisible=!card.hidden&&Boolean(staleResume)&&!staleResume.disabled;
- // Even an event already queued against the old button cannot steal a send.
+ checks.manualStopCanResume=card.hidden&&send.dataset.action==='resume'&&!send.disabled&&send.type==='button'&&
+   getComputedStyle(send.querySelector('[data-icon="play"]')).display!=='none';
+ prompt.value='A new turn';prompt.dispatchEvent(new Event('input'));
+ checks.draftShowsSend=send.dataset.action==='send'&&send.type==='submit'&&
+   getComputedStyle(send.querySelector('[data-icon="play"]')).display==='none';
+ prompt.value='';prompt.dispatchEvent(new Event('input'));
+ checks.clearingDraftRestoresResume=send.dataset.action==='resume';
+ // A queued click against stale UI must not steal a managed handoff.
  globalThis.fetch=async()=>{writes++;throw Error('Unexpected recovery request during steering');};
- queue={...queue,paused:false};staleResume.click();staleAbandon.click();await paint();
+ queue={...queue,paused:false};send.click();await paint();
  checks.staleActionsIgnored=writes===0;
  docks.refresh();checks.handoffHidden=card.hidden;
- recovery.setData({...data,inspection_id:2});await paint();checks.lateRecoveryHidden=card.hidden;
+ recovery.setData({...data,inspection_id:2});await paint();checks.lateRecoveryHidden=card.hidden&&send.dataset.action==='send';
  queue={...queue,items:[]};runs.setData({items:[{project_id:'qa',session_id:'a',terminal:false}]});await paint();
- checks.nextRunHidden=card.hidden;
+ checks.nextRunShowsStop=card.hidden&&send.dataset.action==='stop'&&send.type==='button';
  recovery.setData({...data,resume_required:false});runs.setData({items:[]});await paint();checks.finishedHidden=card.hidden;
  queue={...queue,paused:true,items:[{state:'pending'}]};recovery.setData(data);docks.refresh();await paint();
- checks.realStopStillVisible=!card.hidden&&Boolean(document.querySelector('.recovery-submit'));
+ checks.realStopStillResumable=card.hidden&&send.dataset.action==='resume';
+ recovery.setData({...data, recovery_token:'c'.repeat(64),
+   items:[{tool_call_id:'uncertain',tool:'write',tool_available:true}],total:1});
+ checks.uncertainToolKeepsReview=!card.hidden&&Boolean(card.querySelector('.recovery-option'));
+ let complete, submitted;
+ globalThis.fetch=async (url, options)=>{
+   writes++;
+   if (!String(url).endsWith('/resume') || options.method!=='POST') throw Error('Expected a single resume');
+   submitted=JSON.parse(options.body);
+   return new Promise(resolve => { complete=()=>resolve(Response.json({ok:true,data:{id:'again',
+       client_resume_id:submitted.client_resume_id,project_id:'qa',session_id:'a',resume:true,terminal:false}})); });
+ };
+ send.click();send.click();await paint();
+ checks.resumeSubmittedOnce=writes===1&&submitted?.decisions?.[0]?.action==='record_uncertain'&&send.getAttribute('aria-disabled')==='true';
+ complete();await paint();
+ checks.resumeAcknowledged=card.hidden&&send.dataset.action==='send';
  checks.noOverflow=document.documentElement.scrollWidth<=innerWidth;
  document.querySelector('#result').textContent=JSON.stringify({passed:errors.length===0&&Object.values(checks).every(Boolean),checks,errors});
 }catch(error){document.querySelector('#result').textContent=JSON.stringify({passed:false,checks,error:String(error.stack),errors});}

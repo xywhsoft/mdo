@@ -4,6 +4,63 @@ import test from "node:test";
 import { createDraftStore } from "../app/web/js/features/chat/draft-store.js";
 import { createSubmissionController } from "../app/web/js/features/chat/submission-controller.js";
 
+test("a fresh send goes straight to the queue with its original priority and profile", async () => {
+  let finish;
+  const calls = [];
+  const controller = createSubmissionController({
+    draftStore: { submissions: () => [] },
+    promptQueue: {
+      admit(project, session, item) {
+        calls.push([project, session, structuredClone(item)]);
+        return new Promise(resolve => { finish = resolve; });
+      },
+    },
+    onPersisted: () => calls.push("accepted"),
+    onPromoted: () => calls.push("queued"),
+  });
+  const profile = { model_id: "first", reasoning_effort: "high", permission_profile: "balanced" };
+  const result = controller.submit("p/s", "ordinary message", [], false, profile, "fixed-id");
+  assert.equal(calls.length, 1);
+  profile.model_id = "second";
+  finish();
+  assert.equal(await result, true);
+  assert.equal(calls[0][2].interrupt, false);
+  assert.equal(calls[0][2].profile.model_id, "first");
+  assert.deepEqual(calls.slice(1), ["accepted", "queued"]);
+});
+
+test("a full queue rejects the send immediately without any capacity wait", async () => {
+  const error = Object.assign(new Error("queue full"), { status: 422, code: "queue_full" });
+  const controller = createSubmissionController({
+    draftStore: { submissions: () => [] },
+    promptQueue: { admit: async () => { throw error; } },
+  });
+  await assert.rejects(controller.submit("p/s", "keep this text", [], false, null, "fixed-id"), error);
+  assert.equal(controller.hasCapacityWaits(), false);
+});
+
+test("an uncertain send retries with the same ID and priority", async () => {
+  const attempts = [];
+  const controller = createSubmissionController({
+    draftStore: { submissions: () => [] },
+    promptQueue: {
+      async admit(_project, _session, item) {
+        attempts.push([item.id, item.interrupt]);
+        if (attempts.length === 1) throw new Error("connection closed");
+      },
+      async select() {},
+      find: () => null,
+      receipt: async () => null,
+    },
+    onPersisted() {},
+    onPromoted() {},
+    onReview() {},
+  });
+  assert.equal(await controller.submit("p/s", "ordinary message", [], false, null, "fixed-id"), false);
+  assert.equal(await controller.review("p/s"), true);
+  assert.deepEqual(attempts, [["fixed-id", false], ["fixed-id", false]]);
+});
+
 test("a queued ID with a changed profile cannot acknowledge a draft intent", async () => {
   const profile = { model_id: "ornith-1.5-35b",
     reasoning_effort: "high", permission_profile: "balanced" };
@@ -32,276 +89,22 @@ test("a queued ID with a changed profile cannot acknowledge a draft intent", asy
   assert.equal(removed, false);
 });
 
-test("a second Enter is durable while the first queue POST is still waiting", async () => {
-  const originalWindow = globalThis.window;
-  const originalFetch = globalThis.fetch;
-  let revision = 0;
-  let saved = { text: "", attachments: [], run_admission_uncertain: false,
-    submissions: [] };
-  let releaseFirst;
-  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
-  let signalFirst;
-  const firstStarted = new Promise((resolve) => { signalFirst = resolve; });
-  let signalDone;
-  const done = new Promise((resolve) => { signalDone = resolve; });
-  let nextId = 0;
-  const queue = [];
-  const persisted = [];
-  const promoted = [];
-  const reviews = [];
-  const firstProfile = { model_id: "ornith-1.5-35b",
-    reasoning_effort: "high", permission_profile: "read-only" };
-  const secondProfile = { model_id: "ornith-1.5-35b",
-    reasoning_effort: "low", permission_profile: "balanced" };
-  globalThis.window = { setTimeout, clearTimeout, addEventListener() {} };
-  globalThis.fetch = async (path, options) => {
-    if (options.method === "GET")
-      return Response.json({ ok: true, data: { ...saved, revision } });
-    if (path.includes("/draft/submissions/")) {
-      const id = path.split("/").at(-1);
-      if (options.method === "DELETE")
-        saved.submissions = saved.submissions.filter((item) => item.id !== id);
-      else {
-        const state = JSON.parse(options.body).state;
-        saved.submissions = saved.submissions.map((item) =>
-          item.id === id ? { ...item, state } : item);
-      }
-      revision += 1;
-      return Response.json({ ok: true, data: { ...saved, revision } });
-    }
-    const body = JSON.parse(options.body);
-    assert.equal(body.revision, revision);
-    saved = { text: body.text, attachments: body.attachments,
-      run_admission_uncertain: body.run_admission_uncertain,
-      submissions: body.submissions };
-    revision += 1;
-    return Response.json({ ok: true, data: { ...saved, revision } });
-  };
-  try {
-    const key = "default/ordered";
-    const draftStore = createDraftStore({ onRestore() {}, onError(error) {
-      throw error;
-    }, onSaved() {} });
-    draftStore.select(key);
-    assert.equal(await draftStore.ensureLoaded(key), true);
-    const promptQueue = {
-      newId() { nextId += 1; return nextId.toString(16).padStart(32, "0"); },
-      async stage(_project, _session, item) {
-        if (item.text === "first") {
-          signalFirst();
-          await firstGate;
-        }
-        queue.push({ id: item.id, text: item.text, priority: item.interrupt,
-          attachments: item.attachments, state: "staged",
-          profile: item.profile });
-        return item.id;
-      },
-      find(_project, _session, id) {
-        return queue.find((item) => item.id === id);
-      },
-      hasStaged() { return queue.some((item) => item.state === "staged"); },
-      async promote(_project, _session, id) {
-        queue.find((item) => item.id === id).state = "pending";
-        return true;
-      },
-    };
-    const controller = createSubmissionController({ draftStore, promptQueue,
-      onPersisted(_key, item) { persisted.push(item.text); },
-      onPromoted(_key, item) {
-        promoted.push(item.text);
-        if (promoted.length === 2) signalDone();
-      },
-      onReview(_key, item) { reviews.push(item.id); },
-      onRestored() {}, onChange() {},
-    });
-    assert.equal(await controller.submit(key, "first", [], false,
-      firstProfile), true);
-    await firstStarted;
-    firstProfile.reasoning_effort = "minimal";
-    assert.equal(await controller.submit(key, "second", [], false,
-      secondProfile), true);
-    assert.deepEqual(persisted, ["first", "second"]);
-    assert.deepEqual(saved.submissions.map((item) => item.text),
-      ["first", "second"]);
-    assert.deepEqual(saved.submissions.map((item) => item.state),
-      ["posting", "prepared"]);
-    assert.deepEqual(saved.submissions.map((item) => item.profile),
-      [{ ...firstProfile, reasoning_effort: "high" }, secondProfile]);
-    assert.equal(queue.length, 0);
-    releaseFirst();
-    await done;
-    assert.deepEqual(queue.map((item) => item.text), ["first", "second"]);
-    assert.deepEqual(queue.map((item) => item.profile),
-      [{ ...firstProfile, reasoning_effort: "high" }, secondProfile]);
-    assert.deepEqual(promoted, ["first", "second"]);
-    assert.deepEqual(reviews, []);
-    assert.deepEqual(saved.submissions, []);
-  } finally {
-    globalThis.window = originalWindow;
-    globalThis.fetch = originalFetch;
-  }
+test("a new send cannot overtake an older intent awaiting review", async () => {
+  const legacy = { id: "e".repeat(32), text: "previous", attachments: [],
+    interrupt: false, state: "posting" };
+  let posts = 0, reviews = 0;
+  const controller = createSubmissionController({
+    draftStore: { submissions: () => [legacy], refreshSessionSubmissions: async () => true },
+    promptQueue: { newId: () => "f".repeat(32), hasStaged: () => false,
+      admit: async () => { ++posts; } },
+    onChange() {}, onReview: () => { ++reviews; },
+  });
+  await assert.rejects(controller.submit("default/thread", "new", [], false));
+  assert.equal(posts, 0);
+  assert.equal(reviews, 1);
 });
 
-test("a stale tab appends its stable intent without replacing another tab's intent", async () => {
-  const originalWindow = globalThis.window;
-  const originalFetch = globalThis.fetch;
-  const key = "default/cross-tab";
-  const a = { id: "a".repeat(32), text: "tab A", attachments: [],
-    interrupt: false, state: "prepared" };
-  let remote = { revision: 0, text: "", attachments: [],
-    run_admission_uncertain: false, submissions: [] };
-  let appendCalls = 0;
-  globalThis.window = { setTimeout, clearTimeout, addEventListener() {} };
-  globalThis.fetch = async (path, options) => {
-    if (options.method === "GET")
-      return Response.json({ ok: true, data: structuredClone(remote) });
-    const body = JSON.parse(options.body);
-    if (path.endsWith("/draft/submissions")) {
-      appendCalls += 1;
-      assert.equal(options.method, "POST");
-      assert.equal(remote.submissions.length, 1);
-      remote = { ...remote, revision: remote.revision + 1,
-        submissions: [...remote.submissions, body] };
-      return Response.json({ ok: true, data: structuredClone(remote) },
-        { status: 201 });
-    }
-    assert.equal(options.method, "PUT");
-    if (body.revision !== remote.revision)
-      return Response.json({ ok: false, error: {
-        code: "draft_conflict", message: "stale revision",
-      } }, { status: 409 });
-    remote = { ...remote, ...body, revision: remote.revision + 1 };
-    return Response.json({ ok: true, data: structuredClone(remote) });
-  };
-  try {
-    const callbacks = { onRestore() {}, onError() {}, onSaved() {} };
-    const tabA = createDraftStore(callbacks);
-    const tabB = createDraftStore(callbacks);
-    tabA.select(key);
-    assert.equal(await tabA.ensureLoaded(key), true);
-    assert.equal(tabA.appendSubmission(key, a), true);
-    assert.equal(await tabA.flush(key), true);
-    tabB.select(key);
-    assert.equal(await tabB.ensureLoaded(key), true);
-    assert.equal(tabA.updateSubmissionState(key, a.id, "posting"), true);
-    assert.equal(await tabA.flush(key), true);
-    const reviewed = [];
-    const queue = { newId: () => "b".repeat(32), hasStaged: () => true };
-    const controller = createSubmissionController({ draftStore: tabB,
-      promptQueue: queue,
-      onPersisted(_key, item) {
-        tabB.clearIfMatches(key, item.text, item.attachments);
-      },
-      onPromoted() {}, onReview(_key, item) { reviewed.push(item.id); },
-      onRestored() {}, onChange() {},
-    });
-    assert.equal(await controller.submit(key, "tab B", [], false), true);
-    assert.equal(appendCalls, 1);
-    assert.deepEqual(remote.submissions.map((item) => item.text),
-      ["tab A", "tab B"]);
-    assert.deepEqual(remote.submissions.map((item) => item.state),
-      ["posting", "prepared"]);
-    assert.deepEqual(reviewed, []);
-    const reopened = createDraftStore(callbacks);
-    reopened.select(key);
-    assert.equal(await reopened.ensureLoaded(key), true);
-    assert.deepEqual(reopened.submissions(key).map((item) => item.text),
-      ["tab A", "tab B"]);
-  } finally {
-    globalThis.window = originalWindow;
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("a lost draft PUT response reuses the same saved submission ID", async () => {
-  const originalWindow = globalThis.window;
-  const originalFetch = globalThis.fetch;
-  let remote = { revision: 0, text: "", attachments: [],
-    run_admission_uncertain: false, submissions: [] };
-  let losePut = true;
-  let appendCalls = 0;
-  globalThis.window = { setTimeout: () => 0, clearTimeout() {},
-    addEventListener() {} };
-  globalThis.fetch = async (path, options) => {
-    if (options.method === "GET")
-      return Response.json({ ok: true, data: structuredClone(remote) });
-    const body = JSON.parse(options.body);
-    if (path.endsWith("/draft/submissions")) {
-      appendCalls += 1;
-      assert.equal(remote.submissions[0].id, body.id);
-      assert.equal(remote.submissions[0].text, body.text);
-      return Response.json({ ok: true, data: structuredClone(remote) });
-    }
-    assert.equal(options.method, "PUT");
-    remote = { ...remote, ...body, revision: remote.revision + 1 };
-    if (losePut) { losePut = false; throw new TypeError("lost response"); }
-    return Response.json({ ok: true, data: structuredClone(remote) });
-  };
-  try {
-    const key = "default/lost-put";
-    const draftStore = createDraftStore({ onRestore() {}, onError() {},
-      onSaved() {} });
-    draftStore.select(key);
-    assert.equal(await draftStore.ensureLoaded(key), true);
-    const controller = createSubmissionController({ draftStore,
-      promptQueue: { newId: () => "c".repeat(32), hasStaged: () => true },
-      onPersisted(_key, item) {
-        draftStore.clearIfMatches(key, item.text, item.attachments);
-      },
-      onPromoted() {}, onReview() {}, onRestored() {}, onChange() {},
-    });
-    assert.equal(await controller.submit(key, "saved once", [], false), true);
-    assert.equal(appendCalls, 0);
-    assert.deepEqual(remote.submissions.map((item) => item.id),
-      ["c".repeat(32)]);
-    const reopened = createDraftStore({ onRestore() {}, onError() {},
-      onSaved() {} });
-    reopened.select(key);
-    assert.equal(await reopened.ensureLoaded(key), true);
-    assert.deepEqual(reopened.submissions(key).map((item) => item.text),
-      ["saved once"]);
-  } finally {
-    globalThis.window = originalWindow;
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("a submission with no durable acknowledgement keeps the composer text", async () => {
-  const originalWindow = globalThis.window;
-  const originalFetch = globalThis.fetch;
-  const key = "default/offline";
-  let offline = false;
-  let cleared = 0;
-  globalThis.window = { setTimeout: () => 0, clearTimeout() {},
-    addEventListener() {} };
-  globalThis.fetch = async (_path, options) => {
-    if (offline) throw new TypeError("offline");
-    assert.equal(options.method, "GET");
-    return Response.json({ ok: true, data: { revision: 0, text: "",
-      attachments: [], run_admission_uncertain: false, submissions: [] } });
-  };
-  try {
-    const draftStore = createDraftStore({ onRestore() {}, onError() {},
-      onSaved() {} });
-    draftStore.select(key);
-    assert.equal(await draftStore.ensureLoaded(key), true);
-    offline = true;
-    const controller = createSubmissionController({ draftStore,
-      promptQueue: { newId: () => "d".repeat(32) },
-      onPersisted() { cleared += 1; }, onPromoted() {}, onReview() {},
-      onRestored() {}, onChange() {},
-    });
-    assert.equal(await controller.submit(key, "keep my input", [], false), false);
-    assert.equal(cleared, 0);
-    assert.equal(draftStore.text(key), "keep my input");
-    assert.equal(draftStore.submissions(key).length, 1);
-  } finally {
-    globalThis.window = originalWindow;
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("a peer-observed intent still confirms its original submitter", async () => {
+test("a legacy draft read adopts a peer claim without posting again", async () => {
   const originalWindow = globalThis.window;
   const originalFetch = globalThis.fetch;
   const key = "default/peer-observed";
@@ -325,7 +128,7 @@ test("a peer-observed intent still confirms its original submitter", async () =>
     remote = { ...remote, revision: 1,
       submissions: [{ ...item, state: "posting" }] };
     assert.equal(await draftStore.refreshSessionSubmissions(key), true);
-    assert.equal(await draftStore.persistUnconfirmedSubmission(key, item), true);
+    assert.equal(draftStore.submissions(key)[0]?.state, "posting");
     assert.equal(posts, 0);
   } finally {
     globalThis.window = originalWindow;
@@ -363,12 +166,13 @@ test("an in-flight composer clear is not undone by an older draft response", asy
     displayed = "";
     const saving = draftStore.flush(key);
     await started;
-    assert.equal(await draftStore.persistUnconfirmedSubmission(key, item), true);
+    const refreshing = draftStore.refreshSessionSubmissions(key);
     assert.equal(draftStore.text(key), "");
     assert.equal(displayed, "");
     resolvePut(Response.json({ ok: true, data: {
       ...oldDraft, revision: 2, text: "" } }));
     assert.equal(await saving, true);
+    await refreshing;
     assert.equal(draftStore.text(key), "");
   } finally {
     globalThis.window = originalWindow;
@@ -386,7 +190,6 @@ test("an accepted receipt confirms a submitter after its draft intent was consum
     draftStore: {
       capture() {}, appendSubmission() { return true; },
       async flush() { return false; },
-      async persistUnconfirmedSubmission() { return false; },
       async refreshSessionSubmissions() { return true; },
       submissions() { return []; },
     },
@@ -414,7 +217,6 @@ test("a late receipt clears the original input after an initially uncertain subm
     draftStore: {
       capture() {}, appendSubmission() { return true; },
       async flush() { return false; },
-      async persistUnconfirmedSubmission() { return false; },
       async ensureLoaded() { return true; },
       async refreshSessionSubmissions() { return true; },
       isSubmissionDurable() { return false; },
@@ -516,16 +318,12 @@ test("a recovered staged predecessor holds later submissions until continued", a
     find(_project, _session, id) {
       return queue.find((item) => item.id === id);
     },
-    async stage(_project, _session, item) {
+    async admit(_project, _session, item) {
       posts += 1;
       queue.push({ id: item.id, text: item.text,
         attachments: item.attachments, priority: item.interrupt,
-        state: "staged" });
+        state: "pending" });
       return item.id;
-    },
-    async promote(_project, _session, id) {
-      queue.find((item) => item.id === id).state = "pending";
-      return true;
     },
   };
   const controller = createSubmissionController({ draftStore, promptQueue,
@@ -580,7 +378,7 @@ test("a second tab does not warn or enqueue while another tab claims the intent"
     },
     promptQueue: {
       hasStaged() { return false; },
-      async stage() { posts += 1; },
+      async admit() { posts += 1; },
     },
     onPersisted() {}, onPromoted() {}, onReview() { reviews += 1; },
     onRestored() {}, onChange() {},
@@ -628,14 +426,11 @@ test("a consumed queue receipt releases only its matching saved intent", async (
         ? { id, state: "accepted", run_id: "run-accepted" } : null;
     },
     hasStaged() { return false; },
-    async stage(_project, _session, item) {
+    async admit(_project, _session, item) {
       staged.push({ id: item.id, text: item.text,
         priority: item.interrupt, attachments: item.attachments,
-        state: "staged" });
+        state: "pending" });
       return item.id;
-    },
-    async promote(_project, _session, id) {
-      staged.find((item) => item.id === id).state = "pending";
     },
   };
   const controller = createSubmissionController({ draftStore, promptQueue,
@@ -662,7 +457,7 @@ test("receipt read failure cannot turn review into a duplicate queue POST", asyn
     promptQueue: {
       async select() {}, find() { return null; },
       async receipt() { throw { status: 503, code: "queue_unavailable" }; },
-      async stage() { retries += 1; },
+      async admit() { retries += 1; },
     },
     onReview() { reviews += 1; }, onChange() {},
   });
@@ -712,18 +507,15 @@ for (const modern of [false, true]) test(modern
     find(_project, _session, id) {
       return queue.find((item) => item.id === id);
     },
-    async stage(_project, _session, item) {
+    async admit(_project, _session, item) {
       posts += 1;
       if (posts === 1) {
         if (modern) capacity = false;
         throw { status: 422, code: "queue_full" };
       }
       queue.push({ id: item.id, text: item.text, attachments: [],
-        priority: item.interrupt, state: "staged" });
+        priority: item.interrupt, state: "pending" });
       return item.id;
-    },
-    async promote(_project, _session, id) {
-      queue.find((item) => item.id === id).state = "pending";
     },
   };
   const options = { draftStore, promptQueue,

@@ -259,6 +259,16 @@ static xvalue* MdoAgentsRequestPreview(const xllm_request* Request)
 static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
 {
     MdoAgentOwner* Owner=Data;
+    if (Owner->GoalToolInstalled && (Native->ePhase == XWORK_AGENT_EXTENSION_REQUEST ||
+        Native->ePhase == XWORK_AGENT_EXTENSION_MODEL_DISPATCH)) {
+        xrtMutexLock(Owner->InstanceLock);
+        bool Available = Owner->GoalRemaining != 0u;
+        xrtMutexUnlock(Owner->InstanceLock);
+        if (!Available) {
+            MdoAgentsError(Error, XWORK_ERROR_LIMIT, "goal token budget reached");
+            return XWORK_RESULT_LIMIT;
+        }
+    }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RECOVERY)return MdoAgentsRecoveryPolicy(Native);
     /* Native SDK clients may publish their own runtime-only child definitions.
      * They retain xwork's policy and lifecycle without becoming module roles. */
@@ -267,6 +277,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
     MdoAgentInstance* Instance=MdoAgentsInstance(Owner,Native,Error);
     if(!Instance)return XWORK_RESULT_ERROR;
     if(Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH){
+        if(!MdoAgentsLiveRequest(Owner,Instance,Native->pRequest,Error))return XWORK_RESULT_ERROR;
         if(!MdoAgentsCheckDependencies(Owner,&Instance->Definition,Native->pAgent,Error))return XWORK_RESULT_ERROR;
         /* Includes compaction meta-requests, which must use the same role's
          * provider even when two profiles share a wire model name. */
@@ -284,8 +295,9 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return MdoAgentsApplyMcpSelection(Owner,Native->pAgent,&Instance->Definition,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CHILD_READY){
-        MdoAgentResolvedModel Model,ParentModel=Owner->RootModel;
+        MdoAgentResolvedModel Model,ParentModel;
         xrtMutexLock(Owner->InstanceLock);
+        ParentModel=Owner->RootModel;
         for(MdoAgentInstance* I=Owner->Instances;I;I=I->Next)if(I->Agent==Native->pParent)ParentModel=I->Model;
         xrtMutexUnlock(Owner->InstanceLock);
         const char* Id=Instance->Definition.Model?Instance->Definition.Model:ParentModel.Info.Id;
@@ -308,6 +320,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT){
+        if(!MdoAgentsApplyPendingModel(Owner,Instance,Native->pSession,Error))return XWORK_RESULT_ERROR;
         /* Root creation/run preparation and CHILD configure the scope before
          * the Agent starts. Context refresh runs under the active run claim;
          * changing its scope here is forbidden by xwork. */
@@ -327,6 +340,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN)return MdoAgentsLifecycleRun(Owner,Instance,Native,Error);
     if(Native->ePhase==XWORK_AGENT_EXTENSION_REQUEST){
+        if(!MdoAgentsLiveRequest(Owner,Instance,Native->pRequest,Error))return XWORK_RESULT_ERROR;
         uint64 Limit=0;
         if(!MdoAgentConfigNumber(MdoAgentConfigGet(Instance->Configuration,"runtime"),"max_model_calls",0,100000,&Limit) || (Limit && Instance->RunModelCalls>=Limit)){
             MdoAgentsError(Error,XWORK_ERROR_LIMIT,"role model-call budget exhausted");return XWORK_RESULT_LIMIT;

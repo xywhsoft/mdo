@@ -31,6 +31,7 @@ const ICONS = Object.freeze({
   pin: '<path d="m8 3 8 0-1 6 3 3v2H6v-2l3-3Zm4 11v7"/>',
   brain: '<path d="M9.5 4A3.5 3.5 0 0 0 6 7.5v.3A3 3 0 0 0 4.5 13 3.5 3.5 0 0 0 8 18.5c.5 1 1.4 1.5 2.5 1.5V4Zm5 0A3.5 3.5 0 0 1 18 7.5v.3a3 3 0 0 1 1.5 5.2 3.5 3.5 0 0 1-3.5 5.5c-.5 1-1.4 1.5-2.5 1.5V4Z"/><path d="M7 9h3.5M14 13h4M8 16h2.5M13.5 8H17"/>',
   "arrow-up": '<path d="m12 19V5M6 11l6-6 6 6"/>',
+  play: '<path d="M7 3.5 21 12 7 20.5Z" fill="currentColor" stroke="none"/>',
   "arrow-left": '<path d="m19 12H5M11 18l-6-6 6-6"/>',
   "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
   "arrow-up-right": '<path d="M7 17 17 7M7 7h10v10"/>',

@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "profile.h"
 #include "../../include/mdo/goals.h"
 #include "../../include/mdo/runs.h"
 
@@ -521,6 +522,34 @@ bool MdoApiRunStartRoute(MdoApiContext* Context)
     }
 }
 
+bool MdoApiRunModelRoute(MdoApiContext* Context)
+{
+    char RunId[MDO_RUN_ID_CAPACITY];
+    if (!MdoApiRunPath(Context, RunId))
+        return MdoApiReplyError(Context, 400u, "invalid_run_path", "The interactive run ID is invalid", NULL);
+    MdoApiJsonBody Body = {0};
+    MdoApiBodyStatus Status = MdoApiJsonBodyReadBounded(Context, &Body, 4096u);
+    if (Status != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context, Status);
+    MdoApiProfile Profile = {0};
+    bool Read = MdoApiProfileRead(Body.Value, &Profile) && Profile.Present;
+    MdoApiJsonBodyUnit(&Body);
+    if (!Read) return MdoApiReplyError(Context, 422u, "session_profile_invalid", "Invalid model selection", NULL);
+    xwork_error Error;
+    if (!MdoRunSetNextModel(RunId, Profile.ModelId, Profile.ReasoningEffort, &Error)) {
+        if (Error.eCode == XWORK_ERROR_MODEL)
+            return MdoApiReplyModelProfileFailure(Context, &Error.tModelError, "session_service_unavailable");
+        return MdoApiReplyError(Context, 409u, "session_profile_conflict",
+            "The running session could not accept the model change", NULL);
+    }
+    MdoApiLiveChanged(NULL);
+    xvalue* Data = xrtValueObject();
+    if (!Data || !MdoApiValueSetBool(Data, "accepted", true)) {
+        xrtValueRelease(Data);
+        return MdoApiReplyError(Context, 500u, "session_result_unavailable", "The model change result could not be encoded", NULL);
+    }
+    return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+}
+
 bool MdoApiRunRoute(MdoApiContext* Context)
 {
     char RunId[MDO_RUN_ID_CAPACITY];
@@ -556,7 +585,7 @@ bool MdoApiRunRoute(MdoApiContext* Context)
     if ( Context->Request->head->MethodCode == XHTTP_METHOD_DELETE ) {
         MdoRunSnapshotRelease(Snapshot);
         if (!Info.Terminal && !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId))
-            return MdoApiReplyError(Context, 503u, "goal_unavailable", "The goal could not be paused before stopping", NULL);
+            xrtClearError(); /* Goal persistence must not block cancellation. */
         memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
         if ( !MdoRunCancel(RunId, &Info, &Error) )
             return MdoApiReplyError(Context, 404u, "run_not_found",
