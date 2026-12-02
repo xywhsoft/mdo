@@ -1,7 +1,7 @@
 import { localeDefinitions } from "../../locale-registry.js";
 import { setUiText as writeUiText, uiMessage, currentLocale, loadLocale, supportedLocales, t } from "../../i18n.js";
 
-import { applySettings, loadSettings, restoreSettings } from "../../state/settings.js";
+import { applyAppearance, applySettings, loadSettings, restoreSettings } from "../../state/settings.js";
 import { errorMessage, toast } from "../../utils/dom.js";
 
 import { createSettingsAutosave, changedSettingsValues } from "./settings-autosave.js";
@@ -73,16 +73,6 @@ export function validateSettingsProxy(form, snapshot) {
       "配置密码引用时须填写代理用户名。") : "");
   return kind === "system" || (form.elements.proxy_host.validity.valid &&
     form.elements.proxy_port.validity.valid && user.validity.valid);
-}
-
-export function applyAppearance(settings) {
-  if (!settings?.appearance) return;
-  const root = document.documentElement;
-  const theme = settings.appearance.theme;
-  if (theme === "system") root.removeAttribute("data-theme");
-  else root.dataset.theme = theme;
-  root.dataset.fontSize = settings.appearance.font_size;
-  root.dataset.density = settings.appearance.density;
 }
 
 export function createSettingsView({ form, store, navigation, onApplied }) {

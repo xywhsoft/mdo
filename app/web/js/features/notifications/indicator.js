@@ -1,3 +1,34 @@
+import { setUiText, uiMessage } from "../../i18n.js";
+
+export function createToolRecommendationGuide(onInstall, onDismiss) {
+  const root = document.createElement("aside");
+  root.className = "cli-first-use";
+  root.setAttribute("aria-live", "polite");
+  root.hidden = true;
+  const description = document.createElement("p");
+  const install = document.createElement("button"), dismiss = document.createElement("button");
+  for (const button of [install, dismiss]) {
+    button.type = "button";
+    button.className = "secondary-button";
+  }
+  install.addEventListener("click", onInstall);
+  dismiss.addEventListener("click", onDismiss);
+  root.append(description, install, dismiss);
+  document.body.append(root);
+  return {
+    update(visible, busy = false) {
+      root.hidden = !visible;
+      if (!visible) return;
+      setUiText(description, uiMessage("ui.externalDirectoryTools.commonToolsHelpTheAgentSearchDownloadConnectTo", {}, "安装常用工具可帮助 Agent 搜索、下载、连接远程设备和处理文件；之后可自由停用、替换或卸载。"));
+      setUiText(install, busy ? uiMessage("ui.externalDirectoryTools.installing", {}, "正在安装…") :
+        uiMessage("ui.externalDirectoryTools.installRecommendedTools", {}, "安装推荐工具"));
+      setUiText(dismiss, uiMessage("ui.externalDirectoryTools.donTShowAgain", {}, "不再提示"));
+      install.disabled = dismiss.disabled = busy;
+    },
+    destroy: () => root.remove(),
+  };
+}
+
 const SVG = "http://www.w3.org/2000/svg";
 const symbols = {
   extensions:'<path d="M20 7v5h-5M4 17v-5h5M5.5 8a7 7 0 0 1 11.6-3L20 8M4 16l2.9 3a7 7 0 0 0 11.6-3" fill="none" stroke="currentColor" stroke-width="1.7"/>',

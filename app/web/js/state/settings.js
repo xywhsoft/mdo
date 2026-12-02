@@ -4,6 +4,16 @@ import { resolveLocale } from "../i18n.js";
 import { isTransientReadError } from "../api/read-recovery.js";
 import { createSettingsWriter } from "./settings-write.js";
 
+export function applyAppearance(settings) {
+  if (!settings?.appearance) return;
+  const root = document.documentElement;
+  const { theme, font_size: fontSize, density } = settings.appearance;
+  if (theme === "system") root.removeAttribute("data-theme");
+  else root.dataset.theme = theme;
+  root.dataset.fontSize = fontSize;
+  root.dataset.density = density;
+}
+
 function documentFor(patch) {
   return { schema_version: 1, patch };
 }

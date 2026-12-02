@@ -1,4 +1,4 @@
-import { t as uiErrorText, uiMessage, setUiText as writeUiText, setUiAttribute as writeUiAttribute, t as uiText, subscribeLocale, t } from "./i18n.js";
+import { t as uiErrorText, uiMessage, setUiText as writeUiText, setUiAttribute as writeUiAttribute, t as uiText, loadLocale, subscribeLocale, t } from "./i18n.js";
 
 import { createDeliveryCenters } from "./features/shell/delivery-centers.js";
 import { createSkillAuthoringDraft } from "./features/settings/skill-authoring.js";
@@ -7,6 +7,7 @@ import { uploadImageWithRecovery } from "./api/image-upload.js";
 import { isTransientReadError, conversationContinuing } from "./api/read-recovery.js";
 import { isRemoteTarget, targetState, subscribeTarget, setTargetSwitchGuard } from "./api/target.js";
 import { createRemotePanel } from "./features/settings/remote-panel.js";
+import { createResourcePanels } from "./features/settings/resource-panels.js";
 import { createDeviceTransferPanel } from "./features/transfers/device-transfer-panel.js";
 import { createAccount } from "./features/account/account.js";
 import { mountIcons } from "./components/icons.js";
@@ -19,7 +20,7 @@ import {
 import { modelsStore, agentsStore, projectsStore, loadCatalogs, loadModels, loadProjects, recoverCatalogs } from "./state/catalogs.js";
 import {
   settingsStore, loadSettings, recoverSettings, previewSettings, applySettings,
-  resumeSettingsLocaleInitialization,
+  resumeSettingsLocaleInitialization, applyAppearance,
 } from "./state/settings.js";
 import {
   tasksStore, taskDetailStore, artifactPreviewStore, loadTasks,
@@ -95,7 +96,6 @@ import { createTaskDialog } from "./features/tasks/task-dialog.js";
 import { createRecoveryDock } from "./features/chat/recovery-dock.js";
 import { createGoals } from "./features/chat/goals.js";
 import { recoveryMatchesWorkspace } from "./features/approvals/recovery-decisions.js";
-import { createSettingsView } from "./features/settings/settings-view.js";
 import { createWebSearchSettings } from "./features/settings/web-search-settings.js";
 import { openAboutWindow } from "./features/settings/about-window.js";
 import { createSchedulePanel } from "./features/schedules/schedule-panel.js";
@@ -105,7 +105,6 @@ import { openMemoryPanel, openMemoryDirectory } from "./features/settings/memory
 import { createProjectPurgeConfirmation } from "./features/settings/project-purge-confirmation.js";
 import { createProjectPurgeRecovery } from "./features/settings/project-purge-recovery.js";
 import { createProjectPurgeRecoveryPanel } from "./features/projects/project-purge-recovery-panel.js";
-import { createResourcePanels } from "./features/settings/resource-panels.js";
 import { createKeyboardShortcuts } from "./features/shell/keyboard-shortcuts.js";
 import { createThemeToggle } from "./features/shell/theme-toggle.js";
 import { createRunNotifications } from "./features/shell/run-notifications.js";
@@ -1498,7 +1497,7 @@ export async function boot() {
   });
   setTargetSwitchGuard(async ({ copyDrafts = false } = {}) => {
     if (!applicationUi.canLeave()) throw new ApiError(uiText("ui.app.saveWorkspaceEditsOrWaitForBrowserOperationsTo", {}, "请先保存工具工作区的编辑内容，或等待浏览器操作完成后再切换设备"), { code: "target_workbench_pending" });
-    if (settingsView.hasPendingChanges() || remotePanel.hasPendingChanges() ||
+    if (settingsView?.hasPendingChanges() || remotePanel.hasPendingChanges() ||
         webSearchSettings.hasPendingChanges() || resourcePanels.hasPendingChanges())
       throw new ApiError(uiErrorText("error.detail.saveOrDiscardSettingsBeforeChangingDevices", {}, "Save or discard settings before changing devices"), { code: "target_settings_pending" });
     if (hasPendingApiWrites()) return false;
@@ -1508,12 +1507,20 @@ export async function boot() {
     }
     return await draftStore.flushAll() && !draftStore.hasUnsaved() && !hasPendingApiWrites();
   });
-  const settingsView = createSettingsView({
-    form: $("#settings-form"),
-    store: settingsStore,
-    navigation,
-    onApplied: () => Promise.all([loadBootstrap(), loadCatalogs()]),
-  });
+  const resourcePanels = createResourcePanels();
+  let settingsView, settingsImport;
+  function loadSettingsView() {
+    settingsImport ??= import("./features/settings/settings-view.js").then(view => {
+      settingsView = view.createSettingsView({
+        form: $("#settings-form"), store: settingsStore, navigation,
+        onApplied: () => Promise.all([loadBootstrap(), loadCatalogs()]),
+      });
+    }).catch(error => {
+      settingsImport = null;
+      throw error;
+    });
+    return settingsImport;
+  }
   const deliveries = createDeliveryCenters({ updateRoot: $("#update-settings"), navigation,
     openDevices: () => document.querySelector("#open-devices")?.click(), openAccount: () => account.open() });
   const purgeConfirmation = createProjectPurgeConfirmation({
@@ -1543,7 +1550,6 @@ export async function boot() {
     panel: schedulesWorkspace,
     projectsStore, agentsStore, modelsStore,
   });
-  const resourcePanels = createResourcePanels();
   const submissionRows = element("ol", { className: "timeline submission-timeline", attrs: { "aria-label": uiMessage("submission.pending", {}, "正在提交的消息") } });
   submissionTimeline = createSubmissionTimeline({ container: submissionRows, host: $(".conversation"),
     isWritable: () => sessionWritable && !composerStopDisabled() && !activeRun && !submissionTimeline?.busy(),
@@ -2266,7 +2272,7 @@ export async function boot() {
       resourcePanels.selectSection("");
       settingsWorkspace.hidden = true;
       for (const region of agentWorkspaceRegions) region.hidden = true;
-      settingsView.setActive(false);
+      settingsView?.setActive(false);
       webSearchSettings.setActive(false);
       memoryManagement.setActive(false);
       settingsActive = false;
@@ -2277,20 +2283,30 @@ export async function boot() {
       return;
     }
     if (view === "settings") {
+      const settingsVersion = routeVersion;
+      try { await loadSettingsView(); }
+      catch (error) {
+        if (routeVersion === settingsVersion) {
+          toast(errorMessage(error), "error");
+          navigation.backToWorkspace();
+        }
+        return;
+      }
+      if (routeVersion !== settingsVersion) return;
       const enteringSettings = !settingsActive;
       settingsActive = true;
       settingsWorkspace.hidden = false;
       for (const region of agentWorkspaceRegions) region.hidden = true;
-      settingsView.setActive(true);
       skipLink.href = "#settings-content";
       writeUiText(skipLink, uiMessage("shell.skipSettings"));
+      closeDrawers();
+      if (enteringSettings) $("#settings-title").focus({ preventScroll: true });
+      settingsView.setActive(true);
       const selectedSection = settingsView.selectSection(settingsSection);
       webSearchSettings.setActive(selectedSection === "web-search");
       if (selectedSection === "account") void account.refresh();
       memoryManagement.setActive(selectedSection === "memory");
       resourcePanels.selectSection(selectedSection);
-      closeDrawers();
-      if (enteringSettings) $("#settings-title").focus({ preventScroll: true });
       if (!settingsStore.get().data) await loadSettings();
       return;
     }
@@ -2301,7 +2317,7 @@ export async function boot() {
     resourcePanels.selectSection("");
     settingsWorkspace.hidden = true;
     for (const region of agentWorkspaceRegions) region.hidden = false;
-    if (settingsActive) settingsView.setActive(false);
+    if (settingsActive) settingsView?.setActive(false);
     if (focusWasInSettings || focusWasInSchedules) prompt.focus();
     timelineView.restorePreviewScroll();
     skipLink.href = "#timeline";
@@ -3088,7 +3104,7 @@ export async function boot() {
   const themeToggle = createThemeToggle({ button: $("#toggle-theme") });
   async function toggleTheme() {
     if (themeToggleBusy) return;
-    if (settingsView.hasPendingChanges()) {
+    if (settingsView?.hasPendingChanges()) {
       toast(t("settings.resolvePendingTheme", {},
         "先保存或放弃尚未保存的设置"), "error");
       return;
@@ -3293,16 +3309,19 @@ export async function boot() {
 
   // Begin restoring panel geometry as soon as settings choose the locale;
   // unrelated resource requests must not hold it behind their completion.
-  const settingsReady = loadSettings();
+  let shellLocaleReady = Promise.resolve();
   settingsStore.subscribe(state => {
-    if (state.status !== "ready") return;
+    if (state.status !== "ready" || !state.data) return;
     const snapshot = state.data;
-    void settingsView.localeReady().then(() => {
+    if (settingsActive && settingsView) return;
+    applyAppearance(snapshot);
+    shellLocaleReady = loadLocale(snapshot.locale).then(() => {
       if (settingsStore.get().data === snapshot)
         document.documentElement.dataset.mdoConfiguredLocale = document.documentElement.lang;
-    });
+    }).catch(error => toast(errorMessage(error), "error"));
   });
-  void settingsReady.then(() => settingsView.localeReady())
+  const settingsReady = loadSettings();
+  void settingsReady.then(() => shellLocaleReady)
     .then(() => paneLayout.load());
   let initialLoadWarned = false;
   function reportInitialLoad(results) {
@@ -3345,7 +3364,7 @@ export async function boot() {
   // conversation routes still become usable without a locale fetch gate.
   if (!entryHash && !location.hash &&
       settingsStore.get().data?.workspace?.open_mode === "ask")
-    await settingsView.localeReady();
+    await shellLocaleReady;
 
   document.documentElement.dataset.mdoStartupStage = "navigation";
   // Last-session restoration is a fallback, not a gate on the usable shell.

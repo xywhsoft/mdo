@@ -3,14 +3,14 @@ import { api } from "../../api/client.js";
 import { targetState, subscribeTarget } from "../../api/target.js";
 
 import { buildNotices } from "./model.js";
-import { createNoticeIndicators } from "./indicator.js";
+import { createNoticeIndicators, createToolRecommendationGuide } from "./indicator.js";
 import { openLayer } from "../../components/layers.js";
 import { createNoticePreferences } from "./preferences.js";
-import { createExternalToolsPanel } from "./external-directory-tools.js";
 import { createWarningPanel } from "./warning-panel.js";
 import { createRequestRecovery } from "../../api/request-recovery.js";
 import { extensionUpdates } from "../../state/extension-updates.js";
 import { createExtensionUpdateCenter } from "../settings/extension-updates.js";
+import { errorMessage, toast } from "../../utils/dom.js";
 
 const words = {
   "zh-CN": { title: "通知", update: "应用更新", updateBody: "安装后保留配置、项目和会话。", toolsUpdate: "扩展工具包更新", install: "扩展工具包安装", login: "登录账号", toolsBody: "扩展工具包提供 BusyBox 常用命令、curl 网络下载、jq 数据处理和 SSH/SCP/SFTP 远程连接。Python 可用于脚本和数据处理。请从 设置 → 扩展能力 → 扩展工具包 进入安装和更新。", accountBody: "登录后可使用联网搜索、自己的设备中继、在线模型及用量查询。账号令牌保存在本机服务中。点击账号即可直接登录。", android: "Android 不支持单独安装、更新或卸载扩展工具包。系统限制在可写目录中执行原生程序，因此工具必须随完整版 APK 安装和更新。请安装同签名、版本号更大的完整版，覆盖升级会保留配置、项目和会话。", later: "稍后提醒", close: "关闭", tools: "扩展工具包", check: "检查更新", core: "常用工具包", python: "Python（可选）", full: "查看完整版更新", busy: "正在处理…", missing: "尚未安装", installed: "已安装", failure: "操作失败，请重试" },
@@ -38,9 +38,45 @@ export function createNotificationCenter({ updatePanel, navigation, openAccount 
   let diagnosticRead = null, diagnosticTimer = 0, diagnosticEpoch = 0;
   const choices = createNoticePreferences();
   const copy = () => words[currentLocale()] ?? words["en-US"];
-  const externalPanel=createExternalToolsPanel({refresh,openDownloads,signedIn:()=>account?.state==="signed_in",isMain:()=>navigation.get().view==="workspace",openFull:async()=>{
-    await api.post("/update",{edition:"full"});await updatePanel?.refresh();updatePanel?.open();
-  }});
+  let externalPanel, externalImport, guidePending = false;
+  const guide = createToolRecommendationGuide(
+    () => void guideAction(panel => panel.recommend()),
+    () => void guideAction(panel => panel.command({ action: "dismiss" })),
+  );
+  function loadExternalTools() {
+    externalImport ??= import("./external-directory-tools.js").then(module => {
+      if (destroyed) return null;
+      externalPanel = module.createExternalToolsPanel({ refresh, ownGuide: false,
+        signedIn: () => account?.state === "signed_in", openFull: async () => {
+          await api.post("/update", { edition: "full" });
+          await updatePanel?.refresh();
+          updatePanel?.open();
+        },
+      });
+      externalPanel.render(toolsBody, cli);
+      return externalPanel;
+    }).catch(error => { externalImport = null; throw error; });
+    return externalImport;
+  }
+  async function guideAction(action) {
+    if (guidePending || destroyed || targetState().selected) return;
+    const generation = epoch;
+    guidePending = true;
+    renderTools();
+    try {
+      const panel = await loadExternalTools();
+      if (!panel || generation !== epoch || destroyed) return;
+      await action(panel);
+      if (generation === epoch && !destroyed) cli = panel.snapshot();
+    } catch (error) {
+      if (generation === epoch && !destroyed) toast(errorMessage(error), "error");
+    } finally {
+      if (generation === epoch && !destroyed) {
+        guidePending = false;
+        render();
+      }
+    }
+  }
   const indicators = createNoticeIndicators({ hosts: entries, copy, onOpen: openNotice });
   const key = () => targetState().selected ? `${targetState().selected.owner}/${targetState().selected.id}` : "local";
   const preferences = () => choices.forRun(key(), distribution.notification_session);
@@ -95,7 +131,16 @@ export function createNotificationCenter({ updatePanel, navigation, openAccount 
     renderTools();
   }
   function renderTools() {
-    externalPanel.render(toolsBody,cli);
+    const route = navigation.get();
+    guide.update(cli.guide === "new" && cli.writable !== false && !targetState().selected &&
+      route.view === "workspace", guidePending);
+    if (externalPanel) externalPanel.render(toolsBody, cli);
+    else if (route.view === "settings" && route.settingsSection === "toolpacks" && !externalImport) {
+      void loadExternalTools().catch(error => {
+        if (!destroyed && navigation.get().settingsSection === "toolpacks")
+          toast(errorMessage(error), "error");
+      });
+    }
   }
   function openTools() { indicators.hide(); close(); navigation.openSettings("toolpacks"); }
   function resetDiagnostics() {
@@ -149,11 +194,11 @@ export function createNotificationCenter({ updatePanel, navigation, openAccount 
   let scope = key();
   const locale = subscribeLocale(render), target = subscribeTarget(() => {
     if (scope === key()) { render(); return; }
-    scope = key(); epoch++; resetDiagnostics(); close(); externalPanel.reset(); cli={}; distribution = {cli:{}}; update = account = null; render(); void refreshDiagnostics(); void refresh();
+    scope = key(); epoch++; resetDiagnostics(); close(); externalPanel?.reset(); guidePending = false; cli={}; distribution = {cli:{}}; update = account = null; render(); void refreshDiagnostics(); void refresh();
   });
   const route = navigation.subscribe(state => { renderTools();if (state.view === "settings" && state.settingsSection === "toolpacks") void refresh(); });
   const foreground = () => { if (!document.hidden) void refresh(); }; document.addEventListener("visibilitychange", foreground);
   const openFullUpdate=async event=>{if(event.detail?.target!==(targetState().selected?.id||"local"))return;close();await updatePanel?.refresh();if(event.detail?.target===(targetState().selected?.id||"local"))updatePanel?.open();};window.addEventListener("mdo-open-full-update",openFullUpdate);
   render(); void refresh();
-  return { refresh, destroy() { destroyed = true; resetDiagnostics(); clearTimeout(timer); close(); indicators.destroy(); extensionUpdatePanel.destroy();stopExtensionUpdates();window.removeEventListener("mdo-open-full-update",openFullUpdate);externalPanel.destroy(); locale(); target(); route(); document.removeEventListener("visibilitychange", foreground); } };
+  return { refresh, destroy() { destroyed = true; resetDiagnostics(); clearTimeout(timer); close(); indicators.destroy(); extensionUpdatePanel.destroy();stopExtensionUpdates();window.removeEventListener("mdo-open-full-update",openFullUpdate);externalPanel?.destroy(); guide.destroy(); locale(); target(); route(); document.removeEventListener("visibilitychange", foreground); } };
 }
