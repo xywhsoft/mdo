@@ -64,7 +64,7 @@ bool MdoModelIsOnline(const MdoModelCatalog* Catalog,const char* ModelId)
 }
 
 xllm_client* MdoModelClientCreate(const MdoModelCatalog* Catalog,const MdoModelClientOptions* Options,MdoModelClientInfo* Info,xllm_error* Error)
-{return MdoModelClientCreateAuth(Catalog,Options,Info,Error,NULL);}
+{return MdoModelClientCreateAuth(Catalog,Options,Info,Error,NULL,NULL);}
 
 typedef struct MdoModelsOnlineCall {
     const MdoModelCatalog* Catalog;
@@ -102,7 +102,7 @@ static xllm_result MdoModelsOnlineAttempt(void* Data,xllm_client** Client,
         return Result;
     }
     MdoModelCatalog* Current=MdoModelCatalogSnapshot();
-    Call->Client=MdoModelClientCreateAuth(Current?Current:Call->Catalog,Call->Options,NULL,Error,Access.Token);
+    Call->Client=MdoModelClientCreateAuth(Current?Current:Call->Catalog,Call->Options,NULL,Error,Access.Token,NULL);
     xllm_request Defaulted=*Request;
     MdoModelApplyRequestDefaults(Current?Current:Call->Catalog,Call->Options->ModelId,&Defaulted);
     MdoModelCatalogRelease(Current);

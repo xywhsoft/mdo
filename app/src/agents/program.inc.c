@@ -377,6 +377,14 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             xworkErrorInit(Error);
         }
         xrtFree(PluginMessage.Text);
+        /* An imported text or vision model can have no tool capability.
+         * Exclude schemas before estimating the request and sending it. */
+        if (MdoLocalModelOwned(Instance->Model.Info.Id) &&
+            !(Instance->Model.Info.Capabilities & XLLM_CAP_TOOL_CALL_OUT)) {
+            xllmRequestSetToolsView(Native->pRequest,NULL,0);
+            xllmRequestSetToolChoice(Native->pRequest,XLLM_TOOL_CHOICE_NONE,NULL);
+            Native->pRequest->bParallelToolCalls=false;
+        }
         /* Tool schemas may be customized, but executing a name still requires
          * its real managed descriptor and live permission checks. */
         xwork_tool_catalog* Catalog=xworkAgentToolCatalogSnapshot(Native->pAgent);

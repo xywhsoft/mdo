@@ -34,12 +34,22 @@ static bool LmQueue(const xvalue* Input,xvalue** Result,char E[512]){
  if(!Store[0]){xvalue* New=NULL;if(!LmNewStore(NULL,&New,E)){xrtValueRelease(Plan);return false;}snprintf(Store,33,"%s",LmStr(New,"id"));xrtValueRelease(New);}
  char* Id=xrtXidMakeString();xvalue* Job=xrtValueObject();bool Ok=Job&&Id&&LmPut(Job,"id",Id)&&LmPut(Job,"store",Store)&&LmPut(Job,"state","queued")&&LmPut(Job,"kind",Install?"download":!strcmp(LmStr(Input,"mode"),"reference")?"reference":"copy");
  if(Install){LmPut(Job,"install_plan_id",LmStr(Input,"plan_id"));const xvalue* Model=LmGet(Plan,"model"),*Recipe=LmGet(Model,"recipe");Ok=Ok&&LmPut(Job,"name",LmStr(Recipe,"name"))&&xrtValueObjectSet(Job,XRT_STR_LITERAL("plan"),Model)&&xrtValueObjectSet(Job,XRT_STR_LITERAL("runtime_plan"),(xvalue*)LmGet(Plan,"runtime_plan"))&&xrtValueObjectSet(Job,XRT_STR_LITERAL("assets"),(xvalue*)LmGet(Model,"assets"));}
- else {cstr Source=LmStr(Input,"path"),Name=LmStr(Input,"name");Ok=Ok&&Source[0]&&xrtPathIsAbs(Source)&&LmPut(Job,"source_path",Source)&&LmPut(Job,"name",Name[0]?Name:Source);}
+ else {cstr Source=LmStr(Input,"path"),Name=LmStr(Input,"name"),Projector=LmStr(Input,"projector_path");Ok=Ok&&Source[0]&&xrtPathIsAbs(Source)&&LmPut(Job,"source_path",Source)&&LmPut(Job,"name",Name[0]?Name:Source)&&(!Projector[0]||(strcmp(Source,Projector)&&xrtPathIsAbs(Projector)&&LmPut(Job,"projector_path",Projector)));}
  xrtMutexLock(g_Lm.Lock);xvalue* Before=xrtValueClone(g_Lm.State),*Jobs=xrtValueObjectEdit(g_Lm.State,XRT_STR_LITERAL("installations"));Ok=Ok&&Before&&Jobs&&xrtValueObjectSet(Jobs,xrtStrView(Id),Job);Ok=LmCommit(Before,Ok);xrtMutexUnlock(g_Lm.Lock);
  if(Ok)*Result=xrtValueClone(Job);else LmFail(E,"Cannot queue this model installation");xrtValueRelease(Job);xrtValueRelease(Plan);xrtFree(Id);return Ok;
 }
 static bool LmReferenced(cstr Exclude,cstr Store,cstr Hash){
- const xvalue* Jobs=LmGet(g_Lm.State,"installations");for(size_t I=0;I<xrtValueCount(Jobs);I++){xstrview Key={0};const xvalue* J=xrtValueObjectAt(Jobs,I,&Key);if(!strcmp(Key.Data,Exclude)||strcmp(LmStr(J,"store"),Store))continue;/* Legacy references keep their conservative pin until re-imported. */if(!strcmp(LmStr(J,"kind"),"reference")&&LmGet(J,"source_store")&&strcmp(LmStr(J,"source_store"),Store))continue;const xvalue* Assets=LmGet(J,"assets");for(size_t K=0;K<xrtValueCount(Assets);K++)if(!strcmp(LmStr(xrtValueArrayGet(Assets,K),"sha256"),Hash))return true;}return false;
+ const xvalue* Jobs=LmGet(g_Lm.State,"installations");
+ for(size_t I=0;I<xrtValueCount(Jobs);I++){
+  xstrview Key={0};const xvalue* J=xrtValueObjectAt(Jobs,I,&Key);
+  if(!strcmp(Key.Data,Exclude))continue;
+  const xvalue* Assets=LmGet(J,"assets");
+  for(size_t K=0;K<xrtValueCount(Assets);K++){
+   const xvalue* File=xrtValueArrayGet(Assets,K);
+   cstr Bound=LmGet(File,"source_store")?LmStr(File,"source_store"):LmGet(J,"source_store")?LmStr(J,"source_store"):LmStr(J,"store");
+   if(!strcmp(Bound,Store)&&!strcmp(LmStr(File,"sha256"),Hash))return true;
+  }
+ }return false;
 }
 static bool LmRemove(cstr Id,bool Files,xvalue** Result,char E[512]){
  if(!xrtMutexTryLock(g_Lm.Writer))return LmFail(E,"Finish or cancel the current model operation before uninstalling");
@@ -82,22 +92,46 @@ static bool LmCache(const xvalue* Input,xvalue** Result,char E[512]){
 bool MdoLocalModelsCommand(const xvalue* Input,xvalue** Result,char E[512]){
  *Result=NULL;if(E)E[0]=0;if(!g_Lm.Lock||g_Lm.Fault||g_Lm.Stopping)return LmFail(E,"The model registry is read-only or stopping; its original data was preserved");
  cstr Action=LmStr(Input,"action"),Id=LmStr(Input,"id");bool Ok=false;
+ if(!strcmp(Action,"estimate")){
+  xvalue* J=LmJob(LmStr(Input,"installation"));const xvalue* Config=LmGet(Input,"config");
+  cstr Backend=LmStr(Input,"backend");
+  if(J&&LmConfigValid(Config)&&LmRuntimeSupported("llama.cpp",Backend,MdoExtensionRuntimePlatform()))*Result=LmMemoryEstimate(J,Config,Backend);
+  xrtValueRelease(J);return *Result!=NULL||LmFail(E,"Choose valid deployment settings to estimate memory");
+ }
  if(!strcmp(Action,"deployment_options")){
   xvalue* J=LmJob(LmStr(Input,"installation"));if(!J||strcmp(LmStr(J,"state"),"installed")){xrtValueRelease(J);return LmFail(E,"Select an installed model");}
   const xvalue* P=LmGet(LmGet(J,"plan"),"profile");*Result=xrtValueObject();xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("config"),LmDefaultConfig(P));xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("imported"),xrtValueBool(!P));
-  if(P){xrtValueObjectSet(*Result,XRT_STR_LITERAL("capabilities"),LmGet(P,"capabilities"));xrtValueObjectSet(*Result,XRT_STR_LITERAL("requirements"),LmGet(P,"requirements"));}
-  else{xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("capabilities"),xrtJsonParse(XRT_STR_LITERAL("[\"text\"]")));xvalue* Rows=MdoExtensionsList("external-tools",E);xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("runtimes"),Rows?Rows:xrtValueArray());}
+  if(P){const xvalue* R=LmFind(LmGet(LmGet(LmGet(J,"plan"),"document"),"runtimes"),LmStr(P,"runtime"));LmPut(*Result,"backend",LmStr(R,"backend"));xrtValueObjectSet(*Result,XRT_STR_LITERAL("capabilities"),LmGet(P,"capabilities"));xrtValueObjectSet(*Result,XRT_STR_LITERAL("requirements"),LmGet(P,"requirements"));}
+  else{
+   xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("capabilities"),LmImportedCapabilities(J));
+   xvalue* Rows=MdoExtensionsList("external-tools",E),*Runtimes=xrtValueArray();
+   for(size_t I=0;Runtimes&&I<xrtValueCount(Rows);I++){
+    const xvalue* Row=xrtValueArrayGet(Rows,I);
+    if(LmRuntimeLooksCompatible(Row))xrtValueArrayAppend(Runtimes,Row);
+   }
+   xrtValueRelease(Rows);xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("runtimes"),Runtimes);
+   const cstr Choices[]={"cpu","vulkan","cuda","metal"};xvalue* Backends=xrtValueArray();
+   for(size_t I=0;Backends&&I<sizeof(Choices)/sizeof(Choices[0]);I++)
+    if(LmRuntimeSupported("llama.cpp",Choices[I],MdoExtensionRuntimePlatform()))
+     xrtValueArrayAppendNew(Backends,xrtValueString(xrtStrView(Choices[I])));
+   xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("backends"),Backends);
+  }
   xrtValueRelease(J);return *Result!=NULL;
  }
  if(!strcmp(Action,"web_access")){
   if(!LmXid(Id))return LmFail(E,"Select a running deployment");
   xrtMutexLock(g_Lm.Lock);LmInstance* I=LmsFind(Id);Ok=I&&!strcmp(I->State,"ready")&&!I->Stop;
-  if(Ok){*Result=xrtValueObject();Ok=*Result&&LmPut(*Result,"url",I->Url)&&LmPut(*Result,"key",I->Key);}xrtMutexUnlock(g_Lm.Lock);return Ok||LmFail(E,"Start the model before opening its runtime page");
+  if(Ok){
+   char Base[128];snprintf(Base,sizeof(Base),"%s/v1",I->Url);
+   *Result=xrtValueObject();Ok=*Result&&LmPut(*Result,"url",I->Url)&&LmPut(*Result,"api_base",Base)&&
+    LmPut(*Result,"model",I->Alias)&&LmPut(*Result,"key",I->Key)&&
+    xrtValueObjectSetNew(*Result,XRT_STR_LITERAL("started_at"),xrtValueUInt(I->Started));
+  }xrtMutexUnlock(g_Lm.Lock);return Ok||LmFail(E,"Start the model to view its connection information");
  }
  if(!strcmp(Action,"cache")||!strcmp(Action,"prune_cache"))return LmCache(Input,Result,E);
  if(!strcmp(Action,"hardware")){*Result=LmHardware();return *Result!=NULL;}
  if(!strcmp(Action,"deployment_create")||!strcmp(Action,"deployment_update")||!strcmp(Action,"deployment_switch")){if(!xrtMutexTryLock(g_Lm.Configurations))return LmFail(E,"Another model resource operation is running");Ok=LmDeploymentCommand(Input,Result,E);xrtMutexUnlock(g_Lm.Configurations);if(Ok){MdoModelManagerReload();MdoApiLiveChanged(NULL);}return Ok;}
- if(!strcmp(Action,"start")||!strcmp(Action,"stop")){bool Flag=false;xrtValueGetBool(LmGet(Input,!strcmp(Action,"start")?"allow_unknown":"force"),&Flag);Ok=!strcmp(Action,"start")?LmsStart(Id,Flag,E):LmsStop(Id,Flag,E);if(Ok)*Result=xrtValueObject();return Ok;}
+ if(!strcmp(Action,"start")||!strcmp(Action,"stop")){bool Flag=false;xrtValueGetBool(LmGet(Input,!strcmp(Action,"start")?"allow_unknown":"force"),&Flag);Ok=!strcmp(Action,"start")?LmsStart(Id,Flag,NULL,E):LmsStop(Id,Flag,E);if(Ok)*Result=xrtValueObject();return Ok;}
  if(!strcmp(Action,"logs")){xrtMutexLock(g_Lm.Lock);LmInstance* I=LmsFind(Id);*Result=xrtValueObject();if(I)LmPut(*Result,"text",I->Log);xrtMutexUnlock(g_Lm.Lock);
   if(!I&&LmXid(Id)){char* Path=xrtFormat("data/local-models/logs/%s.log",Id);xfile F=Path?MdoHomeOpenRead(Path):NULL;uint64 Size=0;char Text[LMS_LOG_BYTES]={0};if(F&&xrtFileSize(F,&Size)){uint64 Offset=Size>=sizeof(Text)?Size-sizeof(Text)+1:0;size_t N=(size_t)(Size-Offset);if(xrtReadAtFull(F,Offset,Text,N,NULL)){size_t Skip=0;while(Skip<N&&((unsigned char)Text[Skip]&0xc0)==0x80)Skip++;if(xrtUtf8Valid(xrtStrViewN(Text+Skip,N-Skip),NULL))LmPut(*Result,"text",Text+Skip);}}xrtClose(F);xrtFree(Path);}
   return *Result!=NULL;}

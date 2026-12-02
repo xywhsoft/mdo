@@ -1,4 +1,5 @@
 import { createLocalModelDeployments } from "./local-model-deployments.js";
+import { createDirectoryPicker, directoryChild } from "../sessions/directory-picker.js";
 import { api } from "../../api/client.js";
 import { subscribeTarget } from "../../api/target.js";
 import { t, currentLocale, subscribeLocale } from "../../i18n.js";
@@ -18,7 +19,7 @@ export function createLocalModelPanel(root) {
   const storeBrowser = createExtensionBrowser({ kind: "local-models" });
   const note = element("p", { className: "extension-help", attrs: { role: "status", hidden: "" } });
   const button = (key, run) => { const b = element("button", { className: "secondary-button", text: tr(key), attrs: { type: "button" } }); b.addEventListener("click", () => void run()); return b; };
-  const deployments = createLocalModelDeployments({ tr, bytes, button, layer, field, toggle, call, load, snapshot: () => snapshot, current: () => { const epoch = generation; return () => epoch === generation; } });
+  const deployments = createLocalModelDeployments({ tr, bytes, button, layer, field, toggle, call, load: lifecycleSnapshot, snapshot: () => snapshot, current: () => { const epoch = generation; return () => epoch === generation; } });
   const tabs = element("div", { className: "store-tabs", attrs: { role: "tablist" } });
   const local = button("local", () => select("local")), store = button("store", () => select("store"));
   for (const control of [local, store]) {
@@ -98,6 +99,11 @@ export function createLocalModelPanel(root) {
       if (!quiet || changed) report(isLocal && snapshot?.read_only ? tr("readOnly") : "");
     } catch (e) { if (reader === read) report(errorMessage(e), true); }
     finally { if (reader === read) { reader = null; if (!quiet || changed) render(); poll(); } }
+    return snapshot;
+  }
+  async function lifecycleSnapshot({ lifecycle = false, signal, ...options } = {}) {
+    if (!lifecycle) return load(options);
+    return (await api.get("/local-models", { signal })).data;
   }
   function select(next) {
     if (next === tab) return;
@@ -139,14 +145,17 @@ export function createLocalModelPanel(root) {
           detail: () => detailsNode([
             [tr("title"), title], [tr("runtime"), runtime], [tr("context"), deployment.config.context_tokens.toLocaleString()],
             [tr("parallel"), deployment.config.parallel], [tr("activeRequests"), deployment.active_requests || "0"],
+            [tr("webAddress"), deployment.web_url], [tr("apiAddress"), deployment.web_url && deployment.web_url + "/v1"],
             [tr("verify"), verification], ...info,
           ], deployment.service_error || row.error),
         };
       });
       return [{ key: `installation:${row.id}`, title, description, tags, meta: [size],
         badge: { text: status, tone: problem ? "error" : "" },
-        primary: row.state === "installed" ? create() : problem ? button("retry", () => operate({ action: "retry", id: row.id })) : null,
-        actions: installActions(), detail: () => detailsNode(info, row.error),
+        primary: row.state === "installed" ? row.recipe_ref
+          ? button("startVerify", () => prepare(row)) : create()
+          : problem ? button("retry", () => operate({ action: "retry", id: row.id })) : null,
+        actions: [...(row.state === "installed" && row.recipe_ref ? [create()] : []), ...installActions()], detail: () => detailsNode(info, row.error),
       }];
     });
   }
@@ -193,6 +202,19 @@ export function createLocalModelPanel(root) {
     try { await call(body); if (epoch === generation) await load(); }
     catch (e) { if (epoch === generation && active) report(errorMessage(e), true); }
   }
+  const preparing = new Set();
+  async function prepare(row) {
+    const epoch = generation;
+    if (preparing.has(row.id)) return;
+    preparing.add(row.id);
+    try {
+      const deployment = await call({ action: "deployment_create", installation: row.id, name: row.name, reuse: true });
+      if (epoch !== generation || !active) return;
+      deployments.startAndVerify(deployment);
+      void load();
+    } catch (e) { if (epoch === generation) report(errorMessage(e), true); }
+    finally { preparing.delete(row.id); }
+  }
   function layer(title, onClosed) {
     const view = openLayer({ owner: root, title, width: "48rem", height: "80%", onClosed() { layers.delete(view); onClosed?.(); } }); layers.add(view); return view;
   }
@@ -202,7 +224,7 @@ export function createLocalModelPanel(root) {
     const view = layer(tr(title)), form = element("form", { className: "extension-settings-form" }), error = element("p", { className: "extension-error", attrs: { role: "status" } });
     const fields = setup(form); view.body.append(form, error); let pending = false; view.update({ beforeClose: () => !pending });
     const save = button("confirm", async () => {
-      if (pending) return; const epoch = generation; pending = true; save.disabled = true; form.inert = true;
+      if (pending || !form.reportValidity()) return; const epoch = generation; pending = true; save.disabled = true; form.inert = true;
       try { const body = await request(fields); if (body) await call(body); if (epoch !== generation) return; view.dispose(); await load(); }
       catch (e) { if (epoch === generation) error.textContent = errorMessage(e); }
       finally { if (epoch === generation) { pending = false; save.disabled = false; form.inert = false; } }
@@ -214,9 +236,56 @@ export function createLocalModelPanel(root) {
 ${tr("availableRam")}: ${bytes(h.available_ram_bytes)} / ${bytes(h.ram_bytes)}
 ${(h.cpu_features || []).join(" · ")}
 ${(h.gpus || []).map(g => `${g.name} · ${tr("gpuCapacity")}: ${bytes(g.capacity_bytes)}`).join("\n")}
-${tr("unknownVram")}`; } catch(e) { if (epoch === generation) text.textContent = errorMessage(e); } }
+${h.vram_available_known ? (h.cuda_devices || []).map((g, index) => `CUDA ${index} · ${tr("availableVram")}: ${bytes(g.available_bytes)} / ${bytes(g.capacity_bytes)}`).join("\n") : tr("unknownVram")}`; } catch(e) { if (epoch === generation) text.textContent = errorMessage(e); } }
   function storageForm() { mutationForm("storage", form => { form.append(element("p", { text: tr("storageNotice") })); return field(form, "path", snapshot?.roots?.[snapshot.default_root]?.path || ""); }, input => ({ action: "storage", path: input.value.trim() })); }
-  function importFile() { mutationForm("import", form => { form.append(element("p", { text: tr("importNotice") })); return { path: field(form, "path"), name: field(form, "name"), copy: toggle(form, "copy", true) }; }, f => ({ action: "import", path: f.path.value.trim(), name: f.name.value.trim(), mode: f.copy.checked ? "copy" : "reference" })); }
+  function browseGguf(input) {
+    const picker = createDirectoryPicker();
+    const epoch = generation;
+    const initial = input.value.trim().replace(/[^/\\]+\.gguf$/i, "");
+    void picker.open(initial, path => {
+      if (epoch !== generation || !input.isConnected) return;
+      const view = layer(tr("chooseGguf")), status = element("p", { text: tr("loading"), attrs: { role: "status" } });
+      const list = element("div", { className: "extension-settings-form" });
+      const confirm = button("confirm", () => {
+        if (selected && input.isConnected) input.value = selected;
+        view.dispose();
+      });
+      confirm.disabled = true;
+      view.body.append(status, list);
+      view.footer.append(button("cancel", () => view.close()), confirm);
+      let selected = "", seen = 0;
+      async function page(cursor = "") {
+        view.footer.querySelector(".local-model-file-more")?.remove();
+        try {
+          const data = (await api.get(`/workspace/directories?files=gguf&path=${encodeURIComponent(path)}&after=${encodeURIComponent(cursor)}`, { signal: view.signal })).data;
+          if (epoch !== generation || view.signal.aborted) return;
+          for (const name of data.files) {
+            const radio = element("input", { attrs: { type: "radio", name: `${view.element.id}-gguf` } });
+            radio.addEventListener("change", () => { selected = directoryChild(data, name); confirm.disabled = false; });
+            list.append(element("label", { className: "local-model-file-choice" }, [radio, element("span", { text: name })]));
+          }
+          seen += data.files.length;
+          status.textContent = seen ? data.path : tr("noGgufFiles");
+          if (data.has_more) {
+            const more = button("moreFiles", () => page(data.next_cursor));
+            more.classList.add("local-model-file-more"); view.footer.prepend(more);
+          }
+        } catch (error) { if (!view.signal.aborted) status.textContent = errorMessage(error); }
+      }
+      void page();
+    }, { onClosed: () => picker.destroy() });
+  }
+  function importFile() {
+    mutationForm("import", form => {
+      form.append(element("p", { text: tr("importNotice") }));
+      const path = field(form, "path");
+      path.required = true;
+      path.parentElement.after(button("browse", () => browseGguf(path)));
+      const projector = field(form, "projectorFile");
+      projector.parentElement.after(button("browse", () => browseGguf(projector)));
+      return { path, projector, name: field(form, "name"), copy: toggle(form, "copy", true) };
+    }, f => ({ action: "import", path: f.path.value.trim(), projector_path: f.projector.value.trim(), name: f.name.value.trim(), mode: f.copy.checked ? "copy" : "reference" }));
+  }
   function removeForm(row) { if (Object.values(snapshot?.deployments || {}).some(d => d.installation === row.id)) { const view = layer(tr("uninstall")); view.body.append(element("p", { text:tr("removeDeploymentsFirst") })); return; } mutationForm("uninstall", form => { form.append(element("p", { text: row.name }), element("p", { text: tr("removeNotice") })); return toggle(form, "deleteFiles", true); }, input => ({ action: "uninstall", id: row.id, delete_files: input.checked })); }
   async function details(row, view = layer(localizedModel(row.local_model)?.name || row.name || row.id)) {
     let plan, accepted = false, pending = false;
@@ -243,7 +312,9 @@ ${tr("unknownVram")}`; } catch(e) { if (epoch === generation) text.textContent =
       const requirements = element("div");
       const platform = snapshot?.platform || (await api.get("/local-models", { signal: controller.signal })).data.platform;
       if (!valid()) return;
-      const profiles = (doc.profiles || []).filter(p => doc.runtimes.some(r => r.id === p.runtime && r.platform === platform));
+      const profiles = (doc.profiles || []).filter(p => doc.runtimes.some(r => r.id === p.runtime &&
+        r.engine === "llama.cpp" && ["cpu", "cuda", "vulkan", "metal"].includes(r.backend) &&
+        (r.platform === platform || (r.platform === "linux-x86_64" && platform.startsWith("linux-x86_64-")))));
       if (!profiles.length) throw Error(tr("unavailable"));
       for (const profile of profiles) select.append(element("option", { text: localModelLabel(profile.label), attrs: { value: profile.id } }));
       function show() {

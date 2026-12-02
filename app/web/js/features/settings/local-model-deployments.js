@@ -14,6 +14,65 @@ export function createLocalModelDeployments({ tr, bytes, button, layer, field, t
   let pending = 0;
   function wrapped(run) { return async () => { const valid = current(); pending++; try { await run(valid); } finally { pending--; } }; }
   async function command(body, valid) { const data = await call(body); if (!valid()) return null; await loadModels(); if (valid()) await load(); return data; }
+  async function chat(row, valid) {
+    await loadModels();
+    if (!valid()) return;
+    const session = await createSession({ project_id: navigation.workspace().projectId || "default",
+      model_id: "local-model." + row.id, title: row.name });
+    if (valid()) navigation.select(session.project_id, session.id);
+  }
+  function startAndVerify(row) {
+    const view = layer(tr("startVerify"));
+    const status = element("p", { text: tr("service.starting"), attrs: { role: "status", "aria-live": "polite" } });
+    const validTarget = current(), valid = () => validTarget() && !view.signal.aborted;
+    let needsApproval = false;
+    const tryAgain = button("retry", run), continueChat = button("chat", async () => {
+      continueChat.disabled = true;
+      try { await chat(row, valid); if (valid()) view.dispose(); }
+      catch (e) { if (valid()) status.textContent = errorMessage(e); }
+      finally { continueChat.disabled = false; }
+    });
+    tryAgain.hidden = continueChat.hidden = true;
+    view.body.append(status);
+    view.footer.append(button("close", () => view.close()), tryAgain, continueChat);
+    void run();
+    async function run() {
+      if (!valid() || tryAgain.disabled) return;
+      tryAgain.disabled = true; tryAgain.hidden = true;
+      status.textContent = tr("service.starting");
+      let watching = true;
+      const progress = async () => {
+        while (valid() && watching) {
+          try {
+            const state = (await load({ lifecycle: true, signal: view.signal }))?.deployments?.[row.id];
+            if (valid() && watching && state)
+              status.textContent = tr(state.service_state === "ready" ? "verifying" : `service.${state.service_state}`);
+          } catch { /* The command reports an actionable error. */ }
+          await new Promise(resolve => setTimeout(resolve, 750));
+        }
+      };
+      void progress();
+      try {
+        const result = await call({ action: "start_verify", id: row.id, allow_unknown: needsApproval }, view.signal);
+        watching = false;
+        if (!valid()) return;
+        status.textContent = result.verified ? tr(result.tools ? "verifiedTools" : "verifiedReply") :
+          result.error || tr("unverified");
+        continueChat.hidden = !(result.verified || result.reply);
+        tryAgain.hidden = result.verified;
+        void load();
+      } catch (e) {
+        if (valid()) {
+          needsApproval = e.code === "local_model_resource_approval";
+          status.textContent = needsApproval ? tr("resourceAttemptNotice") : errorMessage(e);
+          tryAgain.hidden = false;
+        }
+      } finally {
+        watching = false; tryAgain.disabled = false;
+        tryAgain.textContent = tr(needsApproval ? "tryStart" : "retry");
+      }
+    }
+  }
   function presentation(row) {
     const actions = [];
     const running = ["starting", "loading", "ready", "stopping"].includes(row.service_state);
@@ -24,9 +83,7 @@ export function createLocalModelDeployments({ tr, bytes, button, layer, field, t
       primary = act("stop", { action: "stop", id: row.id });
       actions.push(button("forceStop", () => confirm("forceStopNotice", { action: "stop", id: row.id, force: true })));
     } else {
-      primary = row.runtime.backend === "cpu" || row.config.allow_uncertain_resources
-        ? act("start", { action: "start", id: row.id })
-        : button("start", () => confirm("resourceAttemptNotice", { action: "start", id: row.id, allow_unknown: true }));
+      primary = button("startVerify", () => startAndVerify(row));
       configure = button("configure", () => edit(row.installation, row));
       actions.push(button("duplicate", () => edit(row.installation, row, true)));
       if (snapshot().installations[row.installation]?.recipe_ref) actions.push(button("switchVersion", () => switchVersion(row)));
@@ -34,10 +91,11 @@ export function createLocalModelDeployments({ tr, bytes, button, layer, field, t
       actions.push(button("deleteDeployment", () => confirm("deleteDeploymentNotice", { action: "deployment_delete", id: row.id, deployment_revision: row.revision })));
     }
     if (row.service_state === "ready") {
+      configure = button("connection", () => web(row));
       actions.unshift(button("chat", wrapped(async valid => {
-        try { await loadModels(); if (!valid()) return; const session = await createSession({ project_id: navigation.workspace().projectId || "default", model_id: "local-model." + row.id, title: row.name }); if (valid()) navigation.select(session.project_id, session.id); }
+        try { await chat(row, valid); }
         catch (e) { if (valid()) showError(e); }
-      })), button("web", () => web(row)), button("verify", wrapped(async valid => { const view = layer(tr("verify")), text = element("p", { text: tr("verifying"), attrs: { role: "status" } }); view.body.append(text); view.update({ beforeClose: () => !text.dataset.busy }); text.dataset.busy = "1";
+      })), button("verify", wrapped(async valid => { const view = layer(tr("verify")), text = element("p", { text: tr("verifying"), attrs: { role: "status" } }); view.body.append(text); view.update({ beforeClose: () => !text.dataset.busy }); text.dataset.busy = "1";
         try { const result = await command({ action: "verify", id: row.id }, valid); if (valid() && result) text.textContent = result.verified ? tr(result.tools ? "verifiedTools" : "verifiedReply") : result.error || tr("unverified"); }
         catch (e) { if (valid()) text.textContent = errorMessage(e); } finally { delete text.dataset.busy; } })));
     }
@@ -72,7 +130,7 @@ export function createLocalModelDeployments({ tr, bytes, button, layer, field, t
         for (const row of options.runtimes || []) if (row.installation?.version_id && row.id?.startsWith("external-tool:")) runtime.append(element("option", { text: `${row.name || row.id} · ${row.version || ""}`, attrs: { value: row.id } }));
         if (previous) runtime.value = previous.runtime.ref;
         label.append(element("span", { text: tr("runtime") }), runtime); form.append(label);
-        backend = choice(form, "backend", ["cpu", "vulkan", "cuda", "metal"], previous?.runtime.backend || "cpu");
+        backend = choice(form, "backend", options.backends || ["cpu", "vulkan", "cuda", "metal"], previous?.runtime.backend || "cpu");
         form.append(element("p", { text: tr("importRuntimeNotice") }));
       }
       const controls = {};
@@ -81,13 +139,40 @@ export function createLocalModelDeployments({ tr, bytes, button, layer, field, t
       for (const key of switches) controls[key] = toggle(form, key, !!config[key]);
       const tools = toggle(form, "toolsCapability", (previous?.capabilities || options.capabilities || []).includes("tools"));
       form.append(element("p", { text: tr("configNotice") })); view.body.append(form);
-      if (options.requirements) view.body.append(element("p", { text: `${tr("ram")}: ${bytes(options.requirements.ram_bytes)} · ${tr("vram")}: ${bytes(options.requirements.vram_bytes)} · ${tr("profileEstimate")}` }));
+      const estimate = element("p", { attrs: { role: "status" } });
+      view.body.append(estimate, element("p", { text: tr("estimateNotice") }));
+      function readConfig() {
+        const effective = { ...config };
+        for (const key of numberFields) effective[key] = Number(controls[key].value);
+        for (const key of switches) effective[key] = controls[key].checked;
+        effective.reasoning_mode = controls.reasoning_mode.value;
+        return effective;
+      }
+      let estimateTimer, estimateRequest;
+      function scheduleEstimate() {
+        clearTimeout(estimateTimer); estimateRequest?.abort();
+        estimateTimer = setTimeout(async () => {
+          if (view.signal.aborted || !valid()) return;
+          const request = estimateRequest = new AbortController();
+          try {
+            const data = await call({ action:"estimate", installation, config:readConfig(),
+              backend:backend?.value || previous?.runtime.backend || options.backend || "cpu" }, request.signal);
+            if (valid() && !request.signal.aborted) estimate.textContent =
+              `${tr("estimate")} · ${tr("ram")} ${bytes(data.ram_bytes)} · ${tr("vram")} ${bytes(data.vram_bytes)}`;
+          } catch { if (!request.signal.aborted) estimate.textContent = ""; }
+        }, 220);
+      }
+      view.signal.addEventListener("abort", () => { clearTimeout(estimateTimer); estimateRequest?.abort(); }, { once:true });
+      form.addEventListener("input", scheduleEstimate); form.addEventListener("change", scheduleEstimate);
+      scheduleEstimate();
       const save = button("confirm", wrapped(async stillValid => {
         if (busy || !form.reportValidity()) return; busy = true; save.disabled = true; form.inert = true; status.textContent = tr("saving");
-        try { const effective = { ...config }; for (const key of numberFields) effective[key] = Number(controls[key].value); for (const key of switches) effective[key] = controls[key].checked; effective.reasoning_mode = controls.reasoning_mode.value;
+        try { const effective = readConfig();
           const capabilities = (previous?.capabilities || options.capabilities || ["text"]).filter(c => c !== "tools"); if (tools.checked) capabilities.push("tools");
           const body = { action: previous && !duplicate ? "deployment_update" : "deployment_create", name: name.value.trim(), config: effective, capabilities };
-          if (previous && !duplicate) Object.assign(body, { id: previous.id, deployment_revision: previous.revision }); else Object.assign(body, { installation, ...(runtime ? { runtime_ref:runtime.value, backend:backend.value } : {}) });
+          if (runtime && !runtime.value) throw Error(tr("noCompatibleRuntime"));
+          if (runtime) Object.assign(body, { runtime_ref:runtime.value, backend:backend.value });
+          if (previous && !duplicate) Object.assign(body, { id: previous.id, deployment_revision: previous.revision }); else Object.assign(body, { installation });
           await command(body, stillValid); if (stillValid()) view.dispose();
         } catch (e) { if (stillValid()) status.textContent = errorMessage(e); } finally { busy = false; save.disabled = false; form.inert = false; }
       })); form.addEventListener("submit", e => { e.preventDefault(); save.click(); }); view.footer.append(button("cancel", () => view.close()), save); status.textContent = "";
@@ -96,12 +181,44 @@ export function createLocalModelDeployments({ tr, bytes, button, layer, field, t
   function choice(form, key, values, value) { const label = element("label", { className: "extension-field" }), select = element("select", { attrs: { name:key } }); for (const v of values) select.append(element("option", { text: tr(`${key}.${v}`), attrs: { value:v } })); select.value = value; label.append(element("span", { text: tr(key) }), select); form.append(label); return select; }
   async function logs(row) { const valid = current(), view = layer(tr("logs")), text = element("pre", { className: "local-model-requirements" }); view.body.append(text); const refresh = button("refresh", async () => { try { const data = await call({ action:"logs", id:row.id }); if (valid()) text.textContent = data.text || tr("noLogs"); } catch(e) { if (valid()) text.textContent = errorMessage(e); } }); view.footer.append(refresh); refresh.click(); }
   async function web(row) {
-    let access, key; const valid = current(), view = layer(tr("web"), () => { if (key) key.value = ""; access = null; }), status = element("p", { text: tr("webNotice"), attrs: { role:"status" } }); view.body.append(status);
-    try { access = await call({ action:"web_access", id:row.id }); if (!valid()) return;
+    let access, key; const target = current(), view = layer(tr("connection"), () => { if (key) key.value = ""; access = null; });
+    const valid = () => target() && !view.signal.aborted;
+    const status = element("p", { text: tr(isRemoteTarget() ? "remoteConnectionNotice" : "connectionNotice"), attrs: { role:"status" } }); view.body.append(status);
+    async function checkConnection() {
+      if (!valid() || !access) return false;
+      const latest = (await load({ lifecycle:true, signal:view.signal })).deployments?.[row.id];
+      if (!valid() || !access) return false;
+      if (latest?.service_state === "ready" && latest.web_url === access.url &&
+          (!access.started_at || latest.started_at === access.started_at)) return true;
+      if (key) key.value = "";
+      access = null; status.textContent = tr("connectionChanged");
+      for (const control of view.element.querySelectorAll(".local-model-connection-row input, .local-model-connection-row button, .local-model-open-web")) {
+        control.disabled = true;
+        if (control instanceof HTMLInputElement) control.value = "";
+      }
+      return false;
+    }
+    try { access = await call({ action:"web_access", id:row.id }, view.signal); if (!valid()) return;
       if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(access.url)) throw Error(tr("operationFailed"));
-      key = element("input", { attrs: { type:"password", readonly:"", autocomplete:"off", "aria-label":tr("temporaryKey") } }); key.value = access.key; view.body.append(key);
-      view.footer.append(button("copyKey", async () => { try { await copyText(key.value); status.textContent = tr("keyCopied"); } catch(e) { status.textContent = errorMessage(e); } }), button(isRemoteTarget() ? "openTargetWeb" : "openWeb", async () => { try { if (valid()) await createApplicationClient().call("system.open", { target:access.url }); } catch(e) { if (valid()) status.textContent = errorMessage(e); } }));
+      const form = element("div", { className:"extension-settings-form" });
+      for (const [label, value] of [["webAddress", access.url], ["apiAddress", access.api_base || access.url + "/v1"], ["apiModel", access.model], ["temporaryKey", access.key]]) {
+        if (!value) continue;
+        const line = element("div", { className:"local-model-connection-row" });
+        const input = field(line, label, value);
+        input.readOnly = true; input.spellcheck = false;
+        if (label === "temporaryKey") { key = input; key.type = "password"; key.autocomplete = "off"; }
+        line.append(button(label === "temporaryKey" ? "copyKey" : "copyValue", async () => {
+          if (!valid()) return;
+          try { if (await checkConnection()) { await copyText(input.value); if (valid()) status.textContent = tr(label === "temporaryKey" ? "keyCopied" : "valueCopied"); } }
+          catch (e) { if (valid()) status.textContent = errorMessage(e); }
+        }));
+        form.append(line);
+      }
+      view.body.append(form);
+      const open = button(isRemoteTarget() ? "openTargetWeb" : "openWeb", async () => { try { if (await checkConnection()) await createApplicationClient().call("system.open", { target:access.url }); } catch(e) { if (valid()) status.textContent = errorMessage(e); } });
+      open.classList.add("local-model-open-web");
+      view.footer.append(open);
     } catch(e) { if (valid()) status.textContent = errorMessage(e); }
   }
-  return { presentation, edit, hasPendingChanges: () => pending > 0 };
+  return { presentation, edit, startAndVerify, hasPendingChanges: () => pending > 0 };
 }

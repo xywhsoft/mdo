@@ -100,13 +100,13 @@ static bool LmAsset(cstr Id,const xvalue* F,xroot Root,cstr Native,cstr StoreId,
  if(!Ok)LmFail(E,Report.Detail[0]?Report.Detail:"Cannot commit the verified model resource");
  if(Ok){char* Resume=xrtFormat("%s.resume.json",Partial);if(Resume)xrtRootRemove(Root,Resume);xrtFree(Resume);}xrtFree(Blob);xrtFree(Partial);xrtFree(Ledger);return Ok;
 }
-static bool LmImport(cstr Id,const xvalue* J,xroot Root,cstr Native,xcancel* Cancel,char E[512]){
- cstr Path=LmStr(J,"source_path");char* Parent=xrtPathParent(Path);cstr Leaf=strrchr(Path,'/'),Back=strrchr(Path,'\\');if(Back&&(!Leaf||Back>Leaf))Leaf=Back;Leaf=Leaf?Leaf+1:Path;
+static xvalue* LmImportAsset(cstr Id,cstr Path,cstr Role,bool Copy,xroot Root,cstr Native,xcancel* Cancel){
+ char* Parent=xrtPathParent(Path);cstr Leaf=strrchr(Path,'/'),Back=strrchr(Path,'\\');if(Back&&(!Leaf||Back>Leaf))Leaf=Back;Leaf=Leaf?Leaf+1:Path;
  xroot InputRoot=Parent?xrtRootOpen(Parent):NULL;xfile In=LmFile(InputRoot,Leaf,XFILE_READ);uint64 Size=0;uint8 Magic[8];bool Ok=In&&xrtFileSize(In,&Size)&&Size>=8&&Size<=MD_LOCAL_ASSET_BYTES&&xrtReadFull(In,Magic,8,NULL)&&!memcmp(Magic,"GGUF",4)&&(Magic[4]==2||Magic[4]==3)&&!Magic[5]&&!Magic[6]&&!Magic[7];
- bool Copy=!strcmp(LmStr(J,"kind"),"copy");char Hash[65]={0};Ok=Ok&&LmHash(In,Size,Hash,Cancel,NULL);
+ char Hash[65]={0};Ok=Ok&&LmHash(In,Size,Hash,Cancel,NULL);
  /* Hash before allocating storage: importing a shared file needs no second weight-sized temporary copy. */
  char* Partial=NULL,*Blob=NULL;if(Ok&&Copy&&!LmBlob(Root,Hash,Size,Cancel)){
-  Partial=xrtFormat("partial/%s.import",Id);Blob=xrtFormat("blobs/%s",Hash);
+  Partial=xrtFormat("partial/%s.%s.import",Id,Role);Blob=xrtFormat("blobs/%s",Hash);
   xfile Out=Partial&&MdoHomeDiskSpace(Native,Size)?LmFile(Root,Partial,XFILE_WRITE|XFILE_CREATE|XFILE_TRUNCATE):NULL;char Copied[65]={0};
   Ok=Out&&LmHash(In,Size,Copied,Cancel,Out)&&!strcmp(Hash,Copied)&&xrtFlush(Out);xrtClose(Out);
   if(Ok)Ok=Blob&&xrtRootFileRename(Root,Partial,Blob,false);
@@ -125,8 +125,30 @@ static bool LmImport(cstr Id,const xvalue* J,xroot Root,cstr Native,xcancel* Can
    xrtFree(R);xrtFree(Blob);if(Same){snprintf(ReferencedStore,33,"%s",K.Data);break;}
   }xrtValueRelease(Roots);
  }
- if(Ok){xrtMutexLock(g_Lm.Lock);xvalue* Before=xrtValueClone(g_Lm.State),*Job=LmEdit("installations",Id),*File=xrtValueObject(),*Assets=xrtValueArray();Ok=Before&&Job&&File&&Assets&&(Copy||LmPut(Job,"source_store",ReferencedStore))&&(!ReferencedStore[0]||LmPut(Job,"store",ReferencedStore))&&LmPut(File,"sha256",Hash)&&xrtValueObjectSetNew(File,XRT_STR_LITERAL("bytes"),xrtValueUInt(Size))&&LmPut(File,"path",Copy?"model.gguf":Path)&&xrtValueObjectSetNew(File,XRT_STR_LITERAL("owned"),xrtValueBool(Copy))&&xrtValueArrayAppend(Assets,File)&&xrtValueObjectSet(Job,XRT_STR_LITERAL("assets"),Assets);Ok=LmCommit(Before,Ok);xrtValueRelease(File);xrtValueRelease(Assets);xrtMutexUnlock(g_Lm.Lock);}
- if(!Ok)LmFail(E,"Import failed: expected a readable GGUF v2/v3 file, sufficient free space and an unchanged source");
+ xvalue* File=Ok?xrtValueObject():NULL;
+ if(File&&LmPut(File,"role",Role)&&LmPut(File,"sha256",Hash)&&
+    xrtValueObjectSetNew(File,XRT_STR_LITERAL("bytes"),xrtValueUInt(Size))&&
+    LmPut(File,"path",Copy?(!strcmp(Role,"weights")?"model.gguf":"mmproj.gguf"):Path)&&
+    xrtValueObjectSetNew(File,XRT_STR_LITERAL("owned"),xrtValueBool(Copy))&&
+    (Copy||LmPut(File,"source_store",ReferencedStore)))return File;
+ xrtValueRelease(File);return NULL;
+}
+static bool LmImport(cstr Id,const xvalue* J,xroot Root,cstr Native,xcancel* Cancel,char E[512]){
+ bool Copy=!strcmp(LmStr(J,"kind"),"copy");cstr Projector=LmStr(J,"projector_path");
+ xvalue* Assets=xrtValueArray();
+ xvalue* File=LmImportAsset(Id,LmStr(J,"source_path"),"weights",Copy,Root,Native,Cancel);
+ xvalue* Vision=File&&Projector[0]?LmImportAsset(Id,Projector,"mmproj",Copy,Root,Native,Cancel):NULL;
+ bool Ok=Assets&&File&&(!Projector[0]||Vision)&&xrtValueArrayAppend(Assets,File)&&
+    (!Vision||xrtValueArrayAppend(Assets,Vision));
+ if(Ok){
+  xrtMutexLock(g_Lm.Lock);xvalue* Before=xrtValueClone(g_Lm.State),*Job=LmEdit("installations",Id);
+  cstr Source=LmStr(File,"source_store");
+  Ok=Before&&Job&&(Copy||LmPut(Job,"source_store",Source))&&(!Source[0]||LmPut(Job,"store",Source))&&
+    xrtValueObjectSet(Job,XRT_STR_LITERAL("assets"),Assets);
+  Ok=LmCommit(Before,Ok);xrtMutexUnlock(g_Lm.Lock);
+ }
+ xrtValueRelease(Vision);xrtValueRelease(File);xrtValueRelease(Assets);
+ if(!Ok)LmFail(E,"Import failed: check that the model and optional projector are readable GGUF v2/v3 files, unchanged and fit on disk");
  return Ok;
 }
 #include "services.inc.c"
@@ -157,7 +179,7 @@ bool MdoLocalModelsInit(xnetengine* Engine){
  snprintf(g_Lm.Owner,33,"%s",LmStr(g_Lm.State,"owner"));if(!Exists&&!g_Lm.Fault&&!LmSave())g_Lm.Fault=true;
  xvalue* Jobs=xrtValueObjectEdit(g_Lm.State,XRT_STR_LITERAL("installations"));bool Changed=false;for(size_t I=0;I<xrtValueCount(Jobs);I++){xstrview Key={0};xrtValueObjectAt(Jobs,I,&Key);xvalue* J=xrtValueObjectEdit(Jobs,Key);cstr State=LmStr(J,"state");if(!strcmp(State,"queued")||!strcmp(State,"installing")||!strcmp(State,"removing")){LmPut(J,"state",!strcmp(State,"removing")?"cleanup_pending":"interrupted");Changed=true;}if(LmGet(J,"plan")){char E[512]={0};if(!LmPins(Key.Data,J,E)){LmPut(J,"state","attention");LmPut(J,"error",E);Changed=true;}}}
  if(Changed&&!LmSave())g_Lm.Fault=true;
- g_Lm.Thread=xrtThreadCreate(LmWorker,NULL,0);const MdoModelLocalAuthority Authority={MdoLocalModelCatalog,MdoLocalModelOwned,MdoLocalModelResolve,MdoLocalModelEnsure,MdoLocalModelCallBegin,MdoLocalModelCallEnd};MdoModelManagerSetLocalAuthority(&Authority);return g_Lm.Thread!=NULL;
+ g_Lm.Thread=xrtThreadCreate(LmWorker,NULL,0);const MdoModelLocalAuthority Authority={MdoLocalModelCatalog,MdoLocalModelOwned,MdoLocalModelResolve,MdoLocalModelCallBegin,MdoLocalModelCallEnd};MdoModelManagerSetLocalAuthority(&Authority);return g_Lm.Thread!=NULL;
 }
 void MdoLocalModelsStop(void){if(!g_Lm.Lock)return;xrtMutexLock(g_Lm.Lock);g_Lm.Stopping=true;xcancel* Active=xrtCancelRef(g_Lm.ActiveCancel),*Stop=xrtCancelRef(g_Lm.Stop);xrtMutexUnlock(g_Lm.Lock);xrtCancelRequest(Stop);xrtCancelRequest(Active);xrtCancelDestroy(Active);xrtCancelDestroy(Stop);}
 void MdoLocalModelsUnit(void){if(!g_Lm.Lock)return;MdoLocalModelsStop();if(g_Lm.Thread){xrtThreadWait(g_Lm.Thread);xrtThreadDestroy(g_Lm.Thread);}/* A download-center resume can own the writer on its dispatcher thread. */xrtMutexLock(g_Lm.Writer);xrtMutexUnlock(g_Lm.Writer);xrtMutexLock(g_Lm.Configurations);xrtMutexUnlock(g_Lm.Configurations);LmsUnit();for(size_t I=0;I<LM_LIMIT;I++){xrtClose(g_Lm.Stores[I].File);xrtFree(g_Lm.Stores[I].Path);MdoExtensionsRelease(g_Lm.Pins[I].Recipe);MdoExtensionsRelease(g_Lm.Pins[I].Runtime);}xrtValueRelease(g_Lm.State);xrtCancelDestroy(g_Lm.Stop);xrtMutexDestroy(g_Lm.Writer);xrtMutexDestroy(g_Lm.Configurations);xrtMutexDestroy(g_Lm.Lock);memset(&g_Lm,0,sizeof(g_Lm));}

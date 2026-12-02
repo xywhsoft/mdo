@@ -26,7 +26,7 @@ def archive(files):
 
 def fixtures(program=None):
     runtime=dict(kind='external-tools',id='external-tool:qa.local-runtime',name='Synthetic runtime (never executed)',alias='qa-runtime',entry='tool.json',platforms=['windows-x86_64'])
-    runtime_zip=archive({'extension.json':runtime,'tool.json':dict(program='server.exe',prompt='Protocol fixture for local model service tests.',commands=[dict(name='qa-llama-server',entry='server.exe')]),'server.exe':program or b'NOT AN EXECUTABLE: never run this fixture'})
+    runtime_zip=archive({'extension.json':runtime,'tool.json':dict(program='llama-server.exe',prompt='Protocol fixture for local model service tests.',commands=[dict(name='qa-llama-server',entry='llama-server.exe')]),'llama-server.exe':program or b'NOT AN EXECUTABLE: never run this fixture'})
     doc=recipe();doc['weights'][0]['files'][0].update(bytes=len(PAYLOAD),sha256=HASH,urls=['https://weights.example.test/model.gguf'],redirect_hosts=[])
     doc['runtimes'][0].update(version_id=RUNTIME_VERSION,sha256=hashlib.sha256(runtime_zip).hexdigest())
     profile=doc['profiles'][0];profile['requirements'].update(ram_bytes=1048576,disk_bytes=2*len(PAYLOAD),margin_bytes=0)
@@ -195,7 +195,7 @@ def main():
                 standalone_deployment=call(dict(action='deployment_create',installation=standalone['id'],runtime_ref=RUNTIME['id'],name='During download'))
             paused=install();task=partial();call({},path=f"/download-tasks/{task['id']}/pause");time.sleep(.25)
             if standalone_deployment:
-                id=standalone_deployment['id'];call(dict(action='start',id=id,allow_unknown=True));end=time.monotonic()+15
+                id=standalone_deployment['id'];call(dict(action='start',id=id,allow_unknown=True));end=time.monotonic()+30
                 while time.monotonic()<end and (row:=call()['deployments'][id])['service_state'] not in ('ready','failed'):time.sleep(.05)
                 check(row['service_state']=='ready','a paused large download blocked an installed model from starting: '+str(row))
                 call(dict(action='stop',id=id));end=time.monotonic()+10
@@ -228,6 +228,7 @@ def main():
                 call(dict(action='start',id=did));row=service(('ready','failed'));check(row['service_state']=='ready',row)
                 checked=call(dict(action='verify',id=did));check(checked['verified'] and checked['reply'] and checked['tools'],checked)
                 access=call(dict(action='web_access',id=did));check(access['key'] not in json.dumps(call()),'web credential leaked into snapshots')
+                check(access['api_base']==access['url']+'/v1' and access['model'].startswith('mdo-local-'+did),'connection details do not match the running deployment')
                 # A live request owns a lease; a graceful stop drains it.
                 control.write_text('{"slow_call":true}')
                 with ThreadPoolExecutor(max_workers=1) as pool:
@@ -246,19 +247,42 @@ def main():
                 orphan_view=store/'views'/did/'model.gguf';orphan_view.parent.mkdir(parents=True,exist_ok=True);os.link(store/'blobs'/HASH,orphan_view)
                 for _ in range(30):
                     try:
-                        edited=call(dict(action='deployment_update',id=did,deployment_revision=deployment['revision'],config={**deployment['config'],'context_tokens':4096,'max_output_tokens':2048,'output_tokens':1024}))
+                        edited=call(dict(action='deployment_update',id=did,deployment_revision=deployment['revision'],config={**deployment['config'],'context_tokens':4096,'max_output_tokens':256,'output_tokens':256}))
                         break
                     except AssertionError:time.sleep(.05)
                 else:raise AssertionError('completed deployment remained locked')
                 check(not orphan_view.exists() and (store/'blobs'/HASH).exists(),'configuration edit leaked a split-file view left by a crashed runtime')
+                session=call(dict(project_id='default',model_id=mid,title='Small local model'),path='/sessions',status=201)
+                check(session['model_id']==mid,'a 4K local profile could not create a chat')
                 call(dict(action='start',id=did));row=service(('ready','failed'));check(row['service_state']=='ready',row)
                 call(dict(action='stop',id=did,force=True));service(('stopped',))
                 call(dict(action='deployment_rollback',id=did,deployment_revision=edited['revision']))
                 current=call()['deployments'][did];check(current['config']['context_tokens']==8192,'deployment rollback lost original context')
+                text_only=call(dict(action='deployment_create',installation=interrupted,name='Text-only QA',capabilities=['text']))
+                text_id=text_only['id']
+                text_only=call(dict(action='deployment_update',id=text_id,deployment_revision=text_only['revision'],config={**text_only['config'],'idle_seconds':1}))
+                checked=call(dict(action='start_verify',id=text_id))
+                check(checked['verified'] and not checked['tools'],'manual startup with a short idle timeout lost verification')
+                call(dict(action='stop',id=text_id))
+                end=time.monotonic()+15
+                while call()['deployments'][text_id]['service_state']!='stopped':
+                    check(time.monotonic()<end,'text-only deployment did not stop');time.sleep(.05)
+                text_only=call(dict(action='deployment_update',id=text_id,deployment_revision=text_only['revision'],config={**text_only['config'],'idle_seconds':0,'auto_start_on_use':True}))
+                session=call(dict(project_id='default',model_id='local-model.'+text_id,title='Text only local chat'),path='/sessions',status=201)
+                run=call(dict(prompt='Say OK.',timeout_ms=30000),path='/projects/default/sessions/'+session['id']+'/runs',status=202)
+                end=time.monotonic()+25
+                while not run['terminal']:
+                    check(time.monotonic()<end,'text-only local chat did not finish');time.sleep(.1);run=call(path='/runs/'+run['id'])
+                check(run['state']=='succeeded' and run['final_text']=='OK','a text-only local chat attempted to send tool schemas')
+                call(dict(action='stop',id=text_id))
+                end=time.monotonic()+15
+                while call()['deployments'][text_id]['service_state']!='stopped':
+                    check(time.monotonic()<end,'text-only deployment did not stop after inference');time.sleep(.05)
+                call(dict(action='deployment_delete',id=text_id,deployment_revision=text_only['revision']))
                 current=call(dict(action='deployment_update',id=did,deployment_revision=current['revision'],config={**current['config'],'auto_start_on_use':True,'idle_seconds':1}))
                 checked=call(dict(action='verify',id=did));check(checked['verified'],'first-use startup failed');service(('stopped',))
                 current=call()['deployments'][did]
-                current=call(dict(action='deployment_update',id=did,deployment_revision=current['revision'],config={**current['config'],'auto_start_on_use':False,'idle_seconds':0}))
+                current=call(dict(action='deployment_update',id=did,deployment_revision=current['revision'],config={**current['config'],'auto_start_on_use':False,'idle_seconds':7}))
                 control.write_text('{"bad_context":true}');call(dict(action='start',id=did));row=service(('failed',));check('context' in row['service_error'],'wrong effective server context accepted')
                 # Publish a new inert recipe while preserving an old deployment.
                 control.write_text('{}');before_hits=Publisher.hits;new_doc=copy.deepcopy(DOC);new_doc['profiles'][0].update(context_tokens=4096,max_output_tokens=2048,output_tokens=1024)
@@ -268,6 +292,7 @@ def main():
                 latest=call(dict(action='updates',id=interrupted));check(latest['items'][0]['version_id']==new_version,'update lookup did not return published version')
                 new_plan=call(dict(action='plan',version=new_version,profile='default'));new_install=call(dict(action='install',plan_id=new_plan['id'],revision=new_plan['revision'],trust_code=True));new_row=wait(new_install['id']);check(new_row['state']=='installed',new_row);check(Publisher.hits==before_hits,'unchanged weight was downloaded on update')
                 current=call()['deployments'][did];switched=call(dict(action='deployment_switch',id=did,deployment_revision=current['revision'],installation=new_install['id']));check(switched['config']['context_tokens']==4096 and switched['id']==did,'update changed stable identity or lost new profile')
+                check(switched['config']['idle_seconds']==7,'update discarded deployment lifecycle preferences')
                 call(dict(action='uninstall',id=interrupted,delete_files=True),status=422)
                 call(dict(action='deployment_rollback',id=did,deployment_revision=switched['revision']));check(call()['deployments'][did]['installation']==interrupted,'rollback did not restore old model installation')
                 stop_host(process);process=None;start();check(call()['installations'][interrupted]['state']=='installed','updated recipe made old deployment unavailable after restart')

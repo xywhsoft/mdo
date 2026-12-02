@@ -1,6 +1,14 @@
 # 本地模型客户端
 
-当前已包含商店查询、安装和资源管理、部署配置、llama.cpp 服务启停、模型接入及验证。Windows CPU 和 AMD Vulkan 已完成真实模型闭环；Linux、macOS、CUDA 仍待实机验收。
+## 1.0.0 部署与连接信息
+
+从模型商店安装后，在「本机模型」选择「启动并验证」。模型启动、流式验证及工具验证在同一次操作中进行，完成后可以直接开始对话。等待启动的请求和正在验证的请求均计入空闲停止判断。部署服务正在运行时，列表提供「连接信息」，可分别复制网页地址、兼容 OpenAI 的 API 地址、模型标识和临时密钥。连接信息只适用于运行模型的设备，复制或打开时会确认实例仍是同一个。
+
+导入可在目标设备上浏览 GGUF 文件，也可附加图片投影文件。新导入的部署建议使用 8K 上下文，为 Agent 指令和图片留出空间，可按硬件调整。已有导入部署允许更换兼容的 llama.cpp 运行库和后端。切换模型版本时保留用户修改过的参数和启动策略，未修改项采用新方案的值。部署编辑随上下文和并发重新估算内存，支持读取可查询的 NVIDIA CUDA 剩余显存，其他设备显示检测边界。
+
+`tools/runtime/build/package_local_model_candidates.py` 可生成 Linux glibc CPU、Windows CUDA 以及 Qwen3 4B 和 Qwen3-VL 2B 的候选目录。CUDA 版使用系统安装的 CUDA 13.5 库，Linux 版附带固定版本的 llama.cpp 动态库。候选包可用 `tests/test_local_model_packages.py --validation-only` 验证，实际设备验收和目录发布另行执行。
+
+当前已包含商店查询、安装和资源管理、部署配置、llama.cpp 服务启停、模型接入及验证。Windows CPU 和 AMD Vulkan 已完成真实模型闭环。Linux glibc CPU 服务端已在 WSL 完成真实模型安装、启动、流式回复、工具验证和重启。macOS 和 CUDA 仍待实机验收。
 
 开发与测试使用单线程、当前项目原目录及已有宿主，不复制 app / SDK。真实验收只下载固定的小模型与 CPU/Vulkan 两份运行库，权重约 610 MiB。
 
@@ -73,9 +81,9 @@
 
 服务由附带的原生 model-supervisor 托管：Windows Job、POSIX 进程组与父进程管道生命线。不凭旧 PID 接管进程。默认回环监听，环境变量传递临时 API Key，日志脱敏，单次磁盘日志最多 4 MiB。启动检查文件大小和完整 SHA-256、固定运行库身份，再检查健康、模型随机别名、有效每槽上下文和并发数。
 
-新增操作：`hardware`、`deployment_options`、`deployment_create/update/delete/rollback`、`start/stop`、`logs`、`verify`、`web_access`。编辑与删除使用 `deployment_revision`；`web_access` 仅在用户明确打开运行时网页时经受保护的 POST 返回本次运行凭据，不出现在 GET 快照。
+`start_verify` 在同一次操作中启动模型、持有运行实例并执行验证。`estimate` 按当前配置计算资源需求。编辑与删除使用 `deployment_revision`。用户打开「连接信息」时，受保护的 `web_access` POST 返回本次运行凭据，GET 快照只提供网页地址和运行状态。
 
-硬件检测区分可用内存和 GPU 标称容量；目前不声称能精确读取可用显存。GPU 或检测不完整时，需明确启用允许尝试启动。目录要求是预设参考值，改变上下文/并发后须重新评估。多分片 GGUF 使用同盘硬链接视图，不复制权重。
+硬件检测区分可用内存、GPU 标称容量和可查询的剩余显存。资源不足或无法判断时，可降低配置或在「启动并验证」中选择「尝试启动」。改变上下文或并发后会重新估算。多分片 GGUF 使用同盘硬链接视图，避免复制权重。
 
 `verify` 通过真实产品调用链检查流式回复及工具声明→结果→继续回复，不执行模型提议的实际工具；验证指纹绑定权重、运行库、模板、能力和有效参数，临时端口变化不使其失效。
 

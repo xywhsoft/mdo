@@ -17,7 +17,8 @@ def pack(path,files):
     with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
         for name,data in sorted(files.items()):
             if isinstance(data,dict):data=json.dumps(data,ensure_ascii=False,indent=2)+'\n'
-            z.writestr(zip_info(name,0o100755 if name.endswith('.exe') else 0o100644),data)
+            executable=name.endswith('.exe') or name=='llama-server'
+            z.writestr(zip_info(name,0o100755 if executable else 0o100644),data)
 def build(assets,output):
     output.mkdir(parents=True,exist_ok=True);license_path=assets/'llama-b12477-LICENSE'
     if not license_path.exists():

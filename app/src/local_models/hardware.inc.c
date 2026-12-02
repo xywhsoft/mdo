@@ -30,7 +30,7 @@ static xvalue* LmHardware(void){
  xvalue* Out=NULL;
 #if defined(_WIN32)
  char* System=xrtEnvGet("SystemRoot");char* Program=System?xrtFormat("%s/System32/WindowsPowerShell/v1.0/powershell.exe",System):NULL;
- const cstr Args[]={"-NoLogo","-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop';$o=Get-CimInstance Win32_OperatingSystem;$g=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;capacity_bytes=[uint64]$_.AdapterRAM;available_known=$false} });@{ram_bytes=[uint64]$o.TotalVisibleMemorySize*1024;available_ram_bytes=[uint64]$o.FreePhysicalMemory*1024;os_version=$o.Version;gpus=$g} | ConvertTo-Json -Compress -Depth 4"};
+ const cstr Args[]={"-NoLogo","-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop';$o=Get-CimInstance Win32_OperatingSystem;$g=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;capacity_bytes=[uint64]$_.AdapterRAM;available_known=$false} });$n=@();$nv=@(\"$env:SystemRoot/System32/nvidia-smi.exe\",\"$env:ProgramFiles/NVIDIA Corporation/NVSMI/nvidia-smi.exe\") | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1;if($nv){$n=@(& $nv --query-gpu=memory.total,memory.free --format=csv,noheader,nounits 2>$null | ForEach-Object {if($_ -match '^\\s*(\\d+)\\s*,\\s*(\\d+)\\s*$'){@{capacity_bytes=[uint64]$Matches[1]*1MB;available_bytes=[uint64]$Matches[2]*1MB}}})};@{ram_bytes=[uint64]$o.TotalVisibleMemorySize*1024;available_ram_bytes=[uint64]$o.FreePhysicalMemory*1024;os_version=$o.Version;gpus=$g;cuda_devices=$n} | ConvertTo-Json -Compress -Depth 4"};
  if(Program)Out=LmHardwareRun(Program,Args,sizeof(Args)/sizeof(*Args));
  xrtFree(Program);xrtFree(System);
 #elif defined(__linux__)
@@ -46,5 +46,31 @@ static xvalue* LmHardware(void){
  if(!Out)Out=xrtValueObject();
  LmPut(Out,"platform",MdoExtensionRuntimePlatform());LmCpuFeatures(Out);
  xrtValueObjectSetNew(Out,XRT_STR_LITERAL("ram_known"),xrtValueBool(LmUInt(Out,"available_ram_bytes")>0));
- xrtValueObjectSetNew(Out,XRT_STR_LITERAL("vram_available_known"),xrtValueBool(false));return Out;
+ xrtValueObjectSetNew(Out,XRT_STR_LITERAL("vram_available_known"),xrtValueBool(xrtValueCount(LmGet(Out,"cuda_devices"))>0));return Out;
+}
+static xvalue* LmMemoryEstimate(const xvalue* Job,const xvalue* Config,cstr Backend){
+ const xvalue* Profile=LmGet(LmGet(Job,"plan"),"profile"),*Needs=LmGet(Profile,"requirements");
+ const xvalue* Files=LmGet(Job,"assets");
+ uint64 Weights=0;
+ for(size_t I=0;I<xrtValueCount(Files);I++)Weights+=LmUInt(xrtValueArrayGet(Files,I),"bytes");
+ uint64 Ram=LmUInt(Needs,"ram_bytes")+LmUInt(Needs,"margin_bytes"),Vram=LmUInt(Needs,"vram_bytes");
+ uint64 Baseline=Profile?LmUInt(Profile,"context_tokens")*LmUInt(Profile,"parallel"):4096;
+ uint64 Requested=LmUInt(Config,"context_tokens")*LmUInt(Config,"parallel");
+ const uint64 HalfGiB=UINT64_C(536870912);
+ bool Gpu=strcmp(Backend,"cpu")!=0;
+ int64 Layers=0;MdoExtensionNumber(Config,"gpu_layers",&Layers);
+ if(!Ram)Ram=Weights+HalfGiB;
+ if(Gpu&&Layers&&!Vram)Vram=Weights+HalfGiB;
+ if(Baseline&&Requested>Baseline){
+  uint64 Scale=(Gpu&&Vram?Vram:Ram)/8;
+  if(Scale<HalfGiB/2)Scale=HalfGiB/2;
+  uint64 Extra=(Requested-Baseline)*Scale/Baseline;
+  if(Gpu&&Vram)Vram+=Extra;else Ram+=Extra;
+ }
+ xvalue* Out=xrtValueObject();
+ if(Out){
+  xrtValueObjectSetNew(Out,XRT_STR_LITERAL("ram_bytes"),xrtValueUInt(Ram));
+  xrtValueObjectSetNew(Out,XRT_STR_LITERAL("vram_bytes"),xrtValueUInt(Vram));
+ }
+ return Out;
 }

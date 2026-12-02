@@ -1108,7 +1108,7 @@ static char* MdoModelsResolveCredential(const MdoProviderEntry* pProvider,
 
 static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
     const MdoModelClientOptions* pOptions, MdoModelClientInfo* pInfo,
-    xllm_error* pError,const char* Access)
+    xllm_error* pError,const char* Access,const MdoModelManagedEndpoint* Bound)
 {
     MdoModelClientOptions Defaults;
     const MdoModelEntry* pModel = NULL;
@@ -1196,7 +1196,15 @@ static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
             &Profile, pError) ) return NULL;
     bool Online=MdoModelIsOnline(pCatalog,pModel->Id);
     MdoModelManagedEndpoint Local={0};bool Managed=MdoModelsLocalOwned(pModel->Id);
-    if(Managed){char Why[512]={0};if(!g_MdoModelsLocal.Resolve(pModel->Id,&Local,Why)){MdoModelProfileErrorInit(pError,"profile_local_model_stopped",Why);goto done;}Profile.sModel=Local.Alias;}
+    if (Managed) {
+        char Why[512]={0};
+        if (Bound) Local = *Bound;
+        else if (!g_MdoModelsLocal.Resolve(pModel->Id,&Local,Why)) {
+            MdoModelProfileErrorInit(pError,"profile_local_model_stopped",Why);
+            goto done;
+        }
+        Profile.sModel=Local.Alias;
+    }
     if(Online&&!Access){MdoModelsProfileError(pError,"Sign in to use online models");if(pError)pError->eCode=XLLM_ERROR_AUTH;goto done;}
     static const char* const Paths[]={"/api/v1/ai/chat/completions","/api/v1/ai/responses","/api/v1/ai/messages"};
     Endpoint=Managed?xrtStrDup(Local.Endpoint):Online?MdoModelsOnlineJoin(g_MdoModelsOnline.Origin,Paths[EndpointIndex]):MdoModelsResolveEndpoint(pProvider->Endpoints[EndpointIndex],pError);

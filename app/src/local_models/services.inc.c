@@ -2,7 +2,7 @@
 #define LMS_LOG_BYTES 16384u
 typedef struct LmInstance {
  char Id[33],State[24],Error[512],Alias[128],Key[96],Url[96],Log[LMS_LOG_BYTES];
- xthread *Thread,*Output; xprocess* Process;xcancel* Cancel;uint64 Started,LastUse;uint32 Calls;bool Stop,Force,AllowUnknown;
+ xthread *Thread,*Output; xprocess* Process;xcancel* Cancel;uint64 Started,LastUse;uint32 Calls,Waiters;bool Stop,AllowUnknown,NeedsApproval;
  MdoExtensionLease* RuntimeLease;MdoCliUse* CliUse;
 } LmInstance;
 static LmInstance g_Lms[LMS_COUNT];
@@ -41,7 +41,7 @@ static bool LmsRootParents(xroot Root,cstr Path){char* P=xrtStrDup(Path);if(!P)r
 static bool LmsFiles(const xvalue* Job,cstr Deployment,xroot Root,cstr Native,xcancel* Cancel,char** Model,char** Projector,char** Template,char E[512]){
  *Model=*Projector=*Template=NULL;const xvalue* Assets=LmGet(Job,"assets");size_t WeightCount=0;for(size_t K=0;K<xrtValueCount(Assets);K++)if(!LmStr(xrtValueArrayGet(Assets,K),"role")[0]||!strcmp(LmStr(xrtValueArrayGet(Assets,K),"role"),"weights"))WeightCount++;
  for(size_t K=0;K<xrtValueCount(Assets);K++){const xvalue* F=xrtValueArrayGet(Assets,K);cstr Hash=LmStr(F,"sha256"),Role=LmStr(F,"role");char* P=NULL;
-  if(!strcmp(LmStr(Job,"kind"),"reference")){P=xrtStrDup(LmStr(Job,"source_path"));char* Parent=xrtPathParent(P);xroot R=Parent?xrtRootOpen(Parent):NULL;cstr Leaf=strrchr(P,'/');cstr Back=strrchr(P,'\\');if(Back&&(!Leaf||Back>Leaf))Leaf=Back;Leaf=Leaf?Leaf+1:P;xfile In=LmFile(R,Leaf,XFILE_READ);char Actual[65];bool Ok=In&&LmHash(In,LmUInt(F,"bytes"),Actual,Cancel,NULL)&&!strcmp(Actual,Hash);xrtClose(In);xrtRootClose(R);xrtFree(Parent);if(!Ok){xrtFree(P);return LmFail(E,"The referenced model file is missing or changed");}}
+  if(!strcmp(LmStr(Job,"kind"),"reference")){P=xrtStrDup(!strcmp(Role,"mmproj")?LmStr(Job,"projector_path"):LmStr(Job,"source_path"));if(!P)return false;char* Parent=xrtPathParent(P);xroot R=Parent?xrtRootOpen(Parent):NULL;cstr Leaf=strrchr(P,'/');cstr Back=strrchr(P,'\\');if(Back&&(!Leaf||Back>Leaf))Leaf=Back;Leaf=Leaf?Leaf+1:P;xfile In=LmFile(R,Leaf,XFILE_READ);char Actual[65];bool Ok=In&&LmHash(In,LmUInt(F,"bytes"),Actual,Cancel,NULL)&&!strcmp(Actual,Hash);xrtClose(In);xrtRootClose(R);xrtFree(Parent);if(!Ok){xrtFree(P);return LmFail(E,"The referenced model file is missing or changed");}}
   else{if(!LmBlob(Root,Hash,LmUInt(F,"bytes"),Cancel))return LmFail(E,"Model resources failed their size or SHA-256 check");
    if(WeightCount>1&&(!Role[0]||!strcmp(Role,"weights"))){char* Source=xrtFormat("blobs/%s",Hash),*View=xrtFormat("views/%s/%s",Deployment,LmStr(F,"path"));xfileinfo Info;bool Exists=View&&xrtRootStat(Root,View,false,&Info);bool Ok=Source&&View&&LmsRootParents(Root,View)&&(!Exists||(Info.Type==XFILE_TYPE_FILE&&xrtRootRemove(Root,View)))&&xrtRootLinkHard(Root,Source,View);P=Ok?xrtFormat("%s/%s",Native,View):NULL;xrtFree(Source);xrtFree(View);if(!P)return LmFail(E,"Split GGUF files require a resource volume supporting hard links");}
    else P=xrtFormat("%s/blobs/%s",Native,Hash);
@@ -78,24 +78,36 @@ static xvalue* LmsGet(LmInstance* I,cstr Path,uint16* Status){
 }
 static bool LmsReady(LmInstance* I,const xvalue* C,char E[512]){
  uint16 Status=0;xvalue* Health=LmsGet(I,"/health",&Status);bool Healthy=Health&&!strcmp(LmStr(Health,"status"),"ok");xrtValueRelease(Health);if(!Healthy)return false;
- xvalue* Models=LmsGet(I,"/v1/models",NULL),*Props=LmsGet(I,"/props",NULL);const xvalue* Rows=LmGet(Models,"data");bool Identity=false;for(size_t K=0;K<xrtValueCount(Rows);K++)if(!strcmp(LmStr(xrtValueArrayGet(Rows,K),"id"),I->Alias))Identity=true;
+ xvalue* Models=LmsGet(I,"/v1/models",NULL),*Props=LmsGet(I,"/props",NULL);
+ if(!Models||!Props){xrtValueRelease(Models);xrtValueRelease(Props);return false;}
+ const xvalue* Rows=LmGet(Models,"data");bool Identity=false;for(size_t K=0;K<xrtValueCount(Rows);K++)if(!strcmp(LmStr(xrtValueArrayGet(Rows,K),"id"),I->Alias))Identity=true;
  bool Ok=Identity&&LmUInt(LmGet(Props,"default_generation_settings"),"n_ctx")==LmUInt(C,"context_tokens")&&LmUInt(Props,"total_slots")==LmUInt(C,"parallel");xrtValueRelease(Models);xrtValueRelease(Props);if(!Ok)LmFail(E,"The server identity, effective context or slot count differs from the deployment");return Ok;
 }
-static bool LmsPreflight(const xvalue* D,bool AllowUnknown,char E[512]){
+static bool LmsPreflight(const xvalue* D,const xvalue* Job,bool AllowUnknown,bool* NeedsApproval,char E[512]){
  bool Allowed=false;xrtValueGetBool(LmGet(LmGet(D,"config"),"allow_uncertain_resources"),&Allowed);AllowUnknown=AllowUnknown||Allowed;
- const xvalue* R=LmGet(D,"runtime");if(strcmp(LmStr(R,"platform"),MdoExtensionRuntimePlatform())||strcmp(LmStr(R,"engine"),"llama.cpp")||!LmOneOf(LmStr(R,"backend"),"cpu cuda vulkan metal"))return LmFail(E,"This runtime adapter or platform is unavailable");
-#if !defined(__APPLE__)
- if(!strcmp(LmStr(R,"backend"),"metal"))return LmFail(E,"The Metal backend requires macOS");
-#endif
- xvalue* H=LmHardware();const xvalue* Needs=LmGet(D,"requirements"),*Features=LmGet(R,"cpu_features");bool Known=false; xrtValueGetBool(LmGet(H,"cpu_features_known"),&Known);bool Ok=true;
+ const xvalue* R=LmGet(D,"runtime");
+ if(!LmRuntimeSupported(LmStr(R,"engine"),LmStr(R,"backend"),LmStr(R,"platform")))
+  return LmFail(E,"This runtime adapter or platform is unavailable");
+ cstr Backend=LmStr(R,"backend");
+ xvalue* H=LmHardware(),*Estimate=LmMemoryEstimate(Job,LmGet(D,"config"),Backend);
+ const xvalue* Features=LmGet(R,"cpu_features");bool Known=false;
+ xrtValueGetBool(LmGet(H,"cpu_features_known"),&Known);bool Ok=true;
  for(size_t K=0;Ok&&Known&&K<xrtValueCount(Features);K++){xstrview F={0};xrtValueGetString(xrtValueArrayGet(Features,K),&F);bool Found=false;const xvalue* Current=LmGet(H,"cpu_features");for(size_t N=0;N<xrtValueCount(Current);N++)if(xrtValueEqual(xrtValueArrayGet(Current,N),xrtValueArrayGet(Features,K)))Found=true;if(!Found)Ok=LmFail(E,"The CPU or operating system lacks an instruction set required by this runtime build");}
- uint64 Available=LmUInt(H,"available_ram_bytes"),Required=LmUInt(Needs,"ram_bytes")+LmUInt(Needs,"margin_bytes");if(Ok&&Available&&Required>Available)Ok=LmFail(E,"Available system memory is below the deployment requirement; lower the configuration or free memory");
- if(Ok&&!AllowUnknown&&(!Available||(!Needs)||strcmp(LmStr(R,"backend"),"cpu")))Ok=LmFail(E,"Resource availability is uncertain. Review RAM/VRAM requirements and explicitly allow an attempted start");
- xrtValueRelease(H);return Ok;
+ uint64 Available=LmUInt(H,"available_ram_bytes"),Required=LmUInt(Estimate,"ram_bytes");
+ const xvalue* Cuda=!strcmp(Backend,"cuda")?xrtValueArrayGet(LmGet(H,"cuda_devices"),0):NULL;
+ if(Ok&&!AllowUnknown){
+  cstr ApprovalReason=NULL;
+  if(Available&&Required>Available)ApprovalReason="Available memory is below the estimate";
+  else if(Cuda&&LmUInt(Estimate,"vram_bytes")>LmUInt(Cuda,"available_bytes"))ApprovalReason="Available GPU memory is below the estimate";
+  else if(!Available||!Estimate||(!Cuda&&strcmp(Backend,"cpu")))ApprovalReason="Resource availability is uncertain";
+  if(ApprovalReason){*NeedsApproval=true;Ok=LmFail(E,ApprovalReason);}
+ }
+ xrtValueRelease(Estimate);xrtValueRelease(H);return Ok;
 }
 static int32 LmsRun(void* Data){
  LmInstance* I=Data;char E[512]={0};xvalue* D=LmDeployment(I->Id),*Job=D?LmJob(LmStr(D,"installation")):NULL,*Store=Job?LmStore(LmStr(Job,"store")):NULL;char *Native=NULL,*Model=NULL,*Projector=NULL,*Template=NULL,*Program=NULL,*Supervisor=NULL; xroot Root=NULL;
- bool Ok=D&&Job&&!strcmp(LmStr(Job,"state"),"installed")&&LmsPreflight(D,I->AllowUnknown,E);if(Ok)Root=LmRoot(Store,&Native,E);Ok=Ok&&Root;
+ bool NeedsApproval=false;
+ bool Ok=D&&Job&&!strcmp(LmStr(Job,"state"),"installed")&&LmsPreflight(D,Job,I->AllowUnknown,&NeedsApproval,E);if(Ok)Root=LmRoot(Store,&Native,E);Ok=Ok&&Root;
  /* Installed blobs are immutable and referenced by this deployment. Its
   * private split-file view cannot overlap the download producer. */
  if(Ok)Ok=LmsFiles(Job,I->Id,Root,Native,I->Cancel,&Model,&Projector,&Template,E);
@@ -112,26 +124,28 @@ static int32 LmsRun(void* Data){
  else if(!strcmp(LmStr(R,"backend"),"vulkan")){Args[N++]="--device";Args[N++]="Vulkan0";}
  else if(!strcmp(LmStr(R,"backend"),"cuda")){Args[N++]="--device";Args[N++]="CUDA0";}
  unsigned Build=0;bool Modern=sscanf(LmStr(R,"build"),"b%u",&Build)==1&&Build>=12477;
+ if(Modern)Args[N++]="--no-warmup";
  if(strcmp(LmStr(C,"reasoning_mode"),"default")){Args[N++]=Modern?"--reasoning":"--chat-template-kwargs";Args[N++]=Modern?LmStr(C,"reasoning_mode"):!strcmp(LmStr(C,"reasoning_mode"),"off")?"{\"enable_thinking\":false}":"{\"enable_thinking\":true}";}
  if(Ok&&!xrtCancelRequested(I->Cancel)){xprocessconfig P;xrtProcessConfigInit(&P);P.Program=Supervisor;P.Args=Args;P.ArgCount=N;P.WorkDir=MdoHomeApplicationRoot();P.HideWindow=true;P.NewGroup=true;P.Stdin.Mode=P.Stdout.Mode=XPROCESS_IO_PIPE;P.Stderr.Mode=XPROCESS_IO_MERGE;
   const xprocessenv Env[]={{"LLAMA_API_KEY",I->Key},{"LLAMA_API_KEY_FILE",NULL},{"LLAMA_ARG_CACHE_RAM","0"},{"LLAMA_ARG_REASONING","auto"},{"LLAMA_ARG_HOST",NULL},{"LLAMA_ARG_PORT",NULL},{"LLAMA_ARG_MODEL",NULL},{"LLAMA_ARG_MODELS_DIR",NULL},{"LLAMA_ARG_TOOLS",NULL},{"LLAMA_ARG_MCP_SERVERS_CONFIG",NULL},{"LLAMA_ARG_MCP_SERVERS_JSON",NULL},{"LLAMA_ARG_AGENT",NULL},{"LLAMA_ARG_CONNECT",NULL},{"LLAMA_ARG_HTTP_PROXY",NULL},{"LLAMA_ARG_HTTPS_PROXY",NULL}};P.Env=Env;P.EnvCount=sizeof(Env)/sizeof(*Env);
   I->Process=xrtProcessSpawn(&P);Ok=I->Process!=NULL;if(Ok){I->Output=xrtThreadCreate(LmsOutput,I,0);Ok=I->Output!=NULL;}}
  if(Ok){LmsState(I,"loading","");uint64 End=MdoDeadlineAfterUs(300000000);bool Ready=false;while(!xrtCancelRequested(I->Cancel)&&xrtProcessState(I->Process)==XPROCESS_RUNNING&&!MdoDeadlineExpired(End)){if(LmsReady(I,C,E)){Ready=true;break;}if(E[0])break;xrtSleep(200);}Ok=Ready;if(!Ready&&!E[0])LmFail(E,"Model loading failed, exited, or exceeded five minutes; inspect the runtime log");}
- if(Ok){xrtMutexLock(g_Lm.Lock);I->LastUse=MdoMonotonicUs();xrtMutexUnlock(g_Lm.Lock);LmsState(I,"ready","");MdoModelManagerReload();
-  while(xrtProcessState(I->Process)==XPROCESS_RUNNING&&!xrtCancelRequested(I->Cancel)){xrtMutexLock(g_Lm.Lock);bool Stop=I->Stop;uint64 Idle=LmUInt(C,"idle_seconds");if(Idle&&!I->Calls&&MdoMonotonicUs()-I->LastUse>Idle*1000000u){I->Stop=true;Stop=true;}xrtMutexUnlock(g_Lm.Lock);if(Stop)break;xrtSleep(50);}
+ if(Ok){MdoModelManagerReload();xrtMutexLock(g_Lm.Lock);I->LastUse=MdoMonotonicUs();xrtMutexUnlock(g_Lm.Lock);LmsState(I,"ready","");
+  while(xrtProcessState(I->Process)==XPROCESS_RUNNING&&!xrtCancelRequested(I->Cancel)){xrtMutexLock(g_Lm.Lock);bool Stop=I->Stop;uint64 Idle=LmUInt(C,"idle_seconds");if(Idle&&!I->Calls&&!I->Waiters&&MdoMonotonicUs()-I->LastUse>Idle*1000000u){I->Stop=true;Stop=true;}xrtMutexUnlock(g_Lm.Lock);if(Stop)break;xrtSleep(50);}
   if(xrtProcessState(I->Process)!=XPROCESS_RUNNING&&!I->Stop&&!xrtCancelRequested(I->Cancel)){Ok=false;LmFail(E,"The owned model runtime exited unexpectedly; inspect its log and restart it");}
  }
  if(I->Process){LmsState(I,"stopping",E);for(;;){xrtMutexLock(g_Lm.Lock);uint32 Calls=I->Calls;xrtMutexUnlock(g_Lm.Lock);if(!Calls)break;xrtSleep(25);}xrtProcessClose(I->Process,XPROCESS_STDIN);if(xrtProcessWaitFor(I->Process,2500)!=XWAIT_OK){xrtProcessKillTree(I->Process);xrtProcessWait(I->Process);}if(I->Output){xrtThreadWait(I->Output);xrtThreadDestroy(I->Output);I->Output=NULL;}xrtProcessDestroy(I->Process);I->Process=NULL;}
  MdoCliUseEnd(I->CliUse);I->CliUse=NULL;MdoExtensionsRelease(I->RuntimeLease);I->RuntimeLease=NULL;LmsClearViews(Job,I->Id,Root);xrtRootClose(Root);xrtFree(Native);xrtFree(Model);xrtFree(Projector);xrtFree(Template);xrtFree(Program);xrtFree(Supervisor);xrtValueRelease(D);xrtValueRelease(Job);xrtValueRelease(Store);
- xrtMutexLock(g_Lm.Lock);xrtSecureZero(I->Key,sizeof(I->Key));bool Requested=I->Stop||g_Lm.Stopping; xrtMutexUnlock(g_Lm.Lock);LmsState(I,Ok||Requested?"stopped":"failed",Ok||Requested?"":E);MdoModelManagerReload();MdoApiWriteReleaseBackground();return 0;
+ xrtMutexLock(g_Lm.Lock);xrtSecureZero(I->Key,sizeof(I->Key));bool Requested=I->Stop||g_Lm.Stopping;I->NeedsApproval=!Requested&&NeedsApproval; xrtMutexUnlock(g_Lm.Lock);LmsState(I,Ok||Requested?"stopped":"failed",Ok||Requested?"":E);MdoModelManagerReload();MdoApiWriteReleaseBackground();return 0;
 }
 static void LmsReapLocked(LmInstance* I){if(I->Thread&&xrtThreadWaitFor(I->Thread,0)==XWAIT_OK){xrtThreadDestroy(I->Thread);I->Thread=NULL;xrtCancelDestroy(I->Cancel);I->Cancel=NULL;}}
-static bool LmsStart(cstr Id,bool AllowUnknown,char E[512]){
+static bool LmsStart(cstr Id,bool AllowUnknown,LmInstance** Reserved,char E[512]){
  if(!g_Lm.Lock||!LmXid(Id)||!xrtMutexTryLock(g_Lm.Configurations))return LmFail(E,"The model registry is busy or unavailable");
  xvalue* D=LmDeployment(Id);if(!D){xrtMutexUnlock(g_Lm.Configurations);return LmFail(E,"Select a deployment configuration");}xrtValueRelease(D);
- xrtMutexLock(g_Lm.Lock);for(size_t K=0;K<LMS_COUNT;K++)LmsReapLocked(&g_Lms[K]);LmInstance* I=LmsFind(Id);if(I&&I->Thread){bool Same=!I->Stop;xrtMutexUnlock(g_Lm.Lock);xrtMutexUnlock(g_Lm.Configurations);return Same||LmFail(E,"Wait for the current deployment to stop");}
- if(!I)for(size_t K=0;K<LMS_COUNT;K++)if(!g_Lms[K].Thread){I=&g_Lms[K];break;}
- bool Ok=I&&!g_Lm.Stopping&&g_Lm.ServicesReady&&MdoApiWriteRetainBackground();if(Ok){memset(I,0,sizeof(*I));snprintf(I->Id,33,"%s",Id);snprintf(I->State,sizeof(I->State),"starting");I->AllowUnknown=AllowUnknown;I->Started=MdoUtcUs();I->Cancel=xrtCancelChild(g_Lm.Stop);I->Thread=I->Cancel?xrtThreadCreate(LmsRun,I,0):NULL;Ok=I->Thread!=NULL;if(!Ok){xrtCancelDestroy(I->Cancel);I->Cancel=NULL;MdoApiWriteReleaseBackground();}}
+ xrtMutexLock(g_Lm.Lock);for(size_t K=0;K<LMS_COUNT;K++)LmsReapLocked(&g_Lms[K]);LmInstance* I=LmsFind(Id);
+ if(I&&(I->Thread||I->Waiters)){bool Same=I->Thread&&!I->Stop&&strcmp(I->State,"failed")&&strcmp(I->State,"stopped");if(Same&&Reserved){++I->Waiters;*Reserved=I;}xrtMutexUnlock(g_Lm.Lock);xrtMutexUnlock(g_Lm.Configurations);return Same||LmFail(E,"Wait for the current deployment to stop");}
+ if(!I)for(size_t K=0;K<LMS_COUNT;K++)if(!g_Lms[K].Thread&&!g_Lms[K].Waiters){I=&g_Lms[K];break;}
+ bool Ok=I&&!g_Lm.Stopping&&g_Lm.ServicesReady&&MdoApiWriteRetainBackground();if(Ok){memset(I,0,sizeof(*I));snprintf(I->Id,33,"%s",Id);snprintf(I->State,sizeof(I->State),"starting");I->AllowUnknown=AllowUnknown;I->Started=MdoUtcUs();I->Cancel=xrtCancelChild(g_Lm.Stop);I->Thread=I->Cancel?xrtThreadCreate(LmsRun,I,0):NULL;Ok=I->Thread!=NULL;if(!Ok){xrtCancelDestroy(I->Cancel);I->Cancel=NULL;MdoApiWriteReleaseBackground();}else if(Reserved){++I->Waiters;*Reserved=I;}}
  xrtMutexUnlock(g_Lm.Lock);xrtMutexUnlock(g_Lm.Configurations);return Ok||LmFail(E,"No free model service slot or the service manager is stopping");
 }
 static bool LmsStop(cstr Id,bool Force,char E[512]){
@@ -139,33 +153,62 @@ static bool LmsStop(cstr Id,bool Force,char E[512]){
  xrtMutexLock(g_Lm.Lock);LmInstance* I=LmsFind(Id);bool Ok=true;xcancel* Cancel=NULL;if(I&&I->Thread&&strcmp(I->State,"stopped")&&strcmp(I->State,"failed")){I->Stop=true;if(Force||strcmp(I->State,"ready"))Cancel=xrtCancelRef(I->Cancel);snprintf(I->State,sizeof(I->State),"stopping");}xrtMutexUnlock(g_Lm.Lock);if(Cancel){xrtCancelRequest(Cancel);xrtCancelDestroy(Cancel);}return Ok||LmFail(E,"The selected deployment has no running service");
 }
 static void LmsCancelCall(void* Data){xrtCancelRequest(Data);}
-bool MdoLocalModelCallBegin(cstr Model,cstr Alias,xcancel* Parent,xcancel** Cancel,void** Handle,char E[512]){
- *Cancel=NULL;*Handle=NULL;if(!g_Lm.Lock||g_Lm.Stopping)return LmFail(E,"The local model service manager is stopping");LmCall* C=xrtCalloc(1,sizeof(*C));if(!C)return false;
- xrtMutexLock(g_Lm.Lock);LmInstance* I=MdoLocalModelOwned(Model)?LmsFind(Model+12):NULL;bool Ok=I&&!strcmp(I->State,"ready")&&!I->Stop&&!strcmp(I->Alias,Alias);if(Ok){C->Cancel=xrtCancelChild(Parent);C->Watch=C->Cancel?xrtCancelWatch(I->Cancel,LmsCancelCall,C->Cancel):NULL;Ok=C->Cancel&&C->Watch;if(Ok){C->Instance=I;I->Calls++;I->LastUse=MdoMonotonicUs();}}xrtMutexUnlock(g_Lm.Lock);
- if(Ok){*Cancel=C->Cancel;*Handle=C;return true;}xrtCancelUnwatch(C->Watch);xrtCancelDestroy(C->Cancel);xrtFree(C);return LmFail(E,"The local model is stopped, stopping, or was restarted. Start it and refresh the model selection");
+static void LmsEndpoint(const LmInstance* I,MdoLocalModelEndpoint* Out){
+ snprintf(Out->Endpoint,sizeof(Out->Endpoint),"%s/v1/chat/completions",I->Url);
+ snprintf(Out->Alias,sizeof(Out->Alias),"%s",I->Alias);
+ snprintf(Out->Key,sizeof(Out->Key),"%s",I->Key);
 }
 void MdoLocalModelCallEnd(void* Handle){LmCall* C=Handle;if(!C)return;xrtCancelUnwatch(C->Watch);xrtMutexLock(g_Lm.Lock);if(C->Instance->Calls)C->Instance->Calls--;C->Instance->LastUse=MdoMonotonicUs();xrtMutexUnlock(g_Lm.Lock);xrtCancelDestroy(C->Cancel);xrtFree(C);}
 bool MdoLocalModelResolve(cstr Model,MdoLocalModelEndpoint* Out,char E[512]){
  if(!g_Lm.Lock||g_Lm.Stopping||!Out||!MdoLocalModelOwned(Model))return false;
- memset(Out,0,sizeof(*Out));xrtMutexLock(g_Lm.Lock);LmInstance* I=LmsFind(Model+12);bool Ok=I&&!strcmp(I->State,"ready")&&!I->Stop;if(Ok){snprintf(Out->Endpoint,sizeof(Out->Endpoint),"%s/v1/chat/completions",I->Url);snprintf(Out->Alias,sizeof(Out->Alias),"%s",I->Alias);snprintf(Out->Key,sizeof(Out->Key),"%s",I->Key);}xrtMutexUnlock(g_Lm.Lock);
- if(!Ok){xvalue* D=LmDeployment(Model+12);bool Auto=false;xrtValueGetBool(LmGet(LmGet(D,"config"),"auto_start_on_use"),&Auto);xrtValueRelease(D);if(Auto){snprintf(Out->Endpoint,sizeof(Out->Endpoint),"http://127.0.0.1:1/v1/chat/completions");snprintf(Out->Alias,sizeof(Out->Alias),"pending");return true;}}
+ memset(Out,0,sizeof(*Out));xrtMutexLock(g_Lm.Lock);LmInstance* I=LmsFind(Model+12);bool Ok=I&&!strcmp(I->State,"ready")&&!I->Stop;
+ bool Starting=I&&!I->Stop&&LmOneOf(I->State,"starting loading");
+ if(Ok)LmsEndpoint(I,Out);xrtMutexUnlock(g_Lm.Lock);
+ if(!Ok){xvalue* D=LmDeployment(Model+12);bool Auto=false;xrtValueGetBool(LmGet(LmGet(D,"config"),"auto_start_on_use"),&Auto);xrtValueRelease(D);if(Auto||Starting){snprintf(Out->Endpoint,sizeof(Out->Endpoint),"http://127.0.0.1:1/v1/chat/completions");snprintf(Out->Alias,sizeof(Out->Alias),"pending");return true;}}
  return Ok||LmFail(E,"Start this local model from Settings > Local models before using it");
 }
-bool MdoLocalModelEnsure(cstr Model,xcancel* Cancel,uint64 Deadline,char E[512]){
- if(!g_Lm.Lock||g_Lm.Stopping||!MdoLocalModelOwned(Model))return false;
+static bool LmsCallBegin(cstr Model,xcancel* Parent,uint64 Deadline,bool Start,bool AllowUnknown,
+    bool* NeedsApproval,MdoLocalModelEndpoint* Endpoint,xcancel** Cancel,void** Handle,char E[512]){
+ if(Cancel)*Cancel=NULL;
+ *Handle=NULL;if(NeedsApproval)*NeedsApproval=false;
+ if(!g_Lm.Lock||g_Lm.Stopping||(Start&&g_Lm.Fault)||!MdoLocalModelOwned(Model))return LmFail(E,"The local model service manager is unavailable");
+ LmCall* Call=xrtCalloc(1,sizeof(*Call));if(!Call)return LmFail(E,"Cannot allocate a local model request");
  xvalue* D=LmDeployment(Model+12);bool Auto=false;xrtValueGetBool(LmGet(LmGet(D,"config"),"auto_start_on_use"),&Auto);xrtValueRelease(D);uint64 End=MdoDeadlineAfterUs(300000000);if(Deadline&&Deadline<End)End=Deadline;
- bool Attempted=false;while(!xrtCancelRequested(Cancel)&&!xrtCancelRequested(g_Lm.Stop)&&!MdoDeadlineExpired(End)){
-  xrtMutexLock(g_Lm.Lock);LmInstance* I=LmsFind(Model+12);bool Ready=I&&!I->Stop&&!strcmp(I->State,"ready"),Failed=I&&!strcmp(I->State,"failed"),Stopped=!I||I->Stop||!strcmp(I->State,"stopped");xrtMutexUnlock(g_Lm.Lock);if(Ready)return true;
-  if(!Auto||(Attempted&&(Failed||Stopped)))break;
-  if(!Attempted){if(!LmsStart(Model+12,false,E))return false;Attempted=true;}xrtSleep(25);
+ LmInstance* Reserved=NULL;
+ while(!xrtCancelRequested(Parent)&&!xrtCancelRequested(g_Lm.Stop)&&!MdoDeadlineExpired(End)){
+  xrtMutexLock(g_Lm.Lock);
+  LmInstance* I=Reserved?Reserved:LmsFind(Model+12);
+  bool Live=I&&I->Thread&&!I->Stop&&strcmp(I->State,"failed")&&strcmp(I->State,"stopped");
+  if(Live&&!strcmp(I->State,"ready")){
+   Call->Cancel=xrtCancelChild(Parent);Call->Watch=Call->Cancel?xrtCancelWatch(I->Cancel,LmsCancelCall,Call->Cancel):NULL;
+   if(Call->Watch){Call->Instance=I;++I->Calls;if(Endpoint)LmsEndpoint(I,Endpoint);}
+   xrtMutexUnlock(g_Lm.Lock);break;
+  }
+  if(Live&&!Reserved){Reserved=I;++I->Waiters;}
+  if(I&&!Live&&Reserved){if(I->Error[0])snprintf(E,512,"%s",I->Error);if(NeedsApproval)*NeedsApproval=I->NeedsApproval;}
+  xrtMutexUnlock(g_Lm.Lock);
+  if(Reserved&&!Live)break;
+  if(!Reserved){if(!(Start||Auto)||!LmsStart(Model+12,AllowUnknown,&Reserved,E))break;}
+  xrtSleep(25);
  }
- return LmFail(E,xrtCancelRequested(Cancel)?"Local model startup cancelled":"The local model is stopped, failed to load or exceeded its startup deadline");
+ if(Reserved){xrtMutexLock(g_Lm.Lock);--Reserved->Waiters;Reserved->LastUse=MdoMonotonicUs();xrtMutexUnlock(g_Lm.Lock);}
+ if(Call->Instance){if(Cancel)*Cancel=Call->Cancel;*Handle=Call;return true;}
+ xrtCancelDestroy(Call->Cancel);xrtFree(Call);
+ return E[0]?false:LmFail(E,xrtCancelRequested(Parent)?"Local model startup cancelled":"The local model is stopped, failed to load or exceeded its startup deadline");
+}
+bool MdoLocalModelCallBegin(cstr Model,xcancel* Parent,uint64 Deadline,MdoLocalModelEndpoint* Endpoint,
+    xcancel** Cancel,void** Handle,char E[512]){
+ return LmsCallBegin(Model,Parent,Deadline,false,false,NULL,Endpoint,Cancel,Handle,E);
+}
+bool MdoLocalModelProbeBegin(cstr Model,xcancel* Parent,uint64 Deadline,bool Start,bool AllowUnknown,
+    bool* NeedsApproval,void** Handle,char E[512]){
+ return LmsCallBegin(Model,Parent,Deadline,Start,AllowUnknown,NeedsApproval,NULL,NULL,Handle,E);
 }
 static xvalue* LmsSnapshotLocked(const xvalue* D){
  xvalue* Out=xrtValueClone(D);LmInstance* I=LmsFind(LmStr(D,"id"));LmPut(Out,"service_state",I?I->State:"stopped");if(I){LmPut(Out,"service_error",I->Error);xrtValueObjectSetNew(Out,XRT_STR_LITERAL("active_requests"),xrtValueUInt(I->Calls));xrtValueObjectSetNew(Out,XRT_STR_LITERAL("started_at"),xrtValueUInt(I->Started));if(!strcmp(I->State,"ready"))LmPut(Out,"web_url",I->Url);}xrtValueObjectSetNew(Out,XRT_STR_LITERAL("can_rollback"),xrtValueBool(LmGet(D,"previous")!=NULL));xrtValueObjectRemove(Out,XRT_STR_LITERAL("previous"));return Out;
 }
 xvalue* MdoLocalModelCatalog(void){if(!g_Lm.Lock)return xrtValueArray();xrtMutexLock(g_Lm.Lock);xvalue* Rows=xrtValueArray();const xvalue* Items=LmGet(g_Lm.State,"deployments");for(size_t K=0;Rows&&K<xrtValueCount(Items);K++){const xvalue* D=xrtValueObjectAt(Items,K,NULL);const xvalue* Job=LmGet(LmGet(g_Lm.State,"installations"),LmStr(D,"installation"));if(!strcmp(LmStr(Job,"state"),"installed"))xrtValueArrayAppendNew(Rows,LmsSnapshotLocked(D));}xrtMutexUnlock(g_Lm.Lock);return Rows;}
-bool MdoLocalModelsServicesInit(void){if(!g_Lm.Lock||g_Lm.ServicesReady)return g_Lm.Lock!=NULL;g_Lm.ServicesReady=true;xvalue* Rows=MdoLocalModelCatalog();for(size_t K=0;K<xrtValueCount(Rows);K++){const xvalue* D=xrtValueArrayGet(Rows,K);bool Start=false;xrtValueGetBool(LmGet(LmGet(D,"config"),"auto_start"),&Start);if(Start){char E[512]={0};LmsStart(LmStr(D,"id"),false,E);}}xrtValueRelease(Rows);return true;}
+bool MdoLocalModelsServicesInit(void){if(!g_Lm.Lock||g_Lm.ServicesReady)return g_Lm.Lock!=NULL;g_Lm.ServicesReady=true;xvalue* Rows=MdoLocalModelCatalog();for(size_t K=0;K<xrtValueCount(Rows);K++){const xvalue* D=xrtValueArrayGet(Rows,K);bool Start=false;xrtValueGetBool(LmGet(LmGet(D,"config"),"auto_start"),&Start);if(Start){char E[512]={0};LmsStart(LmStr(D,"id"),false,NULL,E);}}xrtValueRelease(Rows);return true;}
 static void LmsUnit(void){for(size_t K=0;K<LMS_COUNT;K++){LmInstance* I=&g_Lms[K];if(I->Thread){xrtThreadWait(I->Thread);xrtThreadDestroy(I->Thread);}xrtCancelDestroy(I->Cancel);}memset(g_Lms,0,sizeof(g_Lms));}
 
 void MdoLocalModelsServicesStop(void){if(!g_Lm.Lock)return;MdoLocalModelsStop();LmsUnit();g_Lm.ServicesReady=false;}

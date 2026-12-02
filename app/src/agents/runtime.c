@@ -12,6 +12,7 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/memory.h"
 #include "../../include/mdo/mcp.h"
+#include "../../include/mdo/local_models.h"
 #include "../../include/mdo/models.h"
 #include "../../include/mdo/modules.h"
 #include "../../include/mdo/project_lifecycle.h"
@@ -386,13 +387,18 @@ static bool MdoAgentsSessionConfig(const xllm_model_profile* Profile,
     Config->uToolResultTotalCapBytes = 64u * 1024u;
     /* A narrower Agent window needs reserves derived from that same window;
      * retaining the provider recommendation can make recovery impossible. */
-    if ( Config->uContextWindowTokens != Profile->uContextWindowTokens ||
-         Config->uMaxOutputTokens != Profile->uMaxOutputTokens ) {
+    bool LimitsChanged = Config->uContextWindowTokens != Profile->uContextWindowTokens ||
+        Config->uMaxOutputTokens != Profile->uMaxOutputTokens;
+    if ( LimitsChanged ) {
         Config->uOutputReserveTokens = xllmSessionComputeOutputReserve(
             Config->uContextWindowTokens, Config->uMaxOutputTokens);
-        uint64 Safety=xllmSessionComputeSafetyReserve(Config->uContextWindowTokens);
-        if(Safety>Config->uContextWindowTokens/16u)Safety=Config->uContextWindowTokens/16u;
-        Config->uSafetyReserveTokens=Safety>UINT32_MAX?UINT32_MAX:(uint32)Safety;
+    }
+    /* The cloud-oriented default reserve is at least 8K. Managed models
+     * can have smaller windows even when the Agent uses their full profile. */
+    if ( LimitsChanged || MdoLocalModelOwned(Profile->sId) ) {
+        uint64 Safety = xllmSessionComputeSafetyReserve(Config->uContextWindowTokens);
+        uint64 Limit = Config->uContextWindowTokens / 16u;
+        Config->uSafetyReserveTokens = (uint32)(Safety < Limit ? Safety : Limit);
     }
     if ( Config->uSummaryMaxTokens > Config->uMaxOutputTokens )
         Config->uSummaryMaxTokens = Config->uMaxOutputTokens;

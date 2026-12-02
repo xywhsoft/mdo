@@ -1,7 +1,8 @@
 (async () => {
   const checks = [];
-  const until = async (read, label) => {
-    for (let i = 0; i < 260; i++) { if (await read()) return; await new Promise(r => setTimeout(r, 40)); }
+  const until = async (read, label, timeout = 10400) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) { if (await read()) return; await new Promise(r => setTimeout(r, 40)); }
     throw Error(label);
   };
   const check = (value, label) => { if (!value) throw Error(label); checks.push(label); };
@@ -47,14 +48,28 @@
       button("confirm", dialog()).click(); await until(() => dialog()?.querySelector("[role=status]")?.textContent && !button("confirm", dialog()).disabled, "invalid deployment rejected");
       check(ctx.value === "512", "Failed deployment save retains parameter edits"); ctx.value = "8192";
       button("confirm", dialog()).click(); await until(() => !dialog(), "deployment created");
-      await until(() => button("start"), "stopped deployment rendered"); check(!button("chat"), "Stopped deployment does not offer an unusable chat action");
-      button("start").click(); await until(() => button("verify"), "deployment reached ready");
-      clickAction("verify"); await until(() => dialog()?.textContent.includes(tr("verifiedTools")), "native streaming and tools verification complete");
+      await until(() => button("startVerify"), "stopped deployment rendered"); check(!button("chat"), "Stopped deployment does not offer an unusable chat action");
+      button("startVerify").click();
+      await until(() => dialog()?.textContent.includes(tr("verifiedTools")), "native streaming and tools verification complete", 25000);
       await dialog().querySelector('[aria-label]').closest("dialog").querySelector(".mdo-layer-controls button:last-child").click(); await until(() => !dialog(), "verification dialog closed");
       check(!!button("chat"), "Ready model offers mdo conversation entry");
-      clickAction("web"); await until(() => dialog()?.querySelector("input[type=password]"), "runtime credentials loaded only on demand");
+      button("connection").click(); await until(() => dialog()?.querySelector("input[type=password]"), "runtime credentials loaded only on demand");
+      const links = [...dialog().querySelectorAll("input[readonly]")].map(input => input.value);
+      check(links.length === 4 && links[1] === links[0] + "/v1" && links[2].startsWith("mdo-local-"),
+        "Model list exposes the actual webpage, API base and model identifier");
       const key = dialog().querySelector("input[type=password]").value;
       check(key.length >= 32 && !JSON.stringify((await api.get("/local-models")).data).includes(key), "Temporary API key stays out of registry snapshots");
+      const copied = [];
+      const writeText = navigator.clipboard.writeText;
+      navigator.clipboard.writeText = async value => { copied.push(value); };
+      try {
+        const rows = [...dialog().querySelectorAll(".local-model-connection-row")];
+        for (let i = 0; i < rows.length; i++) {
+          rows[i].querySelector("button").click();
+          await until(() => copied.length === i + 1, "connection value copied");
+        }
+        check(copied.every((value, index) => value === links[index]), "Each connection field copies its own value");
+      } finally { navigator.clipboard.writeText = writeText; }
       dialog().querySelector(".mdo-layer-controls button:last-child").click(); await until(() => !dialog(), "web dialog closed");
       button("stop").click(); await until(() => button("configure"), "deployment stopped without refresh");
       check(button("configure").nextElementSibling?.matches(".eb-menu"), "Configure is beside the shared More menu");

@@ -13,6 +13,7 @@ typedef struct MdoDirectoryQuery {
     char Prefix[MDO_DIRECTORY_NAME_MAX + 1u];
     char After[MDO_DIRECTORY_NAME_MAX + 1u];
     size_t Limit;
+    bool Gguf;
 } MdoDirectoryQuery;
 
 static bool MdoDirectoryText(xstrview Text, size_t Maximum)
@@ -30,7 +31,7 @@ static bool MdoDirectoryParseQuery(xstrview Raw, MdoDirectoryQuery* Query)
     if (Raw.Size > 16384u) return false;
     while (Offset < Raw.Size) {
         size_t End = Offset, Equal, Size = 0, Maximum; unsigned Bit;
-        char *Destination, Number[4];
+        char *Destination, Number[5];
         while (End < Raw.Size && Raw.Data[End] != '&') ++End;
         Equal = Offset; while (Equal < End && Raw.Data[Equal] != '=') ++Equal;
         if (Equal == End) return false;
@@ -40,10 +41,15 @@ static bool MdoDirectoryParseQuery(xstrview Raw, MdoDirectoryQuery* Query)
         else if (xrtStrEqual(Key, XRT_STR_LITERAL("prefix"))) { Bit = 4; Destination = Query->Prefix; Maximum = MDO_DIRECTORY_NAME_MAX; }
         else if (xrtStrEqual(Key, XRT_STR_LITERAL("after"))) { Bit = 8; Destination = Query->After; Maximum = MDO_DIRECTORY_NAME_MAX; }
         else if (xrtStrEqual(Key, XRT_STR_LITERAL("limit"))) { Bit = 16; Destination = Number; Maximum = 3; }
+        else if (xrtStrEqual(Key, XRT_STR_LITERAL("files"))) { Bit = 32; Destination = Number; Maximum = 4; }
         else return false;
         if ((Seen & Bit) || !xrtPercentDecode(xrtStrViewN(Raw.Data + Equal + 1, End - Equal - 1),
             Destination, Maximum, &Size) || !MdoDirectoryText(xrtStrViewN(Destination, Size), Maximum)) return false;
         Seen |= Bit; Destination[Size] = 0;
+        if (Bit == 32) {
+            if (strcmp(Number, "gguf")) return false;
+            Query->Gguf = true;
+        }
         if (Bit == 16) {
             size_t Limit = 0;
             if (!Size) return false;
@@ -189,7 +195,16 @@ bool MdoApiDirectoriesRoute(MdoApiContext* Context)
         if (!(Entry.Flags & XDIR_ENTRY_UTF8) || !Entry.Name.Size ||
             !MdoDirectoryText(Entry.Name, MDO_DIRECTORY_NAME_MAX) || strlen(Path) + Entry.Name.Size + 1 > MDO_DIRECTORY_PATH_MAX) { ++Skipped; continue; }
         char Name[MDO_DIRECTORY_NAME_MAX + 1u]; memcpy(Name, Entry.Name.Data, Entry.Name.Size); Name[Entry.Name.Size] = 0;
-        if (Entry.Info.Type == XFILE_TYPE_NONE || Entry.Info.Type == XFILE_TYPE_LINK) {
+        if (Query.Gguf) {
+            size_t Length = strlen(Name);
+            if (Length < 5 || !xrtStrCaseEqual(xrtStrView(Name + Length - 5), XRT_STR_LITERAL(".gguf"))) continue;
+            if (Entry.Info.Type != XFILE_TYPE_FILE) {
+                char* Child = xrtPathJoin(Path, Name); xfileinfo Info;
+                if (!Child) goto done;
+                bool IsFile = xrtPathStat(Child, false, &Info) && Info.Type == XFILE_TYPE_FILE;
+                xrtFree(Child); xrtClearError(); if (!IsFile) continue;
+            }
+        } else if (Entry.Info.Type == XFILE_TYPE_NONE || Entry.Info.Type == XFILE_TYPE_LINK) {
             char* Child = xrtPathJoin(Path, Name); xfileinfo Info;
             if (!Child) goto done;
             bool IsDir = xrtPathStat(Child, true, &Info) && Info.Type == XFILE_TYPE_DIRECTORY;
@@ -226,7 +241,7 @@ bool MdoApiDirectoriesRoute(MdoApiContext* Context)
         MdoApiValueSetUInt(Data, "total", Total) && MdoApiValueSetUInt(Data, "skipped", Skipped) &&
         MdoApiValueSetBool(Data, "truncated", false) && MdoApiValueSetBool(Data, "has_more", Count > Query.Limit) &&
         MdoApiValueSetString(Data, "next_cursor", Count > Query.Limit ? Heap[Query.Limit - 1] : "") &&
-        MdoApiValueSetTake(Data, "directories", &Items);
+        MdoApiValueSetTake(Data, Query.Gguf ? "files" : "directories", &Items);
 done:
     if (Directory) (void)xrtDirClose(Directory);
     for (size_t I = 0; I < Count; ++I) xrtFree(Heap[I]);

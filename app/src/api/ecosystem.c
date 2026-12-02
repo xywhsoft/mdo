@@ -51,7 +51,7 @@ typedef struct EcoApiJob {
     EcoApiQueue* Queue;
     bool Sent;
 } EcoApiJob;
-static struct { xmutex* Lock;EcoApiQueue Operations,Catalog,Inventory;bool Stopping; } EcoApi;
+static struct { xmutex* Lock;EcoApiQueue Operations,Catalog,Inventory,ModelVerification;bool Stopping; } EcoApi;
 static bool EcoQueueOperation(MdoApiContext* Context,xvalue* Input,
     bool (*Handler)(MdoApiContext*,xvalue*),EcoApiQueue* Queue,size_t Threads);
 bool MdoApiEcosystemInit(void)
@@ -78,7 +78,7 @@ void MdoApiEcosystemUnit(void)
     if(!EcoApi.Lock)return;
     xrtMutexLock(EcoApi.Lock);
     EcoApi.Stopping=true;
-    xtaskpool* pools[]={EcoApi.Operations.Pool,EcoApi.Catalog.Pool,EcoApi.Inventory.Pool};
+    xtaskpool* pools[]={EcoApi.Operations.Pool,EcoApi.Catalog.Pool,EcoApi.Inventory.Pool,EcoApi.ModelVerification.Pool};
     xrtMutexUnlock(EcoApi.Lock);
     for(size_t i=0;i<sizeof(pools)/sizeof(*pools);++i)
         if(pools[i])xrtTaskPoolCancel(pools[i]);
@@ -120,6 +120,9 @@ bool MdoApiEcosystemRoute(MdoApiContext* c)
 bool MdoApiQueueOperation(MdoApiContext* c,xvalue* input,bool (*Handler)(MdoApiContext*,xvalue*),bool catalog){
     /* Keep public catalog reads separate from local IO and deployments. */
     return EcoQueueOperation(c,input,Handler,catalog?&EcoApi.Catalog:&EcoApi.Operations,catalog?2:1);
+}
+bool MdoApiQueueLocalModelVerification(MdoApiContext* Context,xvalue* Input,bool (*Handler)(MdoApiContext*,xvalue*)){
+    return EcoQueueOperation(Context,Input,Handler,&EcoApi.ModelVerification,2);
 }
 
 static bool EcoQueueOperation(MdoApiContext* c,xvalue* input,bool (*Handler)(MdoApiContext*,xvalue*),EcoApiQueue* queue,size_t threads){

@@ -17,8 +17,10 @@ xvalue* MdoLocalModelCatalog(void);
 bool MdoLocalModelOwned(cstr ModelId);
 typedef MdoModelManagedEndpoint MdoLocalModelEndpoint;
 bool MdoLocalModelResolve(cstr ModelId,MdoLocalModelEndpoint*,char Error[512]);
-bool MdoLocalModelEnsure(cstr ModelId,xcancel* Cancel,uint64 Deadline,char Error[512]);
-bool MdoLocalModelCallBegin(cstr ModelId,cstr Alias,xcancel* Parent,xcancel** Cancel,void** Handle,char Error[512]);
+bool MdoLocalModelCallBegin(cstr ModelId,xcancel* Parent,uint64 Deadline,MdoLocalModelEndpoint* Endpoint,
+    xcancel** Cancel,void** Handle,char Error[512]);
+bool MdoLocalModelProbeBegin(cstr ModelId,xcancel* Parent,uint64 Deadline,bool Start,bool AllowUnknown,
+    bool* NeedsApproval,void** Handle,char Error[512]);
 void MdoLocalModelCallEnd(void* Handle);
 bool MdoLocalModelVerification(cstr Id,cstr Fingerprint,cstr Phase,bool Passed,xvalue** Result,char Error[512]);
 #endif

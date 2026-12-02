@@ -12,8 +12,7 @@ typedef struct MdoModelLocalAuthority {
  xvalue* (*Catalog)(void);
  bool (*Owned)(cstr);
  bool (*Resolve)(cstr,MdoModelManagedEndpoint*,char Error[512]);
- bool (*Ensure)(cstr,xcancel*,uint64,char Error[512]);
- bool (*Begin)(cstr,cstr,xcancel*,xcancel**,void**,char Error[512]);
+ bool (*Begin)(cstr,xcancel*,uint64,MdoModelManagedEndpoint*,xcancel**,void**,char Error[512]);
  void (*End)(void*);
 } MdoModelLocalAuthority;
 void MdoModelManagerSetLocalAuthority(const MdoModelLocalAuthority*);
