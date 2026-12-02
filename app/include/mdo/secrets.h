@@ -12,6 +12,13 @@ bool MdoSecretReferenceSyntaxValid(xstrview Reference);
 bool MdoSecretStore(cstr Value, char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY]);
 bool MdoSecretDiscard(cstr Reference);
 
+/* Search-only vault records cannot be resolved by generic credential users. */
+bool MdoSearchSecretReference(xstrview Reference);
+bool MdoSearchSecretStore(cstr Value, char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY]);
+bool MdoSearchSecretDiscard(cstr Reference);
+bool MdoSearchSecretEnvelope(cstr Reference, bytes* Envelope, size_t* Size);
+bool MdoSearchSecretUnseal(cstr Reference, const void* Envelope, size_t Size, char** Value);
+
 /* Resolves vault:, env: and Home-relative file: references. keychain: and prompt:
  * remain valid configuration syntax but require a platform/UI resolver and
  * therefore fail closed here. The caller owns the returned value. */

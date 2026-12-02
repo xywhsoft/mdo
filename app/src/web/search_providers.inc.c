@@ -108,7 +108,11 @@ static xwork_result MdoWebDirectSearch(MdoWebState* State, const xwork_tool_cont
 
     if (!MdoWebSearchProviderQueryValid(Provider, Query))
         return MdoWebToolFail(Writer, Error, "DeepSeek search accepts up to 128 characters. Shorten the search query.");
-    if (!MdoSecretResolve(xrtStrView(Settings->SecretRefs[Provider]), 4096u, &Secret))
+    cstr Reference = Settings->SecretRefs[Provider];
+    bool Resolved = MdoSearchSecretReference(xrtStrView(Reference)) ?
+        MdoSearchSecretUnseal(Reference, State->SearchEnvelope, State->SearchEnvelopeSize, &Secret) :
+        MdoSecretResolve(xrtStrView(Reference), 4096u, &Secret);
+    if (!Resolved)
         return MdoWebToolFail(Writer, Error, "The selected search provider's API key is unavailable. Check Network search settings.");
     size_t Length = strlen(Secret);
     for (size_t i = 0u; i < Length; ++i) {

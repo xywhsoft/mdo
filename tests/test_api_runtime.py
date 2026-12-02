@@ -843,14 +843,22 @@ def web_search_settings_roundtrip(port: int, home: Path) -> None:
         if provider == "glm":
             payload["engine"] = "search_pro"
         update(etag, payload)
+    vault = home / "config/secrets/search"
+    original_refs = set(vault.glob("*.key"))
+    assert len(original_refs) == 4, original_refs
     etag, data = read()
     assert all(data["configured"].values()) and data["glm_engine"] == "search_pro", data
     update(original, {"provider": "glm"}, 412)
+    update(etag, {"profile": "bocha", "key": "fixture-search-secret-replaced"})
+    current_refs = set(vault.glob("*.key"))
+    assert len(current_refs) == 4 and len(original_refs - current_refs) == 1, current_refs
+    etag, _ = read()
     update(etag, {"provider": "zai"})
     etag, data = read()
     assert data["provider"] == "zai", data
     update(etag, {"profile": "zai", "key": None}, 422)
     update(etag, {"profile": "bocha", "key": None})
+    assert len(list(vault.glob("*.key"))) == 3
     etag, data = read()
     assert data["provider"] == "zai" and data["configured"] == {
         "bocha": False, "glm": True, "zai": True, "deepseek": True}, data

@@ -38,20 +38,28 @@ static bool MdoSecretPrefix(xstrview Reference, cstr Prefix)
         memcmp(Reference.Data, Prefix, Length) == 0;
 }
 
+static bool MdoSecretVaultReference(xstrview Reference, cstr Prefix)
+{
+    if (Reference.Size != 70u || !MdoSecretPrefix(Reference, Prefix)) return false;
+    for (size_t i = 6u; i < Reference.Size; ++i) {
+        char Byte = Reference.Data[i];
+        if (!((Byte >= '0' && Byte <= '9') || (Byte >= 'a' && Byte <= 'f'))) return false;
+    }
+    return true;
+}
+
+bool MdoSearchSecretReference(xstrview Reference)
+{
+    return MdoSecretVaultReference(Reference, "srchv:");
+}
+
 bool MdoSecretReferenceSyntaxValid(xstrview Reference)
 {
     if ( Reference.Size == 0u ||
          Reference.Size > MDO_SECRET_REFERENCE_LIMIT ||
          MdoSecretBytesContainZero(Reference.Data, Reference.Size) )
         return false;
-    if ( MdoSecretPrefix(Reference, "vault:") ) {
-        size_t i;
-        if ( Reference.Size != 70u ) return false;
-        for ( i = 6u; i < Reference.Size; i++ )
-            if ( !((Reference.Data[i] >= '0' && Reference.Data[i] <= '9') ||
-                   (Reference.Data[i] >= 'a' && Reference.Data[i] <= 'f')) ) return false;
-        return true;
-    }
+    if ( MdoSecretVaultReference(Reference, "vault:") ) return true;
     return MdoSecretPrefix(Reference, "env:") ||
         MdoSecretPrefix(Reference, "file:") ||
         MdoSecretPrefix(Reference, "keychain:") ||
@@ -66,7 +74,14 @@ static bool MdoSecretVaultPath(cstr Reference, char Path[112])
     return true;
 }
 
-bool MdoSecretStore(cstr Value, char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY])
+static bool MdoSearchSecretPath(cstr Reference, char Path[112])
+{
+    if (!MdoSearchSecretReference(xrtStrView(Reference))) return false;
+    snprintf(Path, 112u, "config/secrets/search/%s.key", Reference + 6u);
+    return true;
+}
+
+static bool MdoSecretStoreScoped(cstr Value, char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY], bool Search)
 {
     unsigned char Random[32]; char Path[112]; bytes Envelope = NULL;
     size_t Size, EnvelopeSize = 0u, i; bool Ok;
@@ -76,15 +91,25 @@ bool MdoSecretStore(cstr Value, char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACI
      * and environment credentials can contain non-ASCII text. */
     if ( !xrtUtf8Valid((xstrview){ Value, Size }, NULL) ) return false;
     if ( !xrtSecureRandom(Random, sizeof(Random)) ) return false;
-    strcpy(Reference, "vault:");
+    strcpy(Reference, Search ? "srchv:" : "vault:");
     for ( i = 0u; i < sizeof(Random); i++ ) snprintf(Reference + 6u + i * 2u, 3u, "%02x", Random[i]);
     xrtSecureZero(Random, sizeof(Random));
-    Ok = MdoSecretVaultPath(Reference, Path) &&
+    Ok = (Search ? MdoSearchSecretPath(Reference, Path) : MdoSecretVaultPath(Reference, Path)) &&
         xsCredentialSeal(Reference, Value, Size, &Envelope, &EnvelopeSize) &&
         MdoHomeAtomicWrite(Path, Envelope, EnvelopeSize, false);
     xrtFree(Envelope);
     if ( !Ok ) Reference[0] = '\0';
     return Ok;
+}
+
+bool MdoSecretStore(cstr Value, char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY])
+{
+    return MdoSecretStoreScoped(Value, Reference, false);
+}
+
+bool MdoSearchSecretStore(cstr Value, char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY])
+{
+    return MdoSecretStoreScoped(Value, Reference, true);
 }
 
 bool MdoSecretDiscard(cstr Reference)
@@ -93,24 +118,61 @@ bool MdoSecretDiscard(cstr Reference)
     return MdoSecretVaultPath(Reference, Path) && MdoHomeRemove(Path, false);
 }
 
+bool MdoSearchSecretDiscard(cstr Reference)
+{
+    char Path[112];
+    return MdoSearchSecretPath(Reference, Path) && MdoHomeRemove(Path, false);
+}
+
+static bool MdoSecretEnvelope(cstr Path, bytes* Envelope, size_t* Size)
+{
+    xfile File = MdoHomeOpenRead(Path);
+    xfileinfo Info = {0};
+    bytes Contents = NULL;
+    bool Ok = File && xrtFileStat(File, &Info) && Info.Size &&
+        Info.Size <= XS_CREDENTIAL_ENVELOPE_LIMIT;
+    if (Ok) {
+        Contents = xrtMalloc((size_t)Info.Size);
+        Ok = Contents && xrtReadFull(File, Contents, (size_t)Info.Size, NULL);
+    }
+    if (File && !xrtClose(File)) Ok = false;
+    if (!Ok) { xrtFree(Contents); return false; }
+    *Envelope = Contents;
+    *Size = (size_t)Info.Size;
+    return true;
+}
+
+bool MdoSearchSecretEnvelope(cstr Reference, bytes* Envelope, size_t* Size)
+{
+    char Path[112];
+    return MdoSearchSecretPath(Reference, Path) && MdoSecretEnvelope(Path, Envelope, Size);
+}
+
+static bool MdoSecretUnseal(cstr Reference, const void* Envelope, size_t EnvelopeSize,
+    size_t Limit, char** Value)
+{
+    bytes Plain = NULL;
+    size_t Size = 0u;
+    bool Ok = Envelope && xsCredentialUnseal(Reference, Envelope, EnvelopeSize, &Plain, &Size) &&
+        Size && Size <= Limit && !MdoSecretBytesContainZero(Plain, Size) &&
+        xrtUtf8Valid(xrtStrViewN((cstr)Plain, Size), NULL);
+    if (Ok) { *Value = xrtStrDupN((cstr)Plain, Size); Ok = *Value != NULL; }
+    if (Plain) { xrtSecureZero(Plain, Size); xrtFree(Plain); }
+    return Ok;
+}
+
+bool MdoSearchSecretUnseal(cstr Reference, const void* Envelope, size_t Size, char** Value)
+{
+    return MdoSearchSecretReference(xrtStrView(Reference)) &&
+        MdoSecretUnseal(Reference, Envelope, Size, 4096u, Value);
+}
+
 static bool MdoSecretReadVault(cstr Reference, size_t Limit, char** Value)
 {
-    char Path[112]; xfile File = NULL; xfileinfo Info = {0};
-    bytes Envelope = NULL, Plain = NULL; size_t Size = 0u; bool Ok = false;
-    if ( !MdoSecretVaultPath(Reference, Path) ) goto done;
-    File = MdoHomeOpenRead(Path);
-    if ( File == NULL || !xrtFileStat(File, &Info) || Info.Size == 0u ||
-         Info.Size > XS_CREDENTIAL_ENVELOPE_LIMIT ) goto done;
-    Envelope = xrtMalloc((size_t)Info.Size);
-    if ( Envelope == NULL || !xrtReadFull(File, Envelope, (size_t)Info.Size, NULL) ||
-         !xsCredentialUnseal(Reference, Envelope, (size_t)Info.Size, &Plain, &Size) ||
-         Size == 0u || Size > Limit || MdoSecretBytesContainZero(Plain, Size) ||
-         !xrtUtf8Valid((xstrview){(cstr)Plain, Size}, NULL) ) goto done;
-    *Value = xrtStrDupN((cstr)Plain, Size);
-    Ok = *Value != NULL;
-done:
-    if ( File != NULL && !xrtClose(File) ) Ok = false;
-    if ( Plain != NULL ) { xrtSecureZero(Plain, Size); xrtFree(Plain); }
+    char Path[112];
+    bytes Envelope = NULL; size_t Size = 0u;
+    bool Ok = MdoSecretVaultPath(Reference, Path) && MdoSecretEnvelope(Path, &Envelope, &Size) &&
+        MdoSecretUnseal(Reference, Envelope, Size, Limit, Value);
     xrtFree(Envelope);
     if ( !Ok ) { MdoSecretRelease(Value); MdoSecretSetError(XERR_NOT_FOUND,
         MDO_SECRET_ERROR_UNAVAILABLE, "saved API key is unavailable on this device; enter it again"); }

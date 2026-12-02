@@ -87,7 +87,7 @@ bool MdoApiWebSearchSettingsRoute(MdoApiContext* Context)
     if (Engine && !MdoApiValueSetString(Web, "search_glm_engine", EngineName.Data)) goto done;
     if (Key) {
         Keys = xrtValueObject();
-        if (!Keys || (NewKey && !MdoSecretStore(NewKey, Reference)) ||
+        if (!Keys || (NewKey && !MdoSearchSecretStore(NewKey, Reference)) ||
             !MdoApiValueSetString(Keys, MdoConfigSearchProviderName(Provider), Reference) ||
             !xrtValueObjectSetTake(Web, XRT_STR_LITERAL("search_keys"), &Keys)) goto done;
     }
@@ -98,7 +98,7 @@ bool MdoApiWebSearchSettingsRoute(MdoApiContext* Context)
 
 done:
     if (!Applied && Reference[0] && Result.Status != MDO_SETTINGS_STATUS_ROLLBACK_FAILED)
-        (void)MdoSecretDiscard(Reference);
+        (void)MdoSearchSecretDiscard(Reference);
     xrtFree(Json);
     xrtValueRelease(Document);
     xrtValueRelease(Patch);

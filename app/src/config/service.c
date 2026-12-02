@@ -3,6 +3,7 @@
 
 #include "../../include/mdo/models.h"
 #include "../../include/mdo/schedules.h"
+#include "../../include/mdo/secrets.h"
 #include "../../include/mdo/settings.h"
 #include "../../include/mdo/web.h"
 
@@ -189,6 +190,7 @@ static bool MdoSettingsMutate(MdoConfigDomain Domain, xstrview Document,
 {
     MdoConfigSnapshot Before;
     MdoConfigPreview Preview;
+    MdoConfigWebSettings PreviousWeb = {0};
     char* Previous = NULL;
     size_t PreviousSize = 0u;
     bool Applied = false;
@@ -242,6 +244,8 @@ static bool MdoSettingsMutate(MdoConfigDomain Domain, xstrview Document,
         Ok = true;
         goto done;
     }
+    PreviousWeb.Size = sizeof(PreviousWeb);
+    bool HasPreviousWeb = Domain == MDO_CONFIG_SETTINGS && MdoConfigGetWebSettings(&PreviousWeb);
     Previous = MdoConfigExport(Domain, false, &PreviousSize);
     if ( Previous == NULL ) goto persistence_failed;
     Applied = Restore ? MdoConfigRestore(Domain) :
@@ -250,6 +254,18 @@ static bool MdoSettingsMutate(MdoConfigDomain Domain, xstrview Document,
     RuntimeOk = MdoSettingsReloadDomain(Domain, &g_MdoSettings.Runtime,
         &RuntimeAttempted, &RuntimePublished);
     if ( RuntimeOk ) {
+        MdoConfigWebSettings CurrentWeb = {0};
+        CurrentWeb.Size = sizeof(CurrentWeb);
+        if (HasPreviousWeb && MdoConfigGetWebSettings(&CurrentWeb)) {
+            for (MdoSearchProvider i = MDO_SEARCH_BOCHA; i < MDO_SEARCH_PROVIDER_COUNT; ++i) {
+                cstr PreviousRef = PreviousWeb.Search.SecretRefs[i];
+                if (!MdoSearchSecretReference(xrtStrView(PreviousRef))) continue;
+                bool Referenced = false;
+                for (MdoSearchProvider j = MDO_SEARCH_BOCHA; j < MDO_SEARCH_PROVIDER_COUNT; ++j)
+                    if (!strcmp(CurrentWeb.Search.SecretRefs[j], PreviousRef)) Referenced = true;
+                if (!Referenced && !MdoSearchSecretDiscard(PreviousRef)) xrtClearError();
+            }
+        }
         g_MdoSettings.Transactions++;
         Result->Status = MDO_SETTINGS_STATUS_OK;
         snprintf(Result->Message, sizeof(Result->Message),

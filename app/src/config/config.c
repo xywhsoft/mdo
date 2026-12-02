@@ -5,6 +5,7 @@
 #include "../../include/mdo/model_sampling.h"
 #include "../../include/mdo/http_url.h"
 #include "../../include/mdo/home.h"
+#include "../../include/mdo/secrets.h"
 
 #include "../../include/mdo/model_policy.h"
 
@@ -1596,9 +1597,9 @@ static bool MdoConfigReadSearch(const xvalue* Web, MdoConfigSearchSettings* Sear
         ++KnownKeys;
         if (!MdoConfigString(Entry, &Text)) return false;
         if (Text.Size == 0u) continue;
-        if (Text.Size != MDO_SECRET_VAULT_REFERENCE_CAPACITY - 1u ||
-            memcmp(Text.Data, "vault:", 6u) ||
-            strspn(Text.Data + 6u, "0123456789abcdef") != 64u) return false;
+        if (!MdoSearchSecretReference(Text) &&
+            (Text.Size != MDO_SECRET_VAULT_REFERENCE_CAPACITY - 1u ||
+             memcmp(Text.Data, "vault:", 6u) || !MdoSecretReferenceSyntaxValid(Text))) return false;
         memcpy(Search->SecretRefs[i], Text.Data, Text.Size + 1u);
     }
     return (!Keys || KnownKeys == xrtValueCount(Keys)) &&

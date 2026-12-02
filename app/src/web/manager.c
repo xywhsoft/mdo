@@ -36,6 +36,8 @@ typedef struct MdoWebState {
     xwork_runtime* Runtime;
     xmutex* Lock;
     MdoConfigWebSettings Settings;
+    bytes SearchEnvelope;
+    size_t SearchEnvelopeSize;
     MdoWebTransport Transport;
     MdoWebDocument* Documents;
     size_t DocumentCount;
@@ -146,6 +148,7 @@ static void MdoWebStateRelease(MdoWebState* pState)
     for ( i = 0u; i < pState->DocumentCount; ++i )
         MdoWebDocumentUnit(&pState->Documents[i]);
     xrtFree(pState->Documents);
+    xrtFree(pState->SearchEnvelope);
     xworkRuntimeRelease(pState->Runtime);
     if ( pState->Lock != NULL ) (void)xrtMutexDestroy(pState->Lock);
     memset(pState, 0, sizeof(*pState));
@@ -1150,6 +1153,10 @@ static MdoWebState* MdoWebStateCreate(xwork_runtime* pRuntime,
     pState->Transport = *pTransport;
     if ( pState->Runtime == NULL || pState->Lock == NULL ||
          !MdoConfigGetWebSettings(&pState->Settings) ) goto failed;
+    cstr Reference = pState->Settings.Search.SecretRefs[pState->Settings.Search.Provider];
+    if (MdoSearchSecretReference(xrtStrView(Reference)) &&
+        !MdoSearchSecretEnvelope(Reference, &pState->SearchEnvelope, &pState->SearchEnvelopeSize))
+        xrtClearError();
     pState->Documents = (MdoWebDocument*)xrtCalloc(
         pState->Settings.MaxDocuments, sizeof(*pState->Documents));
     if ( pState->Documents == NULL ) goto failed;
@@ -1265,6 +1272,28 @@ bool MdoWebManagerSyncAccount(void)
     return Ok;
 }
 
+static void MdoWebPruneSearchCredentials(const MdoConfigSearchSettings* Search)
+{
+    xdir Directory = MdoHomeOpenDirectory("config/secrets/search", XDIR_STAT);
+    if (Directory) {
+        xdirentry Entry;
+        while (xrtDirNext(Directory, &Entry) == XDIR_NEXT_ITEM) {
+            if (Entry.Info.Type != XFILE_TYPE_FILE || Entry.Name.Size != 68u ||
+                memcmp(Entry.Name.Data + 64u, ".key", 4u)) continue;
+            char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY];
+            memcpy(Reference, "srchv:", 6u);
+            memcpy(Reference + 6u, Entry.Name.Data, 64u);
+            Reference[70] = '\0';
+            bool Referenced = false;
+            for (MdoSearchProvider i = MDO_SEARCH_BOCHA; i < MDO_SEARCH_PROVIDER_COUNT; ++i)
+                if (!strcmp(Search->SecretRefs[i], Reference)) Referenced = true;
+            if (!Referenced && !MdoSearchSecretDiscard(Reference)) xrtClearError();
+        }
+        (void)xrtDirClose(Directory);
+    }
+    xrtClearError();
+}
+
 bool MdoWebManagerInitWithTransport(xwork_runtime* pRuntime,
     const MdoWebTransport* pTransport)
 {
@@ -1282,6 +1311,7 @@ bool MdoWebManagerInitWithTransport(xwork_runtime* pRuntime,
     if ( State == NULL || !MdoWebPublishTools(State) ) goto failed;
     g_MdoWeb.Current = State;
     g_MdoWeb.Initialized = true;
+    MdoWebPruneSearchCredentials(&State->Settings.Search);
     return true;
 failed:
     MdoWebStateRelease(State);
