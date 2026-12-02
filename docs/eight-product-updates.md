@@ -63,11 +63,20 @@ Linux 保留现有同目录原子替换和 exec 重启流程；systemd 管理的
 ## 发布流程和验证
 
 1. 将八个已验证文件放在仓库根目录，更新 `app/release.json` 与 `mdo-builds.json`。
-2. 运行 `python tools/prepare_release.py`：核对文件记录、EXE/ELF 结构和内置编号/发行版、
-   APK 内置元数据，在 `.build/releases/` 生成可审核的清单和文件。
+2. 运行 `python tools/prepare_release.py --update-signing-key <离线 Ed25519 私钥 PEM>`，核对文件记录、EXE/ELF 结构、内置编号和发行版以及 APK 元数据，在 `.build/releases/` 暂存清单和文件。
 3. 更新官网下载页面的三种语言与 `site-facts.json`，下载入口在 JS 未运行时也可见。
 4. 在网站现有 `mdo` 插件发布八条记录，保留通知和工具包；按 hash 保存不可变对象。
 5. 分别验证八条公开更新接口、实际下载 hash 和官网三种语言。
+
+### 桌面更新签名
+
+构建 Windows 和 Linux 六个产物前，将同一个 32 字节 Ed25519 公钥的十六进制值放入构建环境变量 `MDO_UPDATE_PUBLIC_KEY`。可在离线签名机上用以下命令导出公钥。签名机需安装 Python 的 `cryptography` 包。若 PEM 加密，通过该进程的 `MDO_UPDATE_SIGNING_PASSWORD` 提供解锁口令。
+
+```sh
+python tools/prepare_release.py --update-signing-key <private-key.pem> --print-update-public-key
+```
+
+客户端核验签名覆盖的平台、发行版、构建号、版本码、文件摘要、文件大小、强更状态和说明。通过校验的政策缓存会保留签名，重启时再次验证。发布时将清单中的 `signature` 原样写入每条 Windows 和 Linux 发布记录。修改强更状态或说明后，须重新签名。Android 继续使用系统 APK 签名链路。开发暂存可显式使用 `--unsigned-development`。
 
 有限功能测试：`tests/test_update_installer.py` 检查替换、回滚、身份与 hash 拒绝，
 `tests/test_windows_server_update.py` 使用真实打包程序检查网页下载/安装/重启、

@@ -778,7 +778,11 @@ def build(args: argparse.Namespace, xserver: Path, lock: dict) -> None:
         elif edition == "server":
             build_id = load_object(APP / "release.json")["windows_server_build_id"]
             linux_defines = f'#define MDO_BUILD_ID {build_id}u\n'
-        unity.write_text(linux_defines + ("#define MDO_SERVER_BUILD 1\n" if edition == "server" else "") + '#define MDO_PRODUCT_EDITION "' + ("server" if edition == "server" else "desktop") + '"\n' + unity.read_text(encoding="utf-8"), encoding="utf-8")
+        public_key = os.environ.get("MDO_UPDATE_PUBLIC_KEY", "").strip().lower()
+        if public_key and not re.fullmatch(r"[0-9a-f]{64}", public_key):
+            raise BuildError("MDO_UPDATE_PUBLIC_KEY must be a 32-byte Ed25519 public key in hex")
+        signature_define = f'#define MDO_UPDATE_PUBLIC_KEY_HEX "{public_key}"\n' if public_key else ""
+        unity.write_text(signature_define + linux_defines + ("#define MDO_SERVER_BUILD 1\n" if edition == "server" else "") + '#define MDO_PRODUCT_EDITION "' + ("server" if edition == "server" else "desktop") + '"\n' + unity.read_text(encoding="utf-8"), encoding="utf-8")
     if not args.dry_run:
         output.parent.mkdir(parents=True, exist_ok=True)
     if not args.dry_run:

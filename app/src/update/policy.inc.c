@@ -1,5 +1,24 @@
-/* Only fully validated manifests replace a known policy. The cache is local
- * continuity across offline restarts, not a substitute for HTTPS authenticity. */
+/* Only fully validated manifests replace a known policy, including on restart. */
+#ifdef MDO_UPDATE_PUBLIC_KEY_HEX
+static bool MdoUpdatePolicySignature(const MdoUpdateStatus* Status)
+{
+    uint8 Public[32], Signature[64];
+    size_t KeyBytes = 0u, SignatureBytes = 0u;
+    if (!Status->HasVersionCode ||
+        !xrtHexDecode(XRT_STR_LITERAL(MDO_UPDATE_PUBLIC_KEY_HEX), Public, sizeof(Public), &KeyBytes, 0u) ||
+        KeyBytes != sizeof(Public) ||
+        !xrtHexDecode(xrtStrView(Status->Signature), Signature, sizeof(Signature), &SignatureBytes, 0u) ||
+        SignatureBytes != sizeof(Signature)) return false;
+    char Code[9], Message[1400];
+    MdoVersionCodeFormat(Status->VersionCode, Code);
+    int Size = snprintf(Message, sizeof(Message), "mdo-update-v1\n%s\n%s\n%llu\n%s\n%s\n%llu\n%u\n%s",
+        Status->Platform, Status->Edition, (unsigned long long)Status->BuildId, Code, Status->Hash,
+        (unsigned long long)Status->Bytes, Status->Required ? 1u : 0u, Status->Notes);
+    return Size > 0 && (size_t)Size < sizeof(Message) &&
+        xrtEd25519Verify(Public, Message, (size_t)Size, Signature);
+}
+#endif
+
 static bool MdoUpdatePolicyNewer(const MdoUpdateStatus* Status)
 {
     /* Android itself forbids a lower/equal installation serial. */
@@ -48,7 +67,15 @@ static bool MdoUpdatePolicyParse(xvalue* Root,MdoUpdateStatus* Status)
            ((!strncmp(Status->Platform,"linux-",6)||!strcmp(Status->Platform,"windows-x86_64"))?strcmp(Edition,Status->Edition):(strcmp(Edition,"lite")&&strcmp(Edition,"full"))))return false;
         snprintf(Status->Edition,sizeof(Status->Edition),"%s",Edition);
     }
-    Status->Required = Force; Status->Bytes = Size; return true;
+    Status->Required = Force; Status->Bytes = Size;
+    Status->Signature[0] = 0;
+#ifdef MDO_UPDATE_PUBLIC_KEY_HEX
+    if (strncmp(Status->Platform, "android-", 8u))
+        return xrtValueObjectGet(Root, XRT_STR_LITERAL("edition")) && Required &&
+            MdoUpdateText(Root, "signature", Status->Signature, sizeof(Status->Signature)) &&
+            MdoUpdatePolicySignature(Status);
+#endif
+    return true;
 }
 static bool MdoUpdatePolicyWrite(const MdoUpdateStatus* Status)
 {
@@ -64,6 +91,7 @@ static bool MdoUpdatePolicyWrite(const MdoUpdateStatus* Status)
         xrtValueObjectSetNew(Root,XRT_STR_LITERAL("size"),xrtValueUInt(Status->Bytes)) &&
         (!Status->BuildId || xrtValueObjectSetNew(Root,XRT_STR_LITERAL("build_id"),xrtValueUInt(Status->BuildId))) &&
         (!Status->HasVersionCode || xrtValueObjectSetNew(Root,XRT_STR_LITERAL("version_code"),xrtValueString(xrtStrView(Code)))) &&
+        (!Status->Signature[0] || xrtValueObjectSetNew(Root,XRT_STR_LITERAL("signature"),xrtValueString(xrtStrView(Status->Signature)))) &&
         xrtValueObjectSetNew(Root,XRT_STR_LITERAL("required"),xrtValueBool(Status->Required));
     if (Ok) Json = xrtJsonStringify(Root,false,&Size);
     Ok = Json && MdoHomeAtomicWrite("data/update/policy.json",Json,Size,false);

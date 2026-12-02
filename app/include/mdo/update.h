@@ -11,6 +11,7 @@ typedef struct MdoUpdateStatus {
     bool HasVersionCode;
     char DownloadPath[160], Edition[16];
     char LastInstallMessage[256];
+    char Signature[129];
 } MdoUpdateStatus;
 void MdoUpdateSetEngine(xnetengine* Engine);
 bool MdoUpdateInit(void);

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,6 +25,7 @@ class Published(BaseHTTPRequestHandler):
     version_code = None
     build_id = None
     last_query = ""
+    signer = None
     def log_message(self, *args): pass
     def do_GET(self):
         digest = hashlib.sha256(type(self).package).hexdigest()
@@ -40,6 +42,14 @@ class Published(BaseHTTPRequestHandler):
             if self.required is not None: metadata["required"] = self.required
             if self.version_code is not None: metadata["version_code"] = self.version_code
             if self.build_id is not None: metadata["build_id"] = self.build_id
+            if self.signer:
+                metadata["edition"] = "desktop"
+                metadata["notes"] = "签名更新测试"
+                if self.mode != "unsigned":
+                    from prepare_release import update_signing_payload
+                    metadata["signature"] = self.signer.sign(update_signing_payload(metadata)).hex()
+                if self.mode == "tampered":
+                    metadata["required"] = not metadata["required"]
             body = json.dumps(metadata).encode()
         elif self.path == url:
             body = bytes(len(self.package)) if self.mode == "damaged" else self.package
@@ -51,7 +61,16 @@ class Published(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError): pass
 
 
-def run(host):
+def run(host, signed=False):
+    public_define = ""
+    if signed:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        Published.signer = Ed25519PrivateKey.generate()
+        public = Published.signer.public_key().public_bytes_raw().hex()
+        public_define = f'#define MDO_UPDATE_PUBLIC_KEY_HEX "{public}"\n'
+        Published.required = False
+        Published.version_code, Published.build_id = "00000600", 70000340
     publisher = ThreadingHTTPServer(("127.0.0.1", 0), Published)
     threading.Thread(target=publisher.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(prefix="update-runtime-", dir=ROOT / ".build") as raw:
@@ -60,7 +79,7 @@ def run(host):
         (site / "fixture.exe").write_bytes(SOURCE)
         port = free_port()
         (site / "probe.c").write_text(
-            '#define MDO_DISTRIBUTION_HOST \"127.0.0.1\"\n#define MDO_DISTRIBUTION_SECURE false\n#define MDO_DISTRIBUTION_PORT ' + str(publisher.server_port) + '\n'
+            public_define + '#define MDO_DISTRIBUTION_HOST \"127.0.0.1\"\n#define MDO_DISTRIBUTION_SECURE false\n#define MDO_DISTRIBUTION_PORT ' + str(publisher.server_port) + '\n'
             '#define MDO_UPDATE_ORIGIN "http://127.0.0.1:' + str(publisher.server_port) + '"\n#define MDO_VERSION_CODE 0x05000600u\n'
             '#define RequestProc ProductRequestProc\n#define ServiceInit ProductServiceInit\n#include "generated/mdo_unity.c"\n#undef ServiceInit\n#undef RequestProc\n'
             'void ServiceInit(XS_HostInfo* host) {\n ProductServiceInit(host); MdoUpdateUnit(); MdoUpdateSetEngine(host->Server->Engine);\n'
@@ -119,6 +138,34 @@ def run(host):
                 print("PASS matching hash; startup update check creates no cache")
                 Published.package = NEXT
                 local_build = json.loads((ROOT / "app/release.json").read_text())["windows_build_id"]
+                if signed:
+                    Published.version_code, Published.build_id = "00010001", local_build + 1
+                    Published.required = True
+                    post("")
+                    assert settled()["blocked"]
+                    cache = home / "data/update/policy.json"
+                    saved = json.loads(cache.read_text(encoding="utf-8"))
+                    assert len(saved["signature"]) == 128
+                    for mode in ("tampered", "unsigned"):
+                        Published.mode = mode
+                        post("")
+                        value = settled()
+                        assert value["blocked"] and value["status"] == "error", (mode, value)
+                        assert json.loads(cache.read_text(encoding="utf-8")) == saved
+                    Published.mode = "normal"
+                    post("/download")
+                    assert settled()["ready"]
+                    Published.mode = "offline"
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                    proc = subprocess.Popen([str(host), str(path), "--", "--home", str(home)], cwd=site,
+                                            stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
+                    wait_ready(port, proc)
+                    assert settled()["ready"] and settled()["blocked"]
+                    print("PASS pinned Ed25519, tampered and unsigned rejection, verified download and cached policy")
+                    publisher.shutdown()
+                    publisher.server_close()
+                    return
                 assert "version_code=05000600" in Published.last_query, Published.last_query
                 for code, build, available in (("00000601", local_build+1, True),
                         ("60.00.06.01", local_build+1, True), ("00010000", local_build+1, True),
@@ -230,4 +277,6 @@ def run(host):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", type=Path, default=ROOT / ".build/host/xs.exe")
-    run(parser.parse_args().host.resolve())
+    parser.add_argument("--signed", action="store_true")
+    args = parser.parse_args()
+    run(args.host.resolve(), args.signed)

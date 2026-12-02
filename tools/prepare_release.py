@@ -3,6 +3,7 @@
 import hashlib
 import argparse
 import json
+import os
 from pathlib import Path
 import zipfile
 import re
@@ -17,6 +18,20 @@ def require(condition, message):
     # Release checks must still run under python -O.
     if not condition:
         raise ValueError(message)
+
+def load_update_signer(path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    password = os.environ.get("MDO_UPDATE_SIGNING_PASSWORD")
+    key = load_pem_private_key(path.read_bytes(), password.encode("utf-8") if password else None)
+    require(isinstance(key, Ed25519PrivateKey), "desktop update signing requires an Ed25519 private key")
+    return key
+
+def update_signing_payload(row):
+    return "\n".join(("mdo-update-v1", row["platform"], row["edition"],
+        str(row["build_id"]), row["version_code"].upper(), row["sha256"],
+        str(row["size"]), "1" if row["required"] else "0", row["notes"])).encode("utf-8")
 
 def application_fingerprint():
     files = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -49,10 +64,24 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--notes-file',type=Path,help='UTF-8 public update notes for all eight channels')
     parser.add_argument('--required',action='store_true',help='Require this update on all eight release channels')
+    parser.add_argument('--update-signing-key', type=Path, help='offline desktop Ed25519 (PEM) key path')
+    parser.add_argument('--print-update-public-key', action='store_true', help='print just the public key in build format')
+    parser.add_argument('--unsigned-development', action='store_true', help='stage unsigned desktop artifacts for development only')
     args=parser.parse_args()
+    require(not args.unsigned_development or not args.update_signing_key,
+            "choose either a desktop signing key or unsigned development")
+    require(args.update_signing_key or args.unsigned_development,
+            "desktop release staging needs --update-signing-key")
+    signer = load_update_signer(args.update_signing_key) if args.update_signing_key else None
+    public_key = signer.public_key().public_bytes_raw().hex() if signer else ""
+    if args.print_update_public_key:
+        require(signer is not None, "--print-update-public-key needs --update-signing-key")
+        print(public_key)
+        return
     release=json.loads((ROOT/"app/release.json").read_text(encoding="utf-8"));rows=[]
     notes=args.notes_file.read_text(encoding='utf-8').strip() if args.notes_file else f"mdo {release['version_name']} 更新。完整说明请参阅官网下载页面。"
-    require(notes and len(notes.encode('utf-8'))<=4096,'update notes must contain 1 to 4096 UTF-8 bytes')
+    require(notes and len(notes.encode('utf-8'))<=1024 and "\0" not in notes,
+            'update notes must contain 1 to 1024 UTF-8 bytes without a NUL')
     code=release_code(release)
     record=json.loads((ROOT/"mdo-builds.json").read_text(encoding="utf-8"))
     lock=json.loads((ROOT/"deps.lock").read_text(encoding="utf-8"))
@@ -84,12 +113,17 @@ def main():
                 require(f'#define MDO_VERSION_CODE 0x{code}u' in unity, "embedded release version code mismatch: " + name)
                 require(f'#define MDO_PRODUCT_EDITION "{edition}"' in unity, "embedded edition mismatch: " + name)
                 require(f'#define MDO_BUILD_XSERVER_COMMIT "{lock["xserver"]["commit"]}"' in unity, "embedded dependency mismatch: " + name)
+                require(not signer or f'#define MDO_UPDATE_PUBLIC_KEY_HEX "{public_key}"\n' in unity,
+                        "desktop build does not pin the matching update key: " + name)
         shutil.copyfile(file,OUTPUT/name)
         row={"id":id,"platform":platform,"edition":edition,"build_id":release[key],"sha256":sha,"size":len(data),"notes":notes,"required":args.required,"status":"staged","file":name}
         row["version_code"]=code;row["version_name"]=release["version_name"]
         if edition=="full":row["toolpack_revision"]=release["toolpack_revision"]
+        if signer and not platform.startswith("android-"):
+            row["signature"] = signer.sign(update_signing_payload(row)).hex()
         rows.append(row)
     result={"version_name":release["version_name"],"version_code":code,"status":"verified-not-published","releases":rows,
+            "desktop_update_signed": signer is not None,
             "android_release_signed": all(records[t[3]].get("release_signed", False) for t in TARGETS if t[1].startswith("android-"))}
     (OUTPUT/"manifest.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print(OUTPUT/"manifest.json")
