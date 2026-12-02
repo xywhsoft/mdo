@@ -51,13 +51,20 @@ def generate(root: Path):
     generate_workbench(root)
     rows=services(root)
     target=root/'app/generated/application-routes.inc.h'
-    text='/* Generated from the production router by tools/application_sdk.py. */\nstatic const MdoApplicationRoute SdkRoutes[]={\n'
+    schemas = {}
+    route_rows = []
     for r in rows:
         input_schema,output_schema=application_contracts.contract(r)
         r['input_schema']=input_schema;r['output_schema']=output_schema
-        values=[r[k] for k in ('id','method','path','domain')]+[json.dumps(s,separators=(',',':')) for s in (input_schema,output_schema)]
-        text+='    {'+','.join(json.dumps(v) for v in values)+'},\n'
-    text+='};\n'
+        fields = [json.dumps(r[k]) for k in ('id', 'method', 'path', 'domain')]
+        for schema in (input_schema, output_schema):
+            encoded = json.dumps(schema, separators=(',', ':'))
+            fields.append(schemas.setdefault(encoded, f'SdkRouteSchema{len(schemas)}'))
+        route_rows.append('    {' + ','.join(fields) + '},\n')
+    text = '/* Generated from the production router by tools/application_sdk.py. */\n'
+    text += ''.join(f'static const char {name}[] = {json.dumps(schema)};\n'
+                    for schema, name in schemas.items())
+    text += 'static const MdoApplicationRoute SdkRoutes[]={\n' + ''.join(route_rows) + '};\n'
     target.parent.mkdir(parents=True,exist_ok=True)
     if not target.exists() or target.read_text(encoding='utf-8')!=text:target.write_text(text,encoding='utf-8')
     generate_native(root)

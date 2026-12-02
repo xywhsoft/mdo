@@ -16,6 +16,11 @@ mdo-home/
 .build/
 app/generated/
 app/default-home/config/secrets/
+/.release-archive/
+/dist/linux-x86_64-*/mdo
+/dist/linux-x86_64-*/mdo-server
+/dist/packages/*.zip
+/dist/packages/*.tar.gz
 
 # 运行时状态与临时文件
 window-state-*.txt

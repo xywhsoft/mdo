@@ -531,6 +531,54 @@ def run(command: list[str], cwd: Path, dry_run: bool) -> None:
         subprocess.run(command, cwd=cwd, check=True)
 
 
+def stage_app(package: Path) -> None:
+    """Package Git-indexed app inputs and explicitly selected build outputs."""
+    try:
+        files = subprocess.check_output(["git", "ls-files", "-z", "--", "app"], cwd=ROOT)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise BuildError("package staging needs a readable mdo Git index") from error
+    if not files:
+        raise BuildError("the mdo Git index contains no app files")
+
+    def copy(relative: Path) -> None:
+        source = APP / relative
+        if (source.is_symlink() or not source.resolve().is_relative_to(APP.resolve())
+                or not source.is_file()):
+            raise BuildError(f"missing or unsafe package input: app/{relative.as_posix()}")
+        target = package / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+    tracked = {Path(os.fsdecode(entry)).relative_to("app") for entry in files.split(b"\0") if entry}
+    if package.exists():
+        shutil.rmtree(package)
+    for relative in sorted(tracked):
+        copy(relative)
+    for name in ("mdo_unity.c", "deps.lock", "application-routes.inc.h", "application-contracts.inc.h",
+                 "application-native.inc.h", "application-sdk-fingerprint.inc.h"):
+        copy(Path("generated") / name)
+    sdk = Path("generated/module-sdk/mdo")
+    for name in ("agent", "builtin_tool", "command", "execution", "instance", "lease", "lifecycle",
+                 "mailbox", "module", "sdk", "state", "work", "workbench"):
+        copy(sdk / (name + ".h"))
+    for header in sorted((package / "include/mdo").glob("*.h")):
+        if header.name != "application.h":
+            relative = sdk / "native" / header.name
+            copy(relative)
+            native = package / relative
+            data = native.read_bytes()
+            # Keep context-dependent mirrors intact. A self-contained duplicate
+            # can reference its canonical copy inside the packaged VFS.
+            if (len(data) >= 2048 and data == header.read_bytes()
+                    and not re.search(rb'^\s*#\s*include\s*"', data, re.M)):
+                native.write_text(f'#include "../../../../include/mdo/{header.name}"\n',
+                                  encoding="utf-8", newline="\n")
+    # Regenerate archives from staged resources so a local file cannot enter
+    # indirectly through a built-in extension ZIP.
+    import extension_builtins
+    extension_builtins.generate(ROOT, app=package)
+
+
 def host_profile_arguments(full_host: bool) -> list[str]:
     return [] if full_host else ["--profile", str(HOST_PROFILE_PATH)]
 
@@ -706,9 +754,7 @@ def build(args: argparse.Namespace, xserver: Path, lock: dict) -> None:
         # copytree overlays stale files, so pack only a fresh staging tree.
         if not package.resolve().is_relative_to((ROOT / ".build/packages").resolve()):
             raise BuildError("package staging directory escaped the build workspace")
-        if package.exists():
-            shutil.rmtree(package)
-        shutil.copytree(APP, package)
+        stage_app(package)
         import build_model_supervisor
         build_model_supervisor.build(package / ("generated/native/windows/model-supervisor.exe" if os.name == "nt" else "generated/native/linux/model-supervisor"), args.cc)
         if os.name == "nt":
@@ -740,16 +786,22 @@ def build(args: argparse.Namespace, xserver: Path, lock: dict) -> None:
     run([str(packer), "pack", str(package), "-o", str(output)], ROOT, args.dry_run)
     if not args.dry_run:
         digest = hashlib.sha256()
+        package_files = {}
         for path in sorted(package.rglob('*')):
             if path.is_file():
-                digest.update(path.relative_to(package).as_posix().encode() + b'\0')
-                digest.update(hashlib.sha256(path.read_bytes()).digest())
+                name = path.relative_to(package).as_posix()
+                checksum = hashlib.sha256(path.read_bytes())
+                package_files[name] = checksum.hexdigest()
+                digest.update(name.encode() + b'\0')
+                digest.update(checksum.digest())
         product = {"schema_version": 1, "platform": "windows" if os.name == "nt" else "linux",
                    "version_code": release_code(load_object(APP / "release.json")),
                    "edition": edition, "libc": "mingw" if os.name == "nt" else libc,
                    "xs_commit": lock['xserver']['commit'], "mdo_commit": git_head(ROOT),
                    "packaged_app_sha256": digest.hexdigest(),
-                   "mdo_worktree_dirty": subprocess.run(["git", "diff", "--quiet"], cwd=ROOT, stderr=subprocess.DEVNULL).returncode != 0,
+                   "packaged_app_files": package_files,
+                   "mdo_worktree_dirty": bool(subprocess.check_output(
+                       ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT)),
                    "sha256": hashlib.sha256(output.read_bytes()).hexdigest(), "bytes": output.stat().st_size,
                    # Windows GUI packs embed xsw.exe, whereas xs.exe is the
                    # console host used by probes. Record the actual prefix.

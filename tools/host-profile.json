@@ -106,7 +106,6 @@
   "windows_sdk_headers": [
     "windows.h",
     "shellapi.h",
-    "ws2tcpip.h",
-    "wincrypt.h"
+    "ws2tcpip.h"
   ]
 }

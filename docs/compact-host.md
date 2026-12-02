@@ -28,8 +28,8 @@ LTO 与隐藏 ELF 符号，保留 JNI 入口和 TCC 的地址注册。
 应用代码调用的 xrt API，缺少模块会给出函数列表，不会生成缺少依赖的发布版。
 
 增加外部 C 插件时需注意：精简宿主提供当前根闭包内的 xrt API，Windows 头
-保留 `windows.h`、`shellapi.h`、`ws2tcpip.h`、`wincrypt.h` 的实际依赖，以及完整
-目标 CRT/导入库。使用其他低层 xrt 模块或 Windows COM SDK 的插件，需扩展
+保留 `windows.h`、`shellapi.h`、`ws2tcpip.h` 的实际依赖，以及完整
+目标 CRT/导入库。直接包含 `wincrypt.h` 的插件可使用完整宿主。使用其他低层 xrt 模块或 Windows COM SDK 的插件，需扩展
 profile 的根和头列表，或者采用 `--full-host`；基本文件、shell 和 mdo 模块
 API 不需要更改。不要通过定义 `XRT_MODULE_ALL` 绕过 profile。
 

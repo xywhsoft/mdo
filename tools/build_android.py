@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 import build_mdo
@@ -106,7 +107,10 @@ def main(argv: list[str] | None = None) -> int:
             raise build_mdo.BuildError("missing pack host: " + str(host))
         build_mdo.verify_host_receipt(host, lock, args.full_host, icon=os.name == "nt")
         packed = directory / "app-packed"
-        subprocess.run([str(host), "pack", str(build_mdo.APP), "-o", str(packed)], cwd=ROOT, check=True)
+        with tempfile.TemporaryDirectory(prefix="pack-input-", dir=directory) as staging:
+            package = Path(staging) / "app"
+            build_mdo.stage_app(package)
+            subprocess.run([str(host), "pack", str(package), "-o", str(packed)], cwd=ROOT, check=True)
         pack = directory / "app.xrtpack"; extract_pack(packed, pack)
         native = directory / "native"
         revision = lock["xserver"]["commit"]

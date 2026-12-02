@@ -32,13 +32,14 @@ def tracked_modes(root):
     return modes
 
 
-def generate(root):
-    target = root / 'app/generated/builtin-extensions'
+def generate(root, *, app=None):
+    app = app or root / 'app'
+    target = app / 'generated/builtin-extensions'
     target.mkdir(parents=True, exist_ok=True)
     modes = tracked_modes(root)
     rows = []
     for kind in KINDS:
-        parent = root / 'app/default-home' / kind
+        parent = app / 'default-home' / kind
         for directory in sorted(parent.iterdir(), key=lambda path: path.name) if parent.exists() else ():
             if not directory.is_dir() or not (directory / 'extension.json').is_file():
                 continue
@@ -56,7 +57,7 @@ def generate(root):
                     if path.is_dir():
                         mode = stat.S_IFDIR | 0o755
                     else:
-                        mode = modes.get(path.relative_to(root).as_posix())
+                        mode = modes.get('app/' + path.relative_to(app).as_posix())
                         if mode is None:
                             mode = stat.S_IFREG | (0o755 if path.stat().st_mode & 0o111 else 0o644)
                     info.external_attr = mode << 16
