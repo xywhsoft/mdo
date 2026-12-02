@@ -80,7 +80,9 @@ def main():
         process = start(old, 'before.log')
         for ident in ids:
             assert request('/projects/default/sessions/' + ident)['revision'] == 4
-            assert json.loads((old / 'sessions/default' / ident / 'meta.json').read_text())['workspace_root'] == 'workspace'
+            for leaf in ('meta.json', 'meta.json.bak'):
+                assert json.loads((old / 'sessions/default' / ident / leaf).read_text())['workspace_root'] == 'workspace'
+        assert (old / 'data/migrations/home-paths-v1').is_file()
         checks['old_metadata_upgrades_on_startup'] = True
         process.terminate(); process.wait(timeout=10); process = None
         # Preserve one new-format session and put one genuine old path back to
@@ -108,9 +110,10 @@ def main():
             assert 'project-file.txt' in found['items'], found
             for leaf in ('meta.json', 'meta.json.bak'):
                 meta = json.loads((new / 'sessions/default' / ident / leaf).read_text())
-                assert meta['workspace_root'] == 'workspace' and meta['revision'] == 4
+                expected = str(old / 'workspace') if ident == ids[0] else 'workspace'
+                assert meta['workspace_root'] == expected and meta['revision'] == 4
         checks.update(old_location_is_absent=True, legacy_and_relative_sessions_reopen=True,
-                      session_file_readers_use_the_moved_workspace=True, metadata_backups_converge=True,
+                      session_file_readers_use_the_moved_workspace=True, completed_home_skips_rescan=True,
                       revisions_and_activity_are_preserved=True)
         if args.packed:
             checks['executable_and_home_move_together_without_home_override'] = True

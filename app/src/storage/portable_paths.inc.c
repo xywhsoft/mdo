@@ -23,13 +23,12 @@ static char* MdoPathUnderHome(cstr Path)
     return Result;
 }
 
-/* Delete this leaf and MdoPathMigrate at 1.0; the relative contract remains. */
 #include "path_compat_pre1.inc.c"
 
 str MdoPathResolve(cstr Path)
 {
     if ( !Path || !Path[0] || !g_MdoHome.Initialized ) return NULL;
-    if ( xrtPathIsRooted(Path) ) return MdoPathLegacyResolve(Path);
+    if ( xrtPathIsRooted(Path) ) return MdoPathLegacyRebase(Path, xrtPathAbs(Path));
     if ( !strcmp(Path, ".") ) return xrtStrDup(g_MdoHome.Path);
     char* Relative = MdoPathStore(Path);
     char* Native = Relative ? MdoHomeExternalPath(Relative) : NULL;
@@ -49,7 +48,7 @@ str MdoPathStore(cstr Path)
     char* Native = xrtPathAbs(Path);
     char* Relative = Native ? MdoPathUnderHome(Native) : NULL;
     if ( !Relative ) {
-        xrtFree(Native); Native = MdoPathResolve(Path);
+        Native = MdoPathLegacyRebase(Path, Native);
         Relative = Native ? MdoPathUnderHome(Native) : NULL;
     }
     if ( !Relative ) return Native; /* external projects are outside this contract */

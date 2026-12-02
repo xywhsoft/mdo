@@ -1,4 +1,4 @@
-/* TEMPORARY: delete at 1.0. Only host-owned records have path semantics here.
+/* One-time upgrade for host-owned records below.
  * Never scan/rewrite chat text, model ledgers, extension packages or workspaces.
  * Startup holds Home's exclusive lease, before application writers start.
  * Per-file atomic writes are idempotent, so interrupted upgrades resume safely. */
@@ -91,14 +91,20 @@ static bool MdoPathMigrateTree(cstr Path, unsigned Depth, size_t* Budget, bool B
 }
 bool MdoPathMigrate(void)
 {
+    const char* Marker = "data/migrations/home-paths-v1";
     MdoHomeSnapshot Home = {0}; Home.Size = sizeof(Home);
     if ( !MdoHomeGetSnapshot(&Home) ) return false;
-    if ( Home.Persistence != MDO_PERSISTENCE_EXTERNAL ) return true;
+    if ( Home.Persistence == MDO_PERSISTENCE_EPHEMERAL ) return true;
+    bool Exists = false;
+    xfileinfo Info = {0};
+    if ( !MdoHomeExternalStat(Marker, &Exists, &Info) ) return false;
+    if ( Exists && Info.Type == XFILE_TYPE_FILE && Info.Size == 2u ) return true;
     size_t Budget = 100000;
     return MdoPathMigrateTree("projects", 0, &Budget, false) &&
         MdoPathMigrateTree("sessions", 2, &Budget, false) &&
         MdoPathMigrateTree("schedules", 0, &Budget, false) &&
         MdoPathMigrateTree("config/mcp", 0, &Budget, false) &&
         MdoPathMigrateTree("workbench-baselines", 2, &Budget, true) &&
-        MdoPathMigrateFile("data/application/terminals.json", NULL, 0, true);
+        MdoPathMigrateFile("data/application/terminals.json", NULL, 0, true) &&
+        MdoHomeAtomicWrite(Marker, "1\n", 2u, false);
 }

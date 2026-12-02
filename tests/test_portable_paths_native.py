@@ -57,12 +57,24 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  Written=Written&&MdoHomeAtomicWrite("sessions/default/0123456789abcdef0123456789abcdef/snapshot.json",Ledger,strlen(Ledger),false);
  xvalue* Project=xrtValueObject();SdkPut(Project,"workspace_root",Old);SdkPutUInt(Project,"revision",9);Written=Written&&QaPathWrite("projects/owned.json",Project);
  SdkPut(Project,"workspace_root",External);Written=Written&&QaPathWrite("projects/external.json",Project);xrtValueRelease(Project);
- bool Migrated=Written&&MdoPathMigrate();xvalue* Read=QaPathRead("sessions/default/0123456789abcdef0123456789abcdef/meta.json");
+ cstr Marker="data/migrations/home-paths-v1";
+ bool Completed=false;
+ const char InvalidPathRecord[]="{\"workspace_root\":9}";
+ Written=Written&&MdoHomeAtomicWrite("projects/bad.json",InvalidPathRecord,sizeof(InvalidPathRecord)-1u,false);
+ bool Deferred=Written&&!MdoPathMigrate()&&MdoHomeExternalStat(Marker,&Completed,NULL)&&!Completed;
+ QaPathResult(R,"failed_migration_leaves_no_completion_marker",Deferred);
+ bool Migrated=Deferred&&MdoHomeRemove("projects/bad.json",false)&&MdoPathMigrate();
+ xvalue* Read=QaPathRead("sessions/default/0123456789abcdef0123456789abcdef/meta.json");
  QaPathResult(R,"startup_migrates_existing_metadata",Migrated&&Read&&!strcmp(SdkField(Read,"workspace_root"),"workspace"));
  uint64 Rev=0;SdkUInt(SdkGet(Read,"revision"),&Rev);QaPathResult(R,"migration_preserves_metadata_revision",Rev==7);xrtValueRelease(Read);
  Read=QaPathRead("sessions/default/0123456789abcdef0123456789abcdef/meta.json.bak");QaPathResult(R,"startup_migrates_backups",Read&&!strcmp(SdkField(Read,"workspace_root"),"workspace"));xrtValueRelease(Read);
  Read=QaPathRead("projects/external.json");QaPathResult(R,"migration_keeps_external_projects",Read&&!strcmp(SdkField(Read,"workspace_root"),External));xrtValueRelease(Read);
- QaPathResult(R,"startup_is_idempotent",MdoPathMigrate());
+ cstr Late="sessions/default/newly-copied/meta.json";
+ bool Skipped=Migrated&&MdoHomeExternalStat(Marker,&Completed,NULL)&&Completed&&QaPathWrite(Late,Meta)&&MdoPathMigrate();
+ Read=QaPathRead(Late);cstr LatePath=SdkField(Read,"workspace_root");
+ QaPathResult(R,"completed_home_skips_rescan_and_still_reads_copied_legacy_paths",
+    Skipped&&LatePath&&!strcmp(LatePath,Old)&&QaPathEqual(MdoPathResolve(LatePath),Workspace));
+ xrtValueRelease(Read);
  xfile F=MdoHomeOpenRead("sessions/default/0123456789abcdef0123456789abcdef/snapshot.json");Text=NULL;N=0;bool Unchanged=F&&MdoHomeReadFileBounded(F,1024,&Text,&N)&&N==strlen(Ledger)&&!memcmp(Text,Ledger,N);xrtClose(F);xrtFree(Text);
  QaPathResult(R,"migration_does_not_rewrite_model_history",Unchanged);
  char Error[MDO_MCP_ERROR_LIMIT]={0};xvalue* Cwd=xrtValueString(XRT_STR_LITERAL("workspace"));char* Directory=NULL;
