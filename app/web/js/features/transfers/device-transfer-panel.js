@@ -62,7 +62,9 @@ export function createDeviceTransferPanel({ beforeStart = async () => true } = {
     writeUiText(status, uiMessage(`transfer.state.${state}`, {}, state));
     if (value.current_file) status.textContent += ` · ${value.current_file}`;
     if (value.current_file_total) status.textContent += ` · ${Math.min(100, Math.floor((value.current_file_bytes ?? 0) * 100 / value.current_file_total))}%`;
-    if (value.route) status.textContent += ` · ${value.route === "lan" ? text("lan", "局域网直连") : text("relay", "服务器中转")}`;
+    if (value.route === "lan") status.textContent += ` · ${text("lan", "局域网直连")}`;
+    if (value.route === "xrudp") status.textContent += ` · ${t("devices.xrudp", {}, "设备直连")}`;
+    if (value.route === "relay") status.textContent += ` · ${text("relay", "服务器中转")}`;
     error.hidden = !value.error; writeUiText(error, value.error || "");
     const review = state === "awaiting_confirmation";
     destination.hidden = !review; confirm.hidden = !review;

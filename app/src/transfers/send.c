@@ -31,7 +31,7 @@ static bool MdoDtUpload(MdoDtRpc* Rpc,cstr Source,cstr Prefix,uint64 Offset,uint
         if (!Success || Rpc->Status<200 || Rpc->Status>=300) goto done;
         Offset+=Size; MdoAccountSetUInt(Task,"current_file_bytes",Offset);
         MdoAccountSetUInt(Task,"current_file_total",Total);
-        MdoAccountSetString(Task,"route",Rpc->DirectReady?"lan":"relay");
+        MdoAccountSetString(Task,"route",Rpc->DirectReady?(Rpc->DirectUdp?"xrudp":"lan"):"relay");
         MdoDtTaskState(Task,"sending",""); if (!MdoDtTaskSave(false,Task)) goto done;
         MdoDtKeepAwake();
     }

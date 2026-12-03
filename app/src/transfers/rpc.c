@@ -17,10 +17,14 @@ static void MdoDtPacketWrite64(uint8* Bytes,uint64 Value) {
     for (unsigned i=0;i<8u;i++) { Bytes[7u-i]=(uint8)Value; Value>>=8u; }
 }
 
-static bool MdoDtRpcText(MdoDtRpc* Rpc,xvalue* Value) {
+static bool MdoDtRpcSendValue(MdoRemoteSocket* Socket,const xvalue* Value) {
     size_t Bytes=0; str Text=xrtJsonStringify(Value,false,&Bytes);
-    bool Ok=Text && MdoRemoteSocketSend(Rpc->DirectReady?Rpc->Direct:Rpc->Socket,false,(xbytesview){(uint8*)Text,Bytes});
-    xrtFree(Text); xrtValueRelease(Value); return Ok;
+    bool Ok=Text && MdoRemoteSocketSend(Socket,false,(xbytesview){(uint8*)Text,Bytes});
+    xrtFree(Text); return Ok;
+}
+static bool MdoDtRpcText(MdoDtRpc* Rpc,xvalue* Value) {
+    bool Ok=MdoDtRpcSendValue(Rpc->DirectReady?Rpc->Direct:Rpc->Socket,Value);
+    xrtValueRelease(Value); return Ok;
 }
 static bool MdoDtRpcAck(MdoDtRpc* Rpc) {
     xvalue* Value=xrtValueObject();
@@ -66,11 +70,12 @@ static bool MdoDtRpcUploadProgress(MdoDtRpc* Rpc,bool Ready,const xvalue* Value)
     return Rpc->Sent==Rpc->UploadBytes || MdoDtRpcUpload(Rpc);
 }
 
-static bool MdoDtRpcMessage(bool Binary,xbytesview Message,void* Data) {
-    MdoDtRpc* Rpc=Data;
+static bool MdoDtRpcMessage(MdoDtRpc* Rpc,bool Direct,bool Binary,xbytesview Message) {
+    if (!Direct && Rpc->DirectReady && Binary) return true;
     if (Binary) {
         const uint8* Bytes=Message.Data; uint8 Id[16];
-        if (!Rpc->Hello || Message.Size<=29u || Message.Size>MDO_BRIDGE_CHUNK+29u || memcmp(Bytes,"MDP1",4u) || Bytes[4]!=2u) return false;
+        if (!Rpc->Hello || Direct!=Rpc->DirectReady || Message.Size<=29u || Message.Size>MDO_BRIDGE_CHUNK+29u ||
+            memcmp(Bytes,"MDP1",4u) || Bytes[4]!=2u) return false;
         if (!MdoDtPacketId(Rpc->Request,Id) || memcmp(Bytes+5,Id,16u) || MdoDtPacketRead64(Bytes+21)!=Rpc->Received ||
             Message.Size-29u>262144u-Rpc->ResponseBytes) return false;
         memcpy(Rpc->Response+Rpc->ResponseBytes,Bytes+29,Message.Size-29u);
@@ -82,12 +87,12 @@ static bool MdoDtRpcMessage(bool Binary,xbytesview Message,void* Data) {
     xvalue* Value=xrtJsonRead(xrtStrViewN((cstr)Message.Data,Message.Size),&Config);
     cstr Type=MdoAccountText(Value,"type",32u),Id=MdoAccountText(Value,"id",32u); bool Ok=false;
     if (!Type) goto done;
-    if (!Rpc->Ready && !strcmp(Type,"ready")) {
+    if (!Direct && !Rpc->Ready && !strcmp(Type,"ready")) {
         cstr Device=MdoAccountText(Value,"device_id",32u),Mode=MdoAccountText(Value,"mode",16u);
         Rpc->Ready=Device && Mode && !strcmp(Device,Rpc->Device) && !strcmp(Mode,"control");
         Ok=Rpc->Ready; goto done;
     }
-    if (Rpc->Ready && !Rpc->Hello && !strcmp(Type,"hello")) {
+    if (!Direct && Rpc->Ready && !Rpc->Hello && !strcmp(Type,"hello")) {
         cstr Runtime=MdoAccountText(Value,"runtime_id",32u),Mode=MdoAccountText(Value,"mode",16u); uint64 Version=0;
         if (!MdoDtId(Runtime) || !Mode || strcmp(Mode,"control") ||
             !MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("device_transfer")),&Version) || Version!=1u) {
@@ -101,14 +106,36 @@ static bool MdoDtRpcMessage(bool Binary,xbytesview Message,void* Data) {
         }
         strcpy(Rpc->Runtime,Runtime); Rpc->Hello=true;
         Rpc->Offer=xrtValueClone(xrtValueObjectGet(Value,XRT_STR_LITERAL("direct")));
+#if defined(XS_USE_XRUDP)
+        Rpc->RudpOffer=xrtValueClone(xrtValueObjectGet(Value,XRT_STR_LITERAL("rudp")));
+#endif
         Ok=true; goto done;
     }
-    if (Rpc->Direct && !Rpc->DirectReady && !strcmp(Type,"direct_ready")) {
-        cstr Runtime=MdoAccountText(Value,"runtime_id",32u),Peer=MdoAccountText(Value,"peer_id",32u);
-        cstr Expected=MdoAccountText(Rpc->Offer,"peer_id",32u),Mode=MdoAccountText(Value,"mode",16u);
-        Rpc->DirectReady=Runtime && Peer && Expected && Mode && !strcmp(Runtime,Rpc->Runtime) &&
-            !strcmp(Peer,Expected) && !strcmp(Mode,"control"); Ok=Rpc->DirectReady; goto done;
+#if defined(XS_USE_XRUDP)
+    if (!Direct && (!strcmp(Type,"rudp_answer") || !strcmp(Type,"rudp_selected") || !strcmp(Type,"rudp_failed"))) {
+        cstr Nonce=MdoAccountText(Value,"nonce",32u),Expected=MdoAccountText(Rpc->RudpOffer,"nonce",32u);
+        if (Rpc->Rudp && !Rpc->RudpFailed && !Rpc->DirectReady && Nonce && Expected && !strcmp(Nonce,Expected)) {
+            Rpc->RudpFailed=!MdoPeerInput(Rpc->Rudp,Value);
+        }
+        Ok=true; goto done;
     }
+#endif
+    if (Direct && !Rpc->DirectReady && !strcmp(Type,"direct_ready")) {
+        const xvalue* Offer=Rpc->Offer;
+#if defined(XS_USE_XRUDP)
+        if (Rpc->DirectUdp) Offer=Rpc->RudpOffer;
+#endif
+        cstr Runtime=MdoAccountText(Value,"runtime_id",32u),Peer=MdoAccountText(Value,"peer_id",32u);
+        cstr Expected=MdoAccountText(Offer,"peer_id",32u),Mode=MdoAccountText(Value,"mode",16u);
+        cstr Transport=MdoAccountText(Value,"transport",16u); uint64 Version=0;
+        Rpc->DirectReady=Runtime && Peer && Expected && Mode && !strcmp(Runtime,Rpc->Runtime) &&
+            !strcmp(Peer,Expected) && !strcmp(Mode,"control") &&
+            MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("version")),&Version) && Version==1u &&
+            (!Rpc->DirectUdp || (Transport && !strcmp(Transport,"xrudp")));
+        Ok=Rpc->DirectReady; goto done;
+    }
+    if (!Direct && Rpc->DirectReady) { Ok=true; goto done; }
+    if (Direct!=Rpc->DirectReady) goto done;
     if (!Id || strcmp(Id,Rpc->Request)) goto done;
     if (!strcmp(Type,"request_ready") || !strcmp(Type,"upload_ack")) {
         Ok=MdoDtRpcUploadProgress(Rpc,!strcmp(Type,"request_ready"),Value);
@@ -133,17 +160,59 @@ static bool MdoDtRpcMessage(bool Binary,xbytesview Message,void* Data) {
 done:
     xrtValueRelease(Value); return Ok;
 }
+static bool MdoDtRpcRelayMessage(bool Binary,xbytesview Message,void* Data) {
+    return MdoDtRpcMessage(Data,false,Binary,Message);
+}
+static bool MdoDtRpcDirectMessage(bool Binary,xbytesview Message,void* Data) {
+    return MdoDtRpcMessage(Data,true,Binary,Message);
+}
 static bool MdoDtRpcPoll(MdoDtRpc* Rpc) {
     if (xrtCancelRequested(Rpc->Cancel) || xrtCancelRequested(Rpc->Lease.Cancel) ||
-        !MdoRemoteSocketPoll(Rpc->Socket,MdoDtRpcMessage,Rpc)) return false;
-    return !Rpc->Direct || MdoRemoteSocketPoll(Rpc->Direct,MdoDtRpcMessage,Rpc);
+        !MdoRemoteSocketPoll(Rpc->Socket,MdoDtRpcRelayMessage,Rpc)) return false;
+    return !Rpc->Direct || MdoRemoteSocketPoll(Rpc->Direct,MdoDtRpcDirectMessage,Rpc);
 }
 void MdoDtRpcClose(MdoDtRpc* Rpc) {
     MdoRemoteSocketDestroy(Rpc->Direct); MdoRemoteSocketDestroy(Rpc->Socket);
+#if defined(XS_USE_XRUDP)
+    MdoPeerSessionDestroy(Rpc->Rudp); MdoAccountSecretValueRelease(Rpc->RudpOffer);
+#endif
     MdoRemoteNetUnit(&Rpc->DirectNet); MdoRemoteNetUnit(&Rpc->Net);
     MdoAccountSecretValueRelease(Rpc->Offer); MdoAccountRelease(&Rpc->Lease);
     xrtFree(Rpc->Response); memset(Rpc,0,sizeof(*Rpc));
 }
+
+#if defined(XS_USE_XRUDP)
+static bool MdoDtRpcSendSignal(const xvalue* Value,void* Data) {
+    return MdoDtRpcSendValue(((MdoDtRpc*)Data)->Socket,Value);
+}
+static bool MdoDtRpcTryRudp(MdoDtRpc* Rpc) {
+    cstr Runtime=MdoAccountText(Rpc->RudpOffer,"runtime_id",32u),Mode=MdoAccountText(Rpc->RudpOffer,"mode",16u);
+    if (!Runtime || strcmp(Runtime,Rpc->Runtime) || !Mode || strcmp(Mode,"control")) return true;
+    MdoPeerPolicy Policy;
+    MdoPeerPolicyInit(&Policy,&Rpc->Net,MDO_ACCOUNT_SERVICE_ORIGIN);
+    Rpc->Rudp=MdoPeerInitiate(Rpc->RudpOffer,Rpc->Lease.MemberId,&Policy,Rpc->Lease.Cancel,MdoDtRpcSendSignal,Rpc);
+    if (!Rpc->Rudp) return true;
+    MdoPeerInfo Info; bool RelayAlive=true;
+    uint64 Until=MdoDeadlineAfterUs(10000000u);
+    while (!xrtCancelRequested(Rpc->Cancel) && !xrtCancelRequested(Rpc->Lease.Cancel) && !MdoDeadlineExpired(Until)) {
+        RelayAlive=MdoRemoteSocketPoll(Rpc->Socket,MdoDtRpcRelayMessage,Rpc);
+        if (!RelayAlive || Rpc->RudpFailed || !MdoPeerPoll(Rpc->Rudp)) break;
+        if (!Rpc->Direct && MdoPeerGetInfo(Rpc->Rudp,&Info) && Info.Ready) {
+            Rpc->Direct=MdoPeerTakeSocket(Rpc->Rudp);
+            if (!Rpc->Direct) break;
+            Rpc->DirectUdp=true;
+        }
+        if (Rpc->Direct && !MdoRemoteSocketPoll(Rpc->Direct,MdoDtRpcDirectMessage,Rpc)) break;
+        if (Rpc->DirectReady) return true;
+        xrtSleep(1u);
+    }
+    MdoRemoteSocketDestroy(Rpc->Direct); Rpc->Direct=NULL;
+    Rpc->DirectReady=Rpc->DirectUdp=false;
+    MdoPeerSessionDestroy(Rpc->Rudp); Rpc->Rudp=NULL;
+    return RelayAlive && !xrtCancelRequested(Rpc->Cancel) && !xrtCancelRequested(Rpc->Lease.Cancel);
+}
+#endif
+
 bool MdoDtRpcConnect(MdoDtRpc* Rpc,XS_ServerInfo* Server,cstr Device,uint64 Member,xcancel* Cancel) {
     memset(Rpc,0,sizeof(*Rpc)); Rpc->Cancel=Cancel; strcpy(Rpc->Device,Device); MdoDtRandom(Rpc->Client);
     if (!MdoAccountAcquireService(Cancel,&Rpc->Lease) || Rpc->Lease.MemberId!=Member ||
@@ -167,6 +236,9 @@ bool MdoDtRpcConnect(MdoDtRpc* Rpc,XS_ServerInfo* Server,cstr Device,uint64 Memb
         }
         if (!Rpc->DirectReady) { MdoRemoteSocketDestroy(Rpc->Direct); Rpc->Direct=NULL; MdoRemoteNetUnit(&Rpc->DirectNet); }
     }
+#if defined(XS_USE_XRUDP)
+    if (!Rpc->DirectReady && !MdoDtRpcTryRudp(Rpc)) return false;
+#endif
     return true;
 }
 xvalue* MdoDtRpcCall(MdoDtRpc* Rpc,cstr Method,cstr Path,const void* Data,size_t Bytes,bool Json) {

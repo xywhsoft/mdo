@@ -34,7 +34,8 @@ class RecordingModel(Model):
         super().do_POST()
 
 class Device:
-    def __init__(self, base, name, host, origin, crash_commit=False, relay_only=False, upload_window=None):
+    def __init__(self, base, name, host, origin, crash_commit=False, relay_only=False,
+                 upload_window=None, xrudp=False):
         self.site=base/name; shutil.copytree(ROOT/'app',self.site)
         self.home=self.site/'mdo-home'; self.host=host; self.port=free_port()
         if crash_commit:
@@ -52,11 +53,31 @@ class Device:
     }
 '''+hook)
             commit.write_text(code,encoding='utf-8')
-        if relay_only:
+        if relay_only or xrudp:
             rpc=self.site/'src/transfers/rpc.c'
             code=rpc.read_text(encoding='utf-8')
             assert code.count('    if (Rpc->Offer) {')==1
-            rpc.write_text(code.replace('    if (Rpc->Offer) {','    if (false && Rpc->Offer) {'),encoding='utf-8')
+            code=code.replace('    if (Rpc->Offer) {','    if (false && Rpc->Offer) {')
+            if relay_only:
+                line='    if (!Rpc->DirectReady && !MdoDtRpcTryRudp(Rpc)) return false;'
+                assert code.count(line)==1
+                code=code.replace(line,'')
+            else:
+                line='MdoPeerPolicyInit(&Policy,&Rpc->Net,MDO_ACCOUNT_SERVICE_ORIGIN);'
+                assert code.count(line)==1
+                code=code.replace(line,line+' Policy.StunHost[0]=0; xrtNetAddrLoopback(&Policy.Local[0],XNET_FAMILY_IPV4,0);')
+                rudp=self.site/'src/remote/direct_rudp.inc.c'
+                code_rudp=rudp.read_text(encoding='utf-8')
+                line='MdoPeerPolicyInit(&Direct->Policy,Net,MDO_ACCOUNT_SERVICE_ORIGIN);'
+                assert code_rudp.count(line)==1
+                code_rudp=code_rudp.replace(line,line+' Direct->Policy.StunHost[0]=0; '
+                    'xrtNetAddrLoopback(&Direct->Policy.Local[0],XNET_FAMILY_IPV4,0);')
+                if name=='target' and xrudp=='fallback':
+                    line='                Row->Session=MdoPeerAccept(Row->Offer,V,&Direct->Policy,Direct->Cancel,MdoDirectRudpSignal,Row);'
+                    assert code_rudp.count(line)==1
+                    code_rudp=code_rudp.replace(line,'                fprintf(stderr,"fixture: XRUDP offer refused\\n");')
+                rudp.write_text(code_rudp,encoding='utf-8')
+            rpc.write_text(code,encoding='utf-8')
         if upload_window:
             bridge=self.site/'src/remote/bridge.c'
             code=bridge.read_text(encoding='utf-8')
@@ -130,7 +151,8 @@ class Device:
         self.wait(lambda:self.api('GET','/remote')['stage']=='online','remote online')
         return self.api('GET','/remote')['device_id']
 
-def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=False, relay_only=False, upload_window=None):
+def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=False,
+        relay_only=False, upload_window=None, xrudp=False):
     site,port,user,password=remote_website_fixture()
     log=(site/'transfer-relay.log').open('ab')
     website=subprocess.Popen([str(website_host),str(site/'xs.json')],cwd=site,stdout=log,stderr=log)
@@ -148,7 +170,7 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
         assert actual==201,body
         for name in ('source','target'):
             device=Device(base,name,host,f'http://127.0.0.1:{port}',crash_commit and name=='target',relay_only,
-                          upload_window if name=='target' else None)
+                          upload_window if name=='target' else None,xrudp)
             devices.append(device);device.start();device.login()
         a,b=devices; bid=b.api('GET','/remote')['device_id']
         assert not b.api('GET','/device-transfers/capabilities')['allow_receive']
@@ -205,7 +227,8 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
                 b.stop();b.start();b.login()
             state=a.wait(lambda:(v if (v:=a.api('GET','/device-transfers/'+identifier))['state'] in ('completed','paused') else None),'transfer '+kind,timeout=120)
             assert state['state']=='completed',state
-            assert state.get('route')==('relay' if relay_only else 'lan'),state
+            expected_route='relay' if relay_only or xrudp=='fallback' else 'xrudp' if xrudp else 'lan'
+            assert state.get('route')==expected_route,state
             return identifier,state
         single_id,single=transfer('session')
         assert (b.home/'sessions/default'/single['destination_session_id']/'snapshot.json').is_file()
@@ -259,7 +282,10 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
         invalid_manifest(manifest,'session')
         manifest['files'] += [{**manifest['files'][0],'path':'workspace/valid/child'}]
         invalid_manifest(manifest)
-        print(f'PASS native transfers: {size_mib} MiB workspace, drafts/staged queue/trash/memory, duplicate/conflict protection, source unchanged, continuation, invalid paths/kind, durable completion'+(', both-device mid-upload restart' if interrupt else '')+(', interrupted hidden publication recovered' if crash_commit else '')+(', forced relay' if relay_only else ''))
+        if xrudp=='fallback':
+            assert 'fixture: XRUDP offer refused' in (b.site/'native.log').read_text(errors='replace')
+        route_case='XRUDP handshake fallback' if xrudp=='fallback' else 'XRUDP' if xrudp else 'relay' if relay_only else 'LAN'
+        print(f'PASS native transfers ({route_case}, upload window {upload_window or "default"}): {size_mib} MiB workspace, drafts/staged queue/trash/memory, duplicate/conflict protection, source unchanged, continuation, invalid paths/kind, durable completion'+(', both-device mid-upload restart' if interrupt else '')+(', interrupted hidden publication recovered' if crash_commit else ''))
     finally:
         for device in devices:device.stop()
         model.shutdown();model.server_close();website.terminate()
@@ -270,10 +296,14 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--host',type=Path,required=True);parser.add_argument('--website-host',type=Path,default=WEBSITE_HOST)
     parser.add_argument('--work',type=Path);parser.add_argument('--size-mib',type=int,default=65);parser.add_argument('--interrupt',action='store_true')
-    parser.add_argument('--crash-commit',action='store_true');parser.add_argument('--relay-only',action='store_true')
+    parser.add_argument('--crash-commit',action='store_true')
+    transport=parser.add_mutually_exclusive_group()
+    transport.add_argument('--relay-only',action='store_true')
+    transport.add_argument('--xrudp',dest='xrudp',action='store_const',const='direct')
+    transport.add_argument('--xrudp-fallback',dest='xrudp',action='store_const',const='fallback')
     parser.add_argument('--upload-window',choices=('legacy','cumulative'),help='override the target upload handshake or ack policy')
     args=parser.parse_args()
     base=args.work or Path(tempfile.mkdtemp(prefix='device-transfer-',dir=ROOT/'.build'))
     base.mkdir(parents=True,exist_ok=True)
     run(args.host.resolve(),args.website_host.resolve(),base.resolve(),args.size_mib,args.interrupt,args.crash_commit,
-        args.relay_only,args.upload_window)
+        args.relay_only,args.upload_window,args.xrudp)

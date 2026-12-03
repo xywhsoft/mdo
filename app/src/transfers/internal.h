@@ -10,6 +10,7 @@
 #include "../account/internal.h"
 #include "../remote/service_client.h"
 #include "../remote/lan.h"
+#include "../remote/rendezvous.h"
 #include "../api/internal.h"
 
 #define MDO_DT_BASE "data/device-transfers"
@@ -23,6 +24,11 @@ typedef struct MdoDtRpc {
     MdoRemoteSocket* Direct;
     MdoRemoteNet DirectNet;
     xvalue* Offer;
+#if defined(XS_USE_XRUDP)
+    xvalue* RudpOffer;
+    MdoPeerSession* Rudp;
+    bool RudpFailed;
+#endif
     MdoAccountLease Lease;
     xcancel* Cancel;
     char Device[33], Runtime[33], Client[33], Request[33], Token[64];
@@ -34,7 +40,7 @@ typedef struct MdoDtRpc {
     uint16 Status;
     bool Ready, Hello, Done, Failed;
     bool UploadReady;
-    bool DirectReady;
+    bool DirectReady, DirectUdp;
 } MdoDtRpc;
 
 typedef struct MdoDtManager {
