@@ -291,6 +291,11 @@ def main():
         root=Path(raw); (root/'web').mkdir()
         copy_app_source('src/storage/home.c',root)
         copy_app_source('src/remote/websocket.c',root)
+        # The socket fixture drives the transport directly. Native download
+        # helpers depend on the full application and run in product fixtures.
+        websocket=root/'src/remote/websocket.c'
+        source=websocket.read_text(encoding='utf-8')
+        websocket.write_text(source.replace('#include "transfer.inc.c"\n',''),encoding='utf-8')
         (root/'main.c').write_text(SOURCE,encoding='utf-8')
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0)); port=listener.getsockname()[1]

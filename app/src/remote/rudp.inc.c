@@ -207,7 +207,9 @@ static void MdoRudpBindWorker(xnetworker* Worker, ptr Data)
         Config.Session.StreamCapacity=Config.Session.Local.MaxStreams=1;
         Config.Session.ReceiveCapacity=Config.Session.TransmitCapacity=256u*1024u;
         Config.Session.Local.StreamCredit=256u*1024u; Config.Session.Local.ConnectionCredit=256u*1024u;
-        Config.Session.PacketCapacity=128; Config.Session.MaximumWindow=256u*1024u;
+        /* 128 packet slots can fill before the 256 KiB congestion window on
+         * a clean, long-RTT path. Keep the byte window and native memory cap. */
+        Config.Session.PacketCapacity=256; Config.Session.MaximumWindow=256u*1024u;
         Config.Session.Local.IdleTimeoutMs=60000; Config.Session.ProgressTimeoutUs=UINT64_C(10000000);
         Config.Session.KeepAliveUs=UINT64_C(20000000);
         Events.Open=MdoRudpOpened; Events.Confirmed=MdoRudpConfirmed; Events.Changed=MdoRudpChanged;
