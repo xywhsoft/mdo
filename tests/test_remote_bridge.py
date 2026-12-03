@@ -17,6 +17,7 @@ from pathlib import Path
 from test_remote_manager import run, ROOT, XADMIN, WebSocket
 from remote_website_fixture import WEBSITE_HOST
 from test_account_runtime import request as http_request
+from runtime_sources import seed_personal_defaults
 
 HOOK = r'''
 static unsigned BridgeTestWrites;
@@ -246,4 +247,5 @@ if __name__ == '__main__':
     parser.add_argument('--host',type=Path,default=ROOT/'.build/host/xs.exe')
     parser.add_argument('--website-host',type=Path,default=WEBSITE_HOST)
     args = parser.parse_args()
-    run(args.host.resolve(),args.website_host.resolve(),exercise,HOOK,ROUTES)
+    run(args.host.resolve(),args.website_host.resolve(),exercise,HOOK,ROUTES,
+        site_setup=lambda site, _home: seed_personal_defaults(site))
