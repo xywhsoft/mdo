@@ -14,7 +14,6 @@
 #define MDO_BRIDGE_UPLOAD_TOTAL (16u * 1024u * 1024u)
 #define MDO_BRIDGE_QUEUE (512u * 1024u)
 #define MDO_BRIDGE_PACKETS 128u
-#define MDO_BRIDGE_CHUNK 65536u
 #define MDO_BRIDGE_WINDOW 65536u
 #define MDO_BRIDGE_WINDOW_MAX 262144u
 #define MDO_BRIDGE_BINARY_HEAD 29u
@@ -657,6 +656,7 @@ bool MdoRemoteBridgePeerOpen(MdoRemoteBridge* Bridge, cstr Peer, bool ReadOnly, 
             MdoAccountSetString(hello,"mode",ReadOnly ? "view" : "control") &&
             MdoAccountSetUInt(hello,"upload_limit",MDO_BRIDGE_UPLOAD) &&
             MdoAccountSetUInt(hello,"chunk_limit",MDO_BRIDGE_CHUNK) &&
+            MdoAccountSetUInt(hello,"upload_window_max",MDO_BRIDGE_UPLOAD_WINDOW) &&
             MdoAccountSetUInt(hello,"window_bytes",MDO_BRIDGE_WINDOW) && MdoAccountSetBool(hello,"live",true) &&
             MdoAccountSetUInt(hello,"window_max",MDO_BRIDGE_WINDOW_MAX) &&
             MdoAccountSetUInt(hello,"device_transfer",1u) &&

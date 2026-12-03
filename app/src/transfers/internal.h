@@ -27,12 +27,13 @@ typedef struct MdoDtRpc {
     xcancel* Cancel;
     char Device[33], Runtime[33], Client[33], Request[33], Token[64];
     char ErrorCode[65], ErrorMessage[513];
-    uint64 Sequence, Sent, Received;
+    uint64 Sequence, Sent, UploadAcked, Received;
     const uint8* Upload;
-    size_t UploadBytes, ResponseBytes;
+    size_t UploadBytes, UploadWindow, ResponseBytes;
     char* Response;
     uint16 Status;
     bool Ready, Hello, Done, Failed;
+    bool UploadReady;
     bool DirectReady;
 } MdoDtRpc;
 

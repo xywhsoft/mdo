@@ -34,7 +34,7 @@ class RecordingModel(Model):
         super().do_POST()
 
 class Device:
-    def __init__(self, base, name, host, origin, crash_commit=False, relay_only=False):
+    def __init__(self, base, name, host, origin, crash_commit=False, relay_only=False, upload_window=None):
         self.site=base/name; shutil.copytree(ROOT/'app',self.site)
         self.home=self.site/'mdo-home'; self.host=host; self.port=free_port()
         if crash_commit:
@@ -57,6 +57,22 @@ class Device:
             code=rpc.read_text(encoding='utf-8')
             assert code.count('    if (Rpc->Offer) {')==1
             rpc.write_text(code.replace('    if (Rpc->Offer) {','    if (false && Rpc->Offer) {'),encoding='utf-8')
+        if upload_window:
+            bridge=self.site/'src/remote/bridge.c'
+            code=bridge.read_text(encoding='utf-8')
+            if upload_window=='legacy':
+                line='            MdoAccountSetUInt(hello,"upload_window_max",MDO_BRIDGE_UPLOAD_WINDOW) &&\n'
+                assert code.count(line)==1
+                code=code.replace(line,'')
+            else:
+                line='    if (!MdoBridgeProgress(request,"upload_ack",request->Received))'
+                assert code.count(line)==1
+                # Withhold intermediate acknowledgments. A stop-and-wait sender
+                # cannot advance far enough to get its first acknowledgment.
+                code=code.replace(line,'    if ((request->Received==request->Request.Body.Size ||\n'
+                    '         request->Received%MDO_BRIDGE_UPLOAD_WINDOW==0u) &&\n'
+                    '        !MdoBridgeProgress(request,"upload_ack",request->Received))')
+            bridge.write_text(code,encoding='utf-8')
         unity=self.site/'generated/mdo_unity.c'
         unity.write_text('#define MDO_ACCOUNT_SERVICE_ORIGIN '+json.dumps(origin)+'\n'+unity.read_text(encoding='utf-8'),encoding='utf-8')
         (self.site/'xs.json').write_text(json.dumps({'services':[{'enabled':True,'class':'http','name':'mdo','ip':'127.0.0.1','port':self.port,
@@ -114,7 +130,7 @@ class Device:
         self.wait(lambda:self.api('GET','/remote')['stage']=='online','remote online')
         return self.api('GET','/remote')['device_id']
 
-def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=False, relay_only=False):
+def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=False, relay_only=False, upload_window=None):
     site,port,user,password=remote_website_fixture()
     log=(site/'transfer-relay.log').open('ab')
     website=subprocess.Popen([str(website_host),str(site/'xs.json')],cwd=site,stdout=log,stderr=log)
@@ -131,7 +147,9 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
         actual,_,body=request(port,'POST','/api/v1/register',{'username':'transfer_fixture','password':PASSWORD})
         assert actual==201,body
         for name in ('source','target'):
-            device=Device(base,name,host,f'http://127.0.0.1:{port}',crash_commit and name=='target',relay_only);devices.append(device);device.start();device.login()
+            device=Device(base,name,host,f'http://127.0.0.1:{port}',crash_commit and name=='target',relay_only,
+                          upload_window if name=='target' else None)
+            devices.append(device);device.start();device.login()
         a,b=devices; bid=b.api('GET','/remote')['device_id']
         assert not b.api('GET','/device-transfers/capabilities')['allow_receive']
         b.api('POST','/device-transfers/incoming/'+uuid.uuid4().hex,{},403)
@@ -252,7 +270,10 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--host',type=Path,required=True);parser.add_argument('--website-host',type=Path,default=WEBSITE_HOST)
     parser.add_argument('--work',type=Path);parser.add_argument('--size-mib',type=int,default=65);parser.add_argument('--interrupt',action='store_true')
-    parser.add_argument('--crash-commit',action='store_true');parser.add_argument('--relay-only',action='store_true');args=parser.parse_args()
+    parser.add_argument('--crash-commit',action='store_true');parser.add_argument('--relay-only',action='store_true')
+    parser.add_argument('--upload-window',choices=('legacy','cumulative'),help='override the target upload handshake or ack policy')
+    args=parser.parse_args()
     base=args.work or Path(tempfile.mkdtemp(prefix='device-transfer-',dir=ROOT/'.build'))
     base.mkdir(parents=True,exist_ok=True)
-    run(args.host.resolve(),args.website_host.resolve(),base.resolve(),args.size_mib,args.interrupt,args.crash_commit,args.relay_only)
+    run(args.host.resolve(),args.website_host.resolve(),base.resolve(),args.size_mib,args.interrupt,args.crash_commit,
+        args.relay_only,args.upload_window)

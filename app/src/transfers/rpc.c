@@ -1,4 +1,5 @@
 #include "../../include/mdo/time.h"
+#include "../remote/bridge.h"
 #include "internal.h"
 
 static bool MdoDtPacketId(cstr Text,uint8 Bytes[16]) {
@@ -27,11 +28,49 @@ static bool MdoDtRpcAck(MdoDtRpc* Rpc) {
         !MdoAccountSetUInt(Value,"offset",Rpc->Received)) { xrtValueRelease(Value); return false; }
     return MdoDtRpcText(Rpc,Value);
 }
+static bool MdoDtRpcUpload(MdoDtRpc* Rpc) {
+    uint64 Credit=Rpc->UploadWindow-(Rpc->Sent-Rpc->UploadAcked);
+    size_t Capacity=Rpc->UploadBytes-(size_t)Rpc->Sent;
+    if (Capacity>MDO_BRIDGE_CHUNK) Capacity=MDO_BRIDGE_CHUNK;
+    uint8* Packet=xrtMalloc(Capacity+29u);
+    if (!Packet) return false;
+    memcpy(Packet,"MDP1",4u); Packet[4]=1u;
+    bool Ok=MdoDtPacketId(Rpc->Request,Packet+5);
+    MdoRemoteSocket* Socket=Rpc->DirectReady?Rpc->Direct:Rpc->Socket;
+    while (Ok && Credit && Rpc->Sent<Rpc->UploadBytes) {
+        size_t Part=Rpc->UploadBytes-(size_t)Rpc->Sent;
+        if (Part>MDO_BRIDGE_CHUNK) Part=MDO_BRIDGE_CHUNK;
+        if (Part>Credit) break;
+        if (xrtCancelRequested(Rpc->Cancel) || xrtCancelRequested(Rpc->Lease.Cancel)) { Ok=false; break; }
+        MdoDtPacketWrite64(Packet+21,Rpc->Sent);
+        memcpy(Packet+29,Rpc->Upload+Rpc->Sent,Part);
+        Ok=MdoRemoteSocketSend(Socket,true,(xbytesview){Packet,Part+29u});
+        if (Ok) { Rpc->Sent+=Part; Credit-=Part; }
+    }
+    xrtFree(Packet);
+    return Ok;
+}
+
+static bool MdoDtRpcUploadProgress(MdoDtRpc* Rpc,bool Ready,const xvalue* Value) {
+    uint64 Offset=0;
+    if (!Rpc->UploadBytes || !Rpc->Upload || Rpc->Status ||
+        !MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("offset")),&Offset)) return false;
+    if (Ready) {
+        if (Rpc->UploadReady || Offset) return false;
+        Rpc->UploadReady=true;
+    } else {
+        if (!Rpc->UploadReady || Offset<=Rpc->UploadAcked || Offset>Rpc->Sent ||
+            (Offset!=Rpc->UploadBytes && Offset%MDO_BRIDGE_CHUNK)) return false;
+        Rpc->UploadAcked=Offset;
+    }
+    return Rpc->Sent==Rpc->UploadBytes || MdoDtRpcUpload(Rpc);
+}
+
 static bool MdoDtRpcMessage(bool Binary,xbytesview Message,void* Data) {
     MdoDtRpc* Rpc=Data;
     if (Binary) {
         const uint8* Bytes=Message.Data; uint8 Id[16];
-        if (!Rpc->Hello || Message.Size<=29u || Message.Size>65536u+29u || memcmp(Bytes,"MDP1",4u) || Bytes[4]!=2u) return false;
+        if (!Rpc->Hello || Message.Size<=29u || Message.Size>MDO_BRIDGE_CHUNK+29u || memcmp(Bytes,"MDP1",4u) || Bytes[4]!=2u) return false;
         if (!MdoDtPacketId(Rpc->Request,Id) || memcmp(Bytes+5,Id,16u) || MdoDtPacketRead64(Bytes+21)!=Rpc->Received ||
             Message.Size-29u>262144u-Rpc->ResponseBytes) return false;
         memcpy(Rpc->Response+Rpc->ResponseBytes,Bytes+29,Message.Size-29u);
@@ -54,6 +93,12 @@ static bool MdoDtRpcMessage(bool Binary,xbytesview Message,void* Data) {
             !MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("device_transfer")),&Version) || Version!=1u) {
             Rpc->Status=426u; goto done;
         }
+        uint64 Window=0;
+        Rpc->UploadWindow=MDO_BRIDGE_CHUNK;
+        if (MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("upload_window_max")),&Window) &&
+            Window>=MDO_BRIDGE_CHUNK && Window<=MDO_BRIDGE_UPLOAD_WINDOW && !(Window%MDO_BRIDGE_CHUNK)) {
+            Rpc->UploadWindow=(size_t)Window;
+        }
         strcpy(Rpc->Runtime,Runtime); Rpc->Hello=true;
         Rpc->Offer=xrtValueClone(xrtValueObjectGet(Value,XRT_STR_LITERAL("direct")));
         Ok=true; goto done;
@@ -66,15 +111,7 @@ static bool MdoDtRpcMessage(bool Binary,xbytesview Message,void* Data) {
     }
     if (!Id || strcmp(Id,Rpc->Request)) goto done;
     if (!strcmp(Type,"request_ready") || !strcmp(Type,"upload_ack")) {
-        uint64 Offset=0;
-        if (!MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("offset")),&Offset) || Offset!=Rpc->Sent) goto done;
-        size_t Part=Rpc->UploadBytes-(size_t)Offset; if (Part>65536u) Part=65536u;
-        if (!Part) { Ok=true; goto done; }
-        uint8* Packet=xrtMalloc(Part+29u); if (!Packet) goto done;
-        memcpy(Packet,"MDP1",4); Packet[4]=1u; MdoDtPacketId(Rpc->Request,Packet+5); MdoDtPacketWrite64(Packet+21,Offset);
-        memcpy(Packet+29,Rpc->Upload+Offset,Part);
-        Ok=MdoRemoteSocketSend(Rpc->DirectReady?Rpc->Direct:Rpc->Socket,true,(xbytesview){Packet,Part+29u});
-        xrtFree(Packet); Rpc->Sent+=Part;
+        Ok=MdoDtRpcUploadProgress(Rpc,!strcmp(Type,"request_ready"),Value);
     } else if (!strcmp(Type,"response")) {
         uint64 Status=0;
         if (!MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("status")),&Status) || Status<200u || Status>599u) goto done;
@@ -135,7 +172,8 @@ bool MdoDtRpcConnect(MdoDtRpc* Rpc,XS_ServerInfo* Server,cstr Device,uint64 Memb
 xvalue* MdoDtRpcCall(MdoDtRpc* Rpc,cstr Method,cstr Path,const void* Data,size_t Bytes,bool Json) {
     bool Write=strcmp(Method,"GET")!=0; char Hash[65]; xvalue* Value=xrtValueObject();
     xvalue* Headers=xrtValueArray(); xvalue* Header=NULL; xvalue* Result=NULL;
-    Rpc->Done=false; Rpc->Status=0; Rpc->Sent=Rpc->Received=Rpc->ResponseBytes=0;
+    Rpc->Done=false; Rpc->UploadReady=false; Rpc->Status=0;
+    Rpc->Sent=Rpc->UploadAcked=Rpc->Received=Rpc->ResponseBytes=0;
     Rpc->ErrorCode[0]=Rpc->ErrorMessage[0]=0;
     Rpc->Upload=Data; Rpc->UploadBytes=Bytes;
     if (!Rpc->Response) Rpc->Response=xrtMalloc(262145u);

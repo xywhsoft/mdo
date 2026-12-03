@@ -5,6 +5,9 @@
 #include "receipts.h"
 #include "net.h"
 
+#define MDO_BRIDGE_CHUNK 65536u
+#define MDO_BRIDGE_UPLOAD_WINDOW (4u*MDO_BRIDGE_CHUNK)
+
 typedef struct MdoRemoteBridge MdoRemoteBridge;
 typedef bool (*MdoRemoteBridgeEmit)(xbytesview Envelope, void* Data);
 typedef bool (*MdoRemoteBridgeRoutedEmit)(uint64 Route, xbytesview Envelope, void* Data);
