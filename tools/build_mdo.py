@@ -531,15 +531,17 @@ def run(command: list[str], cwd: Path, dry_run: bool) -> None:
         subprocess.run(command, cwd=cwd, check=True)
 
 
-def stage_app(package: Path) -> None:
-    """Package Git-indexed app inputs and explicitly selected build outputs."""
+def tracked_app_files() -> list[Path]:
+    """Return the Git-indexed app inputs used by the package builder."""
     try:
         files = subprocess.check_output(["git", "ls-files", "-z", "--", "app"], cwd=ROOT)
     except (OSError, subprocess.CalledProcessError) as error:
         raise BuildError("package staging needs a readable mdo Git index") from error
     if not files:
         raise BuildError("the mdo Git index contains no app files")
+    return sorted({Path(os.fsdecode(entry)).relative_to("app") for entry in files.split(b"\0") if entry})
 
+def stage_app(package: Path) -> None:
     def copy(relative: Path) -> None:
         source = APP / relative
         if (source.is_symlink() or not source.resolve().is_relative_to(APP.resolve())
@@ -549,10 +551,9 @@ def stage_app(package: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
 
-    tracked = {Path(os.fsdecode(entry)).relative_to("app") for entry in files.split(b"\0") if entry}
     if package.exists():
         shutil.rmtree(package)
-    for relative in sorted(tracked):
+    for relative in tracked_app_files():
         copy(relative)
     for name in ("mdo_unity.c", "deps.lock", "application-routes.inc.h", "application-contracts.inc.h",
                  "application-native.inc.h", "application-sdk-fingerprint.inc.h"):

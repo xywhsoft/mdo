@@ -63,7 +63,7 @@ Linux 保留现有同目录原子替换和 exec 重启流程；systemd 管理的
 ## 发布流程和验证
 
 1. 将八个已验证文件放在仓库根目录，更新 `app/release.json` 与 `mdo-builds.json`。
-2. 运行 `python tools/prepare_release.py --update-signing-key <离线 Ed25519 私钥 PEM>`，核对文件记录、EXE/ELF 结构、内置编号和发行版以及 APK 元数据，在 `.build/releases/` 暂存清单和文件。
+2. 运行 `python tools/prepare_release.py --update-signing-key <PEM> --android-build-tools <目录>`，核对文件记录、EXE/ELF 结构、内置编号和发行版以及 APK 正式签名，在 `.build/releases/` 暂存清单和文件。
 3. 更新官网下载页面的三种语言与 `site-facts.json`，下载入口在 JS 未运行时也可见。
 4. 在网站现有 `mdo` 插件发布八条记录，保留通知和工具包；按 hash 保存不可变对象。
 5. 分别验证八条公开更新接口、实际下载 hash 和官网三种语言。
@@ -76,7 +76,9 @@ Linux 保留现有同目录原子替换和 exec 重启流程；systemd 管理的
 python tools/prepare_release.py --update-signing-key <private-key.pem> --print-update-public-key
 ```
 
-客户端核验签名覆盖的平台、发行版、构建号、版本码、文件摘要、文件大小、强更状态和说明。通过校验的政策缓存会保留签名，重启时再次验证。发布时将清单中的 `signature` 原样写入每条 Windows 和 Linux 发布记录。修改强更状态或说明后，须重新签名。Android 继续使用系统 APK 签名链路。开发暂存可显式使用 `--unsigned-development`。
+发布服务验证八种产物的清单签名，桌面客户端也使用内置公钥验签。签名覆盖平台、发行版、构建号、版本码、文件摘要、文件大小、强更状态和说明。发布服务使用相同的 `MDO_UPDATE_PUBLIC_KEY` 或插件配置的 `update_public_key`。在管理页上传安装包后导入暂存的 `manifest.json`。调整强更状态或说明后，重新签名并导入。1.0 发布时会把更早版本移出更新目录，保留各产品的 0.9.9 兼容包和后台历史。
+
+暂存正式发布时使用 `--android-build-tools` 指定 Android Build Tools，Windows 通过 WSL 调用时同时传入 `--android-wsl-user`。脚本会读取实际 APK 的签名证书、包名和安装编号。用 `--products-dir`、`--record`、`--output` 和 `--packer` 可对独立目录的候选执行检查。开发暂存使用 `--unsigned-development`，输出标记为 `development-only`。
 
 有限功能测试：`tests/test_update_installer.py` 检查替换、回滚、身份与 hash 拒绝，
 `tests/test_windows_server_update.py` 使用真实打包程序检查网页下载/安装/重启、
