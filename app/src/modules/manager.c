@@ -594,7 +594,8 @@ static bool MdoModulesDiscoverDirectory(MdoModuleKind Kind,cstr Type,const xvalu
         Ok=MdoModulesDirectorySource(Kind,Meta,Entry,!Code,Sources,Count,Capacity);
         if(Ok&&Native&&strcmp(Native,Entry))Ok=MdoModulesDirectorySource(Kind,Meta,Native,false,Sources,Count,Capacity);
     }
-    if(!Ok)MdoModulesDiagnosticAdd(Diagnostics,MDO_MODULE_DIAGNOSTIC_DISCOVERY,Type,NULL,Error[0]?Error:"Cannot enumerate extension directory entries");return Ok;
+    if(!Ok)MdoModulesDiagnosticAdd(Diagnostics,MDO_MODULE_DIAGNOSTIC_DISCOVERY,Type,NULL,Error[0]?Error:"Cannot enumerate extension directory entries");
+    return Ok;
 }
 
 static bool MdoModulesDiscover(MdoModuleSource** ppSources, size_t* pCount,
@@ -887,7 +888,7 @@ static MdoModuleGeneration* MdoModulesCompile(const MdoModuleSource* pSource,
     size_t iBytes = 0u;
     char sError[MDO_MODULE_ERROR_LIMIT];
     char BuiltinId[112], BuiltinDescription[124];
-    mdo_module_v1 Builtin = {MDO_V1_HEADER(mdo_module_v1)};
+    mdo_module_v1 Builtin = {.Size = sizeof(mdo_module_v1), .AbiVersion = MDO_MODULE_ABI_VERSION};
     union {
         void* Pointer;
         mdo_module_entry_v1 Function;

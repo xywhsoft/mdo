@@ -163,7 +163,8 @@ bool MdoLocalModelResolve(cstr Model,MdoLocalModelEndpoint* Out,char E[512]){
  if(!g_Lm.Lock||g_Lm.Stopping||!Out||!MdoLocalModelOwned(Model))return false;
  memset(Out,0,sizeof(*Out));xrtMutexLock(g_Lm.Lock);LmInstance* I=LmsFind(Model+12);bool Ok=I&&!strcmp(I->State,"ready")&&!I->Stop;
  bool Starting=I&&!I->Stop&&LmOneOf(I->State,"starting loading");
- if(Ok)LmsEndpoint(I,Out);xrtMutexUnlock(g_Lm.Lock);
+ if(Ok)LmsEndpoint(I,Out);
+ xrtMutexUnlock(g_Lm.Lock);
  if(!Ok){xvalue* D=LmDeployment(Model+12);bool Auto=false;xrtValueGetBool(LmGet(LmGet(D,"config"),"auto_start_on_use"),&Auto);xrtValueRelease(D);if(Auto||Starting){snprintf(Out->Endpoint,sizeof(Out->Endpoint),"http://127.0.0.1:1/v1/chat/completions");snprintf(Out->Alias,sizeof(Out->Alias),"pending");return true;}}
  return Ok||LmFail(E,"Start this local model from Settings > Local models before using it");
 }
