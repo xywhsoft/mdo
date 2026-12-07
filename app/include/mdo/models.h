@@ -84,6 +84,7 @@ typedef struct MdoModelRetryObserver {
         uint32 NextAttempt, uint32 DelayMs);
     void* UserData;
     bool WaitForRecovery; /* Long-running Agent; probes keep their bounded result. */
+    bool (*ReplaceRequest)(void*); /* Leave recovery so the caller can select a new route. */
 } MdoModelRetryObserver;
 
 typedef struct MdoModelClientOptions {

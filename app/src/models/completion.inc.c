@@ -345,6 +345,8 @@ static xllm_result MdoModelsWaitCooldown(const xllm_request* Request,
         while (Now < End) {
             xllm_result Scope = MdoModelsScope(Request, Error);
             if (Scope != XLLM_RESULT_OK) return Scope;
+            if (Observer && Observer->ReplaceRequest && Observer->ReplaceRequest(Observer->UserData))
+                return XLLM_RESULT_ERROR;
             uint64 Remaining = (End - Now + 999u) / 1000u;
             xrtSleep(Remaining > 20u ? 20u : (uint32)Remaining);
             Now = MdoMonotonicUs();
@@ -393,6 +395,11 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         uint8 AttemptRoute[XRT_SHA256_SIZE] = {0};
         Result = MdoModelsScope(Request, &Error);
         if (Result != XLLM_RESULT_OK) { Retryable = false; break; }
+        if (Observer && Observer->ReplaceRequest && Observer->ReplaceRequest(Observer->UserData)) {
+            Result = XLLM_RESULT_ERROR;
+            Retryable = false;
+            break;
+        }
         Result = MdoModelsWaitCooldown(Request, Observer, Model, Member, Attempt, Jitter, &Error);
         if (Result != XLLM_RESULT_OK) { Retryable = false; break; }
         if (Retain && Route) MdoModelsRouteStamp(Route, AttemptRoute);
@@ -568,6 +575,11 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         for (;;) {
             Result = MdoModelsScope(Request, &Error);
             if (Result != XLLM_RESULT_OK) { Retryable = false; goto done; }
+            if (Observer && Observer->ReplaceRequest && Observer->ReplaceRequest(Observer->UserData)) {
+                Result = XLLM_RESULT_ERROR;
+                Retryable = false;
+                goto done;
+            }
             uint64 Current = MdoMonotonicUs();
             if(Waiting&&Current>=NextProbe){
                 NextProbe=Current+1000000u;

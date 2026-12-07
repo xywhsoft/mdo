@@ -9,6 +9,22 @@ struct MdoAgentModelProgress {
     struct MdoAgentModelProgress* Next;
 };
 
+typedef struct MdoAgentRouteRecovery {
+    MdoAgentModelProgress Progress;
+    MdoAgentOwner* Owner;
+    bool Replace;
+} MdoAgentRouteRecovery;
+
+static bool MdoAgentsReplaceRequest(void* User)
+{
+    MdoAgentRouteRecovery* Recovery = User;
+    MdoAgentOwner* Owner = Recovery->Owner;
+    xrtMutexLock(Owner->InstanceLock);
+    Recovery->Replace = Owner->ModelChangePending;
+    xrtMutexUnlock(Owner->InstanceLock);
+    return Recovery->Replace;
+}
+
 static void MdoAgentsProgressTrack(MdoAgentOwner* Owner, const xwork_event* Event,
     xwork_event_fn Emit, void* UserData)
 {
@@ -64,7 +80,8 @@ static void MdoAgentsProgressSnapshot(MdoAgentOwner* Owner, MdoAgentModelProgres
 static bool MdoAgentsRetryProgress(void* User, const xllm_error* Error, const char* WaitKind,
     uint32 NextAttempt, uint32 DelayMs)
 {
-    MdoAgentModelProgress* Progress = User;
+    MdoAgentRouteRecovery* Recovery = User;
+    MdoAgentModelProgress* Progress = &Recovery->Progress;
     if (!Progress->Emit) return true;
     xwork_event Event = Progress->Identity;
     Event.eKind = MDO_AGENT_EVENT_MODEL_RETRY;

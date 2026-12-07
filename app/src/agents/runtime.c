@@ -475,28 +475,16 @@ static void MdoAgentsOwnerReleaseCallback(void* UserData)
 
 #include "request_media.inc.c"
 
+static bool MdoAgentsApplyPendingModel(MdoAgentOwner*, MdoAgentInstance*, xllm_session*, xwork_error*);
+static xvalue* MdoAgentsRequestPreview(const xllm_request*);
+
 static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
     MdoAgentRoute* Match, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response,
-    xllm_error* Error)
+    xllm_error* Error, const MdoModelRetryObserver* Observer)
 {
     MdoModelClientOptions Options;
     xllm_client* Client;
-    MdoAgentModelProgress Progress = {0};
-    /* A standalone SDK/manual compaction is an interactive operation, not an
-     * unattended Agent turn. Only the current run's frame may retain a model
-     * call indefinitely; descendants on other threads do not grant that scope. */
-    bool RetainRecovery = false;
-    uint64 Thread = xrtThreadCurrentId();
-    xrtMutexLock(Owner->InstanceLock);
-    for (MdoAgentActiveFrame* Active = Owner->ActiveFrames; Active; Active = Active->Next)
-        if (Active->Thread == Thread) { RetainRecovery = true; break; }
-    xrtMutexUnlock(Owner->InstanceLock);
-    MdoAgentsProgressSnapshot(Owner, &Progress);
-    /* Delegation must be able to return a failed child to its supervisor.
-     * Bounded transient recovery still applies inside the child. */
-    MdoModelRetryObserver Observer = { MdoAgentsRetryProgress, &Progress,
-        RetainRecovery && !Progress.Identity.uAgentDepth };
     if ( Owner->ExternalComplete != NULL )
         return Owner->ExternalComplete(Owner->ExternalModelData, Request,
             Callbacks, Response, Error);
@@ -504,7 +492,7 @@ static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
         MdoModelClientOptionsInit(&Options);Options.ModelId=Match->ModelId;Options.Protocol=Match->Protocol;
         Options.ReasoningEffort=Match->ReasoningEffort;Options.MaxOutputTokens=Match->MaxOutputTokens;
         Options.RestartableStream=true;
-        Options.RetryObserver=&Observer;
+        Options.RetryObserver=Observer;
         return MdoModelOnlineComplete(Owner->Models,&Options,Request,Callbacks,Response,Error);
     }
     MdoConfigTransportSettings Transport = {0};
@@ -538,7 +526,7 @@ static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
     Client = Match->Client;
     (void)xrtMutexUnlock(Owner->RouteLock);
     if ( Owned ) Client = MdoModelClientCreate(Owner->Models, &Options, NULL, Error);
-    Options.RestartableStream=true;Options.RetryObserver=&Observer;
+    Options.RestartableStream=true;Options.RetryObserver=Observer;
     xllm_result Result = MdoModelConfiguredComplete(Owner->Models,Client,&Options,Request,Callbacks,Response,Error);
     if ( Owned ) xllmClientDestroy(Client);
     return Result;
@@ -566,20 +554,39 @@ static xllm_result MdoAgentsComplete(void* UserData,
         return XLLM_RESULT_ERROR;
     }
     *Response = NULL;
-    cstr ExactModel=NULL;MdoModelProtocol ExactProtocol=0;
+    MdoAgentInstance* Instance = NULL;
+    cstr ExactModel = NULL, Effort = Request->sReasoningEffort;
+    MdoModelProtocol ExactProtocol = 0;
+    MdoAgentRouteRecovery Recovery = {.Owner = Owner};
+    MdoAgentsProgressSnapshot(Owner, &Recovery.Progress);
+    bool RetainRecovery = false;
+    uint64 Thread = xrtThreadCurrentId();
     xrtMutexLock(Owner->InstanceLock);
-    for(MdoAgentInstance* I=Owner->Instances;I;I=I->Next)if(I->CurrentRequest==Request){ExactModel=I->Model.Info.Id;ExactProtocol=I->Model.Protocol;break;}
+    for (MdoAgentInstance* I = Owner->Instances; I; I = I->Next) {
+        if (I->CurrentRequest != Request) continue;
+        Instance = I;
+        ExactModel = I->Model.Info.Id;
+        ExactProtocol = I->Model.Protocol;
+        if (!Effort || !Effort[0]) Effort = I->Model.ReasoningEffort;
+        break;
+    }
+    /* Only the current run can retain an unattended model call. Child calls
+     * stay bounded and keep their own route. */
+    for (MdoAgentActiveFrame* Active = Owner->ActiveFrames; Active; Active = Active->Next) {
+        if (Active->Thread == Thread) { RetainRecovery = true; break; }
+    }
     xrtMutexUnlock(Owner->InstanceLock);
+    MdoModelRetryObserver Observer = {.Notify = MdoAgentsRetryProgress, .UserData = &Recovery,
+        .WaitForRecovery = RetainRecovery && !Recovery.Progress.Identity.uAgentDepth};
+    if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)
+        Observer.ReplaceRequest = MdoAgentsReplaceRequest;
     xrtMutexLock(Owner->RouteLock);
     for ( i = 0u; i < Owner->RouteCount; ++i ) {
         MdoAgentRoute* Route = &Owner->Routes[i];
         if(ExactModel && (strcmp(ExactModel,Route->ModelId) || ExactProtocol!=Route->Protocol))continue;
         if ( Request->sModel != NULL &&
              strcmp(Request->sModel, Route->WireModel) != 0 ) continue;
-        if ( Request->sReasoningEffort != NULL &&
-             Request->sReasoningEffort[0] != '\0' &&
-             strcmp(Request->sReasoningEffort,
-                Route->ReasoningEffort) != 0 ) continue;
+        if (Effort && (ExactModel || Effort[0]) && strcmp(Effort, Route->ReasoningEffort)) continue;
         Match = Route;
         ++Matches;
     }
@@ -594,17 +601,73 @@ static xllm_result MdoAgentsComplete(void* UserData,
         }
         return XLLM_RESULT_ERROR;
     }
-    if ( !MdoModelCatalogProfile(Owner->Models, Match->ModelId,
-            Match->Protocol, &Profile, Error) ) return XLLM_RESULT_ERROR;
-    if ( !MdoAgentsProjectImages(Request, &Profile, &Storage, &View,
-            &Projected, Error) ) {
+    xllm_request RetryRequest = *Request;
+    const xllm_request* ActiveRequest = Request;
+    for (;;) {
+        if (!MdoModelCatalogProfile(Owner->Models, Match->ModelId,
+                Match->Protocol, &Profile, Error)) return XLLM_RESULT_ERROR;
+        if (!MdoAgentsProjectImages(ActiveRequest, &Profile, &Storage, &View, &Projected, Error)) {
+            xllmRequestUnit(&Storage);
+            return XLLM_RESULT_ERROR;
+        }
+        Result = MdoAgentsRouteComplete(Owner, Match, Projected, Callbacks, Response, Error, &Observer);
         xllmRequestUnit(&Storage);
-        return XLLM_RESULT_ERROR;
+        if (!Recovery.Replace) return Result;
+        Recovery.Replace = false;
+
+        /* Recovery has no completed reply: keep the prepared messages and
+         * completed tool results, and never re-invoke the role's request hook. */
+        xwork_error SwitchError;
+        xworkErrorInit(&SwitchError);
+        if (!MdoAgentsApplyPendingModel(Owner, Instance, Owner->LlmSession, &SwitchError) || !Owner->LiveRoute) {
+            if (Error) *Error = SwitchError.tModelError;
+            return XLLM_RESULT_ERROR;
+        }
+        Match = Owner->LiveRoute;
+        RetryRequest = *Request;
+        RetryRequest.sModel = (char*)Match->WireModel; /* Borrowed view; never unit this request. */
+        RetryRequest.sReasoningEffort = Match->ReasoningEffort;
+        RetryRequest.uMaxOutputTokens = Instance->Model.MaxOutputTokens;
+        if (!Callbacks && Request->uMaxOutputTokens < RetryRequest.uMaxOutputTokens)
+            RetryRequest.uMaxOutputTokens = Request->uMaxOutputTokens;
+        if (!(Instance->Model.Info.Capabilities & XLLM_CAP_TOOL_CALL_OUT)) {
+            RetryRequest.pTools = NULL;
+            RetryRequest.iToolCount = RetryRequest.iToolCap = 0u;
+            RetryRequest.pbToolBorrowed = NULL;
+            RetryRequest.eToolChoice = XLLM_TOOL_CHOICE_NONE;
+            RetryRequest.sNamedTool = NULL;
+            RetryRequest.bParallelToolCalls = false;
+        }
+        xllm_session_budget Budget;
+        xllmSessionBudgetInit(&Budget);
+        uint64 Input = 0;
+        xvalue* Preview = MdoAgentsRequestPreview(&RetryRequest);
+        bool Measured = Preview && xllmSessionGetBudget(Owner->LlmSession, &Budget) &&
+            MdoAgentConfigNumber(Preview, "estimated_input_tokens", 0, UINT64_MAX, &Input);
+        if (!Measured || Input > Budget.uInputBudgetTokens) {
+            xrtValueRelease(Preview);
+            if (Error) {
+                xllmErrorInit(Error);
+                Error->eCode = Measured ? XLLM_ERROR_UPSTREAM : XLLM_ERROR_OUT_OF_MEMORY;
+                if (Measured) {
+                    Error->iHttpStatus = 413;
+                    snprintf(Error->sProviderCode, sizeof(Error->sProviderCode), "context_limit");
+                }
+            }
+            return XLLM_RESULT_ERROR;
+        }
+        if (Callbacks) {
+            xrtMutexLock(Owner->InstanceLock);
+            xvalue* Previous = Instance->RequestPreview;
+            Instance->RequestPreview = Preview;
+            xrtMutexUnlock(Owner->InstanceLock);
+            xrtValueRelease(Previous);
+        } else xrtValueRelease(Preview);
+        xllm_error RetryNotice = {0};
+        if (!MdoAgentsRetryProgress(&Recovery, &RetryNotice, NULL, 1u, 0u))
+            return XLLM_RESULT_CANCELLED;
+        ActiveRequest = &RetryRequest;
     }
-    Result = MdoAgentsRouteComplete(Owner, Match, Projected, Callbacks,
-        Response, Error);
-    xllmRequestUnit(&Storage);
-    return Result;
 }
 
 static bool MdoAgentOwnerAcquireAgentLocked(MdoAgentOwner* Owner,

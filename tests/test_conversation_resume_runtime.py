@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from test_interrupt_runtime import (
     ROOT, ModelServer, free_port, request, start_host, stop_host, until,
 )
 from test_api_runtime import request as raw_request
+from model_fixture import prepare_conversation_models
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -29,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
         with self.lock:
             self.requests.append(document)
             mode = self.mode
-        if mode == "limited":
+        if mode == "limited" or (mode == "switch" and document.get("model") != "alternate-loopback"):
             status, body = 429, {"error": {"code": "rate_limit_exceeded", "message": "Synthetic rate limit"}}
         elif mode == "fail":
             status, body = 400, {"error": {"message": "Synthetic configuration rejection"}}
@@ -41,12 +43,14 @@ class Handler(BaseHTTPRequestHandler):
                            "name": "ask_user", "arguments": json.dumps({
                                "question": "Continue this test?"})}]
             status, body = 200, {"id": "resume-probe", "status": "completed",
-                "model": "ornith-1.5-35b", "output": output,
+                "model": document.get("model", "ornith-1.5-35b"), "output": output,
                 "usage": {"input_tokens": 16, "output_tokens": 4, "total_tokens": 20}}
         payload = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
+        if mode == "switch" and status == 429:
+            self.send_header("Retry-After", "120")
         self.end_headers()
         self.wfile.write(payload)
 
@@ -68,6 +72,14 @@ def run_probe(host: Path):
         env = os.environ.copy()
         env.update(USERPROFILE=str(base), HOME=str(base), MDO_ORNITH_API_KEY="local-test",
                    MDO_ORNITH_RESPONSES_URL=f"http://127.0.0.1:{model.server_port}/v1")
+        prepare_conversation_models(site, home, env)
+        defaults_path = site / "default-home/config/defaults.json"
+        defaults = json.loads(defaults_path.read_text(encoding="utf-8"))
+        alternate = copy.deepcopy(defaults["models"]["items"][0])
+        alternate.update(id="alternate-loopback", wire_model="alternate-loopback",
+                         name="Alternate test model")
+        defaults["models"]["items"].append(alternate)
+        defaults_path.write_text(json.dumps(defaults), encoding="utf-8")
         process = None
 
         def get(path):
@@ -208,6 +220,21 @@ def run_probe(host: Path):
             assert not get(path + "/recovery")["resume_required"]
             Handler.mode = "success"
             assert terminal(post(path + "/runs", {"prompt": "message after ending"}))["state"] == "succeeded"
+
+            # A rejected request must use the new route without waiting for the
+            # old model's cooldown or interrupting and recreating the run.
+            path = session()
+            Handler.mode = "switch"
+            before = len(Handler.requests)
+            run = post(path + "/runs", {"prompt": "switch route during recovery"})
+            until(lambda: len(Handler.requests) > before, 10)
+            status, change = request(port, "PUT", "/api/v1/runs/" + run["id"] + "/model", {
+                "model_id": "alternate-loopback", "reasoning_effort": "medium",
+                "permission_profile": "full-access"})
+            assert status == 200 and change["data"]["accepted"], (status, change)
+            assert terminal(run)["state"] == "succeeded"
+            assert [d.get("model") for d in Handler.requests[before:]] == ["ornith-1.5-35b", "alternate-loopback"]
+            assert "switch route during recovery" in json.dumps(Handler.requests[-1])
             print("conversation resume runtime probe: PASS")
         finally:
             stop_host(process)
