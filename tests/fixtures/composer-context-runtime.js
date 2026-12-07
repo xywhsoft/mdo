@@ -2,6 +2,7 @@
 (() => {
   const errors = [];
   const toasts = [];
+  const pasted = `pasted evidence ${"x".repeat(1150)}\n${"line\n".repeat(100)}`;
   window.addEventListener("error", event => errors.push(event.message));
   window.addEventListener("unhandledrejection", event => errors.push(String(event.reason?.stack || event.reason)));
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -50,7 +51,7 @@
           .find(node => node.textContent.includes("Source conversation")), "session reference");
         candidate.click(); await wait(() => chips().length === 3, "session snapshot");
         check(input.value === "", "session token consumed");
-        const clipboard = new DataTransfer(); clipboard.setData("text/plain", "pasted evidence\n".repeat(160));
+        const clipboard = new DataTransfer(); clipboard.setData("text/plain", pasted);
         input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
         check(chips().length === 4 && input.value === "", "long paste folded without filling textarea");
         const picker = document.querySelector("#composer-text-file");
@@ -69,9 +70,26 @@
       }
       check(chips().length === 5 && input.value === "Review all attached context", "contexts restored after reload");
       reports.reloadAndOwnerIsolation = true;
-      document.querySelector("#composer-contexts .prompt-context-open").click();
-      await wait(() => document.querySelector(".prompt-context-preview[open]"), "context preview");
-      document.querySelector(".prompt-context-preview button").click();
+      const opener = chips()[3].querySelector(".prompt-context-open");
+      opener.focus(); opener.click();
+      const preview = await wait(() => document.querySelector(".mdo-layer.prompt-context-preview[open]"), "context preview");
+      const content = preview.querySelector("pre"), copy = preview.querySelector(".prompt-context-preview-copy");
+      check(content.textContent === pasted, "preview renders the exact pasted text");
+      check(content.scrollWidth <= content.clientWidth + 1 && content.scrollHeight > content.clientHeight,
+        "long lines wrap and only the preview needs vertical scrolling");
+      content.scrollTop = content.scrollHeight;
+      check(copy.getBoundingClientRect().bottom <= innerHeight && content.scrollTop > 0,
+        "copy stays visible after scrolling");
+      const originalCopy = navigator.clipboard.writeText;
+      let copied;
+      navigator.clipboard.writeText = async value => { copied = value; };
+      try {
+        copy.click();
+        await wait(() => preview.querySelector('[role="status"]').textContent, "copy feedback");
+        check(copied === pasted, "copy preserves all original whitespace");
+      } finally { navigator.clipboard.writeText = originalCopy; }
+      preview.querySelector(".mdo-layer-controls button:last-child").click();
+      check(!preview.isConnected && document.activeElement === opener, "closing restores focus to the attachment");
       reports.contextPreview = true;
       const beforeRunIds = new Set((await api("/runs")).items.map(run => run.id));
       document.querySelector("#composer").requestSubmit();
@@ -84,6 +102,10 @@
       const edit = () => user()?.querySelector('[data-timeline-action$="/edit"]');
       await wait(() => edit() && user().querySelectorAll(".prompt-context-chip").length === 5, "transcript context chips");
       check(!user().textContent.includes("<!--mdo-context"), "wire metadata hidden from transcript");
+      user().querySelectorAll(".prompt-context-open")[3].click();
+      const historyPreview = await wait(() => document.querySelector(".prompt-context-preview[open]"), "sent attachment preview");
+      check(historyPreview.querySelector("pre").textContent === pasted, "sent attachments share the same full preview");
+      historyPreview.querySelector(".mdo-layer-controls button:last-child").click();
       edit().click();
       await wait(() => document.querySelector(".message-inline-editor") ||
         document.querySelector("#message-edit-dialog").open, "inline editor");
