@@ -57,13 +57,13 @@
     "xllm-session": {
       "version": "3.0.0-dev",
       "source_commit": "e3c3ecb30f8570f138cf5a9d429ccf0e602215d0",
-      "production_tree_sha256": "3d2f0cf6642dbd8b8ab32b282f12c5a0e7eda9d03b1a8ce4f52416b1c55802a9",
+      "production_tree_sha256": "399a9ec7eb3029e858bfac950267b748dbca36a8195a40023bb913c1f55198c3",
       "persistence_schema_version": 4
     },
     "xwork": {
       "version": "3.11.0",
       "source_commit": "e3c3ecb30f8570f138cf5a9d429ccf0e602215d0",
-      "production_tree_sha256": "42622203886677a2eb6af90fa97a9e7ede23d6afc8a96a7073e94f5f0839446c",
+      "production_tree_sha256": "aa230881bed7ad83e38b9f2a672a61bc8228ce80b8d17c743428f5ad497f3394",
       "abi_version": 10,
       "event_schema_version": 3
     }
@@ -79,7 +79,7 @@
   },
   "sdk_overlay": {
     "path": "tools/dependencies/xwork-mcp.patch",
-    "sha256": "823ca76fa242ef72fb7fee6e98715c8aded0ec73dd2e327a5bbccbef45cf520e",
+    "sha256": "36bafd356fa86cfd0e0df92e5ecdf70b2d8861b4323b5cfc16e9a68cb31ac35d",
     "base_commit": "e9a3551a5a533de34e2ca4291a8def71612fbf35",
     "purpose": "Pinned XRT agent exports, native browser automation, lifecycle/transfer guards and model media compatibility",
     "xrt_single_header_sha256": "1dcba425a378d4e29504d1fbec721f90b544b687e39d44221a35937e7fc5834a",

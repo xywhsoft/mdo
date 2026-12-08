@@ -317,6 +317,7 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             Entry = &g_MdoRuns.Entries[Index];
             Entry->Info.State = Items[i].State;
             Entry->Info.Terminal = true;
+            Entry->Info.StorageWait = MDO_AGENT_STORAGE_READY;
             Entry->Finishing = false;
             --g_MdoRuns.FinishingCount;
             --g_MdoRuns.ActiveCount;
@@ -398,10 +399,12 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
             break;
         }
         if ( !MdoRunsTerminal(AgentInfo.Run.eState) ) {
-            if ( Entry->Info.State != AgentInfo.Run.eState &&
-                 g_MdoRuns.Observer != NULL )
-                g_MdoRuns.Observer(g_MdoRuns.ObserverData);
+            bool Changed = Entry->Info.State != AgentInfo.Run.eState ||
+                Entry->Info.StorageWait != AgentInfo.StorageWait;
             Entry->Info.State = AgentInfo.Run.eState;
+            Entry->Info.StorageWait = AgentInfo.StorageWait;
+            if ( Changed && g_MdoRuns.Observer != NULL )
+                g_MdoRuns.Observer(g_MdoRuns.ObserverData);
         }
         Entry->Info.Result = AgentInfo.Run.eResult;
         snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);

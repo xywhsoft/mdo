@@ -49,7 +49,7 @@ import { timelineStore, selectTimeline, clearTimeline, refreshSelectedTimeline, 
 import { todoStore, selectTodo, clearTodo } from "./state/todo.js";
 import { createTimelineView } from "./features/chat/timeline.js";
 import { createQueueGate } from "./features/chat/queue-gate.js";
-import { runAwaitingRelease } from "./features/chat/run-finishing.js";
+import { runAwaitingRelease, runStorageWaitKey } from "./features/chat/run-finishing.js";
 import { createResourceRefresh } from "./features/shell/resource-refresh.js";
 import { createRunStopController, resolvesRunStopError, createRunObservation, applySubmissionCancellation } from "./features/chat/run-stop-controller.js";
 import { createRunPollRead } from "./features/chat/run-poll-read.js";
@@ -900,6 +900,7 @@ export async function boot() {
     container: $("#prompt-queue"), navigation, modelsStore,
     isMessagePresented: id => submissionTimeline?.isPresented(id) ?? false,
     isRunFinishing: () => runAwaitingRelease(activeRun, timelineStore.get().data),
+    storageWaitKey: () => runStorageWaitKey(activeRun),
     onUpdated: () => {
       submissionTimeline?.render(); conversationDocks.refresh(); scheduleRunsRefresh();
       if (recoveryDock) syncRecoveryAction();
@@ -1579,6 +1580,8 @@ export async function boot() {
         .filter(item => !ids.has(item.id))];
       const history = timelineStore.get().data;
       return { projectId, sessionId, entries, active: Boolean(activeRun), paused: queue.paused, error: queue.error,
+        storageWaitKey: activeRun?.project_id === projectId && activeRun?.session_id === sessionId
+          ? runStorageWaitKey(activeRun) : "",
         events: history?.projectId === projectId && history?.sessionId === sessionId ? history.events : [] };
     },
   });
@@ -1683,7 +1686,8 @@ export async function boot() {
     const stopPhase = runStops.phase(activeRun?.id);
     const recovery = composerRecovery();
     const handoff = selectedModelHandoff();
-    runStatus.dataset.state = handoff || pending || recovery?.busy ? "preparing" : recovery ? "cancelled" : shown.state;
+    const storageWait = runStorageWaitKey(activeRun);
+    runStatus.dataset.state = handoff || pending || recovery?.busy || storageWait ? "preparing" : recovery ? "cancelled" : shown.state;
     writeUiText(runStatus.lastElementChild, handoff ? uiMessage("profile.switching") : pending
       ? uiMessage(pending.displayPhase === "stopping" ? "submission.stopping" :
           pending.displayPhase === "unconfirmed" ? "submission.confirming" :
@@ -1691,6 +1695,7 @@ export async function boot() {
           pending.displayPhase === "edit_saved" ? "submission.editSaved" : "submission.preparing")
       : stopPhase === "waiting" ? uiMessage("shell.stopWaiting", {}, "连接恢复后停止任务")
       : stopPhase || activeRun?.cancel_requested ? uiMessage("task.stopping", {}, "正在停止…")
+      : storageWait ? uiMessage(storageWait)
       : runAwaitingRelease(activeRun, timelineStore.get().data)
         ? uiMessage("task.finishing", {}, "正在结束上一轮…") : recovery
           ? uiMessage(recovery.busy ? "recovery.continuing" : "recovery.title") : runStateText(shown.state));
@@ -1702,9 +1707,10 @@ export async function boot() {
     if (!run || terminalState(run) || activeRun?.id !== run.id) { runPollReads.cancel(); missingRunReads.cancel(); }
     if (resolvesRunStopError(composerErrorState?.error, run)) hideComposerError();
     const wasActive = Boolean(activeRun);
+    const previousStorageWait = runStorageWaitKey(activeRun);
     activeRun = run && !terminalState(run) ? run : null;
     timelineView.refresh();
-    if (wasActive !== Boolean(activeRun)) promptQueue.render();
+    if (wasActive !== Boolean(activeRun) || previousStorageWait !== runStorageWaitKey(activeRun)) promptQueue.render();
     const guide = settingsStore.get().data?.composer?.submit_mode === "guide";
     displayedRun = run;
     renderRunStatus();

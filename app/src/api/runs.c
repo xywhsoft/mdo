@@ -50,6 +50,9 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
             Info->Terminal ? MdoApiRunResultName(Info->Result) : "pending") &&
         MdoApiValueSetString(Item, "error_code",
             xworkErrorCodeName(Info->ErrorCode)) &&
+        (Info->StorageWait == MDO_AGENT_STORAGE_READY ||
+            MdoApiValueSetString(Item, "storage_wait",
+                Info->StorageWait == MDO_AGENT_STORAGE_FULL ? "disk_full" : "io")) &&
         MdoApiValueSetBool(Item, "terminal", Info->Terminal) &&
         MdoApiValueSetBool(Item, "cancel_requested", Info->CancelRequested) &&
         MdoApiValueSetBool(Item, "resume", Info->Resume) &&

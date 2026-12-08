@@ -28,7 +28,7 @@ function stagedStatus(entry) {
 
 export function createPromptQueue({ container, navigation, isRunActive, stagedEntries,
   createRecovery, stamp,
-  isRunFinishing = () => false, onUpdated = () => {},
+  isRunFinishing = () => false, storageWaitKey = () => "", onUpdated = () => {},
   isMessagePresented = () => false,
   isProfileBusy = () => false,
   isRunReviewPending = () => false, isSessionWritable = () => true,
@@ -223,7 +223,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
         type: "button", "aria-expanded": String(open),
         "aria-controls": "prompt-queue-list", "data-queue-focus": "toggle" },
     });
-    const waitingForRun = !meta.paused && !uncertain && !stagedHead && isRunActive();
+    const active = isRunActive();
+    const waitingForRun = !meta.paused && !uncertain && !stagedHead && active;
+    const storageWait = active ? storageWaitKey() : "";
     const waitingForProfile = !waitingForRun && isProfileBusy();
     const retry = !writable || waitingForRun || waitingForProfile || !saved.length || reviewPending ||
       sendingLocally ||
@@ -246,6 +248,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const header = element("div", { className: "prompt-queue-header" }, [
       toggle, retry ?? element("span", { className: "prompt-queue-waiting",
         text: meta.paused ? uiMessage("queue.paused", {}, "队列已暂停") : uiMessage(!writable ? "queue.restoreToSend" :
+          storageWait ? storageWait :
           saved[0]?.priority && !stagedHead ? "submission.steering" :
           entries.length && !reviewHead && saved[0] && isMessagePresented(saved[0].id) ? "queue.waitForRun" : sendingLocally ? "queue.sending" :
           acceptedRun ? "queue.runAccepted" : claimedRun

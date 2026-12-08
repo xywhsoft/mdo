@@ -110,6 +110,7 @@ typedef struct MdoRunInfo {
     char ModelId[MDO_SESSION_IDENTITY_CAPACITY];
     char ReasoningEffort[MDO_SESSION_REASONING_CAPACITY];
     char ClientResumeId[33];
+    MdoAgentStorageWait StorageWait;
 } MdoRunInfo;
 
 typedef struct MdoRunManagerStatus {

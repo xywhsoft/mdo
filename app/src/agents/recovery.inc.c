@@ -1,6 +1,6 @@
 /* Host-owned policy at native safe boundaries. The runtime retains the exact
  * pending checkpoint/request/result and owns interruptible waiting. */
-static xwork_result MdoAgentsRecoveryPolicy(xwork_agent_extension_context* Native)
+static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_extension_context* Native)
 {
     if(!Native->bRecoverySafe)return XWORK_RESULT_ERROR;
     MdoConfigSnapshot Config={0};Config.Size=sizeof(Config);
@@ -10,6 +10,11 @@ static xwork_result MdoAgentsRecoveryPolicy(xwork_agent_extension_context* Nativ
         return XWORK_RESULT_OK;
     }
     cstr Stage=Native->sRecoveryStage?Native->sRecoveryStage:"context";
+    if (Native->pAgent == Owner->RootAgent) {
+        MdoAgentStorageWait Wait = !strcmp(Stage, "storage_full") ? MDO_AGENT_STORAGE_FULL :
+            !strcmp(Stage, "storage") ? MDO_AGENT_STORAGE_IO : MDO_AGENT_STORAGE_READY;
+        xrtAtomic32Store(&Owner->StorageWait, Wait, XMEMORY_RELEASE);
+    }
     uint32 Limit=MdoRecoveryRetryLimit();
     bool Resource=strstr(Stage,"resource")!=NULL;
     Native->bRecoveryHandled=true;

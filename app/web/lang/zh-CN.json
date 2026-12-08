@@ -3698,6 +3698,7 @@
   "recovery.waiting.rateLimit": "等待模型服务限流解除",
   "recovery.waiting.quotaReset": "等待模型额度重置",
   "recovery.waiting.storage": "等待存储恢复，任务和执行结果已保留",
+  "recovery.waiting.diskFull": "磁盘空间不足。释放空间后将自动重试保存。",
   "recovery.waiting.context": "等待上下文或配置调整，任务已保留",
   "recovery.waiting.compaction": "等待压缩恢复，原始历史已保留",
   "recovery.waiting.callback": "等待扩展恢复，任务已保留",

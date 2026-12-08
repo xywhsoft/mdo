@@ -269,7 +269,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             return XWORK_RESULT_LIMIT;
         }
     }
-    if(Native->ePhase==XWORK_AGENT_EXTENSION_RECOVERY)return MdoAgentsRecoveryPolicy(Native);
+    if(Native->ePhase==XWORK_AGENT_EXTENSION_RECOVERY)return MdoAgentsRecoveryPolicy(Owner,Native);
     /* Native SDK clients may publish their own runtime-only child definitions.
      * They retain xwork's policy and lifecycle without becoming module roles. */
     MdoModuleAgentInfo Known={0};Known.Size=sizeof(Known);

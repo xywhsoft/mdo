@@ -29,6 +29,7 @@ function fixture(context) {
   pending.ownerDocument = document;
   host.append(conversation); document.body.append(host, pending);
   let view, active = false, route = { projectId: "default", sessionId: "one" }, drafts = [], events = [], retries = 0;
+  let storageWaitKey = "";
   const data = { items: [], managed: true, paused: false, error: "", revision: 1, actions: [] }, writes = [];
   context.mock.method(globalThis, "fetch", async (url, options) => {
     if (options.method === "DELETE") {
@@ -41,6 +42,7 @@ function fixture(context) {
   const queue = createPromptQueue({ container: pending,
     navigation: { get: () => route, subscribe() {} },
     isRunActive: () => active, stagedEntries: () => drafts.map(item => ({ ...item, staged: true })),
+    storageWaitKey: () => storageWaitKey,
     isMessagePresented: value => view?.isPresented(value) ?? false,
     onUpdated: () => view?.render(), onRetry: () => { retries++; },
     onRemoved: (_key, item) => view.forget(item.id),
@@ -48,11 +50,12 @@ function fixture(context) {
   view = createSubmissionTimeline({ container: conversation, host, scope: () => "local",
     onPresentationChange: () => queue.render(),
     snapshot: () => ({ ...route, active, entries: [...queue.snapshot(route.projectId, route.sessionId).items ?? [], ...drafts],
-      events, paused: data.paused, error: data.error }),
+      events, paused: data.paused, error: data.error, storageWaitKey }),
   });
   context.after(() => view.destroy());
   return { queue, view, conversation, pending, data, writes,
     active(value) { active = value; view.render(); queue.render(); },
+    storageWait(value) { storageWaitKey = value; view.render(); queue.render(); },
     drafts(value) { drafts = value; view.render(); queue.render(); },
     events(value) { events = value; view.render(); },
     route(value) { route = value; }, retries: () => retries,
@@ -110,6 +113,20 @@ test("the remaining queue describes a steering handoff while cancellation settle
   const f = fixture(context); f.active(true);
   f.data.items = [{ ...message("a"), priority: true }, message("b")]; await f.load();
   assert.equal(f.pending.querySelector(".prompt-queue-waiting").textContent, "submission.steering");
+  assert.deepEqual(f.writes, []);
+});
+
+test("a disk-full wait replaces the steering label without sending again", async context => {
+  const f = fixture(context);
+  f.data.items = [{ ...message("a"), state: "sending", priority: true }, message("b")];
+  await f.load();
+  f.active(true);
+  f.storageWait("recovery.waiting.diskFull");
+  const status = f.conversation.querySelector(".submission-status");
+  assert.equal(status.textContent, "recovery.waiting.diskFull");
+  assert.equal(f.pending.querySelector(".prompt-queue-waiting").textContent, "recovery.waiting.diskFull");
+  f.storageWait("");
+  assert.match(status.textContent, /正在应用新指令/);
   assert.deepEqual(f.writes, []);
 });
 

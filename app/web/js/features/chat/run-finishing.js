@@ -10,3 +10,8 @@ export function runAwaitingRelease(run, timeline) {
     ["agent_start", "agent_done", "error"].includes(item.kind));
   return Boolean(event && ["agent_done", "error"].includes(event.kind));
 }
+export function runStorageWaitKey(run) {
+  if (run?.storage_wait === "disk_full") return "recovery.waiting.diskFull";
+  if (run?.storage_wait === "io") return "recovery.waiting.storage";
+  return "";
+}

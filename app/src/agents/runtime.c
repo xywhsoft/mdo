@@ -95,6 +95,7 @@ typedef struct MdoAgentModelProgress MdoAgentModelProgress;
 
 typedef struct MdoAgentOwner {
     xatomic32 Refs;
+    xatomic32 StorageWait;
     xwork_runtime* Runtime;
     MdoProjectLease* ProjectLease;
     MdoApprovalScope* ApprovalScope;
@@ -217,7 +218,11 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
             break;
         }
     }
-    if(Ok)MdoAgentsLifecycleRuntime(Owner,Event);
+    if (Ok) {
+        if (!Event->uAgentDepth)
+            xrtAtomic32Store(&Owner->StorageWait, MDO_AGENT_STORAGE_READY, XMEMORY_RELEASE);
+        MdoAgentsLifecycleRuntime(Owner,Event);
+    }
     if(Event->eKind==XWORK_EVENT_AGENT_DONE&&Event->uAgentId)MdoModuleAgentIdentityEnd(Owner,Event->uAgentId);
     return Ok;
 }
@@ -1485,6 +1490,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         goto fail;
     }
     xrtAtomic32Init(&Owner->Refs, 1u);
+    xrtAtomic32Init(&Owner->StorageWait, MDO_AGENT_STORAGE_READY);
     Owner->MaxTurns = Settings.MaxTurns;
     Owner->Runtime = xworkRuntimeRef(Runtime);
     if ( Owner->Runtime == NULL ) goto fail;
@@ -2536,6 +2542,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->ReasoningEffort = Run->Session->ReasoningEffort;
     Info->Protocol = Run->Session->Protocol;
     MdoAgentOwner* Owner = Run->Session->Owner;
+    Info->StorageWait = (MdoAgentStorageWait)xrtAtomic32Load(&Owner->StorageWait, XMEMORY_ACQUIRE);
     xrtMutexLock(Owner->InstanceLock);
     if (Owner->LiveRoute) {
         Info->ModelId = Owner->LiveRoute->ModelId;

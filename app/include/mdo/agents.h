@@ -108,6 +108,12 @@ typedef struct MdoAgentRunOptions {
     const xwork_resume_options* ResumeOptions;
 } MdoAgentRunOptions;
 
+typedef enum MdoAgentStorageWait {
+    MDO_AGENT_STORAGE_READY,
+    MDO_AGENT_STORAGE_IO,
+    MDO_AGENT_STORAGE_FULL
+} MdoAgentStorageWait;
+
 typedef struct MdoAgentRunInfo {
     uint32 Size;
     uint64 ConfigRevision;
@@ -121,6 +127,7 @@ typedef struct MdoAgentRunInfo {
     const char* ReasoningEffort;
     MdoModelProtocol Protocol;
     xwork_run_info Run;
+    MdoAgentStorageWait StorageWait;
 } MdoAgentRunInfo;
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options);
