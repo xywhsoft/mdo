@@ -874,13 +874,15 @@ select:focus-visible,
 .todo-dock-list li { display: flex; gap: 9px; align-items: baseline; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .todo-dock-list li span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .ask-dock-question { margin: 8px 0 12px; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
-.ask-dock-options, .ask-dock-free { display: flex; flex-wrap: wrap; gap: 7px; }
-.ask-dock-options { margin-bottom: 9px; }
+.ask-dock-options { display: flex; flex-direction: column; gap: 7px; margin-bottom: 9px; }
+.ask-dock-options:empty { display: none; }
 .ask-dock-options button, .ask-dock-free button { padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface-raised); color: var(--ink); cursor: pointer; }
-.ask-dock-options button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
-.ask-dock-options button:hover, .ask-dock-free button:hover { border-color: var(--accent); }
+.ask-dock-options button { width: 100%; min-height: 36px; border-radius: 9px; overflow-wrap: anywhere; text-align: start; line-height: 1.45; }
+.ask-dock-options button[aria-disabled="false"]:hover { border-color: var(--accent); background: var(--surface-hover); }
+.ask-dock-options button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ask-dock-free button:hover { border-color: var(--accent); }
 .ask-dock-options button[aria-disabled="true"], .ask-dock-free button[aria-disabled="true"] { opacity: .5; cursor: default; }
-.ask-dock-free { flex-wrap: nowrap; }
+.ask-dock-free { display: flex; gap: 7px; }
 .ask-dock-input { min-width: 0; flex: 1; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface-raised); color: var(--ink); font: inherit; }
 .ask-dock-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ask-dock-input[aria-invalid="true"] { border-color: var(--danger); }
@@ -2209,7 +2211,6 @@ select:focus-visible,
 .recovery-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .recovery-option { padding: 8px; overflow-wrap: anywhere; }
 .ask-dock .ask-dock-question { color: var(--ink); font-size: 14px; line-height: 1.6; }
-.ask-dock-options button { border-radius: 9px; }
 .composer-error[data-code="recovery_required"] { border-color: var(--border-strong); background: var(--surface-raised); color: var(--muted); }
 .prompt-context-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; padding: 6px 0; }
 .prompt-context-chip { display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); }
