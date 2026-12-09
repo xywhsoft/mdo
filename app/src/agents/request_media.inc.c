@@ -8,8 +8,36 @@ static bool MdoAgentsMessageHasImage(const xllm_message* Message)
     return false;
 }
 
-static bool MdoAgentsToolImageText(const xllm_message* Source,
-    xllm_message* Target)
+static bool MdoAgentsInvalidPngHeader(const xllm_part* Part)
+{
+    /* Inline tool PNGs may have passed a signature-only file type check.
+     * PNG begins with a 13-byte IHDR and nonzero 31-bit big-endian dimensions.
+     * Check the fixed header without decoding the image on every turn. */
+    static const unsigned char Header[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    if ( !Part->sMediaType || strcmp(Part->sMediaType, "image/png") ||
+         (Part->sSourceUrl && Part->sSourceUrl[0]) ) return false;
+    const unsigned char* Bytes = Part->pData;
+    return !Bytes || Part->iDataSize < 33u || memcmp(Bytes, Header, sizeof(Header) - 1u) ||
+        (Bytes[16] & 0x80u) || (Bytes[20] & 0x80u) ||
+        !(Bytes[16] | Bytes[17] | Bytes[18] | Bytes[19]) ||
+        !(Bytes[20] | Bytes[21] | Bytes[22] | Bytes[23]);
+}
+
+static bool MdoAgentsOmitToolImage(const xllm_part* Part, bool Vision)
+{
+    return Part->eKind == XLLM_PART_IMAGE && (!Vision || MdoAgentsInvalidPngHeader(Part));
+}
+
+static bool MdoAgentsToolImagesNeedProjection(const xllm_message* Message, bool Vision)
+{
+    if ( Message->eRole != XLLM_ROLE_TOOL ) return false;
+    for ( size_t i = 0u; i < Message->iPartCount; ++i )
+        if ( MdoAgentsOmitToolImage(&Message->pParts[i], Vision) ) return true;
+    return false;
+}
+
+static bool MdoAgentsProjectToolImages(const xllm_message* Source,
+    bool Vision, xllm_message* Target)
 {
     size_t i;
     xllm_part Part;
@@ -30,17 +58,23 @@ static bool MdoAgentsToolImageText(const xllm_message* Source,
     }
     for ( i = 0u; i < Source->iPartCount; ++i ) {
         const xllm_part* Original = &Source->pParts[i];
-        if ( Original->eKind != XLLM_PART_IMAGE ) {
+        if ( !MdoAgentsOmitToolImage(Original, Vision) ) {
             if ( !xllmMessageAddPart(Target, Original) ) goto fail;
             continue;
         }
-        snprintf(Notice, sizeof(Notice),
-            "[Tool returned an image (%s, %zu bytes). "
-            "This model cannot view images. The original image is saved in "
-            "the conversation. Do not infer its visual contents; read source "
-            "text or use a model with image input when needed.]",
-            Original->sMediaType ? Original->sMediaType : "unknown type",
-            Original->iDataSize);
+        if ( Vision ) {
+            snprintf(Notice, sizeof(Notice), "%s",
+                "[Tool returned a PNG with an invalid header. It could not be sent to the model. "
+                "Do not infer its visual contents; use source text or a valid copy of the image.]");
+        } else {
+            snprintf(Notice, sizeof(Notice),
+                "[Tool returned an image (%s, %zu bytes). "
+                "This model cannot view images. The original image is saved in "
+                "the conversation. Do not infer its visual contents; read source "
+                "text or use a model with image input when needed.]",
+                Original->sMediaType ? Original->sMediaType : "unknown type",
+                Original->iDataSize);
+        }
         xllmPartInit(&Part, XLLM_PART_TEXT);
         if ( !xllmPartSetText(&Part, Notice) ||
              !xllmMessageAddPart(Target, &Part) ) {
@@ -95,27 +129,28 @@ static bool MdoAgentsProjectImages(const xllm_request* Request,
     xllm_request* View, const xllm_request** Projected, xllm_error* Error)
 {
     size_t i;
-    bool NeedsProjection = false;
+    bool Vision = (Profile->uCapabilities & XLLM_CAP_IMAGE_IN) != 0u;
+    size_t First = Request->iMessageCount;
     xllmRequestInit(Storage);
     *Projected = Request;
-    if ( (Profile->uCapabilities & XLLM_CAP_IMAGE_IN) != 0u ) return true;
     for ( i = 0u; i < Request->iMessageCount; ++i ) {
         const xllm_message* Message = &Request->pMessages[i];
-        if ( !MdoAgentsMessageHasImage(Message) ) continue;
-        if ( Message->eRole != XLLM_ROLE_TOOL ) {
+        if ( !Vision && Message->eRole != XLLM_ROLE_TOOL &&
+             MdoAgentsMessageHasImage(Message) ) {
             MdoModelProfileErrorInit(Error, "profile_image_unsupported",
                 "the selected model cannot view images submitted in the conversation");
             return false;
         }
-        NeedsProjection = true;
+        if ( First == Request->iMessageCount && MdoAgentsToolImagesNeedProjection(Message, Vision) )
+            First = i;
     }
-    if ( !NeedsProjection ) return true;
+    if ( First == Request->iMessageCount ) return true;
     for ( i = 0u; i < Request->iMessageCount; ++i ) {
         const xllm_message* Message = &Request->pMessages[i];
-        if ( MdoAgentsMessageHasImage(Message) ) {
+        if ( i == First || (i > First && MdoAgentsToolImagesNeedProjection(Message, Vision)) ) {
             xllm_message Text;
             bool Added;
-            if ( !MdoAgentsToolImageText(Message, &Text) ) goto oom;
+            if ( !MdoAgentsProjectToolImages(Message, Vision, &Text) ) goto oom;
             Added = xllmRequestAddMessage(Storage, &Text);
             xllmMessageUnit(&Text);
             if ( !Added ) goto oom;
@@ -137,7 +172,7 @@ oom:
         xllmErrorInit(Error);
         Error->eCode = XLLM_ERROR_OUT_OF_MEMORY;
         snprintf(Error->sMessage, sizeof(Error->sMessage), "%s",
-            "cannot prepare tool image text for the selected model");
+            "cannot prepare compatible tool image results");
     }
     return false;
 }

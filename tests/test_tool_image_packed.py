@@ -19,6 +19,7 @@ from test_packed_queue_start_recovery import configure_model
 class Model(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     requests: list[dict] = []
+    vision = False
 
     def log_message(self, *_):
         pass
@@ -32,13 +33,19 @@ class Model(BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": "", "tool_calls": [{
                 "id": "packed-image-call", "type": "function", "function": {
                     "name": "read", "arguments": json.dumps({"path": "image.png"})}}]}
+            if self.vision:
+                message["tool_calls"].append({
+                    "id": "packed-malformed-image-call", "type": "function", "function": {
+                        "name": "read", "arguments": json.dumps({"path": "malformed.png"})}})
             finish = "tool_calls"
         elif index == 2:
-            status = 400
+            # Use a classified terminal error to exercise restart/resume.
+            # Generic HTTP 400 now retains the run for configuration changes.
+            status = 401
         else:
             message = {"role": "assistant", "content": "Image tool task continued."}
             finish = "stop"
-        document = {"error": {"code": "fixture_interruption", "message": "offline interruption"}} if status != 200 else {
+        document = {"error": {"code": "upstream_configuration_error", "message": "offline interruption"}} if status != 200 else {
             "id": "media-fixture", "model": payload["model"], "choices": [{
                 "index": 0, "message": message, "finish_reason": finish}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
@@ -59,16 +66,33 @@ def wait_run(port: int, run_id: str) -> dict:
     raise AssertionError("packed image run did not terminate")
 
 
-def check(packed: Path) -> None:
+def saved_images(session: Path) -> list[dict]:
+    snapshot = json.loads((session / "snapshot.json").read_text(encoding="utf-8"))
+    entries = {entry["sequence"]: entry for entry in snapshot["entries"]}
+    journal = session / "journal.jsonl"
+    if journal.exists():
+        for line in journal.read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            if record["sequence"] > snapshot["checkpoint_sequence"] and record["type"] == "add_message":
+                entry = record["entry"]
+                entries[entry["sequence"]] = entry
+    return [entry for entry in entries.values() if any(part["kind"] == 2 for part in entry["parts"])]
+
+
+def check(packed: Path, vision: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="tool-image-packed-", dir=ROOT / ".build") as raw:
         base = Path(raw);home = base / "home";workspace = base / "workspace";workspace.mkdir()
         image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
         (workspace / "image.png").write_bytes(image)
+        malformed = image[:8] + (13).to_bytes(4, "little") + image[12:]
+        if vision:
+            (workspace / "malformed.png").write_bytes(malformed)
         first_site, first_port = site(base, "first", packed)
         second_site, second_port = site(base, "second", packed)
         env = dict(os.environ, USERPROFILE=str(base), USE_WEBVIEW="0", MDO_QUEUE_FIXTURE_KEY="fixture-only")
         model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-        Model.requests = [];worker = threading.Thread(target=model.serve_forever, daemon=True);worker.start()
+        Model.requests = []; Model.vision = vision
+        worker = threading.Thread(target=model.serve_forever, daemon=True);worker.start()
         process = start(first_site, packed, home, env)
         try:
             status, bootstrap = wait_bootstrap(process, first_port, first_site / "packed.log")
@@ -77,8 +101,10 @@ def check(packed: Path) -> None:
             status, headers, raw_config = raw_request(first_port, "GET", "/api/v1/models/config")
             assert status == 200
             config = json.loads(raw_config)["data"];config.pop("runtime_override", None)
-            text = next(item for item in config["items"] if item["id"] == "queue-fixture")
-            text["capabilities"] = [c for c in text["capabilities"] if c != "media-input"];text["attachments"] = []
+            profile = next(item for item in config["items"] if item["id"] == "queue-fixture")
+            if vision:
+                profile["capabilities"].append("media-input")
+                profile["attachments"] = ["image"]
             status, _, result = raw_request(first_port, "PUT", "/api/v1/settings/models",
                 body=json.dumps({"schema_version": 1, "patch": config}).encode(),
                 headers={"Content-Type": "application/json", "If-Match": headers["etag"]})
@@ -93,10 +119,10 @@ def check(packed: Path) -> None:
             assert status == 202, document
             interrupted = wait_run(first_port, document["data"]["id"])
             assert interrupted["state"] == "failed" and len(Model.requests) == 2, (interrupted, len(Model.requests))
-            snapshot = home / "sessions/default" / sid / "snapshot.json"
-            before = json.loads(snapshot.read_text(encoding="utf-8"))
-            images = [entry for entry in before["entries"] if any(part["kind"] == 2 for part in entry.get("parts", []))]
-            assert len(images) == 1 and any(part["kind"] == 0 for part in images[0]["parts"]), images
+            ledger = home / "sessions/default" / sid
+            images = saved_images(ledger)
+            assert len(images) == (2 if vision else 1)
+            assert all(any(part["kind"] == 0 for part in entry["parts"]) for entry in images)
             stop(process)
             process = start(second_site, packed, home, env)
             status, bootstrap = wait_bootstrap(process, second_port, second_site / "packed.log")
@@ -110,13 +136,21 @@ def check(packed: Path) -> None:
             final = wait_run(second_port, document["data"]["id"])
             assert final["state"] == "succeeded" and len(Model.requests) == 3, (final, len(Model.requests))
             for payload in Model.requests[1:]:
-                tools = [message for message in payload["messages"] if message["role"] == "tool"]
-                assert len(tools) == 1 and tools[0]["tool_call_id"] == "packed-image-call", tools
-                text = tools[0]["content"]
-                assert isinstance(text, str) and "This model cannot view images" in text and "image.png" in text, tools
-                assert "data:image/" not in json.dumps(payload), "tool image leaked into text-model wire request"
-            after = json.loads(snapshot.read_text(encoding="utf-8"))
-            retained = [entry for entry in after["entries"] if any(part["kind"] == 2 for part in entry.get("parts", []))]
+                tools = {message["tool_call_id"]: message["content"]
+                         for message in payload["messages"] if message["role"] == "tool"}
+                assert len(tools) == (2 if vision else 1)
+                if vision:
+                    valid = tools["packed-image-call"]
+                    url = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+                    assert any(part.get("image_url", {}).get("url") == url for part in valid)
+                    text = tools["packed-malformed-image-call"]
+                    assert isinstance(text, str) and "invalid header" in text and "malformed.png" in text
+                    assert base64.b64encode(malformed).decode("ascii") not in json.dumps(payload)
+                else:
+                    text = tools["packed-image-call"]
+                    assert isinstance(text, str) and "This model cannot view images" in text and "image.png" in text
+                    assert "data:image/" not in json.dumps(payload), "tool image leaked into text-model wire request"
+            retained = saved_images(ledger)
             assert retained == images, "resume changed original image result or replayed read"
         finally:
             stop(process);model.shutdown();model.server_close();worker.join(timeout=3)
@@ -126,8 +160,10 @@ def check(packed: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packed", type=Path, default=ROOT / "mdo.exe")
-    check(parser.parse_args().packed.resolve())
-    print("Packed PNG read, text-model wire request, restart/resume without tool replay: PASS")
+    packed = parser.parse_args().packed.resolve()
+    check(packed, vision=False)
+    check(packed, vision=True)
+    print("Packed PNG read, valid and malformed tool media, restart/resume without tool replay: PASS")
     return 0
 
 
