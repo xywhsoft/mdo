@@ -1770,19 +1770,24 @@ index 39a69c3b..e7102769 100644
      xllm_session__event(pSession, XLLM_SESSION_EVENT_SESSION_RECOVERED, 0u, 0u, NULL);
      return pSession;
 diff --git a/lib/xllm-session/src/xllm_session_persist.c b/lib/xllm-session/src/xllm_session_persist.c
-index ec566df..a38b27f 100644
 --- a/lib/xllm-session/src/xllm_session_persist.c
 +++ b/lib/xllm-session/src/xllm_session_persist.c
-@@ -459,21 +459,101 @@ const char *xllm_session__json_text(xvalue *pObject, const char *sKey)
+@@ -459,21 +459,101 @@
      return pValue && xrtValueGetString(pValue, &tText) ? tText.Data : NULL;
  }
  
 -uint64_t xllm_session__json_u64(xvalue *pObject, const char *sKey, uint64_t uDefault)
-+bool xllm_session__json_uint(xvalue* pObject, const char* sKey, uint64_t* puValue)
- {
+-{
 -    xvalue *pValue = xllm_session__json_get(pObject, sKey);
 -    int64 iValue;
 -    return pValue && xrtValueGetInt(pValue, &iValue) && iValue >= 0 ? (uint64_t)iValue : uDefault;
+-}
+-
+-double xllm_session__json_double(xvalue *pObject, const char *sKey, double fDefault)
+-{
+-    xvalue *pValue = xllm_session__json_get(pObject, sKey);
++bool xllm_session__json_uint(xvalue* pObject, const char* sKey, uint64_t* puValue)
++{
 +    xvalue* pValue = xllm_session__json_get(pObject, sKey);
 +    int64 iSigned;
 +    if ( !pValue ) return false;
@@ -1792,12 +1797,10 @@ index ec566df..a38b27f 100644
 +        return true;
 +    }
 +    return false;
- }
- 
--double xllm_session__json_double(xvalue *pObject, const char *sKey, double fDefault)
++}
++
 +bool xllm_session__json_uint_valid(xvalue* pObject, const char* sKey, uint64_t uMax, bool bRequired)
- {
--    xvalue *pValue = xllm_session__json_get(pObject, sKey);
++{
 +    uint64_t uValue;
 +    xvalue* pValue;
 +    if ( !pObject || !xrtValueIs(pObject, XVALUE_OBJECT) ) return false;
@@ -1884,7 +1887,7 @@ index ec566df..a38b27f 100644
  }
  
  bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry, uint64_t uVersion,
-@@ -481,24 +561,25 @@ bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry, uint64_t
+@@ -481,24 +561,25 @@
  {
      xvalue *pCalls;
      size_t i;
@@ -1916,7 +1919,7 @@ index ec566df..a38b27f 100644
      {
          size_t uCount = xrtValueCount(pCalls);
          for (i = 0u; i < uCount; ++i)
-@@ -507,7 +588,10 @@ bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry, uint64_t
+@@ -507,7 +588,10 @@
              const char *sId = xllm_session__json_text(pCall, "id");
              const char *sName = xllm_session__json_text(pCall, "name");
              const char *sArguments = xllm_session__json_text(pCall, "arguments");
@@ -1928,7 +1931,43 @@ index ec566df..a38b27f 100644
                  goto fail;
          }
      }
-@@ -581,6 +665,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -541,20 +625,30 @@
+     }
+     if (!xllm_session__restore_check(pOptions, pError))
+         return NULL;
++    xjsonreadconfig tRead;
++    xrtJsonReadConfigInit(&tRead);
+     if (pOptions)
+     {
+-        xjsonreadconfig tRead;
+-        xrtJsonReadConfigInit(&tRead);
+         tRead.MaxInputBytes = pOptions->iMaxSnapshotBytes;
+         tRead.MaxValues = pOptions->iMaxValues;
+         tRead.MaxDepth = pOptions->uMaxDepth;
+-        pRoot = xrtJsonRead((xstrview){sJson, iJsonLen}, &tRead);
+     }
+     else
+-        pRoot = xrtJsonParse((xstrview){sJson, iJsonLen});
++    {
++        /* Local checkpoints can grow beyond the generic JSON defaults.
++         * Every serialized value, item and decoded string occupies bytes
++         * in the file. Use the bytes already read as their upper bound.
++         * Restore with caller-supplied budgets stays bounded separately. */
++        size_t iFileBudget = iJsonLen ? iJsonLen : 1u;
++        tRead.MaxInputBytes = iFileBudget;
++        tRead.MaxStringBytes = iFileBudget;
++        tRead.MaxValues = iFileBudget;
++        tRead.MaxContainerItems = iFileBudget;
++    }
++    pRoot = xrtJsonRead((xstrview){sJson, iJsonLen}, &tRead);
+     if (!pRoot && xrtGetError() &&
+         (xrtErrorKind(xrtGetError()) == XERR_MEMORY ||
+-         (pOptions && xrtErrorCode(xrtGetError()) == XJSON_ERROR_LIMIT)))
++         xrtErrorCode(xrtGetError()) == XJSON_ERROR_LIMIT))
+     {
+         xllm_session__error(pError,
+                             xrtErrorKind(xrtGetError()) == XERR_MEMORY ? XLLM_ERROR_OUT_OF_MEMORY
+@@ -581,6 +675,7 @@
          xrtValueRelease(pRoot);
          return NULL;
      }
@@ -1936,7 +1975,7 @@ index ec566df..a38b27f 100644
      xllmSessionConfigInit(&tSessionConfig);
      pConfig = xllm_session__json_get(pRoot, "config");
      tSessionConfig.uContextWindowTokens = xllm_session__json_u64(
-@@ -626,6 +711,8 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -626,6 +721,8 @@
      pSession = xllmSessionCreate(&tSessionConfig, pError);
      if (!pSession)
      {
@@ -1945,7 +1984,7 @@ index ec566df..a38b27f 100644
          xrtValueRelease(pRoot);
          return NULL;
      }
-@@ -652,10 +739,14 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -652,10 +749,14 @@
              goto fail;
          xvalue *pEntry = xrtValueArrayGet(pEntries, i);
          xllm_message tMessage;
@@ -1963,7 +2002,7 @@ index ec566df..a38b27f 100644
              !xllm_session__load_message(&tMessage, pEntry, uVersion, pOptions, pError))
              goto fail;
          if (!xllmSessionAddMessage(pSession, uTurn, &tMessage, uFlags))
-@@ -673,10 +764,11 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -673,10 +774,11 @@
              pSession->uNextSequence = uSequence + 1u;
          }
      }
@@ -1979,7 +2018,7 @@ index ec566df..a38b27f 100644
      pSession->uJournalSequence = uSavedJournal;
      pSession->uCompactedThrough = uSavedCompacted;
      pSession->uCompactionCount = uSavedCompactions;
-@@ -700,6 +792,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -700,6 +802,7 @@
          xvalue *pSequences;
          size_t n, iCount;
          pLedger = xllm_session__json_get(pRoot, "read_files");
@@ -1987,7 +2026,7 @@ index ec566df..a38b27f 100644
          pSequences = xllm_session__json_get(pRoot, "read_file_sequences");
          if (pSequences && (!xrtValueIs(pSequences, XVALUE_ARRAY) || !pLedger ||
                             xrtValueCount(pSequences) != xrtValueCount(pLedger)))
-@@ -728,6 +821,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -728,6 +831,7 @@
                      uAfterSequence = (uint64_t)iSequence;
                  }
                  if (!xrtValueGetString(pItem, &tText) || !tText.Data || !tText.Size ||
@@ -1995,7 +2034,7 @@ index ec566df..a38b27f 100644
                      !xllm_session__note_file(&pSession->psReadFiles, &pSession->puReadFileSequences,
                                               &pSession->iReadFileCount, &pSession->iReadFileCap,
                                               tText.Data, uAfterSequence, NULL))
-@@ -737,6 +831,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -737,6 +841,7 @@
              }
          }
          pLedger = xllm_session__json_get(pRoot, "modified_files");
@@ -2003,7 +2042,7 @@ index ec566df..a38b27f 100644
          pSequences = xllm_session__json_get(pRoot, "modified_file_sequences");
          if (pSequences && (!xrtValueIs(pSequences, XVALUE_ARRAY) || !pLedger ||
                             xrtValueCount(pSequences) != xrtValueCount(pLedger)))
-@@ -765,6 +860,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
+@@ -765,6 +870,7 @@
                      uAfterSequence = (uint64_t)iSequence;
                  }
                  if (!xrtValueGetString(pItem, &tText) || !tText.Data || !tText.Size ||

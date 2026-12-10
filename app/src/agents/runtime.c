@@ -1619,8 +1619,15 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         SessionConfig.sSnapshotPath = Options->SessionPath;
         Owner->LlmSession = xllmSessionRecover(Options->SessionPath,
             Options->JournalPath, &SessionConfig, &ModelError);
-        if ( Owner->LlmSession != NULL &&
-             !xllmSessionApplyProfile(Owner->LlmSession, &SessionConfig,
+        if ( Owner->LlmSession == NULL ) {
+            MdoAgentsError(Error,
+                ModelError.eCode == XLLM_ERROR_OUT_OF_MEMORY ?
+                    XWORK_ERROR_OUT_OF_MEMORY : XWORK_ERROR_IO,
+                ModelError.sMessage[0] ? ModelError.sMessage :
+                    "cannot read the saved Agent session");
+            goto fail;
+        }
+        if ( !xllmSessionApplyProfile(Owner->LlmSession, &SessionConfig,
                 &Profile, &ModelError) ) {
             xllmSessionDestroy(Owner->LlmSession);
             Owner->LlmSession = NULL;
