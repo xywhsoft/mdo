@@ -934,8 +934,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         MdoRunsError(Error, XWORK_ERROR_CONTEXT, "application update required before starting work");
         goto publish;
     }
-    if (!Member && !Options->GoalContinuation &&
-        (Options->Origin == MDO_ORIGIN_USER || Options->Resume)) {
+    if (!Member && (Options->Origin == MDO_ORIGIN_USER || Options->Resume || Options->GoalContinuation)) {
         /* Record ownership before the worker can persist or execute input.
          * The reservation serializes this write with an explicit Stop. */
         xrtMutexLock(g_MdoRuns.Lock);

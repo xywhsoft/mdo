@@ -19,7 +19,7 @@ export function createRequestRecovery({ now = Date.now, random = Math.random,
   function assertActive() { if (stopped) throw aborted(); }
   function dispose() { stopped = true; cancelPending?.(); eventTarget?.removeEventListener("pagehide", dispose); }
   eventTarget?.addEventListener("pagehide", dispose, { once: true });
-  async function attempt(operation) {
+  async function attempt(operation, attemptMs) {
     assertActive();
     if (now() >= deadline) throw timeout();
     const controller = new AbortController();
@@ -29,7 +29,7 @@ export function createRequestRecovery({ now = Date.now, random = Math.random,
       // listener must not turn a retryable timeout into user cancellation.
       cancelPending = () => { reject(aborted()); controller.abort(); };
       timer = setTimer(() => { reject(timeout()); controller.abort(); },
-        Math.min(requestMs, deadline - now()));
+        Math.min(attemptMs, deadline - now()));
     });
     try {
       const result = await Promise.race([Promise.resolve().then(() => {
@@ -51,10 +51,12 @@ export function createRequestRecovery({ now = Date.now, random = Math.random,
   return Object.freeze({
     dispose,
     assertActive,
-    async request(operation, { retry = true, mutation = false,
+    async request(operation, { retry = true, mutation = false, attemptMs = requestMs,
       retryable = isTransientReadError } = {}) {
+      if (!Number.isFinite(attemptMs) || attemptMs <= 0)
+        throw new TypeError(uiErrorText("error.detail.invalidRequestRecoveryLimits", {}, "Invalid request recovery limits"));
       for (let count = 1; ; ++count) {
-        try { return await attempt(operation); }
+        try { return await attempt(operation, attemptMs); }
         catch (error) {
           if (stopped || error?.name === "AbortError") throw error;
           const transient = retryable(error) || (mutation &&

@@ -942,7 +942,8 @@ export async function boot() {
         if (recovery.status !== "ready" || recovery.data?.unavailable ||
             `${navigation.get().projectId}/${navigation.get().sessionId}` !== key) return;
         if (recovery.data?.resume_required) {
-          document.querySelector("#recovery-title")?.focus({ preventScroll: true });
+          if (send.dataset.action === "resume") send.focus({ preventScroll: true });
+          else prompt.focus({ preventScroll: true });
           return;
         }
       }
@@ -1489,19 +1490,7 @@ export async function boot() {
     ...conversationDocks.recovery,
     store: recoveryStore,
     onStateChange: syncRecoveryAction,
-    onContinue: resumeWithSelectedModel,
-    canContinue: data => sessionWritable && !activeRun && !selectedModelHandoff() &&
-      !composerProfile.isBusy() && !localServiceReconnecting && !purgeRecovery.isPaused() &&
-      Boolean(continuationProfile()?.model_id) && recoveryMatchesWorkspace(data, navigation.get()) &&
-      (!isRemoteTarget() || (targetState().connected && !targetState().runtimeChanged &&
-        targetState().selected.mode === "control")),
     isContinuing: data => sessionContinuing(data?.project_id, data?.session_id),
-    canAutoResume: data => !selectedModelHandoff() && !composerProfile.isBusy() &&
-      !modelLoginBlock(modelsStore.get().data, continuationProfile()?.model_id) &&
-      !purgeRecovery.isPaused() && !localServiceReconnecting &&
-      (!isRemoteTarget() || (targetState().connected && !targetState().runtimeChanged &&
-        targetState().selected.mode === "control")) && !activeRun && !submittingCurrent() &&
-      recoveryMatchesWorkspace(data, navigation.get()) && !sessionContinuing(data.project_id, data.session_id),
     onResume: (run, owner) => {
       const ownsView = recoveryMatchesWorkspace(owner, navigation.get());
       if (ownsView) {
@@ -1767,7 +1756,6 @@ export async function boot() {
       migratingNewTask ||
       Boolean(submissionController?.isReleasing(selectedKey));
     syncSendDisabled();
-    if (recoveryStore.get().data?.resume_required) recoveryDock?.refresh();
     composerImages?.setWritable(!serviceFailed && !targetBlocked && !localServiceReconnecting && !messageActionBusy && !purgeRecovery.isPaused() &&
       sessionWritable && !creatingSession && !pendingNewTask);
     composerProfile.setRunActive(Boolean(activeRun),

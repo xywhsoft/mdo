@@ -742,7 +742,7 @@
   "mention.label": "工作区文件",
   "composer.queue": "加入待发送队列",
   "composer.recoveryRequired": "上次回复仍在收尾，草稿已保留。请稍后重试发送。",
-  "composer.sendAfterStop": "发送新消息",
+  "composer.sendAfterStop": "放弃上一轮，发送新消息",
   "composer.openRecovery": "查看处理选项",
   "composer.imageTask": "图片任务",
   "composer.profileBusy": "请等待会话配置更新完成",

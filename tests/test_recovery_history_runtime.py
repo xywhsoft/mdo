@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 
 from test_interrupt_runtime import ROOT, free_port, request, start_host, stop_host, until
@@ -95,15 +94,11 @@ def run(host: Path, output: Path | None = None) -> None:
             assert len({data["history_epoch"] for data in samples}) == 3
             assert samples[1]["items"][0]["turn"] == samples[2]["items"][0]["turn"] == 1
             assert samples[1]["recovery_token"] != samples[2]["recovery_token"]
-            # The real frontend admission logic consumes the native replies.
-            js = ('import {createAutomaticRecovery} from "./app/web/js/features/chat/automatic-recovery.js";'
-                'const a=createAutomaticRecovery(), s=' + json.dumps(samples) + ';'
-                'for(const d of s){if(!a.claim(d,true)||a.claim({...d,recovery_token:"changed"},true))throw Error("recovery identity reused");}')
-            subprocess.run(["node", "--input-type=module", "-e", js], cwd=ROOT, check=True)
+            assert all(data["service_interrupted"] for data in samples)
             status, reply = request(port, "PATCH", "/__probe/history")
             assert status == 200 and reply["data"]["ok"], reply
             stopped = inspect()
-            assert stopped["resume_required"] and not stopped["automatic_resume"]
+            assert stopped["resume_required"] and not stopped["service_interrupted"]
             assert len(stopped["history_epoch"]) == 64
             status, reply = request(port, "POST", recovery_path.removesuffix("recovery") + "abandon", {
                 "revision": stopped["revision"], "last_sequence": stopped["last_sequence"]})

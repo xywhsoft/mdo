@@ -742,7 +742,7 @@
   "mention.label": "Workspace files",
   "composer.queue": "Add to pending queue",
   "composer.recoveryRequired": "The previous response is still being closed. Your draft is saved. Try sending again shortly.",
-  "composer.sendAfterStop": "Send new message",
+  "composer.sendAfterStop": "Leave the previous turn and send a new message",
   "composer.openRecovery": "View options",
   "composer.imageTask": "Image task",
   "composer.profileBusy": "Wait for the session profile update to finish",

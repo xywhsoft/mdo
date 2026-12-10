@@ -73,7 +73,7 @@ def main():
             matched=[item for item in value['data']['items'] if item['client_resume_id']=='a'*32]
             assert status==200 and len(matched)==1 and matched[0]['id']==run_id
             status,_,value=call('POST',path+'/resume',body)
-            assert status==409 and value['error']['code']=='recovery_state_conflict' and calls()==2
+            assert status==409 and value['error']['code']=='session_runtime_busy' and calls()==2, value
             cancel(run_id)
             current=recovery()
             status,_,value=call('POST',path+'/resume',{'recovery_token':current['recovery_token'],'decisions':[]})

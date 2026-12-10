@@ -90,6 +90,19 @@ def check(host):
             folder = Path(raw)
             port = free_port()
             config = write_site(folder, port)
+            router = folder / "src/api/router.c"
+            routes = router.read_text(encoding="utf-8")
+            table = "static const MdoApiRoute g_MdoApiRoutes[] = {"
+            assert routes.count(table) == 1
+            router.write_text(routes.replace(table, """static bool GoalFixtureShutdown(MdoApiContext* Context)
+{
+    bool Ok = MdoApiReplySuccessTake(Context, 200u, xrtValueObject(), NULL);
+    xsAppRequestStop();
+    return Ok;
+}
+""" + table + """
+    {"/api/v1/goal-fixture-shutdown", XHTTP_METHOD_GET, "GET", GoalFixtureShutdown, false},
+"""), encoding="utf-8")
             bridge = folder / "src/sessions/events.c"
             source = bridge.read_text(encoding="utf-8")
             injection = """    if (Event->eKind == XWORK_EVENT_TOOL_START && Event->sToolName &&
@@ -224,14 +237,32 @@ def check(host):
                     interrupted = session("Interrupted goal")
                     before = len(calls)
                     release.clear()
-                    create(interrupted, "restart fixture")
+                    create(interrupted, "restart fixture", token_budget=15)
                     wait_for(lambda: len(calls) > before, "Restart fixture never started")
                     process = restart(process, log)
                     release.set()
-                    wait_for(lambda: state(interrupted, "waiting"), "Uncertain model request was replayed")
+                    wait_for(lambda: state(interrupted, "budget_limited"), "Goal did not resume its interrupted model call")
                     assert state(stopped, "paused") and state(complete, "complete")
                     time.sleep(0.6)
-                    assert len(calls) == before + 1, calls[before:]
+                    assert len(calls) == before + 2, calls[before:]
+
+                    graceful = session("Goal interrupted by clean shutdown")
+                    before = len(calls)
+                    release.clear()
+                    create(graceful, "graceful restart fixture", token_budget=15)
+                    wait_for(lambda: len(calls) > before, "Graceful restart fixture never started")
+                    call("POST", graceful + "/queue",
+                         {"id": "f" * 32, "text": "Queued after goal", "first": False, "managed": True}, 201)
+                    call("GET", "/goal-fixture-shutdown")
+                    process.wait(timeout=15)
+                    marker = folder / "home/sessions/default" / graceful.rsplit("/", 1)[-1] / "run-restart"
+                    assert marker.read_text().startswith("hrun-"), marker
+                    process = restart(None, log)
+                    release.set()
+                    wait_for(lambda: state(graceful, "budget_limited"), "Goal did not resume after clean shutdown")
+                    wait_for(lambda: len(calls) == before + 3, "Queued input did not follow the restored Goal")
+                    assert calls[before] == calls[before + 1] and calls[before + 1][1], calls[before:]
+                    assert calls[before + 2][0] == "Queued after goal", calls[before:]
 
                     safe = session("Safe tool recovery after restart")
                     env["MDO_GOAL_PROBE_HOLD_READ"] = "1"

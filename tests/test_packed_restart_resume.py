@@ -26,30 +26,42 @@ def wait(predicate, description, seconds=15):
     raise AssertionError(description)
 
 
-def continue_in_browser(browser: Path, base: Path, port: int, path: str):
-    script = base / "continue.js"
+def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, start_new=False):
+    action = "new-turn" if start_new else "resume"
+    script = base / f"{action}.js"
     script.write_text("""
       addEventListener("DOMContentLoaded", () => {
         const check = setInterval(() => {
-          const button = document.querySelector('[data-recovery-focus="continue"]');
           const send = document.querySelector("#send");
-          if (!button || button.disabled || button.closest("[hidden]") ||
-              send?.dataset.action !== "resume") return;
+          if (send?.dataset.action !== "resume" || send.disabled) return;
           clearInterval(check);
           const prompt = document.querySelector("#prompt");
-          prompt.value = "Keep this unsent draft";
+          const triangle = send.querySelector('[data-icon="play"]');
+          const triangleVisible = triangle && getComputedStyle(triangle).display !== "none";
+          prompt.value = "Start a new turn instead";
           prompt.dispatchEvent(new Event("input", { bubbles: true }));
-          button.click();
+          const arrow = send.querySelector('[data-icon="arrow-up"]');
+          const sendNew = send.dataset.action === "send" && send.type === "submit" &&
+            arrow && getComputedStyle(arrow).display !== "none";
+          prompt.value = "";
+          prompt.dispatchEvent(new Event("input", { bubbles: true }));
+          const canResume = send.dataset.action === "resume" && send.type === "button";
+          const noSeparateButton = !document.querySelector('[data-recovery-focus="continue"]');
+          if (START_NEW) {
+            prompt.value = "Start a new turn instead";
+            prompt.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          send.click();
           const result = document.createElement("pre");
           result.id = "result";
-          result.textContent = JSON.stringify({ passed: prompt.value === "Keep this unsent draft" });
+          result.textContent = JSON.stringify({ passed: !!triangleVisible && sendNew && canResume && noSeparateButton });
           document.body.append(result);
         }, 50);
       });
-    """, encoding="utf-8")
+    """.replace("START_NEW", json.dumps(start_new)), encoding="utf-8")
     command = ["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser),
-        str(base / "chrome-profile"), f"http://127.0.0.1:{port}/#{path}", "1400",
-        str(base / "recovery.png"), str(script), "desktop"]
+        str(base / f"chrome-{action}"), f"http://127.0.0.1:{port}/#{path}", "1400",
+        str(base / f"{action}.png"), str(script), "desktop"]
     result = subprocess.run(command, capture_output=True, timeout=50)
     assert result.returncode == 0 and json.loads(result.stdout)["passed"], result.stderr.decode(errors="replace")
 
@@ -77,7 +89,7 @@ def check(packed: Path, browser: Path | None = None):
                 tool = ("pending-exec", "exec", {"argv": [sys.executable, "-c", "print('fixture')"]})
             if prompt == "queued original" and count == 1:
                 tool = ("saved-read", "read", {"path": "proof.txt"})
-            if ((prompt in {"standalone original", "legacy original", "explicit stop"} and count == 1) or
+            if ((prompt in {"standalone original", "replace original", "legacy original", "explicit stop"} and count == 1) or
                     (prompt == "queued original" and count == 2)):
                 gate.wait(30)
             if prompt == "queued original" and count == 3:
@@ -145,19 +157,24 @@ def check(packed: Path, browser: Path | None = None):
         try:
             assert wait_bootstrap(first, port, first_site / "packed.log")[1]["data"]["ready"]
             configure_model(port, f"http://127.0.0.1:{peer.server_port}/v1")
-            queued, standalone, legacy, unsafe, stopped = [session(name) for name in
-                ("Queued", "Standalone", "Old format", "Uncertain effect", "Explicit stop")]
+            queued, standalone, replacement, legacy, unsafe, stopped = [session(name) for name in
+                ("Queued", "Standalone", "Replace interrupted turn", "Old format", "Uncertain effect", "Explicit stop")]
             enqueue(queued, "a", "queued original")
             wait(lambda: calls("queued original") == 2, "The read result did not reach the first service")
             enqueue(queued, "b", "queued next")
             run(standalone, "standalone original")
+            run(replacement, "replace original")
             enqueue(legacy, "c", "legacy original")
             enqueue(legacy, "e", "legacy queued next")
             run(unsafe, "uncertain tool")
-            enqueue(unsafe, "d", "after manual recovery")
+            enqueue(unsafe, "d", "after uncertain recovery")
             cancelled = run(stopped, "explicit stop")
-            wait(lambda: calls("standalone original") and calls("legacy original") and calls("explicit stop"),
+            enqueue(stopped, "f", "must stay queued after stop")
+            wait(lambda: calls("standalone original") and calls("replace original") and
+                calls("legacy original") and calls("explicit stop"),
                 "The startup fixture did not enter every model call")
+            busy, reply = request(port, "GET", "/api/v1" + standalone + "/recovery", timeout=5)
+            assert busy == 409 and reply["error"]["code"] == "session_runtime_busy", reply
             wait(lambda: call("GET", "/approvals")["items"], "The process approval was not pending")
             call("DELETE", "/runs/" + cancelled["id"])
             wait(lambda: call("GET", "/runs/" + cancelled["id"])["terminal"], "Stop did not settle")
@@ -178,13 +195,13 @@ def check(packed: Path, browser: Path | None = None):
             assert wait_bootstrap(second, port, second_site / "packed.log")[1]["data"]["ready"]
 
             # No web UI or recovery request is needed for automatic startup.
-            wait(lambda: calls("queued original") == 3 and calls("standalone original") == 2
-                and calls("legacy original") == 2, "The service did not automatically resume the interrupted work")
+            wait(lambda: calls("queued original") == 3 and calls("uncertain tool") == 2
+                and calls("legacy original") == 2, "The service did not automatically resume the managed queues")
             assert not calls("queued next")
-            assert calls("uncertain tool") == calls("explicit stop") == 1
-            unsafe_queue = wait(lambda: q if (q := call("GET", unsafe + "/queue"))["paused"] else None,
-                "The queue did not wait for tool recovery")
-            assert unsafe_queue["error"] == "queue_previous_run_unknown"
+            assert calls("standalone original") == calls("explicit stop") == 1
+            uncertain = [row["content"] for row in history["uncertain tool"][1]
+                         if row.get("tool_call_id") == "pending-exec"]
+            assert len(uncertain) == 1 and "not_retried" in uncertain[0]
             recovered = history["queued original"][2]
             read = [row for row in recovered if row.get("tool_call_id") == "saved-read"]
             assert len(read) == 1 and "saved result" in read[0]["content"]
@@ -194,19 +211,22 @@ def check(packed: Path, browser: Path | None = None):
             wait(lambda: calls("legacy queued next") == 1, "The old paused queue did not follow the resumed run")
             wait(lambda: all(row["terminal"] for row in call("GET", "/runs")["items"]), "Runs did not settle")
             assert not call("GET", queued + "/queue")["items"]
-            recovery = call("GET", unsafe + "/recovery")
-            assert recovery["resume_required"] and not recovery["automatic_resume"]
-            assert [row["tool_call_id"] for row in recovery["items"]] == ["pending-exec"]
-            assert not call("GET", stopped + "/recovery")["automatic_resume"]
+            recovery = call("GET", standalone + "/recovery")
+            assert recovery["resume_required"] and not recovery["items"]
+            assert not call("GET", stopped + "/recovery")["service_interrupted"]
             if browser:
-                continue_in_browser(browser, base, port, unsafe)
-                wait(lambda: calls("uncertain tool") == 2, "The recovery button did not resume the task")
+                continue_in_browser(browser, base, port, standalone)
+                wait(lambda: calls("standalone original") == 2, "The composer button did not resume the task")
+                continue_in_browser(browser, base, port, replacement, start_new=True)
+                wait(lambda: calls("Start a new turn instead") == 1, "The composer did not send the new turn")
+                assert calls("replace original") == 1
             else:
-                accepted = call("POST", unsafe + "/resume", {"recovery_token": recovery["recovery_token"],
-                    "decisions": [{"tool_call_id": "pending-exec", "action": "record_uncertain"}]}, 202)
+                accepted = call("POST", standalone + "/resume", {"recovery_token": recovery["recovery_token"],
+                    "decisions": []}, 202)
                 wait(lambda: call("GET", "/runs/" + accepted["id"])["terminal"], "Manual resume did not settle")
-            assert calls("uncertain tool") == 2 and calls("explicit stop") == 1
-            wait(lambda: calls("after manual recovery") == 1, "The queue did not follow manual recovery")
+            assert calls("standalone original") == 2 and calls("explicit stop") == 1
+            assert not calls("must stay queued after stop")
+            wait(lambda: calls("after uncertain recovery") == 1, "The queue did not follow recovery")
         finally:
             gate.set()
             resume_gate.set()
@@ -224,4 +244,4 @@ if __name__ == "__main__":
     parser.add_argument("--browser", type=Path, help="Also test the recovery control in Chromium")
     args = parser.parse_args()
     check(args.packed.resolve(), args.browser)
-    print("Packed automatic startup recovery, queue ordering, saved result reuse, manual review and explicit Stop: PASS")
+    print("Packed startup recovery, preserved queue ordering, uncertain effect handling and composer resume: PASS")

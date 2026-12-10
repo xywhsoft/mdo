@@ -760,7 +760,7 @@
   "mention.label": "Файлы рабочей папки",
   "composer.queue": "Добавить в очередь",
   "composer.recoveryRequired": "Предыдущий ответ ещё завершается. Черновик сохранён. Повторите отправку немного позже.",
-  "composer.sendAfterStop": "Отправить новое сообщение",
+  "composer.sendAfterStop": "Прервать предыдущий ответ и отправить новое сообщение",
   "composer.openRecovery": "Показать варианты",
   "composer.imageTask": "Задача с изображением",
   "composer.profileBusy": "Дождитесь обновления профиля сеанса",

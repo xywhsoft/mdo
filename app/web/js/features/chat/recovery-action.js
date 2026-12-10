@@ -1,6 +1,6 @@
 import { t as uiErrorText } from "../../i18n.js";
 import { ApiError, api, currentPageWriteToken } from "../../api/client.js";
-import { isTransientReadError } from "../../api/read-recovery.js";
+import { isTransientReadError, SESSION_RECOVERY_REQUEST_MS } from "../../api/read-recovery.js";
 import { createRequestRecovery, clientActionId } from "../../api/request-recovery.js";
 import { targetState } from "../../api/target.js";
 import { resumeRecovery } from "../../state/recovery.js";
@@ -41,13 +41,13 @@ export async function runRecoveryAction({ data, choices, expectedProfile,
       const result = await recovery.request(signal => {
         assertOwner(); submitted = true;
         return submitResume(data, choices, { clientResumeId: id, signal, expectedProfile });
-      }, { retry: false });
+      }, { retry: false, attemptMs: recoveryOptions?.requestMs ?? SESSION_RECOVERY_REQUEST_MS });
       assertOwner();
       if (resumed(result, data, id, expectedProfile)) return result;
       throw new ApiError(uiErrorText("error.detail.invalidRecoveryAcknowledgement", {}, "Invalid recovery acknowledgement"), { code: "invalid_response" });
     } catch (error) {
       if (error?.name === "AbortError" || !uncertain(error) ||
-          ["run_limit_reached", "recovery_state_conflict"].includes(error?.code)) throw error;
+          ["run_limit_reached", "recovery_state_conflict", "session_runtime_busy"].includes(error?.code)) throw error;
       confirming = true;
     }
     return await recovery.request(async signal => {

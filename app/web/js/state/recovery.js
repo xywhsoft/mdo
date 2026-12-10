@@ -3,14 +3,15 @@ import { ApiError, api, resourceId } from "../api/client.js";
 import { createResourceStore } from "./store.js";
 import { withSessionRuntime } from "./session-runtime.js";
 import { createRequestRecovery } from "../api/request-recovery.js";
-import { isTransientReadError } from "../api/read-recovery.js";
+import { isTransientReadError, SESSION_RECOVERY_REQUEST_MS } from "../api/read-recovery.js";
 
 const EMPTY = Object.freeze({ resume_required: false, total: 0, items: [] });
 let selection = Object.freeze({ projectId: "", sessionId: "" });
 let inspectionSequence = 0;
 
 export const recoveryStore = createResourceStore(EMPTY,
-  { recoverRead: isTransientReadError, retainDataOnError: isTransientReadError });
+  { recoverRead: isTransientReadError, retainDataOnError: isTransientReadError,
+    requestMs: SESSION_RECOVERY_REQUEST_MS });
 
 export function selectRecovery(projectId, sessionId) {
   const next = projectId && sessionId
@@ -43,7 +44,7 @@ export async function readRecovery(projectId, sessionId, { signal,
   // Foreground send inspection includes waiting for this session's lock in
   // the same bounded read budget, before any new run is submitted.
   if (signal) return inspect(signal);
-  const recovery = createRecovery();
+  const recovery = createRecovery({ requestMs: SESSION_RECOVERY_REQUEST_MS });
   try { return await recovery.request(inspect); }
   finally { recovery.dispose(); }
 }

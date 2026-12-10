@@ -14,7 +14,7 @@ export function renderComposerAction(button, { running, hasDraft, sendDisabled,
   if (stopping || continuing) button.setAttribute("aria-disabled", String(Boolean(stopping ? stopBusy : resumeBusy)));
   else button.removeAttribute("aria-disabled");
   const label = stopping ? stopLabel : continuing ? uiMessage(resumeBusy ? "recovery.continuing" : "recovery.resume")
-    : resume ? uiMessage("composer.sendAfterStop", {}, "发送新消息") : queue
+    : resume ? uiMessage("composer.sendAfterStop", {}, "放弃上一轮，发送新消息") : queue
     ? uiMessage("composer.queue", {}, "加入待发送队列")
     : uiMessage("shell.send", {}, "发送任务");
   setUiAttribute(button, "title", label);

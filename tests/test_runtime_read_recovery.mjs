@@ -70,10 +70,23 @@ test("switching inspection scope cancels an uncooperative transport and rejects 
   assert.equal(timers.size, 0);
 });
 
+test("a large recovery inspection can finish after the ordinary read deadline", async context => {
+  selectRecovery("qa", "one");
+  let resolveInspection;
+  context.mock.method(globalThis, "fetch", () => new Promise(resolve => { resolveInspection = resolve; }));
+  const inspection = loadRecovery();
+  await flush();
+  time += 12_000;
+  assert.equal([...timers.values()][0].delay, 30_000);
+  resolveInspection(ok(data("one", { resume_required: true })));
+  await inspection;
+  assert.equal(recoveryStore.get().data.resume_required, true);
+});
+
 test("an attempt deadline works even when fetch does not observe AbortSignal", async context => {
   selectRecovery("qa", "one"); let calls = 0;
   context.mock.method(globalThis, "fetch", async () => ++calls === 1 ? new Promise(() => {}) : ok(data()));
-  const first = loadRecovery(); await flush(); tick(8000); await first;
+  const first = loadRecovery(); await flush(); tick(30_000); await first;
   assert.equal(recoveryStore.get().error, null); assert.equal(recoveryStore.isPending(), true);
   tick(500); await flush(); assert.equal(calls, 2); assert.equal(recoveryStore.get().data.session_id, "one");
 });
@@ -85,6 +98,18 @@ test("a busy runtime is unavailable for inspection and is not replayed as a tran
   });
   await loadRecovery(); assert.equal(calls, 1); assert.equal(timers.size, 0);
   assert.equal(recoveryStore.get().data.unavailable, true); assert.equal(recoveryStore.get().status, "ready");
+});
+
+test("inspection waits for the startup worker to release the session runtime", async context => {
+  selectRecovery("qa", "one"); let calls = 0;
+  const saved = data("one", { resume_required: true });
+  context.mock.method(globalThis, "fetch", async () => ++calls === 1
+    ? Response.json({ ok: false, error: { code: "session_runtime_busy", message: "busy" } }, { status: 409 })
+    : ok(saved));
+  await loadRecovery();
+  assert.equal(recoveryStore.get().error, null); assert.equal(recoveryStore.isPending(), true);
+  tick(500); await flush();
+  assert.equal(calls, 2); assert.equal(recoveryStore.get().data.resume_required, true);
 });
 
 test("permanent and malformed inspections discard stale decisions without automatic retry", async context => {

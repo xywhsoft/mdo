@@ -7,16 +7,13 @@ import { clear, element, errorMessage, toast } from "../../utils/dom.js";
 import { renderToolPreview, renderToolArguments } from "../approvals/tool-preview.js";
 import { createRecoveryDecisions, defaultRecoveryAction } from "../approvals/recovery-decisions.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
-import { createAutomaticRecovery } from "./automatic-recovery.js";
 import { modelErrorMessage } from "../../utils/model-errors.js";
 
-export function createRecoveryDock({ container, summary, store, onResume, onStateChange, canAutoResume,
-  onContinue, canContinue = () => true,
+export function createRecoveryDock({ container, summary, store, onResume, onStateChange,
   isContinuing = () => false }) {
   let state = store.get();
   const decisions = createRecoveryDecisions();
   const argumentsOpen = new Map();
-  const automatic = createAutomaticRecovery();
   function action() {
     const data = state.data;
     if (!data?.resume_required || data.unavailable || isContinuing(data)) return null;
@@ -28,7 +25,7 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     if (decisions.choose(data, item.tool_call_id, action)) render();
   }
 
-  async function submitRecovery(data, expectedProfile, automaticAttempt = false) {
+  async function submitRecovery(data, expectedProfile) {
     const current = action();
     if (!current?.ready || current.busy || !decisions.isCurrent(data)) return;
     const operation = decisions.begin(data);
@@ -46,9 +43,9 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     } catch (error) {
       accepted ||= error?.recoveryActionUncertain === true;
       if (error?.name !== "AbortError" && decisions.isCurrent(data)) {
-        if (!automaticAttempt || error?.code !== "recovery_state_conflict")
-          toast(errorMessage(error), "error");
-        if (error?.code === "recovery_state_conflict") await loadRecovery({ retry: true });
+        toast(errorMessage(error), "error");
+        if (["recovery_state_conflict", "session_runtime_busy"].includes(error?.code))
+          await loadRecovery({ retry: true });
       }
     } finally {
       decisions.finish(operation, accepted);
@@ -162,25 +159,10 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
       (defaultRecoveryAction(item) === "retry" ? safeCalls : uncertainCalls).push(item);
     writeUiText(summary, uiMessage(uncertainCalls.length ? "recovery.pendingSummary" :
       safeCalls.length ? "recovery.safeSummary" : "recovery.noPendingCalls", { count: items.length }));
-    if (state.status === "ready" && !decisions.isBusy(data) &&
-        automatic.claim(data, canAutoResume?.(data))) {
-      queueMicrotask(() => { if (canAutoResume?.(data)) void submitRecovery(data, undefined, true); });
-    }
     for (const item of uncertainCalls) container.append(renderCard(data, item));
     if (safeCalls.length && uncertainCalls.length) container.append(element("p", {
       className: "interaction-hint", text: uiMessage("recovery.safeSummary", { count: safeCalls.length }),
     }));
-    const resume = element("button", {
-      className: "primary-button",
-      text: uiMessage(decisions.isBusy(data) ? "recovery.continuing" :
-        uncertainCalls.length ? "recovery.resumeWithChoices" : "recovery.resume"),
-      attrs: { type: "button", "data-recovery-focus": "continue" },
-    });
-    resume.disabled = !action()?.ready || decisions.isBusy(data) || !canContinue(data);
-    resume.addEventListener("click", () => {
-      if (canContinue(data) && decisions.isCurrent(data)) void onContinue?.();
-    });
-    container.append(resume);
     restoreFocus(focused);
   }
 
@@ -189,6 +171,6 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     render();
   });
   const unsubscribeLocale = subscribeLocale(render);
-  return { action, refresh: render, resume: expectedProfile => submitRecovery(state.data, expectedProfile),
+  return { action, resume: expectedProfile => submitRecovery(state.data, expectedProfile),
     destroy() { unsubscribeStore(); unsubscribeLocale(); } };
 }

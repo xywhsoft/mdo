@@ -90,7 +90,7 @@ def run_probe(host: Path):
         def restored_recovery(path):
             def inspect():
                 status, body = request(port, "GET", path + "/recovery")
-                if status == 409 and body["error"]["code"] == "recovery_state_conflict":
+                if status == 409 and body["error"]["code"] in ("recovery_state_conflict", "session_runtime_busy"):
                     return None  # Startup briefly owns the runtime to inspect automatic recovery.
                 assert status == 200, (status, body)
                 return body["data"]

@@ -3904,12 +3904,12 @@ def run_probe(host: Path) -> None:
                 assert ask_recovery["total"] == 1, ask_recovery
                 pending_ask = ask_recovery["items"][0]
                 assert pending_ask["tool"] == "ask" and pending_ask[
-                    "automatic_retry_safe"] is True, pending_ask
+                    "automatic_retry_safe"] is False, pending_ask
                 status, _, body = request(port, "POST",
                     ask_recovery_base + "/resume",
                     body=json.dumps({
                         "recovery_token": ask_recovery["recovery_token"],
-                        "decisions": [],
+                        "decisions": [{"tool_call_id": "recovery-ask-call", "action": "retry"}],
                     }).encode(), headers=resume_headers)
                 assert status == 202, (status, body)
                 ask_recovered_run = json.loads(body)["data"]

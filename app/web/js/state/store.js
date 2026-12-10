@@ -5,6 +5,7 @@ import { t as uiErrorText } from "../i18n.js";
 export function createResourceStore(initialData = null, {
   recoverRead = null, now = Date.now, random = Math.random,
   retainDataOnError = null,
+  requestMs = 8000,
   setTimer = setTimeout, clearTimer = clearTimeout,
   pageEvents = globalThis.window,
 } = {}) {
@@ -76,7 +77,7 @@ export function createResourceStore(initialData = null, {
     let onAbort = null;
     const timer = controller ? setTimer(() => {
       expired = true; controller.abort();
-    }, Math.max(1, Math.min(8000, deadline - now()))) : 0;
+    }, Math.max(1, Math.min(requestMs, deadline - now()))) : 0;
     try {
       // Abort asks the transport to stop; it does not guarantee that its
       // promise settles. Own the wait too, so deadlines, reset and page exit

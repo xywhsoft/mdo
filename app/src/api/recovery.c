@@ -8,7 +8,6 @@
 #include "../../include/mdo/runs.h"
 #include "../../include/mdo/sessions.h"
 
-#define MDO_API_RECOVERY_CALL_MAX 32u
 #define MDO_API_RECOVERY_CALL_ID_CAPACITY 257u
 #define MDO_API_RECOVERY_TOOL_CAPACITY 129u
 #define MDO_API_RECOVERY_ARGUMENT_MAX (16u * 1024u)
@@ -45,6 +44,11 @@ static bool MdoApiRecoveryPath(const MdoApiContext* Context,
 static bool MdoApiRecoveryFailure(MdoApiContext* Context,
     const xwork_error* Error, const char* ConflictCode)
 {
+    if (Error && Error->eCode == XWORK_ERROR_CONTEXT &&
+        (!strcmp(Error->sMessage, MDO_SESSION_RUNTIME_BUSY_ERROR) ||
+         !strcmp(Error->sMessage, MDO_SESSION_RUNTIME_CLAIMED_ERROR)))
+        return MdoApiReplyError(Context, 409u, "session_runtime_busy",
+            "The session runtime is temporarily busy; wait and retry", NULL);
     bool Reply=false;if(MdoApiReplyAgentFailure(Context,Error,&Reply))return Reply;
     const xerror* Cause = xrtGetError();
     xerrkind Kind = Cause != NULL ? xrtErrorKind(Cause) : XERR_NONE;
@@ -131,8 +135,7 @@ static bool MdoApiRecoveryItemValue(const xwork_recovery_call_info* Info,
     return true;
 }
 
-static bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session,
-    bool MeteredSearch, char Epoch[65])
+bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session, char Epoch[65])
 {
     MdoConversationPageInfo Page;
     MdoSessionEventSnapshot* Events;
@@ -162,8 +165,8 @@ static bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session,
         }
     }
     MdoSessionEventSnapshotRelease(Events);
-    /* Append must not reset the client's one-attempt limit. History editing
-     * atomically replaces this journal and can reuse the old turn numbers. */
+    /* Include the history identity in recovery tokens. History edits can
+     * replace the journal and reuse the old turn numbers. */
     memcpy(Epoch, Page.Epoch, sizeof(Page.Epoch));
     if (!Page.StableEpoch) return false;
     char Saved[MDO_RUN_ID_CAPACITY];
@@ -172,10 +175,6 @@ static bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session,
         xrtClearError();
         return false;
     }
-    /* A paid request lost before its receipt is not provably unbilled. Until
-     * the service supports idempotency, ask for one Continue click in that
-     * ambiguous crash window rather than automatically resubmitting it. */
-    if (MeteredSearch) return false;
     /* A saved execution survives clean shutdown, whose cancellation also
      * writes AGENT_DONE. An explicit Stop persists a separate disposition. */
     if (Saved[0]) return (!Done || (Shutdown && !Succeeded)) && (!Failed || PersistenceFailed);
@@ -195,7 +194,6 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
     char HistoryEpoch[65] = {0};
     size_t Index;
     bool AllRead = true;
-    bool MeteredSearch = false;
     bool Automatic = false;
     bool Ok = Data != NULL && Items != NULL &&
         Count <= MDO_API_RECOVERY_CALL_MAX;
@@ -214,11 +212,9 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
             Info.sArgumentsJson != NULL;
         if ( !Ok ) break;
         const char* Tool = MdoBuiltinToolCanonicalId(Info.sToolName);
-        /* Asking the user again is interactive even though it has no write
-         * effect. Keep the existing question in the review path. */
-        if (!strcmp(Tool, "ask")) Info.bAutomaticRetrySafe = false;
+        /* Repeating a question or a search can affect the user or billing. */
+        if (!strcmp(Tool, "ask") || !strcmp(Tool, "search")) Info.bAutomaticRetrySafe = false;
         AllRead = AllRead && Info.bToolAvailable && Info.bAutomaticRetrySafe;
-        MeteredSearch = MeteredSearch || !strcmp(Tool, "search");
         CallIdSize = strlen(Info.sToolCallId);
         ToolSize = strlen(Info.sToolName);
         ArgumentSize = strlen(Info.sArgumentsJson);
@@ -241,7 +237,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
     }
     if ( Ok ) {
         if (ResumeRequired)
-            Automatic = MdoApiRecoveryMayContinue(SessionInfo, MeteredSearch, HistoryEpoch);
+            Automatic = MdoApiRecoveryMayContinue(SessionInfo, HistoryEpoch);
         if (ResumeRequired && !HistoryEpoch[0]) {
             xrtValueRelease(Data); xrtValueRelease(Items);
             return MdoApiReplyError(Context, 503u, "recovery_result_unavailable",
@@ -258,6 +254,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
         MdoApiValueSetUInt(Data, "catalog_generation", CatalogGeneration) &&
         MdoApiValueSetString(Data, "recovery_token", RecoveryToken) &&
         MdoApiValueSetBool(Data, "resume_required", ResumeRequired) &&
+        MdoApiValueSetBool(Data, "service_interrupted", ResumeRequired && Automatic) &&
         MdoApiValueSetBool(Data, "automatic_resume", ResumeRequired && AllRead && Automatic) &&
         MdoApiValueSetString(Data, "history_epoch", HistoryEpoch) &&
         MdoApiValueSetUInt(Data, "total", Count) &&

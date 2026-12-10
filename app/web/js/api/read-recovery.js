@@ -1,5 +1,7 @@
 // Background read failures do not prove that a run failed or needs recovery.
 // Keep mutation uncertainty and permanent access failures visible separately.
+export const SESSION_RECOVERY_REQUEST_MS = 30_000;
+
 export function isTransientReadError(error) {
   return ["network_error", "remote_offline", "remote_timeout", "target_changing", "session_runtime_busy"].includes(error?.code) ||
     [408, 425, 429, 500, 502, 503, 504].includes(error?.status);
@@ -16,6 +18,7 @@ export function needsRecoveryCard(state, projectId, sessionId, continuing = fals
   if (!sessionId || continuing) return false;
   const data = state?.data;
   const interrupted = data?.resume_required && !data.unavailable &&
-    data.project_id === projectId && data.session_id === sessionId;
+    data.project_id === projectId && data.session_id === sessionId &&
+    data.items?.some(item => item.tool_available !== true || item.automatic_retry_safe !== true);
   return Boolean(interrupted || (state?.status === "error" && !isTransientReadError(state.error)));
 }

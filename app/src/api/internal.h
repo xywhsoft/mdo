@@ -16,6 +16,7 @@
 #define MDO_API_REQUEST_MAX_BYTES (256u * 1024u)
 #define MDO_API_IMAGE_MAX_BYTES (8u * 1024u * 1024u)
 #define MDO_API_DOWNLOAD_MAX_BYTES (33u * 1024u * 1024u)
+#define MDO_API_RECOVERY_CALL_MAX 32u
 #define MDO_API_REQUEST_ID_CAPACITY 40u
 #define MDO_API_ROUTE_PARAM_MAX 4u
 
@@ -308,6 +309,7 @@ bool MdoApiSessionRestoreRoute(MdoApiContext* pContext);
 bool MdoApiSessionPurgeRoute(MdoApiContext* pContext);
 bool MdoApiSessionHistoryRoute(MdoApiContext* pContext);
 bool MdoApiSessionRecoveryRoute(MdoApiContext* pContext);
+bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session, char Epoch[65]);
 bool MdoApiSessionResumeRoute(MdoApiContext* pContext);
 bool MdoApiSessionAbandonRoute(MdoApiContext* pContext);
 bool MdoApiSessionForkRoute(MdoApiContext* pContext);
