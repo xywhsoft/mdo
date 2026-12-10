@@ -48,3 +48,11 @@ test("an appended result or changed inspection token keeps the same attempt limi
   assert.equal(auto.claim({ ...data, revision: 17, last_sequence: 90, recovery_token: "later",
     items: [...data.items, { ...data.items[0], tool_call_id: "another-call" }] }, true), false);
 });
+
+test("a service-interrupted model call without pending tools gets one automatic attempt", () => {
+  const auto = createAutomaticRecovery();
+  const data = { ...pending(), items: [], last_sequence: 10 };
+  assert.equal(auto.claim(data, true), true);
+  assert.equal(auto.claim({ ...data, recovery_token: "later" }, true), false);
+  assert.equal(createAutomaticRecovery().claim({ ...data, automatic_resume: false }, true), false);
+});

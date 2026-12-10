@@ -11,6 +11,7 @@ import { createAutomaticRecovery } from "./automatic-recovery.js";
 import { modelErrorMessage } from "../../utils/model-errors.js";
 
 export function createRecoveryDock({ container, summary, store, onResume, onStateChange, canAutoResume,
+  onContinue, canContinue = () => true,
   isContinuing = () => false }) {
   let state = store.get();
   const decisions = createRecoveryDecisions();
@@ -27,7 +28,7 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     if (decisions.choose(data, item.tool_call_id, action)) render();
   }
 
-  async function submitRecovery(data, expectedProfile) {
+  async function submitRecovery(data, expectedProfile, automaticAttempt = false) {
     const current = action();
     if (!current?.ready || current.busy || !decisions.isCurrent(data)) return;
     const operation = decisions.begin(data);
@@ -45,7 +46,8 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     } catch (error) {
       accepted ||= error?.recoveryActionUncertain === true;
       if (error?.name !== "AbortError" && decisions.isCurrent(data)) {
-        toast(errorMessage(error), "error");
+        if (!automaticAttempt || error?.code !== "recovery_state_conflict")
+          toast(errorMessage(error), "error");
         if (error?.code === "recovery_state_conflict") await loadRecovery({ retry: true });
       }
     } finally {
@@ -162,12 +164,23 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
       safeCalls.length ? "recovery.safeSummary" : "recovery.noPendingCalls", { count: items.length }));
     if (state.status === "ready" && !decisions.isBusy(data) &&
         automatic.claim(data, canAutoResume?.(data))) {
-      queueMicrotask(() => { if (canAutoResume?.(data)) void submitRecovery(data); });
+      queueMicrotask(() => { if (canAutoResume?.(data)) void submitRecovery(data, undefined, true); });
     }
     for (const item of uncertainCalls) container.append(renderCard(data, item));
     if (safeCalls.length && uncertainCalls.length) container.append(element("p", {
       className: "interaction-hint", text: uiMessage("recovery.safeSummary", { count: safeCalls.length }),
     }));
+    const resume = element("button", {
+      className: "primary-button",
+      text: uiMessage(decisions.isBusy(data) ? "recovery.continuing" :
+        uncertainCalls.length ? "recovery.resumeWithChoices" : "recovery.resume"),
+      attrs: { type: "button", "data-recovery-focus": "continue" },
+    });
+    resume.disabled = !action()?.ready || decisions.isBusy(data) || !canContinue(data);
+    resume.addEventListener("click", () => {
+      if (canContinue(data) && decisions.isCurrent(data)) void onContinue?.();
+    });
+    container.append(resume);
     restoreFocus(focused);
   }
 
@@ -176,6 +189,6 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     render();
   });
   const unsubscribeLocale = subscribeLocale(render);
-  return { action, resume: expectedProfile => submitRecovery(state.data, expectedProfile),
+  return { action, refresh: render, resume: expectedProfile => submitRecovery(state.data, expectedProfile),
     destroy() { unsubscribeStore(); unsubscribeLocale(); } };
 }

@@ -19,6 +19,8 @@ static bool g_MdoQueuePending;
 typedef struct MdoQueueWork {
     char Project[MDO_PROJECT_ID_CAPACITY];
     char Session[MDO_SESSION_ID_CAPACITY];
+    unsigned RestartAttempt;
+    uint64 RestartAfter;
     struct MdoQueueWork* Next;
 } MdoQueueWork;
 static MdoQueueWork* g_MdoQueueWork;
@@ -33,7 +35,8 @@ void MdoApiQueueWake(void)
     xrtMutexUnlock(g_MdoQueueWakeLock);
 }
 
-static void MdoQueueSchedule(const char* Project, const char* Session, bool Wake)
+static void MdoQueueScheduleWork(const char* Project, const char* Session, bool Wake,
+    unsigned RestartAttempt, uint64 RestartAfter)
 {
     xrtMutexLock(g_MdoQueueWakeLock);
     MdoQueueWork** Next = &g_MdoQueueWork;
@@ -47,11 +50,20 @@ static void MdoQueueSchedule(const char* Project, const char* Session, bool Wake
             *Next = Work;
         } else g_MdoQueueRescan = true;
     }
+    if (*Next && RestartAttempt) {
+        (*Next)->RestartAttempt = RestartAttempt;
+        (*Next)->RestartAfter = RestartAfter;
+    }
     if (Wake) {
         g_MdoQueuePending = true;
         xrtCondSignal(g_MdoQueueChanged);
     }
     xrtMutexUnlock(g_MdoQueueWakeLock);
+}
+
+static void MdoQueueSchedule(const char* Project, const char* Session, bool Wake)
+{
+    MdoQueueScheduleWork(Project, Session, Wake, 0u, 0u);
 }
 
 static void MdoQueueSchedulePath(const char* Path)
@@ -677,6 +689,27 @@ bool MdoApiQueueContinuationPending(const char* ProjectId, const char* SessionId
     xrtMutexUnlock(g_MdoQueueLock);
     MdoProjectLeaseRelease(Lease);
     return Pending;
+}
+
+void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run)
+{
+    char Path[MDO_SESSION_PATH_CAPACITY];
+    if (!g_MdoQueueLock || !MdoQueueRunPath(Path, Project, Session)) return;
+    xrtMutexLock(g_MdoQueueLock);
+    MdoQueue Queue;
+    bool Changed = MdoQueueRead(Path, Project, Session, &Queue) && Queue.Paused &&
+        !strcmp(Queue.Error, "queue_previous_run_unknown") &&
+        (!Queue.Count || Queue.Items[0].State == MDO_QUEUE_PENDING);
+    if (Changed) {
+        Queue.Paused = false;
+        Queue.Error[0] = Queue.CancelRunId[0] = '\0';
+        snprintf(Queue.LastRunId, sizeof(Queue.LastRunId), "%s", Run);
+        for (size_t i = 0u; i < Queue.Count; ++i) Queue.Items[i].Priority = false;
+        Changed = MdoQueueWrite(Path, &Queue);
+    }
+    MdoQueueRelease(&Queue);
+    xrtMutexUnlock(g_MdoQueueLock);
+    if (Changed) MdoApiLiveChanged(NULL);
 }
 
 static bool MdoQueueRunMatches(const MdoQueueItem* Item, xstrview Prompt,

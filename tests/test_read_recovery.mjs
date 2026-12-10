@@ -85,7 +85,7 @@ test("an actual remote read deadline is recoverable while an admitted write rema
   } finally { transport.close(); }
 });
 
-test("only interrupted tool calls requiring review keep the recovery card", () => {
+test("every interrupted turn has a recovery card, even without pending tools", () => {
   const pending = { status: "error", error: { code: "network_error" },
     data: { project_id: "qa", session_id: "a", resume_required: true,
       items: [{ tool_available: true, automatic_retry_safe: false }] } };
@@ -96,7 +96,7 @@ test("only interrupted tool calls requiring review keep the recovery card", () =
   assert.equal(needsRecoveryCard({ ...pending,
     data: { ...pending.data, unavailable: true } }, "qa", "a"), false);
   for (const items of [[], [{ tool_available: true, automatic_retry_safe: true }]])
-    assert.equal(needsRecoveryCard({ status: "ready", data: { ...pending.data, items } }, "qa", "a"), false);
+    assert.equal(needsRecoveryCard({ status: "ready", data: { ...pending.data, items } }, "qa", "a"), true);
 });
 
 test("HTTP network detection signals recovery without replaying the original mutation", async () => {

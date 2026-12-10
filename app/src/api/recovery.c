@@ -131,8 +131,6 @@ static bool MdoApiRecoveryItemValue(const xwork_recovery_call_info* Info,
     return true;
 }
 
-/* Absence of a terminal event is positive evidence of an interrupted runtime,
- * not of a user stop. A recorded stop or ordinary model error remains manual. */
 static bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session,
     bool MeteredSearch, char Epoch[65])
 {
@@ -140,7 +138,7 @@ static bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session,
     MdoSessionEventSnapshot* Events;
     xwork_error Error;
     uint64 Run = 0u;
-    bool Started = false, Done = false, Failed = false, PersistenceFailed = false;
+    bool Started = false, Done = false, Succeeded = false, Failed = false, PersistenceFailed = false;
     size_t Index;
     memset(&Page, 0, sizeof(Page)); xworkErrorInit(&Error);
     Events = MdoSessionConversationPage(Session->ProjectId, Session->Id,
@@ -151,9 +149,12 @@ static bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session,
         memset(&Event, 0, sizeof(Event)); Event.Size = sizeof(Event);
         if (!MdoSessionEventSnapshotAt(Events, Index, &Event) || Event.AgentDepth != 0u) continue;
         if (Event.Kind == XWORK_EVENT_AGENT_START) {
-            Run = Event.RunId; Started = true; Done = Failed = PersistenceFailed = false;
+            Run = Event.RunId; Started = true; Done = Succeeded = Failed = PersistenceFailed = false;
         } else if (Started && Event.RunId == Run) {
-            if (Event.Kind == XWORK_EVENT_AGENT_DONE) Done = true;
+            if (Event.Kind == XWORK_EVENT_AGENT_DONE) {
+                Done = true;
+                Succeeded = Event.Success;
+            }
             if (Event.Kind == XWORK_EVENT_ERROR) {
                 Failed = true;
                 PersistenceFailed = Event.Text && strstr(Event.Text, "session event persistence failed") != NULL;
@@ -165,10 +166,20 @@ static bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session,
      * atomically replaces this journal and can reuse the old turn numbers. */
     memcpy(Epoch, Page.Epoch, sizeof(Page.Epoch));
     if (!Page.StableEpoch) return false;
+    char Saved[MDO_RUN_ID_CAPACITY];
+    bool Stopped, Shutdown;
+    if (!MdoRunRestartRead(Session->ProjectId, Session->Id, Saved, &Stopped, &Shutdown) || Stopped) {
+        xrtClearError();
+        return false;
+    }
     /* A paid request lost before its receipt is not provably unbilled. Until
      * the service supports idempotency, ask for one Continue click in that
      * ambiguous crash window rather than automatically resubmitting it. */
-    return Started && ((!Done && !Failed && !MeteredSearch) || PersistenceFailed);
+    if (MeteredSearch) return false;
+    /* A saved execution survives clean shutdown, whose cancellation also
+     * writes AGENT_DONE. An explicit Stop persists a separate disposition. */
+    if (Saved[0]) return (!Done || (Shutdown && !Succeeded)) && (!Failed || PersistenceFailed);
+    return Started && ((!Done && !Failed) || PersistenceFailed);
 }
 
 static bool MdoApiRecoveryReply(MdoApiContext* Context,
@@ -183,7 +194,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
     char RecoveryToken[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
     char HistoryEpoch[65] = {0};
     size_t Index;
-    bool AllRead = Count != 0u;
+    bool AllRead = true;
     bool MeteredSearch = false;
     bool Automatic = false;
     bool Ok = Data != NULL && Items != NULL &&
@@ -202,8 +213,12 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
             Info.sToolCallId != NULL && Info.sToolName != NULL &&
             Info.sArgumentsJson != NULL;
         if ( !Ok ) break;
+        const char* Tool = MdoBuiltinToolCanonicalId(Info.sToolName);
+        /* Asking the user again is interactive even though it has no write
+         * effect. Keep the existing question in the review path. */
+        if (!strcmp(Tool, "ask")) Info.bAutomaticRetrySafe = false;
         AllRead = AllRead && Info.bToolAvailable && Info.bAutomaticRetrySafe;
-        MeteredSearch = MeteredSearch || strcmp(MdoBuiltinToolCanonicalId(Info.sToolName), "search") == 0;
+        MeteredSearch = MeteredSearch || !strcmp(Tool, "search");
         CallIdSize = strlen(Info.sToolCallId);
         ToolSize = strlen(Info.sToolName);
         ArgumentSize = strlen(Info.sArgumentsJson);
@@ -500,6 +515,7 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
         return MdoApiRecoveryFailure(Context, &Error,
             "recovery_state_conflict");
     }
+    MdoApiQueueFollowRecovery(Project, SessionId, Info.Id);
     {
         xvalue* Data = NULL;
         /* Run JSON is shared with the regular run endpoints. Keep the small

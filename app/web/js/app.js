@@ -937,6 +937,15 @@ export async function boot() {
       await promptQueue.select(selected.projectId, selected.sessionId);
       if (!sessionWritable ||
           `${navigation.get().projectId}/${navigation.get().sessionId}` !== key) return;
+      if (promptQueue.snapshot(selected.projectId, selected.sessionId)?.error === "queue_previous_run_unknown") {
+        const recovery = await loadRecovery({ retry: true });
+        if (recovery.status !== "ready" || recovery.data?.unavailable ||
+            `${navigation.get().projectId}/${navigation.get().sessionId}` !== key) return;
+        if (recovery.data?.resume_required) {
+          document.querySelector("#recovery-title")?.focus({ preventScroll: true });
+          return;
+        }
+      }
       const first = promptQueue.peek(selected.projectId, selected.sessionId);
       if (draftStore.submission(key) &&
           !await submissionController.reconcile(key)) return;
@@ -1480,6 +1489,12 @@ export async function boot() {
     ...conversationDocks.recovery,
     store: recoveryStore,
     onStateChange: syncRecoveryAction,
+    onContinue: resumeWithSelectedModel,
+    canContinue: data => sessionWritable && !activeRun && !selectedModelHandoff() &&
+      !composerProfile.isBusy() && !localServiceReconnecting && !purgeRecovery.isPaused() &&
+      Boolean(continuationProfile()?.model_id) && recoveryMatchesWorkspace(data, navigation.get()) &&
+      (!isRemoteTarget() || (targetState().connected && !targetState().runtimeChanged &&
+        targetState().selected.mode === "control")),
     isContinuing: data => sessionContinuing(data?.project_id, data?.session_id),
     canAutoResume: data => !selectedModelHandoff() && !composerProfile.isBusy() &&
       !modelLoginBlock(modelsStore.get().data, continuationProfile()?.model_id) &&
@@ -1654,7 +1669,7 @@ export async function boot() {
       : phase || activeRun?.cancel_requested
         ? uiMessage("task.stopping", {}, "正在停止…") : uiMessage("shell.stop");
     renderComposerAction(send, {
-      running: Boolean(activeRun || slashCommands.pendingCount() || submissionTimeline?.busy()),
+      running: Boolean(activeRun || !recovery && (slashCommands.pendingCount() || submissionTimeline?.busy())),
       hasDraft: Boolean(prompt.value.trim() || composerContext?.hasContexts() ||
         composerAttachments.length || composerImages?.isUploading() || composerFileImports?.isBusy()),
       sendDisabled: sendBlockedByState || composerProfile?.loginBlock() ||
@@ -1680,11 +1695,11 @@ export async function boot() {
   }
 
   function renderRunStatus() {
-    const pending = !activeRun && submissionTimeline?.pending().find(row =>
-      !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error);
     const shown = displayedRun ?? { state: sessionWritable ? "idle" : selectedSessionStatus };
     const stopPhase = runStops.phase(activeRun?.id);
     const recovery = composerRecovery();
+    const pending = !activeRun && !recovery && submissionTimeline?.pending().find(row =>
+      !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error);
     const handoff = selectedModelHandoff();
     const storageWait = runStorageWaitKey(activeRun);
     runStatus.dataset.state = handoff || pending || recovery?.busy || storageWait ? "preparing" : recovery ? "cancelled" : shown.state;
@@ -1752,6 +1767,7 @@ export async function boot() {
       migratingNewTask ||
       Boolean(submissionController?.isReleasing(selectedKey));
     syncSendDisabled();
+    if (recoveryStore.get().data?.resume_required) recoveryDock?.refresh();
     composerImages?.setWritable(!serviceFailed && !targetBlocked && !localServiceReconnecting && !messageActionBusy && !purgeRecovery.isPaused() &&
       sessionWritable && !creatingSession && !pendingNewTask);
     composerProfile.setRunActive(Boolean(activeRun),

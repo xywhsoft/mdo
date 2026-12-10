@@ -7,6 +7,7 @@
 #include "../../include/mdo/update.h"
 #include "../../include/mdo/application.h"
 #include "../../include/mdo/goals.h"
+#include "../../include/mdo/home.h"
 
 #define MDO_RUN_POLL_DEFAULT 50u
 #define MDO_RUN_POLL_MIN 25u
@@ -26,6 +27,7 @@ typedef struct MdoRunEntry {
     char* FinalText;
     bool Starting;
     bool Finishing;
+    bool RestartOnCancel;
 } MdoRunEntry;
 
 typedef struct MdoRunCleanup {
@@ -39,6 +41,7 @@ typedef struct MdoRunCleanup {
     char Id[MDO_RUN_ID_CAPACITY];
     xwork_run_state State;
     bool Failed;
+    bool RestartOnCancel;
 } MdoRunCleanup;
 
 typedef struct MdoRunManagerState {
@@ -67,6 +70,12 @@ typedef struct MdoRunSnapshotItem {
     MdoRunInfo Info;
     char* FinalText;
 } MdoRunSnapshotItem;
+
+typedef enum MdoRunRestartState {
+    MDO_RUN_RESTART_ACTIVE = 'r',
+    MDO_RUN_RESTART_STOPPED = 's',
+    MDO_RUN_RESTART_SHUTDOWN = 'h'
+} MdoRunRestartState;
 
 struct MdoRunSnapshot {
     xatomic32 Refs;
@@ -126,6 +135,70 @@ static bool MdoRunsPromptValid(const char* Prompt, bool AllowEmpty)
     if ( Prompt == NULL || (!AllowEmpty && Prompt[0] == '\0') ) return false;
     Size = strlen(Prompt);
     return xrtUtf8Valid(xrtStrViewN(Prompt, Size), NULL);
+}
+
+static bool MdoRunsRestartPath(cstr Project, cstr Session, char Path[MDO_SESSION_PATH_CAPACITY])
+{
+    if (!MdoRunsIdValid(Project, MDO_PROJECT_ID_CAPACITY) ||
+        !MdoRunsIdValid(Session, MDO_SESSION_ID_CAPACITY)) return false;
+    int Size = snprintf(Path, MDO_SESSION_PATH_CAPACITY,
+        "sessions/%s/%s/run-restart", Project, Session);
+    return Size > 0 && (size_t)Size < MDO_SESSION_PATH_CAPACITY;
+}
+
+bool MdoRunRestartRead(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACITY],
+    bool* Stopped, bool* Shutdown)
+{
+    char Path[MDO_SESSION_PATH_CAPACITY], Record[MDO_RUN_ID_CAPACITY + 1u];
+    bool Exists = false;
+    xfileinfo Info;
+    Id[0] = '\0';
+    if (Stopped) *Stopped = false;
+    if (Shutdown) *Shutdown = false;
+    if (!MdoRunsRestartPath(Project, Session, Path) ||
+        !MdoHomeExternalStat(Path, &Exists, &Info)) return false;
+    if (!Exists) return true;
+    if (Info.Type != XFILE_TYPE_FILE || !(Info.Available & XFILE_INFO_SIZE) ||
+        Info.Size < 2u || Info.Size >= sizeof(Record)) return false;
+    xfile File = MdoHomeOpenRead(Path);
+    if (!File) return false;
+    size_t Size = (size_t)Info.Size;
+    bool Read = xrtReadFull(File, Record, Size, NULL);
+    xrtClose(File);
+    if (!Read || (Record[0] != MDO_RUN_RESTART_ACTIVE &&
+        Record[0] != MDO_RUN_RESTART_STOPPED && Record[0] != MDO_RUN_RESTART_SHUTDOWN) ||
+        memchr(Record, 0, Size)) return false;
+    Record[Size] = '\0';
+    if (!MdoRunsIdValid(Record + 1, MDO_RUN_ID_CAPACITY)) return false;
+    memcpy(Id, Record + 1, Size);
+    if (Stopped) *Stopped = Record[0] == MDO_RUN_RESTART_STOPPED;
+    if (Shutdown) *Shutdown = Record[0] == MDO_RUN_RESTART_SHUTDOWN;
+    return true;
+}
+
+static bool MdoRunsRestartWrite(const MdoRunInfo* Run, MdoRunRestartState State)
+{
+    char Path[MDO_SESSION_PATH_CAPACITY], Record[MDO_RUN_ID_CAPACITY + 1u];
+    int Size = snprintf(Record, sizeof(Record), "%c%s", State, Run->Id);
+    return Size > 1 && (size_t)Size < sizeof(Record) &&
+        MdoRunsRestartPath(Run->ProjectId, Run->SessionId, Path) &&
+        MdoHomeAtomicWrite(Path, Record, (size_t)Size, false);
+}
+
+static void MdoRunsRestartMark(const MdoRunInfo* Run, MdoRunRestartState State)
+{
+    char Saved[MDO_RUN_ID_CAPACITY];
+    if (MdoRunRestartRead(Run->ProjectId, Run->SessionId, Saved, NULL, NULL) &&
+        !strcmp(Saved, Run->Id)) (void)MdoRunsRestartWrite(Run, State);
+    xrtClearError();
+}
+
+static void MdoRunsRestartClear(cstr Project, cstr Session, cstr RunId)
+{
+    char Path[MDO_SESSION_PATH_CAPACITY], Saved[MDO_RUN_ID_CAPACITY];
+    if (MdoRunRestartRead(Project, Session, Saved, NULL, NULL) &&
+        !strcmp(Saved, RunId) && MdoRunsRestartPath(Project, Session, Path))
+        (void)MdoHomeRemove(Path, false);
 }
 
 static bool MdoRunsClientResumeIdValid(const char* Id)
@@ -297,6 +370,8 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
         }
         MdoSessionInfo SessionInfo = {0}; SessionInfo.Size = sizeof(SessionInfo);
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
+            if (!RequestCancel && !(Items[i].RestartOnCancel && Items[i].State == XWORK_RUN_CANCELLED))
+                MdoRunsRestartClear(SessionInfo.ProjectId, SessionInfo.Id, Items[i].Id);
             MdoSessionOutcome Outcome = RequestCancel ? MDO_SESSION_OUTCOME_CANCELLED :
                 Items[i].State == XWORK_RUN_SUCCEEDED ? MDO_SESSION_OUTCOME_SUCCEEDED :
                 Items[i].State == XWORK_RUN_CANCELLED ? MDO_SESSION_OUTCOME_CANCELLED : MDO_SESSION_OUTCOME_FAILED;
@@ -384,6 +459,10 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         xwork_error WaitError;
         xwork_result WaitResult;
         if ( !Entry->Info.Terminal && !Entry->Finishing && MdoUpdateBlocked() ) {
+            if (!Entry->Info.CancelRequested) {
+                MdoRunsRestartMark(&Entry->Info, MDO_RUN_RESTART_SHUTDOWN);
+                Entry->RestartOnCancel = true;
+            }
             Entry->Info.CancelRequested = true;
             (void)xrtCancelRequest(Entry->Cancel);
         }
@@ -443,6 +522,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
             "%s", Entry->Info.Id);
         Cleanup[CleanupCount].State = AgentInfo.Run.eState;
         Cleanup[CleanupCount].Failed = WaitResult != XWORK_RESULT_OK;
+        Cleanup[CleanupCount].RestartOnCancel = Entry->RestartOnCancel;
         ++CleanupCount;
         Entry->Finishing = true;
         ++g_MdoRuns.FinishingCount;
@@ -572,6 +652,9 @@ void MdoRunManagerUnit(void)
             (void)xrtCondWait(g_MdoRuns.Changed, g_MdoRuns.Lock);
         Entries = g_MdoRuns.Entries;
         Count = g_MdoRuns.Count;
+        for (i = 0u; i < Count; ++i)
+            if (!Entries[i].Info.Terminal && !Entries[i].Info.CancelRequested)
+                MdoRunsRestartMark(&Entries[i].Info, MDO_RUN_RESTART_SHUTDOWN);
         g_MdoRuns.Entries = NULL;
         g_MdoRuns.Count = 0u;
         g_MdoRuns.Capacity = 0u;
@@ -851,6 +934,18 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         MdoRunsError(Error, XWORK_ERROR_CONTEXT, "application update required before starting work");
         goto publish;
     }
+    if (!Member && !Options->GoalContinuation &&
+        (Options->Origin == MDO_ORIGIN_USER || Options->Resume)) {
+        /* Record ownership before the worker can persist or execute input.
+         * The reservation serializes this write with an explicit Stop. */
+        xrtMutexLock(g_MdoRuns.Lock);
+        Index = MdoRunsFindLocked(Reserved.Id);
+        if (Index != SIZE_MAX && !MdoRunsRestartWrite(&Reserved,
+                g_MdoRuns.Entries[Index].Info.CancelRequested ?
+                    MDO_RUN_RESTART_STOPPED : MDO_RUN_RESTART_ACTIVE))
+            xrtClearError();
+        xrtMutexUnlock(g_MdoRuns.Lock);
+    }
     /* From this call onward a worker may have crossed the execution
      * boundary, including when Start itself reports failure. */
     MdoApplicationRunRouteCaptureChanges(Route,ImageRunId);
@@ -1060,6 +1155,9 @@ bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
     }
     if ( !g_MdoRuns.Entries[Index].Info.Terminal &&
          !g_MdoRuns.Entries[Index].Finishing ) {
+        MdoRunEntry* Entry = &g_MdoRuns.Entries[Index];
+        MdoRunsRestartMark(&Entry->Info, MDO_RUN_RESTART_STOPPED);
+        Entry->RestartOnCancel = false;
         g_MdoRuns.Entries[Index].Info.CancelRequested = true;
         Cancel = xrtCancelRef(g_MdoRuns.Entries[Index].Cancel);
     }

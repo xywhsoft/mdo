@@ -15,8 +15,7 @@ export function conversationContinuing(queue, runs, projectId, sessionId) {
 export function needsRecoveryCard(state, projectId, sessionId, continuing = false) {
   if (!sessionId || continuing) return false;
   const data = state?.data;
-  const needsReview = data?.resume_required && !data.unavailable &&
-    data.project_id === projectId && data.session_id === sessionId &&
-    data.items?.some(item => item.tool_available !== true || item.automatic_retry_safe !== true);
-  return Boolean(needsReview || (state?.status === "error" && !isTransientReadError(state.error)));
+  const interrupted = data?.resume_required && !data.unavailable &&
+    data.project_id === projectId && data.session_id === sessionId;
+  return Boolean(interrupted || (state?.status === "error" && !isTransientReadError(state.error)));
 }

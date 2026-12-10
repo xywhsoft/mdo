@@ -331,6 +331,7 @@ bool MdoApiQueueCaptureTryLock(void);
 void MdoApiQueueCaptureUnlock(void);
 /* A durable managed send owns the next input across cancellation/settlement. */
 bool MdoApiQueueContinuationPending(const char* ProjectId, const char* SessionId);
+void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run);
 bool MdoApiRunStartRoute(MdoApiContext* pContext);
 bool MdoApiAttachmentsRoute(MdoApiContext* pContext);
 bool MdoApiUploadsRoute(MdoApiContext* pContext);

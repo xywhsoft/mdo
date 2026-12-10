@@ -87,6 +87,15 @@ def run_probe(host: Path):
             assert status == 200, (status, body)
             return body["data"]
 
+        def restored_recovery(path):
+            def inspect():
+                status, body = request(port, "GET", path + "/recovery")
+                if status == 409 and body["error"]["code"] == "recovery_state_conflict":
+                    return None  # Startup briefly owns the runtime to inspect automatic recovery.
+                assert status == 200, (status, body)
+                return body["data"]
+            return until(inspect)
+
         def post(path, body):
             status, response = request(port, "POST", path, body)
             assert status in (200, 201, 202), (status, response)
@@ -188,8 +197,8 @@ def run_probe(host: Path):
             process.kill()
             process.wait(timeout=5)
             process = start_host(host, config, home, env, base / "xs.log", port)
-            recovery = get(path + "/recovery")
-            assert recovery["total"] == 1, recovery
+            recovery = restored_recovery(path)
+            assert recovery["total"] == 1 and not recovery["automatic_resume"], recovery
             language("en-US")
             recovery = get(path + "/recovery")
             assert recovery["total"] == 1 and recovery["resume_required"], recovery
@@ -209,7 +218,7 @@ def run_probe(host: Path):
             process.kill()
             process.wait(timeout=5)
             process = start_host(host, config, home, env, base / "xs.log", port)
-            recovery = get(path + "/recovery")
+            recovery = restored_recovery(path)
             status, _ = request(port, "POST", path + "/abandon", {
                 "revision": recovery["revision"], "last_sequence": recovery["last_sequence"] - 1})
             assert status == 409

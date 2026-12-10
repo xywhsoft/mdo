@@ -138,6 +138,9 @@ bool MdoRunManagerGetStatus(MdoRunManagerStatus* Status);
 
 bool MdoRunStart(const MdoRunStartOptions* Options, MdoRunInfo* Info,
     xwork_error* Error);
+/* An empty ID means there is no saved interactive execution. */
+bool MdoRunRestartRead(cstr Project, cstr Session,
+    char Id[MDO_RUN_ID_CAPACITY], bool* Stopped, bool* Shutdown);
 /* MayHaveExecuted is set before entering Agent Start. A false result with
  * this flag clear is safe to retry; a set flag requires run review. */
 bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
