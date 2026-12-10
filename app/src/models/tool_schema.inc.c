@@ -134,7 +134,13 @@ static void MdoModelsInstallWireHooks(xllm_client* Client)
     if (Client) xllmClientSetHooks(Client, &Hooks);
 }
 
-typedef struct MdoModelHooks { xllm_hooks Inner; bool ProviderDefault; const xllm_request* Replay; } MdoModelHooks;
+typedef struct MdoModelHooks {
+    xllm_hooks Inner;
+    bool ProviderDefault;
+    const xllm_request* Replay;
+    size_t RequestBodyLimit;
+    bool RequestBodyTooLarge;
+} MdoModelHooks;
 static bool MdoModelsHookRequest(xllm_client* C, xllm_request* R, void* Data)
 {
     MdoModelHooks* H = Data;
@@ -152,7 +158,8 @@ static bool MdoModelsHookBody(xllm_client* C, xllm_wire* W, void* Data)
     if (H->Inner.pOnRequestBody && !H->Inner.pOnRequestBody(C, W, H->Inner.pUserData)) return false;
     char* Inner = W->sBody; bool Ok = MdoModelsStrictBodyEx(C,W,H->ProviderDefault,H->Replay);
     if (Inner != Original && W->sBody != Inner) xllmFree(Inner);
-    return Ok;
+    H->RequestBodyTooLarge = Ok && H->RequestBodyLimit && W->iBodySize > H->RequestBodyLimit;
+    return Ok && !H->RequestBodyTooLarge;
 }
 static bool MdoModelsHookRetry(xllm_client* C, const xllm_diagnostics* D, uint32 N, void* Data)
 { MdoModelHooks* H = Data; return !H->Inner.pOnRetry || H->Inner.pOnRetry(C, D, N, H->Inner.pUserData); }
@@ -163,10 +170,12 @@ static bool MdoModelsHookTool(xllm_client* C, xllm_tool_call* T, uint32 I, void*
 static bool MdoModelsHookResponse(xllm_client* C, xllm_response* R, void* Data)
 { MdoModelHooks* H = Data; return !H->Inner.pOnResponse || H->Inner.pOnResponse(C, R, H->Inner.pUserData); }
 
-static void MdoModelsRequestHooks(xllm_request* View, MdoModelHooks* Context, xllm_hooks* Hooks, bool ProviderDefault,bool Replay)
+static void MdoModelsRequestHooks(xllm_request* View, MdoModelHooks* Context, xllm_hooks* Hooks,
+    bool ProviderDefault, bool Replay, size_t RequestBodyLimit)
 {
     memset(Context, 0, sizeof(*Context)); Context->ProviderDefault = ProviderDefault;
-    if (!View->pHooks && !ProviderDefault&&!Replay) return; /* Product clients already own the default seam. */
+    Context->RequestBodyLimit = RequestBodyLimit;
+    if (!View->pHooks && !ProviderDefault && !Replay && !RequestBodyLimit) return;
     Context->Replay=Replay?View:NULL;
     if (View->pHooks) Context->Inner = *View->pHooks;
     memset(Hooks, 0, sizeof(*Hooks));

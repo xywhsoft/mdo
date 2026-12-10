@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -20,6 +21,7 @@ class Model(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     requests: list[dict] = []
     vision = False
+    image_reference = ""
 
     def log_message(self, *_):
         pass
@@ -42,6 +44,16 @@ class Model(BaseHTTPRequestHandler):
             # Use a classified terminal error to exercise restart/resume.
             # Generic HTTP 400 now retains the run for configuration changes.
             status = 401
+        elif self.vision and index == 4:
+            message = {"role": "assistant", "content": "", "tool_calls": [{
+                "id": "packed-archive-read", "type": "function", "function": {
+                    "name": "read_tool_image", "arguments": json.dumps({"reference": self.image_reference})}}]}
+            finish = "tool_calls"
+        elif self.vision and index == 5:
+            message = {"role": "assistant", "content": "", "tool_calls": [{
+                "id": "packed-notes", "type": "function", "function": {
+                    "name": "read", "arguments": json.dumps({"path": "notes.txt"})}}]}
+            finish = "tool_calls"
         else:
             message = {"role": "assistant", "content": "Image tool task continued."}
             finish = "stop"
@@ -84,6 +96,7 @@ def check(packed: Path, vision: bool) -> None:
         base = Path(raw);home = base / "home";workspace = base / "workspace";workspace.mkdir()
         image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
         (workspace / "image.png").write_bytes(image)
+        (workspace / "notes.txt").write_text("A text-only tool result.", encoding="utf-8")
         malformed = image[:8] + (13).to_bytes(4, "little") + image[12:]
         if vision:
             (workspace / "malformed.png").write_bytes(malformed)
@@ -91,7 +104,7 @@ def check(packed: Path, vision: bool) -> None:
         second_site, second_port = site(base, "second", packed)
         env = dict(os.environ, USERPROFILE=str(base), USE_WEBVIEW="0", MDO_QUEUE_FIXTURE_KEY="fixture-only")
         model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-        Model.requests = []; Model.vision = vision
+        Model.requests = []; Model.vision = vision; Model.image_reference = hashlib.sha256(image).hexdigest()
         worker = threading.Thread(target=model.serve_forever, daemon=True);worker.start()
         process = start(first_site, packed, home, env)
         try:
@@ -152,6 +165,35 @@ def check(packed: Path, vision: bool) -> None:
                     assert "data:image/" not in json.dumps(payload), "tool image leaked into text-model wire request"
             retained = saved_images(ledger)
             assert retained == images, "resume changed original image result or replayed read"
+            if vision:
+                status, _, uploaded = raw_request(second_port, "POST", path + "/attachments",
+                    body=image, headers={"Content-Type": "image/png"})
+                assert status == 201, uploaded
+                attachment = json.loads(uploaded)["data"]["id"]
+                status, document = request(second_port, "POST", path + "/runs", {
+                    "prompt": "Compare this attachment with the screenshot you read earlier.",
+                    "attachments": [attachment]})
+                assert status == 202, document
+                final = wait_run(second_port, document["data"]["id"])
+                assert final["state"] == "succeeded" and len(Model.requests) == 6, (final, len(Model.requests))
+
+                for payload in Model.requests[3:6]:
+                    tools = {message["tool_call_id"]: message["content"]
+                             for message in payload["messages"] if message["role"] == "tool"}
+                    earlier = tools["packed-image-call"]
+                    assert isinstance(earlier, str) and "image.png" in earlier
+                    assert Model.image_reference in earlier and "Earlier tool image omitted" in earlier
+                    user_images = [part["image_url"]["url"] for entry in payload["messages"]
+                                   if entry["role"] == "user" and isinstance(entry["content"], list)
+                                   for part in entry["content"] if part["type"] == "image_url"]
+                    assert user_images == [url], "the user's explicit attachment must stay visible"
+                recalled = next(message["content"] for message in Model.requests[4]["messages"]
+                                if message.get("tool_call_id") == "packed-archive-read")
+                assert any(part.get("image_url", {}).get("url") == url for part in recalled)
+                assert isinstance(tools["packed-archive-read"], str) and Model.image_reference in tools["packed-archive-read"]
+                assert isinstance(tools["packed-notes"], str) and "A text-only tool result." in tools["packed-notes"]
+                retained = saved_images(ledger)
+                assert retained[:2] == images, "explicit reread changed earlier saved images"
         finally:
             stop(process);model.shutdown();model.server_close();worker.join(timeout=3)
             release_packed_copies(first_site / packed.name, second_site / packed.name)
@@ -163,7 +205,7 @@ def main() -> int:
     packed = parser.parse_args().packed.resolve()
     check(packed, vision=False)
     check(packed, vision=True)
-    print("Packed PNG read, valid and malformed tool media, restart/resume without tool replay: PASS")
+    print("Packed PNG read, restart/resume, historical image references, explicit reread and user attachment: PASS")
     return 0
 
 

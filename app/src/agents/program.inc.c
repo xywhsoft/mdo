@@ -45,7 +45,8 @@ static MdoAgentInstance* MdoAgentsInstance(MdoAgentOwner* Owner,xwork_agent_exte
     for(MdoAgentInstance* I=Owner->Instances;I;I=I->Next)if(I->Agent==Native->pAgent){xrtMutexUnlock(Owner->InstanceLock);return I;}
     MdoAgentInstance* Instance=xrtCalloc(1,sizeof(*Instance));
     if(Instance){
-        Instance->Agent=Native->pAgent;Instance->Model=Owner->RootModel;Instance->Definition.Size=sizeof(Instance->Definition);
+        Instance->Agent=Native->pAgent;Instance->Ledger=Native->pSession;
+        Instance->Model=Owner->RootModel;Instance->Definition.Size=sizeof(Instance->Definition);
         if(!MdoModuleCatalogAgentFind(Owner->Modules,Native->sDefinitionId,&Instance->Definition)){xrtFree(Instance);Instance=NULL;}
     }
     if(Instance){

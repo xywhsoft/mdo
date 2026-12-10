@@ -109,7 +109,9 @@ static xllm_result MdoModelsOnlineAttempt(void* Data,xllm_client** Client,
     *Client=Call->Client;
     if(Call->Client){
         xllm_request Borrowed=Defaulted;Borrowed.pCancel=Access.Cancel;
-        Result=MdoModelsClientComplete(Call->Client,&Borrowed,Callbacks,Response,Error);
+        /* Match the mdo gateway's request body limit after wire serialization. */
+        Result=MdoModelsClientCompleteInner(Call->Client,&Borrowed,Callbacks,Response,Error,
+            32u * 1024u * 1024u);
         if(Error->iHttpStatus==401 &&
             !strcmp(MdoModelErrorKind(Error),"authentication_failed")){
             /* Online account authentication is distinct from a user-entered

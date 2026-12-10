@@ -63,12 +63,16 @@ static void RunProfile(MdoModelProtocol Protocol,bool Controlled){
         Check(Controlled?Prepared->sReasoningEffort&&!strcmp(Prepared->sReasoningEffort,"none"):Prepared->sReasoningEffort==NULL,"reasoning_capability");
         char* Json=xllmClientBuildRequestJson(Client,Prepared,&Error);
         Check(Json!=NULL,"serialized_request");
+        xllm_response* Response=NULL;
+        Check(MdoModelsClientCompleteInner(Client,&Request,NULL,&Response,&Error,1u)==XLLM_RESULT_ERROR &&
+            !Response && Error.iHttpStatus==413 && !strcmp(MdoModelErrorKind(&Error),"request_too_large"),
+            "oversized_wire_body_rejected_before_transport");
         printf("prepared_protocol_%u_controlled_%u=%u\n",(unsigned)Protocol,Controlled,Json!=NULL);
         xllmFree(Json);
         if(Controlled && Protocol!=MDO_MODEL_PROTOCOL_ANTHROPIC_MESSAGES){
             xllmRequestSetReasoningEffort(&Request,"default");
             Prepared=MdoModelsClientRequest(Client,&Request,&View);
-            MdoModelHooks Context;xllm_hooks Hooks;MdoModelsRequestHooks(&View,&Context,&Hooks,true);
+            MdoModelHooks Context;xllm_hooks Hooks;MdoModelsRequestHooks(&View,&Context,&Hooks,true,false,0u);
             Json=xllmClientBuildRequestJson(Client,Prepared,&Error);
             xllm_wire Wire={0};Wire.sBody=Json;Wire.iBodySize=Json?strlen(Json):0;Wire.iBodyCapacity=Wire.iBodySize+1;
             Check(Json && Hooks.pOnRequestBody(Client,&Wire,Hooks.pUserData),"provider_default_wire");
@@ -131,14 +135,14 @@ static void RunToolSchemas(void){
         unsigned Seen[6]={0};xllm_hooks Original={0},Wrapped;MdoModelHooks Context;
         Original.pOnRequest=SchemaHookRequest;Original.pOnRequestBody=SchemaHookBody;Original.pOnRetry=SchemaHookRetry;
         Original.pOnResponseBody=SchemaHookResponseBody;Original.pOnToolCall=SchemaHookTool;Original.pOnResponse=SchemaHookResponse;Original.pUserData=Seen;
-        Request.pHooks=&Original;View.pHooks=&Original;MdoModelsRequestHooks(&View,&Context,&Wrapped,false);
+        Request.pHooks=&Original;View.pHooks=&Original;MdoModelsRequestHooks(&View,&Context,&Wrapped,false,false,0u);
         Check(Json&&Wrapped.pOnRequest(Client,&View,Wrapped.pUserData)&&Wrapped.pOnRequestBody(Client,&Wire,Wrapped.pUserData),"strict_wire_seam");
         Wrapped.pOnRetry(Client,NULL,2,Wrapped.pUserData);Wrapped.pOnResponseBody(Client,&Wire,Wrapped.pUserData);
         Wrapped.pOnToolCall(Client,NULL,0,Wrapped.pUserData);Wrapped.pOnResponse(Client,NULL,Wrapped.pUserData);
         for(unsigned I=0;I<6;I++)Check(Seen[I]==1,"caller_hook_forwarded_once");
         Check(Request.pHooks==&Original&&Original.pUserData==Seen,"caller_hooks_unchanged");
         xllm_hooks RetryOnly={0};RetryOnly.pOnRetry=SchemaHookRetry;RetryOnly.pUserData=Seen;View.pHooks=&RetryOnly;
-        MdoModelsRequestHooks(&View,&Context,&Wrapped,false);
+        MdoModelsRequestHooks(&View,&Context,&Wrapped,false,false,0u);
         Check(!Wrapped.pOnRequest&&!Wrapped.pOnResponseBody&&!Wrapped.pOnToolCall&&!Wrapped.pOnResponse&&Wrapped.pOnRetry&&Wrapped.pOnRequestBody,"absent_hooks_stay_absent");
         if(Json&&Protocol!=XLLM_PROVIDER_ANTHROPIC){xvalue* Root=xrtJsonParse(xrtStrView(Wire.sBody));
             xvalue* Tools=xrtValueObjectGet(Root,XRT_STR_LITERAL("tools"));xvalue* Tool=xrtValueArrayGet(Tools,0);

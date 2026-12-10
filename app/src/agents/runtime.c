@@ -56,6 +56,7 @@ typedef struct MdoAgentResolvedModel {
 
 typedef struct MdoAgentInstance {
     xwork_agent* Agent;
+    xllm_session* Ledger;
     MdoModuleAgentInfo Definition;
     MdoAgentResolvedModel Model;
     const xllm_request* CurrentRequest;
@@ -1882,6 +1883,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     } else if ( !xworkAgentAllowExternalPaths(Session->Agent,
             Owner->DelegationApproval == XWORK_APPROVAL_AUTO, Error) ) goto fail;
     if ( !MdoKnowledgeConfigureFileTools(Session->Agent, Error) ||
+         !MdoAgentsRegisterToolImageReader(Owner, Session->Agent, Error) ||
          !MdoAskRegisterTool(Session->Agent, Options->ProjectId,
             Options->AskScopeId != NULL ? Options->AskScopeId :
                 Options->ProductSessionId, &Session->AskBinding, Error) ||
