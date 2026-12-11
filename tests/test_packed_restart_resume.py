@@ -26,18 +26,20 @@ def wait(predicate, description, seconds=15):
     raise AssertionError(description)
 
 
-def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, start_new=False, stop_first=False):
-    action = "stop-resume" if stop_first else "new-turn" if start_new else "resume"
+def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, start_new=False, stop_first=False,
+                        new_text="Start a new turn instead"):
+    action = "stop-new-turn" if stop_first and start_new else "stop-resume" if stop_first else "new-turn" if start_new else "resume"
     script = base / f"{action}.js"
     script.write_text("""
       addEventListener("DOMContentLoaded", () => {
         let stopped = !STOP_FIRST;
-        let resumeAcknowledged = false;
+        let acknowledged = false;
         const originalFetch = window.fetch;
         window.fetch = async (url, options) => {
           const response = await originalFetch(url, options);
-          if (options?.method === "POST" && /\\/(resume|continue)$/.test(String(url)) && response.ok)
-            resumeAcknowledged = true;
+          const route = START_NEW ? "/queue" : /\\/(resume|continue)$/.exec(String(url))?.[0];
+          if (options?.method === "POST" && route && String(url).endsWith(route) && response.ok)
+            acknowledged = true;
           return response;
         };
         const check = setInterval(() => {
@@ -54,7 +56,7 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
           const prompt = document.querySelector("#prompt");
           const triangle = send.querySelector('[data-icon="play"]');
           const triangleVisible = triangle && getComputedStyle(triangle).display !== "none";
-          prompt.value = "Start a new turn instead";
+          prompt.value = NEW_TEXT;
           prompt.dispatchEvent(new Event("input", { bubbles: true }));
           const arrow = send.querySelector('[data-icon="arrow-up"]');
           const sendNew = send.dataset.action === "send" && send.type === "submit" &&
@@ -64,7 +66,7 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
           const canResume = send.dataset.action === "resume" && send.type === "button";
           const noSeparateButton = !document.querySelector('[data-recovery-focus="continue"]');
           if (START_NEW) {
-            prompt.value = "Start a new turn instead";
+            prompt.value = NEW_TEXT;
             prompt.dispatchEvent(new Event("input", { bubbles: true }));
           }
           send.click();
@@ -72,15 +74,13 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
           result.id = "result";
           document.body.append(result);
           const report = () => result.textContent = JSON.stringify({ passed: !!triangleVisible && sendNew && canResume && noSeparateButton });
-          if (START_NEW) report();
-          else {
-            const ack = setInterval(() => {
-              if (resumeAcknowledged) { clearInterval(ack); report(); }
-            }, 25);
-          }
+          const ack = setInterval(() => {
+            if (acknowledged) { clearInterval(ack); report(); }
+          }, 25);
         }, 50);
       });
-    """.replace("START_NEW", json.dumps(start_new)).replace("STOP_FIRST", json.dumps(stop_first)), encoding="utf-8")
+    """.replace("START_NEW", json.dumps(start_new)).replace("STOP_FIRST", json.dumps(stop_first))
+       .replace("NEW_TEXT", json.dumps(new_text)), encoding="utf-8")
     command = ["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser),
         str(base / f"chrome-{action}"), f"http://127.0.0.1:{port}/#{path}", "1400",
         str(base / f"{action}.png"), str(script), "desktop"]
@@ -112,7 +112,7 @@ def check(packed: Path, browser: Path | None = None):
             if prompt == "queued original" and count == 1:
                 tool = ("saved-read", "read", {"path": "proof.txt"})
             if ((prompt in {"standalone original", "replace original", "legacy original", "explicit stop", "composer stop fixture",
-                            "scheduled continue", "persisted continue"} and count == 1) or
+                            "scheduled continue", "persisted continue", "abandon with held queue"} and count == 1) or
                     (prompt == "queued original" and count == 2)):
                 gate.wait(30)
             if prompt == "queued original" and count == 3:
@@ -186,6 +186,15 @@ def check(packed: Path, browser: Path | None = None):
                 wait(lambda: calls("composer stop fixture") == 1, "The live run did not start")
                 continue_in_browser(browser, base, port, live, stop_first=True)
                 wait(lambda: calls("composer stop fixture") == 2, "The triangle did not continue the stopped run")
+                with_queue = session("Send new input ahead of held queue")
+                run(with_queue, "abandon with held queue")
+                wait(lambda: calls("abandon with held queue") == 1, "The replacement fixture did not start")
+                enqueue(with_queue, "9", "follow held queue")
+                continue_in_browser(browser, base, port, with_queue, start_new=True, stop_first=True,
+                                    new_text="New turn ahead of queue")
+                wait(lambda: calls("follow held queue") == 1, "The held queue did not follow the new turn")
+                assert list(history).index("New turn ahead of queue") < list(history).index("follow held queue")
+                assert calls("abandon with held queue") == 1
             queued, standalone, replacement, legacy, unsafe, stopped = [session(name) for name in
                 ("Queued", "Standalone", "Replace interrupted turn", "Old format", "Uncertain effect", "Explicit stop")]
             enqueue(queued, "a", "queued original")

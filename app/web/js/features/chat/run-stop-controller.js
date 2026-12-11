@@ -166,6 +166,7 @@ export function createRunObservation(scope) {
       ? { ...previous, ...(typeof run.resume_required === "boolean" &&
           previous.resume_required === undefined && { resume_required: run.resume_required }) }
       : previous ? { ...run, cancel_requested: previous.cancel_requested || run.cancel_requested,
+        user_stopped: previous.user_stopped || run.user_stopped,
         finishing: !run.terminal && (previous.finishing || run.finishing) } : run;
     if (intent.continue_revision !== undefined) next = { ...next,
       continue_revision: intent.continue_revision, continue_pending: intent.continue_pending,

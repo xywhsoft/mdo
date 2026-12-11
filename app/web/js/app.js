@@ -2817,6 +2817,9 @@ export async function boot() {
     const rawInput = fromComposer ? composerText() : text;
     const origin = navigation.get();
     const originVersion = routeVersion;
+    // An explicit new composer turn replaces the interrupted turn. Existing
+    // queued follow-ups retain their relative order behind this new input.
+    interrupt ||= Boolean(fromComposer && origin.sessionId && composerRecovery());
     // Freeze the choice at Send. A preference write can finish after queue
     // admission; dispatch waits for it without dropping this input action.
     const profile = composerProfile.selection();
@@ -2960,7 +2963,7 @@ export async function boot() {
       continuationRequest = owner;
       syncRecoveryAction();
       try {
-        const result = (await api.post(`/runs/${resourceId(owner.id, "run")}/continue`)).data;
+        const result = (await api.post(`/runs/${encodeURIComponent(owner.id)}/continue`)).data;
         if (ownsView() && result?.id === owner.id && result.continue_pending === true) {
           const updated = observeRun(result);
           if (activeRun) setRun(updated);
