@@ -1,7 +1,7 @@
 /* mdo-command
 {
   "id": "mcp",
-  "description": "读取 MCP 提示词并填入输入框",
+  "description": "查看会话的 MCP 服务，或读取指定提示词",
   "effects": [
     "ui"
   ],

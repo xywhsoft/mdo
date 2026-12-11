@@ -24,6 +24,8 @@ MCP 是独立分发的扩展类型。商店作品是整个服务目录的 ZIP，
 
 私有连接位于 `data/mcp/connections/<id>.json`，项目选择只控制可用范围，不建立第二个安装根目录。未修改的默认连接直接从目录派生，修改后才保存私有覆盖；任何已有私有连接（包括用户主动停用的连接）都会抑制重复默认创建。设备迁移后缺少凭据时需重新配置。实际工具受 Agent、项目与任务权限约束。
 
+会话输入 `/mcp` 可查看当前 Agent 和 SubAgent 的服务范围。列表区分服务已连接、角色未选择、项目限制和依赖阻塞，可直接打开相关设置。`/mcp 服务器 提示词名称 {参数JSON}` 仍用于读取指定提示词。
+
 ## 模板格式
 
 每个 MCP 服务是 `mdo-home/mcp/<id>/` 整目录，根 extension.json 声明 kind=mcp、alias、entry=mcp.json 和平台。mcp.json 使用 mdo.mcp-template.v1，实际程序、脚本及依赖作为普通文件同包。发布普通 ZIP，下载后解压到作品 XID 目录；不得把文件编码进配置。详见 [目录商店](ecosystem-store.md)。

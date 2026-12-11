@@ -1,6 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { expandMcpCommand,expandMcpArguments } from "../app/web/js/features/chat/mcp-context.js";
+import { mcpRoleRows } from "../app/web/js/features/chat/mcp-availability.js";
+
+test("a ready connection is usable only when native role selection admits it", () => {
+  const [ready, blocked, pending] = mcpRoleRows([
+    { id: "ready", restriction: "" }, { id: "blocked", restriction: "project" }, { id: "pending", restriction: "" }
+  ], [
+    { id: "ready", activation: { state: "ready" } }, { id: "blocked", activation: { state: "ready" } }
+  ]);
+  assert.equal(ready.usable, true);
+  assert.equal(blocked.usable, false);
+  assert.equal(pending.usable, false);
+});
 
 test("legacy and typed MCP commands preserve prompt arguments and fill an unsent draft",async context=>{
   const seen=[];

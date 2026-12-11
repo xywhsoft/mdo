@@ -75,6 +75,7 @@ import { createSlashCommands } from "./features/chat/slash-commands.js";
 import { createApplicationUi } from "./features/shell/application-sdk.js";
 import { applyCommandActions } from "./features/chat/command-actions.js";
 import { expandMcpCommand, expandMcpArguments } from "./features/chat/mcp-context.js";
+import { openMcpAvailability } from "./features/chat/mcp-availability.js";
 import { expandSkillSelection } from "./features/chat/skill-selection.js";
 import { createFileMentions } from "./features/chat/file-mentions.js";
 import { createComposerContext } from "./features/chat/composer-context.js";
@@ -1069,6 +1070,10 @@ export async function boot() {
         await handleSessionAction(params.action, session);
         },
         "ui.mcp": async args => {
+          if (!receipt.raw_arguments.trim()) {
+            if (isCurrent()) await openMcpAvailability({ agent: composerAgent.selection(), project: scope.projectId, navigation });
+            return;
+          }
           const text = receipt.raw_arguments.trim().startsWith("[")
             ? await expandMcpArguments(args, scope.projectId, { isCurrent })
             : await expandMcpCommand(`/mcp ${receipt.raw_arguments}`, scope.projectId, { isCurrent });

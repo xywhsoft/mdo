@@ -35,8 +35,25 @@ char* MdoMcpDependencyConnection(cstr Ref,cstr Workspace,cstr Preferred,bool Req
         if(!MdoMcpManagerGetStatus(Result,&Status)||!Status.Enabled||!Status.Connected||!Status.ToolsDiscovered){xrtFree(Result);if(Error)snprintf(Error,512,"%.160s is waiting for MCP connection, authentication or discovery; retry when it is ready",Ref);return NULL;}}
     return Result;
 }
+static bool McpRoleIncludes(cstr Id,const char* const* Selected,size_t Count,bool Restrict)
+{
+    if(!Restrict)return true;
+    for(size_t I=0;I<Count;I++)if(!strcmp(Id,Selected[I]))return true;
+    return false;
+}
+
+static bool McpRoleAvailabilityRow(xvalue* Items,cstr Id,cstr Name,cstr Ref,cstr Restriction)
+{
+    xvalue* Item=xrtValueObject();
+    bool Ok=Item&&McpDirectoryPut(Item,"id",Id)&&McpDirectoryPut(Item,"name",Name?Name:Id)&&
+        McpDirectoryPut(Item,"extension_id",Ref?Ref:"")&&McpDirectoryPut(Item,"restriction",Restriction)&&
+        xrtValueArrayAppend(Items,Item);
+    xrtValueRelease(Item);return Ok;
+}
+
 static bool MdoMcpConfigureSelection(xwork_agent* Agent,cstr Workspace,cstr Scope,
-    const char* const* Selected,size_t SelectionCount,bool Restrict,char** Prompt,xwork_error* Error)
+    const char* const* Selected,size_t SelectionCount,bool Restrict,char** Prompt,
+    xvalue* Availability,bool Discovery,xwork_error* Error)
 {
     if(!g_MdoMcp.Initialized){if(Prompt)*Prompt=xrtStrDup("");return true;}
     char* Resolved[128]={0};const char* Names[128];if(SelectionCount>128)return false;
@@ -47,13 +64,35 @@ static bool MdoMcpConfigureSelection(xwork_agent* Agent,cstr Workspace,cstr Scop
     Selected=Names;
     MdoMcpCatalog* Catalog=MdoMcpCatalogSnapshot();char DependencyError[512]={0};xvalue* Templates=MdoExtensionsList("mcp",DependencyError);const char* Allowed[MDO_MCP_SERVER_LIMIT];size_t Count=0;bool Ok=Catalog&&Templates;
     for(size_t I=0;Ok&&I<Catalog->Count;I++){
-        MdoMcpServerEntry* Entry=&Catalog->Entries[I];if(!Entry->Enabled||!McpDirectoryProjectMatches(Entry,Workspace))continue;
+        MdoMcpServerEntry* Entry=&Catalog->Entries[I];
+        if(!Availability&&(!Entry->Enabled||!McpDirectoryProjectMatches(Entry,Workspace)))continue;
         /* Pin identity, not transient readiness. Lazy discovery filters the
          * current live tools; reconnecting the same approved service must not
          * require widening this immutable run scope. */
-        cstr Ref=NULL;for(size_t J=0;Entry->DirectoryId&&J<xrtValueCount(Templates);J++){const xvalue* T=xrtValueArrayGet(Templates,J);cstr Directory=MdoExtensionText(T,"directory_id",96);if(Directory&&!strcmp(Directory,Entry->DirectoryId)){Ref=MdoExtensionText(T,"id",MDO_EXTENSION_REF_BYTES);break;}}char Why[512];if(Ref&&(!MdoExtensionsProjectAllows(Ref,Workspace,Why)||(!Prompt&&!MdoExtensionsRuntimeCheck(Ref,Workspace,Scope,Agent,false,Why))))continue;
-        bool Included=!Restrict;for(size_t J=0;J<SelectionCount;J++)if(!strcmp(Selected[J],Entry->Id))Included=true;
-        if(Included)Allowed[Count++]=Entry->Id;
+        cstr Ref=NULL;for(size_t J=0;Entry->DirectoryId&&J<xrtValueCount(Templates);J++){const xvalue* T=xrtValueArrayGet(Templates,J);cstr Directory=MdoExtensionText(T,"directory_id",96);if(Directory&&!strcmp(Directory,Entry->DirectoryId)){Ref=MdoExtensionText(T,"id",MDO_EXTENSION_REF_BYTES);break;}}
+        char Why[512];cstr Restriction="";
+        if(!Entry->Enabled)Restriction="disabled";
+        else if((Availability&&!McpDirectoryProjectMatches(Entry,Workspace))||
+                (Ref&&!MdoExtensionsProjectAllows(Ref,Workspace,Why)))Restriction="project";
+        else if(Ref&&!Prompt&&!MdoExtensionsRuntimeCheck(Ref,Workspace,Scope,Agent,false,Why))Restriction="dependencies";
+        else if(!McpRoleIncludes(Entry->Id,Selected,SelectionCount,Restrict))Restriction="role";
+        else if(Availability&&!Discovery)Restriction="discovery";
+        if(!Restriction[0])Allowed[Count++]=Entry->Id;
+        if(Availability)Ok=McpRoleAvailabilityRow(Availability,Entry->Id,Entry->Name,Ref,Restriction);
+    }
+    // Missing parameters and approval can prevent a runtime entry entirely.
+    // Include those connections without implying that they have been admitted.
+    for(size_t I=0;Ok&&Availability&&I<xrtValueCount(Catalog->Defaults);I++){
+        const xvalue* Row=xrtValueArrayGet(Catalog->Defaults,I),*Doc=xrtValueObjectGet(Row,XRT_STR_LITERAL("connection"));
+        cstr Id=MdoExtensionText(Doc,"id",96),Ref=MdoExtensionText(Row,"extension_id",MDO_EXTENSION_REF_BYTES);
+        if(!Id||!Ref)continue;
+        bool Present=false;for(size_t J=0;J<Catalog->Count;J++)if(!strcmp(Id,Catalog->Entries[J].Id)){Present=true;break;}
+        if(Present)continue;
+        cstr Project=MdoExtensionText(Doc,"project_id",64);
+        cstr Restriction=(Project&&Project[0]&&(!Scope||strcmp(Project,Scope)))||
+            !MdoExtensionsProjectAllows(Ref,Workspace,DependencyError)?"project":
+            !McpRoleIncludes(Id,Selected,SelectionCount,Restrict)?"role":!Discovery?"discovery":"connection";
+        Ok=McpRoleAvailabilityRow(Availability,Id,MdoExtensionText(Doc,"name",256),Ref,Restriction);
     }
     /* A strict selection still excludes every unselected/out-of-scope server.
      * Missing connections do not turn an optional capability into a fatal
@@ -108,13 +147,19 @@ static bool MdoMcpConfigureSelection(xwork_agent* Agent,cstr Workspace,cstr Scop
     return Ok;
 }
 bool MdoMcpConfigureAgent(xwork_agent* Agent,cstr Workspace,xwork_error* Error)
-{return MdoMcpConfigureSelection(Agent,Workspace,NULL,NULL,0,false,NULL,Error);}
+{return MdoMcpConfigureSelection(Agent,Workspace,NULL,NULL,0,false,NULL,NULL,true,Error);}
 bool MdoMcpConfigureRole(xwork_agent* Agent,cstr Workspace,const char* const* Ids,size_t Count,xwork_error* Error)
-{return Count<=128&&MdoMcpConfigureSelection(Agent,Workspace,NULL,Ids,Count,true,NULL,Error);}
+{return Count<=128&&MdoMcpConfigureSelection(Agent,Workspace,NULL,Ids,Count,true,NULL,NULL,true,Error);}
 bool MdoMcpConfigureRoleScoped(xwork_agent* Agent,cstr Workspace,cstr Scope,const char* const* Ids,size_t Count,xwork_error* Error)
-{return Count<=128&&MdoMcpConfigureSelection(Agent,Workspace,Scope,Ids,Count,true,NULL,Error);}
+{return Count<=128&&MdoMcpConfigureSelection(Agent,Workspace,Scope,Ids,Count,true,NULL,NULL,true,Error);}
 str MdoMcpRolePrompt(cstr Workspace,const char* const* Ids,size_t Count,bool Restrict,xwork_error* Error)
-{char* Text=NULL;if(Count>128||!MdoMcpConfigureSelection(NULL,Workspace,NULL,Ids,Count,Restrict,&Text,Error)){xrtFree(Text);return NULL;}return Text;}
+{char* Text=NULL;if(Count>128||!MdoMcpConfigureSelection(NULL,Workspace,NULL,Ids,Count,Restrict,&Text,NULL,true,Error)){xrtFree(Text);return NULL;}return Text;}
+xvalue* MdoMcpRoleAvailability(cstr Workspace,cstr Scope,const char* const* Ids,size_t Count,bool Restrict,bool Discovery)
+{
+    xvalue* Rows=xrtValueArray();
+    if(Rows&&MdoMcpConfigureSelection(NULL,Workspace,Scope,Ids,Count,Restrict,NULL,Rows,Discovery,NULL))return Rows;
+    xrtValueRelease(Rows);return NULL;
+}
 
 /* Schema-only warmup at an idle agent boundary. Entry points come from the
  * server's own backtick references, never from program names or user secrets.

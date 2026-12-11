@@ -133,6 +133,7 @@ export function createExtensionPanels() {
   async function openLinkedResource() {
     const ref=pendingResource;if(!ref||states.get(ref.kind)?.busy)return;pendingResource=null;
     const target=targetKey(), isCurrent=()=>current(ref.kind,target);
+    if(ref.kind==="mcp"&&ref.connection){if(isCurrent())await mcpConnections.open({templateId:ref.id});return;}
     try{const data=await readDirectoryEntry(ref.kind,ref.id);if(isCurrent())openEditor(ref.kind,data);}
     catch(e){if(isCurrent()&&e?.name!=="AbortError")toast(errorMessage(e),"error");}
   }

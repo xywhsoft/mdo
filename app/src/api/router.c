@@ -266,6 +266,7 @@ static const MdoApiRoute g_MdoApiRoutes[] = {
     { "/api/v1/mcp/templates", XHTTP_METHOD_GET, "GET, OPTIONS", MdoApiMcpTemplatesRoute, false },
     { "/api/v1/mcp/connections", XHTTP_METHOD_GET|XHTTP_METHOD_POST, "GET, POST, OPTIONS", MdoApiMcpConnectionsRoute, false },
     { "/api/v1/mcp/connections/{connection}", XHTTP_METHOD_GET, "GET, OPTIONS", MdoApiMcpConnectionsRoute, false },
+    { "/api/v1/mcp/availability/{agent}", XHTTP_METHOD_GET, "GET, OPTIONS", MdoApiMcpAvailabilityRoute, false },
     { "/api/v1/mcp/{server}/enabled", XHTTP_METHOD_PUT,
       "PUT, OPTIONS", MdoApiMcpEnabledRoute, false },
     { "/api/v1/mcp/{server}/disconnect", XHTTP_METHOD_POST,

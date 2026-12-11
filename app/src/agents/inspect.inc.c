@@ -1,3 +1,30 @@
+xvalue* MdoAgentMcpAvailability(cstr Id,cstr Workspace,cstr ProjectId)
+{
+    MdoAgentOwner Owner={0};
+    Owner.Modules=MdoModuleCatalogSnapshot();
+    Owner.Workspace=MdoPathResolve(Workspace?Workspace:".");
+    snprintf(Owner.ProductProject,sizeof(Owner.ProductProject),"%s",ProjectId?ProjectId:"");
+    MdoModuleAgentInfo Definition={0};Definition.Size=sizeof(Definition);
+    xvalue* Rows=NULL,*Config=NULL;
+    xwork_error Error;xworkErrorInit(&Error);
+    if(Owner.Modules&&Owner.Workspace&&MdoModuleCatalogAgentFind(Owner.Modules,Id,&Definition)){
+        Config=Definition.ConfigurationJson?xrtJsonParse(xrtStrView(Definition.ConfigurationJson)):xrtValueObject();
+        if(Config&&MdoAgentsBindMcp(&Owner,&Definition,Config,&Error)){
+            const xvalue* Selected=MdoAgentConfigGet(Config,"mcp_servers");
+            const char* Ids[128];size_t Count=xrtValueCount(Selected);
+            bool Valid=Count<=128;
+            for(size_t I=0;Valid&&I<Count;I++){
+                xstrview Name={0};Valid=xrtValueGetString(xrtValueArrayGet(Selected,I),&Name);
+                if(Valid)Ids[I]=Name.Data;
+            }
+            bool Inherits=(Definition.Flags&MDO_AGENT_MAIN)&&!Definition.HasProgram;
+            if(Valid)Rows=MdoMcpRoleAvailability(Owner.Workspace,Owner.ProductProject,Ids,Count,
+                Selected||!Inherits,MdoAgentsMcpAvailable(&Definition,NULL)&&MdoAgentsToolSelected(&Definition,"load"));
+        }
+    }
+    xrtValueRelease(Config);MdoModuleCatalogRelease(Owner.Modules);xrtFree(Owner.Workspace);return Rows;
+}
+
 xvalue* MdoAgentDefinitionInspect(cstr Id,cstr Text,bool Main,cstr Workspace,
     cstr ProjectId,xwork_error* Error)
 {

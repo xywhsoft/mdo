@@ -88,6 +88,13 @@ def run(host, cc):
             assert Peer.auth_requests == 1
             local = add("quick-stdio", {"command": str(program), "args": ["word with spaces"]}, "ready")
             assert local["tool_count"] >= 1
+            scopes = {row["id"]: row for row in call("GET", "/mcp/availability/mdo.default?project=default")}
+            assert scopes["quick-stdio"]["restriction"] == "", scopes
+            rules = home / "workspace" / ".mdo"
+            rules.mkdir(parents=True, exist_ok=True)
+            (rules / "mcp.json").write_text(json.dumps({"mcp:qa.quick-stdio": False}), encoding="utf-8")
+            scopes = {row["id"]: row for row in call("GET", "/mcp/availability/mdo.default?project=default")}
+            assert scopes["quick-stdio"]["restriction"] == "project", scopes
             print("MCP quick add: public retry, observed HTTP 401, stdio argv, extension and connection writes passed")
         finally:
             stop_host(process)

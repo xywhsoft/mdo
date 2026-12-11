@@ -23,6 +23,7 @@ typedef struct MdoModuleCatalog MdoModuleCatalog;
  * its portable file ID and the same parser as installation. Caller owns JSON. */
 xvalue* MdoAgentDefinitionInspect(const char* Id,const char* Text,bool Main,
     const char* Workspace,const char* ProjectId,xwork_error* Error);
+xvalue* MdoAgentMcpAvailability(cstr Id,cstr Workspace,cstr ProjectId);
 xvalue* MdoAgentSessionInspect(MdoAgentSession* Session,xwork_error* Error);
 
 #define MDO_AGENT_RECOVERY_TOKEN_CAPACITY 65u

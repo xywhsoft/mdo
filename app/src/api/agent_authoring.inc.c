@@ -1,6 +1,22 @@
 #include "skill_scope.inc.h"
 #include "../../include/mdo/agents.h"
 
+bool MdoApiMcpAvailabilityRoute(MdoApiContext* C)
+{
+    char Id[129],Project[65]="default";size_t Size=C->Params[0].Size,Decoded=0;
+    if(!Size||Size>=sizeof(Id))return MdoApiReplyError(C,400,"mcp_role_invalid","Select an Agent or SubAgent",NULL);
+    memcpy(Id,C->Params[0].Data,Size);Id[Size]=0;
+    char* Workspace=NULL;
+    if(!MdoApiSkillScopeMode(C,&Workspace,false))return true;
+    if(C->Target.Query.Size&&xrtPercentDecode(
+        xrtStrViewN(C->Target.Query.Data+8,C->Target.Query.Size-8),Project,64,&Decoded))Project[Decoded]=0;
+    if(!Workspace)Workspace=MdoHomeDefaultWorkspacePath(false);
+    xvalue* Rows=Workspace?MdoAgentMcpAvailability(Id,Workspace,Project):NULL;
+    xrtFree(Workspace);
+    return Rows?MdoApiReplySuccessTake(C,200,Rows,NULL):
+        MdoApiReplyError(C,404,"mcp_role_unavailable","MCP availability for this role is unavailable",NULL);
+}
+
 bool MdoApiAgentPlanRoute(MdoApiContext* C)
 {
     char Kind[33],Id[97],FullId[96],Alias[65]={0};

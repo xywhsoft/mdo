@@ -182,6 +182,7 @@ xvalue* MdoApiModelVerificationUpdate(cstr Id, cstr Hash, bool Tools,
 bool MdoApiModelVerificationAttach(xvalue* Models, const xvalue* Transport);
 bool MdoApiAgentsRoute(MdoApiContext* pContext);
 bool MdoApiAgentPlanRoute(MdoApiContext* Context);
+bool MdoApiMcpAvailabilityRoute(MdoApiContext* Context);
 bool MdoApiModulesRoute(MdoApiContext* pContext);
 bool MdoApiExtensionsInit(void);
 void MdoApiExtensionsUnit(void);

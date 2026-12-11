@@ -120,6 +120,7 @@ bool MdoMcpValidateText(const char* Id, const char* Text, char* Error, size_t Ca
 bool MdoMcpConfigureAgent(xwork_agent* Agent, const char* Workspace, xwork_error* Error);
 bool MdoMcpConfigureRole(xwork_agent* Agent,const char* Workspace,const char* const* Ids,size_t Count,xwork_error* Error);
 bool MdoMcpConfigureRoleScoped(xwork_agent* Agent,const char* Workspace,const char* Scope,const char* const* Ids,size_t Count,xwork_error* Error);
+xvalue* MdoMcpRoleAvailability(cstr Workspace,cstr Scope,const char* const* Ids,size_t Count,bool Restrict,bool Discovery);
 str MdoMcpRolePrompt(const char* Workspace,const char* const* Ids,size_t Count,bool Restrict,xwork_error* Error);
 /* Idle-boundary metadata warmup; never executes a remote operation. */
 void MdoMcpPreloadAgentTools(xwork_agent* Agent,cstr Workspace,cstr Scope);
