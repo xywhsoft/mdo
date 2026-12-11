@@ -78,16 +78,27 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   }
 
   function editQueue(key, kind, item, before, origin) {
+    const row = visibleItems(key).find(entry => entry.id === item);
     if (!key || transport.stamp() !== origin || (kind !== "remove" && !isSessionWritable()) || busy.has(key) ||
-        actionBusy.has(key) || !visibleItems(key).some(row => row.id === item)) return;
+        actionBusy.has(key) || !row) return;
     let pending = edits.get(key);
     const start = pending?.origin !== origin;
     if (start) {
-      pending = { origin, operations: [] };
+      pending = { origin, operations: [], sent: new Map() };
       edits.set(key, pending);
     }
-    pending.operations.push({ id: newId(), kind, item, before, draft_revision: 0 });
+    const edit = { id: newId(), kind, item, before, draft_revision: 0 };
+    pending.operations.push(edit);
     render();
+    const meta = metadata.get(key);
+    // Independent removals commute. A slow acknowledgement must not give the
+    // scheduler time to claim another row the user already removed.
+    if (kind === "remove" && row.state !== "sending" && meta?.compact_actions && isSessionWritable() &&
+        pending.operations.every(operation => operation.kind === "remove")) {
+      const body = { ...edit, revision: meta.revision ?? 0 };
+      pending.sent.set(edit, transport.action(key, body, { compact: true, origin })
+        .then(reply => ({ reply }), error => ({ error })));
+    }
     if (start) void commitEdits(key, pending);
   }
 
@@ -99,7 +110,14 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       const removed = edit.kind === "remove" && queues.get(key)?.find(entry => entry.id === edit.item);
       try {
         const compact = meta.compact_actions === true && removed?.state !== "sending" && isSessionWritable();
-        const reply = edit.kind === "remove" && !compact ? await transport.remove(key, edit.item) :
+        const sent = pending.sent.get(edit);
+        let reply;
+        if (sent) {
+          const result = await sent;
+          pending.sent.delete(edit);
+          if (result.error) throw result.error;
+          reply = result.reply;
+        } else reply = edit.kind === "remove" && !compact ? await transport.remove(key, edit.item) :
           await transport.action(key, body, { compact, origin: pending.origin });
         if (transport.stamp() !== pending.origin) break;
         pending.operations.shift();
