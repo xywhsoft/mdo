@@ -365,7 +365,16 @@ def check(host):
                     release.clear()
                     create(interrupted, "restart fixture", token_budget=15)
                     wait_for(lambda: len(calls) > before, "Restart fixture never started")
-                    process = restart(process, log)
+                    process.kill()
+                    process.wait(timeout=15)
+                    goal_file = folder / "home/sessions/default" / interrupted.rsplit("/", 1)[-1] / "goal.json"
+                    stored = json.loads(goal_file.read_text(encoding="utf-8"))
+                    assert stored["run"] and stored["status"] == "active", stored
+                    # The durable conversation has a host-run binding, but the
+                    # Goal document was saved without it by an earlier version.
+                    stored.update(run="", running=False, agent_run=0, anchor=0, epoch="")
+                    goal_file.write_text(json.dumps(stored), encoding="utf-8")
+                    process = restart(None, log)
                     release.set()
                     wait_for(lambda: state(interrupted, "budget_limited"), "Goal did not resume its interrupted model call")
                     assert state(stopped, "budget_limited") and state(complete, "complete")

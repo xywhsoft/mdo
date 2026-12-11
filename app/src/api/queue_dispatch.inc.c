@@ -139,7 +139,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     }
     bool Continue = MdoRunContinuePending(Session->ProjectId, Session->Id, Requested);
     if (!QueueExists && !GoalExists && !UpdateRestart && !Continue) return false;
-    if (RestartAttempt && (QueueExists || UpdateRestart) &&
+    if (RestartAttempt && (QueueExists || GoalExists || UpdateRestart) &&
         !MdoRunRestartRead(Session->ProjectId, Session->Id, Saved, &ExplicitStop, NULL)) {
         *RetryRestart = true;
         return false;
@@ -192,7 +192,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             *RetryRestart = true;
             if (MdoQueuePauseForRestart(Session, Path, &Queue, "queue_previous_run_unknown")) {
                 if (GoalExists && MdoGoalOwnsQueueRecovery(Session, InterruptedRun))
-                    MdoGoalDispatch(Session, true, "", InterruptedRun);
+                    MdoGoalDispatch(Session, true, "", InterruptedRun, NULL, RetryRestart);
                 else *RetryRestart = MdoQueueTryRecovery(Session, NULL);
             }
             MdoQueueRelease(&Queue);
@@ -203,7 +203,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             *RetryRestart = true;
         else if (UpdateRestart) {
             if (GoalExists && MdoGoalOwnsQueueRecovery(Session, Saved))
-                MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, "", NULL);
+                MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, "", NULL, Saved, RetryRestart);
             else *RetryRestart = MdoQueueTryRecovery(Session, NULL);
             MdoQueueRelease(&Queue);
             goto done;
@@ -212,7 +212,9 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     if (GoalExists && !Active.Id[0]) {
         const char* Stopped = Queue.Paused && Queue.Count && Queue.LastRunId[0] &&
             !strcmp(Queue.Error, "queue_stopped") ? Queue.LastRunId : NULL;
-        MdoGoalDispatch(Session, (!Queue.Count && !Queue.Paused) || Stopped, Queue.CancelRunId, Stopped);
+        cstr RestartRun = RestartAttempt && !ExplicitStop && Saved[0] ? Saved : NULL;
+        MdoGoalDispatch(Session, (!Queue.Count && !Queue.Paused) || Stopped, Queue.CancelRunId, Stopped,
+            RestartRun, RetryRestart);
     }
     if (!Queue.Managed || !Queue.Count || Queue.Paused ||
         (Queue.Items[0].State != MDO_QUEUE_SENDING && Queue.Items[0].State != MDO_QUEUE_PENDING)) {
