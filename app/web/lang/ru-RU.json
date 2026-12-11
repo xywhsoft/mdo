@@ -1,4 +1,7 @@
 {
+  "mcpQuick.authorizationHelp": "Необязательно. Введите полное значение заголовка, например Bearer <token>.",
+  "mcpQuick.bearerToken": "Ключ API (Bearer)",
+  "mcpQuick.duplicateAuthorization": "Укажите ключ API или заголовок Authorization.",
   "mcpAvailability.remoteAuthorization": "Войдите через браузер этого устройства. Авторизация сохранится на {name}. Если сервис указывает другой URL возврата, следуйте его процедуре.",
   "mcpAvailability.title": "MCP в текущем сеансе",
   "mcpAvailability.role": "Просмотр роли",

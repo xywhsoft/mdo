@@ -58,6 +58,25 @@ static bool McpDirectoryPlatform(const xvalue* Variant)
 {return MdoExtensionSupportsPlatform(Variant,MdoExtensionRuntimePlatform());}
 static bool McpDirectoryPut(xvalue* O,cstr Key,cstr Text)
 {return Text&&xrtValueObjectSetNew(O,xrtStrView(Key),xrtValueString(xrtStrView(Text)));}
+
+static bool McpDirectoryHttpHeaders(xvalue* Config,xvalue* Transport)
+{
+    const xvalue* Headers=xrtValueObjectGet(Transport,XRT_STR_LITERAL("headers"));
+    if(!Headers)return true;
+    xvalue* Active=xrtValueArray();bool Ok=Active!=NULL,HasAuthorization=false;
+    for(size_t I=0;Ok&&I<xrtValueCount(Headers);I++){
+        const xvalue* Header=xrtValueArrayGet(Headers,I);
+        cstr Ref=MdoExtensionText(Header,"secret_ref",4096),Name=MdoExtensionText(Header,"name",256);
+        if(Ref&&!Ref[0])continue;
+        Ok=Name&&Ref&&xrtValueArrayAppend(Active,Header);
+        if(Ok&&xrtStrCaseEqual(xrtStrView(Name),XRT_STR_LITERAL("Authorization")))HasAuthorization=true;
+    }
+    if(Ok)Ok=xrtValueObjectSet(Transport,XRT_STR_LITERAL("headers"),Active);
+    xrtValueRelease(Active);
+    if(Ok&&HasAuthorization&&MdoMcpTemplateFlag(xrtValueObjectGet(Config,XRT_STR_LITERAL("oauth")),"on_challenge",false))
+        xrtValueObjectRemove(Config,XRT_STR_LITERAL("oauth"));
+    return Ok;
+}
 /* Credentials follow the declared target/grants and nonsecret parameters,
  * never a program path or package fingerprint. Renew only for verified installs. */
 static bool McpCredentialIdentity(const xvalue* Template,cstr VariantId,const xvalue* Values,char Hash[65])
@@ -107,6 +126,7 @@ static char* McpDirectoryResolveDocument(MdoMcpSource* Source,const xvalue* Conn
     xvalue* Transport=xrtValueObjectGet(Config,XRT_STR_LITERAL("transport"));cstr Type=MdoExtensionText(Transport,"type",32);
     Ok=Ok&&Config&&McpDirectoryPut(Config,"id",Source->Id)&&xrtValueObjectSetNew(Config,XRT_STR_LITERAL("enabled"),xrtValueBool(Enabled));
     cstr Name=MdoExtensionText(Connection,"name",256);if(Ok&&Name&&Name[0])Ok=McpDirectoryPut(Config,"name",Name);
+    if(Ok&&Type&&!strcmp(Type,"streamable-http"))Ok=McpDirectoryHttpHeaders(Config,Transport);
     if(Ok&&Type&&!strcmp(Type,"stdio")){
         const xvalue* ProgramRef=xrtValueObjectGet(Transport,XRT_STR_LITERAL("program"));
         if(xrtValueType(ProgramRef)==XVALUE_OBJECT){

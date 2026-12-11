@@ -88,10 +88,19 @@ export function createMcpAdd({ onChange, onStore }) {
       const advanced = element("details", {}, [element("summary", { text: label("advanced", "高级设置") })]);
       const args = http ? null : field(form, label("arguments", "参数（每行一个，路径中的空格保留）"), { rows: 3 }, "textarea");
       const cwd = http ? null : field(advanced, label("workingDirectory", "工作目录"), { maxlength: 4096 });
+      const token = http ? field(advanced, label("bearerToken", "API Key（Bearer）"), { type: "password", maxlength: 4096 }) : null;
       const vars = field(advanced, http ? label("headers", "请求头（JSON 对象）") : label("environment", "环境变量（JSON 对象）"), { rows: 3, maxlength: 65536 }, "textarea");
       form.append(advanced);
       getInput = () => {
-        const pairs = vars.value.trim() ? JSON.parse(vars.value) : undefined;
+        let pairs = vars.value.trim() ? JSON.parse(vars.value) : undefined;
+        if (http && token.value.trim()) {
+          if (pairs !== undefined && (!pairs || typeof pairs !== "object" || Array.isArray(pairs)))
+            throw Error(label("objectRequired", "请填写 JSON 对象。"));
+          if (Object.keys(pairs || {}).some(key => key.toLowerCase() === "authorization"))
+            throw Error(label("duplicateAuthorization", "API Key 和自定义 Authorization 请求头只填写一处。"));
+          const key = token.value.trim();
+          pairs = { ...pairs, Authorization: /^Bearer\s/i.test(key) ? key : `Bearer ${key}` };
+        }
         const source = http ? { url: address.value, headers: pairs } : {
           command: address.value, args: args.value.replaceAll("\r\n", "\n").split("\n").filter(line => line !== ""),
           cwd: cwd.value || undefined, env: pairs

@@ -83,6 +83,12 @@ export function mcpConnectionDraft(name, source, id) {
       if (secret) config.oauth.client_secret_ref = input("client-secret", secret, "OAuth Client Secret", true);
       if (fields.scope) config.oauth.scope = input("oauth-scope", fields.scope, "OAuth Scope");
     }
+    if (!staticAuthorization && (oauth === undefined || oauth === false) && template.inputs.length < 32) {
+      // The same private connection can switch to an API key after an HTTP 401.
+      template.inputs.push({ id: "authorization", type: "text", label: "Authorization",
+        description: t("mcpQuick.authorizationHelp", {}, "选填，填写完整的请求头值，例如 Bearer <token>。"), required: false, secret: true });
+      headers.push({ name: "Authorization", secret_ref: "input:authorization" });
+    }
   } else {
     if (source.headers !== undefined || source.oauth !== undefined || source.auth !== undefined)
       throw Error(t("mcpQuick.mixedTransport", {}, "请将本地程序参数和 HTTP 服务分开配置。"));

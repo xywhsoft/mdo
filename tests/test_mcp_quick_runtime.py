@@ -15,6 +15,13 @@ from test_interrupt_runtime import stop_host
 from test_mcp_automatic_native import Peer
 
 
+class QuickPeer(Peer):
+    def do_POST(self):
+        if self.path == "/auth" and self.headers.get("Authorization") == "Bearer quick-fixture-token":
+            self.path = "/retry"
+        super().do_POST()
+
+
 def run(host, cc):
     port = free_port()
     with tempfile.TemporaryDirectory(prefix="mcp-quick-", dir=ROOT / ".build") as raw, product_http_config(port) as config:
@@ -23,7 +30,7 @@ def run(host, cc):
         program = base / "fixture space.exe"
         subprocess.run([cc, "-Os", "-DQA_STANDALONE", str(ROOT / "tests/fixtures/mcp-directory-server.c"),
                         "-o", str(program)], check=True, capture_output=True)
-        peer = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+        peer = ThreadingHTTPServer(("127.0.0.1", 0), QuickPeer)
         threading.Thread(target=peer.serve_forever, daemon=True).start()
         log = base / "host.log"
         environment = dict(os.environ, MDO_HOME=str(home), USERPROFILE=str(base), USE_WEBVIEW="0")
@@ -86,6 +93,24 @@ def run(host, cc):
             assert public["tool_count"] == 1
             add("quick-protected", {"url": base_url + "/auth"}, "needs_authorization")
             assert Peer.auth_requests == 1
+            auth = call("GET", "/mcp/connections/quick-protected")
+            fields = {key: auth[key] for key in ("id", "extension_id", "variant", "approval_digest", "enabled", "values")}
+            saved = call("POST", "/mcp/connections", dict(fields, action="save",
+                         expected_revision=auth["revision"], secrets={"authorization": "Bearer quick-fixture-token"}))
+            live = call("GET", "/mcp/connections/quick-protected")
+            assert saved["secrets_set"]["authorization"] and live["secrets_set"]["authorization"], (
+                saved["secrets_set"], live["secrets_set"], live["activation"]["state"])
+            assert "quick-fixture-token" not in json.dumps(saved)
+            private = home / "data" / "mcp" / "connections" / "quick-protected.json"
+            assert b"quick-fixture-token" not in private.read_bytes()
+            assert b"quick-fixture-token" not in (home / "mcp" / "quick-protected" / "mcp.json").read_bytes()
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                if call("GET", "/mcp/connections/quick-protected")["activation"]["state"] == "ready":
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Static Authorization did not recover a connection that first returned HTTP 401")
             local = add("quick-stdio", {"command": str(program), "args": ["word with spaces"]}, "ready")
             assert local["tool_count"] >= 1
             scopes = {row["id"]: row for row in call("GET", "/mcp/availability/mdo.default?project=default")}

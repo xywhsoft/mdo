@@ -1,4 +1,7 @@
 {
+  "mcpQuick.authorizationHelp": "选填，填写完整的请求头值，例如 Bearer <token>。",
+  "mcpQuick.bearerToken": "API Key（Bearer）",
+  "mcpQuick.duplicateAuthorization": "API Key 和自定义 Authorization 请求头只填写一处。",
   "mcpAvailability.remoteAuthorization": "从本机浏览器授权，授权结果保存在 {name}。服务指定了其他回调地址时，按服务的授权方式完成。",
   "mcpAvailability.title": "会话 MCP",
   "mcpAvailability.role": "查看角色",

@@ -1,4 +1,7 @@
 {
+  "mcpQuick.authorizationHelp": "Optional. Enter the full header value, for example Bearer <token>.",
+  "mcpQuick.bearerToken": "API key (Bearer)",
+  "mcpQuick.duplicateAuthorization": "Use the API key field or an Authorization header.",
   "mcpAvailability.remoteAuthorization": "Sign in from this device’s browser. Authorization stays on {name}. If the service specifies another callback URL, follow its authorization flow.",
   "mcpAvailability.title": "Session MCP",
   "mcpAvailability.role": "View role",
