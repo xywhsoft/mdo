@@ -110,16 +110,6 @@ test("condition waits do not promise another model call after a countdown", () =
   assert.equal(detail.textContent,copy.detail);
 });
 
-test("a reached wait limit stays paused without a countdown", () => {
-  const item = { errorKind: "authentication_failed", waitKind: "waiting_retry_limit",
-    httpStatus: 403, retryWaiting: false, attempts: 2, retryAt: 1000 };
-  const copy = modelRetryCopy(item, 1000);
-  assert.match(copy.title, /wait limit|等待上限/);
-  assert.match(copy.title, /403/);
-  assert.match(copy.detail, /switch models|切换模型/);
-  assert.deepEqual(modelRetryCopy(item, 900000), copy);
-});
-
 test("waiting preserves the original diagnosis and the exact recovery stage", () => {
   const notice = { errorKind: "invalid_request", waitKind: "waiting_model",
     httpStatus: 400, attempts: 1, retryWaiting: true, retryAt: 1000 };

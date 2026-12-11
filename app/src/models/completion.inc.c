@@ -9,9 +9,6 @@
 #ifndef MDO_MODEL_RETRY_MAX_MS
 #define MDO_MODEL_RETRY_MAX_MS 300000u
 #endif
-#ifndef MDO_MODEL_RECOVERY_BUDGET_US
-#define MDO_MODEL_RECOVERY_BUDGET_US UINT64_C(600000000)
-#endif
 
 static bool MdoModelsCode(const xllm_error* Error, const char* Code)
 {
@@ -332,41 +329,9 @@ static xllm_result MdoModelsClientComplete(xllm_client* Client,const xllm_reques
  xllm_request View=*Request;View.sModel=Endpoint.Alias;View.pCancel=Cancel;xllm_result R=MdoModelsClientCompleteInner(Fresh,&View,Callbacks,Response,Error,0u);g_MdoModelsLocal.End(Handle);xllmClientDestroy(Fresh);return R;
 }
 
-static void MdoModelsConsumeWait(uint64* Budget, uint64 Elapsed)
-{
-    *Budget = Elapsed < *Budget ? *Budget - Elapsed : 0u;
-}
-
-static xllm_result MdoModelsWaitBudgetLimit(const xllm_request* Request,
-    const MdoModelRetryObserver* Observer, const MdoModelClientOptions* Route,
-    const uint8 PreviousRoute[XRT_SHA256_SIZE], uint64 EarliestRetry, uint32 Attempt,
-    xllm_result Failure, xllm_error* Error)
-{
-    if (!Route || !Observer || !Observer->WaitForRecovery) return Failure;
-    if (Observer->Notify && !Observer->Notify(Observer->UserData, Error,
-            "waiting_retry_limit", Attempt, 0u)) {
-        Error->eCode = XLLM_ERROR_HOOK;
-        return XLLM_RESULT_ERROR;
-    }
-    for (;;) {
-        for (uint32 i = 0; i < 50u; ++i) {
-            xllm_result Scope = MdoModelsScope(Request, Error);
-            if (Scope != XLLM_RESULT_OK) return Scope;
-            if (Observer->ReplaceRequest && Observer->ReplaceRequest(Observer->UserData))
-                return XLLM_RESULT_ERROR;
-            if (!i && MdoMonotonicUs() >= EarliestRetry) {
-                uint8 CurrentRoute[XRT_SHA256_SIZE];
-                MdoModelsRouteStamp(Route, CurrentRoute);
-                if (memcmp(CurrentRoute, PreviousRoute, sizeof(CurrentRoute))) return XLLM_RESULT_OK;
-            }
-            xrtSleep(20u);
-        }
-    }
-}
-
 static xllm_result MdoModelsWaitCooldown(const xllm_request* Request,
     const MdoModelRetryObserver* Observer, const char* Model, uint64 Member,
-    uint32 Attempt, uint64 Jitter, uint64* Budget, bool* BudgetBlocked, xllm_error* Error)
+    uint32 Attempt, uint64 Jitter, xllm_error* Error)
 {
     if (!Member || !Model) return XLLM_RESULT_OK;
     uint64 Now = MdoMonotonicUs();
@@ -381,12 +346,6 @@ static xllm_result MdoModelsWaitCooldown(const xllm_request* Request,
         xllm_error Notice = {0};
         Notice.eCode = XLLM_ERROR_RATE_LIMIT;
         snprintf(Notice.sProviderCode, sizeof(Notice.sProviderCode), "%s", Cause);
-        if (End - Now > *Budget) {
-            *BudgetBlocked = true;
-            *Error = Notice;
-            return XLLM_RESULT_ERROR;
-        }
-        uint64 Started = Now;
         uint64 Delay = (End - Now + 999u) / 1000u;
         if (Observer && Observer->Notify &&
             !Observer->Notify(Observer->UserData, &Notice, "waiting_rate_limit", Attempt,
@@ -403,7 +362,6 @@ static xllm_result MdoModelsWaitCooldown(const xllm_request* Request,
             xrtSleep(Remaining > 20u ? 20u : (uint32)Remaining);
             Now = MdoMonotonicUs();
         }
-        MdoModelsConsumeWait(Budget, Now - Started);
     }
 }
 
@@ -422,7 +380,6 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
     uint32 AttemptsMade = 0u;
     uint32 MaxAttempts=MdoRecoveryRetryLimit()+1u;
     uint32 PreviousDelay = 0u;
-    uint64 WaitBudget = MDO_MODEL_RECOVERY_BUDGET_US;
     bool Retryable = false;
     xllm_request RepairRequest = {0};
     xllm_message* RepairMessages = NULL;
@@ -454,19 +411,8 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             Retryable = false;
             break;
         }
-        if (Retain && Route) MdoModelsRouteStamp(Route, AttemptRoute);
-        bool BudgetBlocked = false;
-        Result = MdoModelsWaitCooldown(Request, Observer, Model, Member, Attempt, Jitter,
-            &WaitBudget, &BudgetBlocked, &Error);
-        if (Result != XLLM_RESULT_OK) {
-            if (BudgetBlocked) {
-                Result = MdoModelsWaitBudgetLimit(Request, Observer, Route, AttemptRoute,
-                    0u, Attempt, Result, &Error);
-                if (Result == XLLM_RESULT_OK) continue;
-            }
-            Retryable = BudgetBlocked && Result == XLLM_RESULT_ERROR && Error.eCode != XLLM_ERROR_HOOK;
-            break;
-        }
+        Result = MdoModelsWaitCooldown(Request, Observer, Model, Member, Attempt, Jitter, &Error);
+        if (Result != XLLM_RESULT_OK) { Retryable = false; break; }
         if (Retain && Route) MdoModelsRouteStamp(Route, AttemptRoute);
         if (Account) g_MdoModelsOnline.RecoveryFacts(Model, &Before);
         if (AttemptsMade != UINT32_MAX) ++AttemptsMade;
@@ -618,20 +564,6 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
          * has no reset time to advertise. Probe at the recovery cadence. */
         if (Waiting && (!WaitReset || !Error.tDiagnostics.uRetryAfterMs) &&
             Delay < MDO_RECOVERY_WAIT_MS) Delay = MDO_RECOVERY_WAIT_MS;
-        const bool TimedWait = !Waiting || WaitReset || (!NeedsRouteChange && !WaitAccount && !WaitAllowance);
-        const uint64 DelayUs = (uint64)Delay * 1000u;
-        const uint32 NextAttempt = Attempt == UINT32_MAX ? Attempt : Attempt + 1u;
-        if (TimedWait && DelayUs > WaitBudget) {
-            uint64 EarliestRetry = Now + (uint64)Error.tDiagnostics.uRetryAfterMs * 1000u;
-            Result = MdoModelsWaitBudgetLimit(Request, Observer, Route, AttemptRoute,
-                EarliestRetry, NextAttempt, Result, &Error);
-            if (Result != XLLM_RESULT_OK) {
-                Retryable = Result == XLLM_RESULT_ERROR && Error.eCode != XLLM_ERROR_HOOK;
-                break;
-            }
-            Attempt = NextAttempt;
-            continue;
-        }
         /* Low-frequency waiting is not active retry backoff. After a real
          * condition change, don't impose another five-minute delay on a
          * subsequent credential rotation. The failure streak is retained. */
@@ -647,7 +579,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             Retryable = false;
             break;
         }
-        uint64 End = Now + DelayUs;
+        uint64 End = Now + (uint64)Delay * 1000u;
         uint64 NextProbe=Now;
         const char* WaitKind = !Waiting ? NULL : Resource ? "waiting_resource" :
             RenewAuthentication || WaitAccount ? "waiting_account" :
@@ -691,14 +623,13 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
                 }
             }
             if (Current >= End) {
-                if (TimedWait) break;
+                if (!Waiting || WaitReset || (!NeedsRouteChange && !WaitAccount && !WaitAllowance)) break;
                 End=Current+(uint64)MDO_RECOVERY_WAIT_MS*1000u;
             }
             uint64 Remaining = End - Current;
             xrtSleep(Remaining > 20000u ? 20u :
                 (uint32)((Remaining + 999u) / 1000u));
         }
-        if (TimedWait) MdoModelsConsumeWait(&WaitBudget, MdoMonotonicUs() - Now);
         if (Observer && Observer->Notify && !Observer->Notify(Observer->UserData,
                 &Error, WaitKind, Attempt == UINT32_MAX ? Attempt : Attempt + 1u, 0u)) {
             Error.eCode = XLLM_ERROR_HOOK;
