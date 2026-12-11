@@ -5,13 +5,14 @@ export function mcpActivationLabel(item) {
   const state=item.enabled===false?"disabled":item.state||"starting";
   if(state==="ready"&&Number.isInteger(item.tool_count))
     return uiMessage("mcpActivation.readyTools",{count:item.tool_count},"已连接 · {count} 个工具");
-  if(state==="waiting"&&item.retry_after_seconds>0)
+  if((state==="waiting"||state==="starting")&&item.retry_after_seconds>0)
     return uiMessage("mcpActivation.retryIn",{seconds:item.retry_after_seconds},"暂时离线 · {seconds} 秒后重试");
   const fallback={starting:"正在连接…",waiting:"暂时离线 · 自动重试",ready:"可用",disconnected:"待连接",needs_configuration:"需要配置",needs_authorization:"需要登录",needs_approval:"需要确认",unsupported:"不支持此设备",disabled:"已停用",failed:"连接失败"};
   return uiMessage(`mcpActivation.${state}`,{},fallback[state]||fallback.failed);
 }
 export function mcpActivationAction(item) {
   if(!item.enabled)return null;
+  if(item.state==="starting"&&item.retry_after_seconds>0)return "retry";
   return ({needs_configuration:"configure",needs_approval:"configure",needs_authorization:"authorize",failed:"retry",waiting:"retry",disconnected:"retry"})[item.state]||null;
 }
 

@@ -136,7 +136,7 @@ static xtaskoutcome McpPrepareJobRun(xcancel* Cancel,ptr Data,xtaskvalue* Result
     uint32 Limit=MdoRecoveryRetryLimit();
     uint64 Delay=Job->Attempt>Limit?MDO_RECOVERY_WAIT_MS:(Job->Attempt>6?30000u:(1000u<<(Job->Attempt-1u)));
     cstr State=Ok?"ready":Login||Error.uHttpStatus==401?Entry->OAuthJson?"needs_authorization":"needs_configuration":
-        Retry?"waiting":"failed";
+        Retry?(Job->Attempt>Limit?"waiting":"starting"):"failed";
     McpPrepareResult(Entry->Id,Job->Ticket,Job->Generation,State,Ok?NULL:&Error,
         Ok?0:Job->Attempt,Retry?MdoDeadlineAfterUs(Delay*1000):0);
     return XTASK_SUCCESS;

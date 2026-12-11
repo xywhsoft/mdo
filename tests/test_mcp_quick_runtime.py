@@ -64,7 +64,7 @@ def run(host, cc):
             observed_retry = False
             while time.monotonic() < deadline:
                 row = call("GET", f"/extensions/mcp/{identity}")
-                if row["state"] == "waiting":
+                if row["retry_after_seconds"] > 0:
                     assert row["retry_after_seconds"] > 0 and row["attempt"] > 0, row
                     assert row["http_status"] == 503 and row["error_code"] == "mcp_http_error", row
                     observed_retry = True
