@@ -23,6 +23,7 @@
   "goal.state.complete": "Выполнено",
   "goal.state.budget_limited": "Бюджет исчерпан",
   "goal.reason.stopped": "Текущий раунд остановлен.",
+  "goal.reason.resume_requested": "Запрошено продолжение предыдущего раунда.",
   "goal.reason.interrupted": "Продолжите прерванный ответ.",
   "goal.reason.start_unavailable": "Проверьте модель и настройки диалога.",
   "goal.reason.review_run": "Проверьте предыдущий запуск перед продолжением.",

@@ -23,6 +23,7 @@
   "goal.state.complete": "已完成",
   "goal.state.budget_limited": "已达预算",
   "goal.reason.stopped": "已停止当前轮。",
+  "goal.reason.resume_requested": "已请求续接上一轮。",
   "goal.reason.interrupted": "请继续上次中断的回复。",
   "goal.reason.start_unavailable": "请检查当前会话的模型或配置。",
   "goal.reason.review_run": "请核对上次运行的记录，再决定如何继续。",

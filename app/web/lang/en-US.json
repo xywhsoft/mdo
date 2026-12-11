@@ -23,6 +23,7 @@
   "goal.state.complete": "Complete",
   "goal.state.budget_limited": "Budget reached",
   "goal.reason.stopped": "The current turn was stopped.",
+  "goal.reason.resume_requested": "Continuing the previous turn was requested.",
   "goal.reason.interrupted": "Continue the interrupted reply.",
   "goal.reason.start_unavailable": "Check the model or settings for this conversation.",
   "goal.reason.review_run": "Review the previous run before continuing.",

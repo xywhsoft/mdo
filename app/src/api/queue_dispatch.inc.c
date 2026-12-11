@@ -52,7 +52,7 @@ static bool MdoQueueTryAutomaticRestart(const MdoSessionInfo* Session)
     xwork_recovery_decision Decisions[MDO_API_RECOVERY_CALL_MAX];
     xwork_resume_options Resume;
     if (!xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) &&
-        MdoBackgroundResumeOptions(Reply, Decisions, sizeof(Decisions) / sizeof(Decisions[0]),
+        MdoBackgroundResumeOptions(Reply, false, Decisions, sizeof(Decisions) / sizeof(Decisions[0]),
             &Resume, Token)) {
         MdoRunStartOptions Options;
         MdoRunInfo Run = {.Size = sizeof(Run)};

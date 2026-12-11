@@ -170,6 +170,10 @@ def check(host):
                 call("PUT", path + "/goal", {"action": "create", "objective": objective, **options},
                      etag=headers["etag"])
 
+            def resume(path):
+                _, headers = call("GET", path + "/goal")
+                call("PUT", path + "/goal", {"action": "resume"}, etag=headers["etag"])
+
             def state(path, expected):
                 goal = call("GET", path + "/goal")[0]["data"]
                 return goal if goal["status"] == expected and not goal["running"] else None
@@ -297,14 +301,56 @@ def check(host):
                     stopped = session("Explicit stop")
                     before = len(calls)
                     release.clear()
-                    create(stopped, "stop fixture")
+                    create(stopped, "stop fixture", token_budget=15)
                     wait_for(lambda: len(calls) > before, "Stop fixture never started")
                     runs = call("GET", "/runs")[0]["data"]["items"]
                     run = next(item for item in runs if item["goal_continuation"] and not item["terminal"])
+                    _, headers = call("GET", stopped + "/goal")
+                    call("PUT", stopped + "/goal", {"action": "pause"}, etag=headers["etag"])
                     call("DELETE", "/runs/" + run["id"])
                     release.set()
                     wait_for(lambda: state(stopped, "paused"), "Stop did not pause the goal")
                     assert len(calls) == before + 1, calls[before:]
+
+                    resume(stopped)
+                    wait_for(lambda: state(stopped, "budget_limited"), "Goal did not continue the stopped model request")
+                    assert calls[before:] == [calls[before], calls[before]], calls[before:]
+
+                    stopped_forbidden = session("Stop during 403 recovery")
+                    allow_forbidden_fixture.clear()
+                    call("POST", stopped_forbidden + "/runs",
+                         {"prompt": natural_prompt + "403 recovery goal fixture with stop"}, 202)
+                    wait_for(lambda: any(event.get("model_wait_kind") == "waiting_forbidden"
+                                         for event in call("GET", stopped_forbidden + "/events")[0]["data"]["items"]),
+                             "Goal did not reach the 403 wait before stop")
+                    session_id = stopped_forbidden.rsplit("/", 1)[-1]
+                    run = next(item for item in call("GET", "/runs")[0]["data"]["items"]
+                               if item["session_id"] == session_id and not item["terminal"])
+                    assert not run["goal_continuation"]
+                    call("DELETE", "/runs/" + run["id"])
+                    paused = wait_for(lambda: state(stopped_forbidden, "paused"), "403 goal did not pause")
+                    assert paused["tokens"] == 15, paused
+                    _, headers = call("GET", stopped_forbidden + "/goal")
+                    call("PUT", stopped_forbidden + "/goal",
+                         {"action": "edit", "objective": paused["objective"], "token_budget": 30}, etag=headers["etag"])
+                    allow_forbidden_fixture.set()
+                    # Older builds saved the pause without its interrupted-run reference.
+                    goal_file = folder / "home/sessions/default" / session_id / "goal.json"
+                    stored = json.loads(goal_file.read_text(encoding="utf-8"))
+                    assert stored["interrupted_run"] == run["id"], stored
+                    stored["interrupted_run"] = ""
+                    goal_file.write_text(json.dumps(stored), encoding="utf-8")
+                    before = len(calls)
+                    process = restart(process, log)
+                    time.sleep(0.5)
+                    assert state(stopped_forbidden, "paused") and len(calls) == before
+                    resume(stopped_forbidden)
+                    recovered = wait_for(lambda: state(stopped_forbidden, "budget_limited"),
+                                         "Continuing a legacy stopped 403 goal did not resume its turn")
+                    assert recovered["tokens"] == 30 and len(calls) == before + 1, recovered
+                    events = call("GET", stopped_forbidden + "/events")[0]["data"]["items"]
+                    tools = [event for event in events if event["kind"] == "tool_done"]
+                    assert len(tools) == 1 and tools[0]["tool_name"] == "goal" and tools[0]["success"], tools
 
                     interrupted = session("Interrupted goal")
                     before = len(calls)
@@ -314,7 +360,7 @@ def check(host):
                     process = restart(process, log)
                     release.set()
                     wait_for(lambda: state(interrupted, "budget_limited"), "Goal did not resume its interrupted model call")
-                    assert state(stopped, "paused") and state(complete, "complete")
+                    assert state(stopped, "budget_limited") and state(complete, "complete")
                     time.sleep(0.6)
                     assert len(calls) == before + 2, calls[before:]
 
@@ -364,4 +410,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True, type=Path)
     check(parser.parse_args().host.resolve())
-    print("PASS: goal creation, completion, queue priority, budget, stop, transient retry, parallel 403 recovery and safe crash recovery")
+    print("PASS: goal creation, completion, queue priority, budget, stop/continue, parallel 403 recovery and safe crash recovery")
