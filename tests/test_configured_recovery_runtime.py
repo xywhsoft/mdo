@@ -11,7 +11,7 @@ PROBE=r'''
 #include <stdio.h>
 #include <xsbase.h>
 #include "model-plugin-free.h"
-#define MDO_RECOVERY_WAIT_MS 4u
+#define MDO_RECOVERY_WAIT_MS 150u
 #define MDO_MODEL_RETRY_BASE_MS 10u
 #define MDO_MODEL_RETRY_MAX_MS 80u
 #include "src/storage/home.c"
@@ -20,25 +20,39 @@ PROBE=r'''
 #include "src/models/catalog.c"
 static unsigned Retries, Waits;
 static xthread* Repair;
+static char* Case;
+static uint64 ExpectedRetryAt;
+static bool IsCase(const char* Name){return Case&&!strcmp(Case,Name);}
 static int32 FixRoute(void* Data){
  (void)Data;
- xrtSleep(1250);
+ xrtSleep(120);
  char* Json=xrtEnvGet("MDO_FIXED_FIXTURE_CONFIG");
  bool Ok=Json&&MdoConfigImport(MDO_CONFIG_MODELS,xrtStrView(Json))&&MdoModelManagerReload();
  xrtFree(Json);return Ok?0:1;
 }
+static bool StartRepair(void){
+ /* An unrelated settings revision must not wake a waiting model call. */
+ if(!MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":99}}}")))return false;
+ Repair=xrtThreadCreate(FixRoute,NULL,0);
+ return Repair!=NULL;
+}
 static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 N,uint32 Delay){
  (void)D;
- if(!Delay)return true;
+ if(!Delay){
+  if(ExpectedRetryAt&&MdoMonotonicUs()<ExpectedRetryAt)return false;
+  ExpectedRetryAt=0;
+  return true;
+ }
  if(strcmp(MdoModelErrorKind(E),"authentication_failed"))return false;
  if(!WaitKind){
   if(E->iHttpStatus!=403 || N!=++Retries+1u || Retries>MdoRecoveryRetryLimit())return false;
  }else if(!strcmp(WaitKind,"waiting_model")){
-  if(++Waits!=1 || N!=(E->iHttpStatus==403 ? MdoRecoveryRetryLimit()+2u : 2u))return false;
-  /* A change unrelated to the model must leave the exhausted call waiting. */
-  if(!MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":99}}}")))return false;
-  Repair=xrtThreadCreate(FixRoute,NULL,0);
-  return Repair!=NULL;
+  return E->iHttpStatus==401 && ++Waits==1 && N==2u && StartRepair();
+ }else if(!strcmp(WaitKind,"waiting_forbidden")){
+  if(E->iHttpStatus!=403 || N!=MdoRecoveryRetryLimit()+ ++Waits+1u || Delay<MDO_RECOVERY_WAIT_MS)return false;
+  if(IsCase("route-403"))return Delay>=4000u&&Waits==1&&StartRepair();
+  if(IsCase("retry-after-403")&&Delay<1000u)return false;
+  ExpectedRetryAt=MdoMonotonicUs()+(uint64)(Delay-5u)*1000u;
  }else return false;
  return true;
 }
@@ -47,10 +61,9 @@ void ServiceInit(XS_HostInfo* H){
  char* Settings=xrtEnvGet("MDO_RECOVERY_FIXTURE_SETTINGS");
  Ok=Ok&&Settings&&MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(Settings));
  xrtFree(Settings);
- char* Case=xrtEnvGet("MDO_RECOVERY_FIXTURE_CASE");
- bool Membership=Case&&!strcmp(Case,"membership-403");
- bool Transient=Case&&!strcmp(Case,"transient-403");
- xrtFree(Case);
+ Case=xrtEnvGet("MDO_RECOVERY_FIXTURE_CASE");
+ bool Membership=IsCase("membership-403");
+ bool RouteChange=IsCase("route-403");
  MdoModelCatalog* Pinned=MdoModelCatalogSnapshot();
  MdoModelClientOptions O;MdoModelClientOptionsInit(&O);
  O.ModelId="fixture-model";O.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;O.MaxOutputTokens=64;
@@ -61,14 +74,17 @@ void ServiceInit(XS_HostInfo* H){
  xllmRequestAddTextMessage(&R,XLLM_ROLE_USER,"Fixture greeting");
  for(unsigned I=0;I<2;I++){
   xllm_response* Out=NULL;
+  uint64 Start=MdoMonotonicUs();
   xllm_result Code=MdoModelConfiguredComplete(Pinned,Old,&O,&R,NULL,&Out,&E);
   if(Membership)Ok=Ok&&Code!=XLLM_RESULT_OK&&E.iHttpStatus==403&&
       !strcmp(MdoModelErrorKind(&E),"membership_required");
   else Ok=Ok&&Code==XLLM_RESULT_OK&&Out&&Out->sContent&&!strcmp(Out->sContent,"fixture ok");
+  if(RouteChange&&I==0)Ok=Ok&&MdoMonotonicUs()-Start<4000000u;
   xllmResponseDestroy(Out);
-  if(Membership || Transient)break;
+  if(!IsCase("credential-401")&&!RouteChange)break;
  }
  if(Repair){xrtThreadWait(Repair);xrtThreadDestroy(Repair);}
+ xrtFree(Case);
  xllmRequestUnit(&R);xllmClientDestroy(Old);MdoModelCatalogRelease(Pinned);
  MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
  printf("configured_recovery_passed=%d retries=%u waits=%u\nprobe_done=1\n",Ok,Retries,Waits);
@@ -82,12 +98,15 @@ class Service(BaseHTTPRequestHandler):
         fixed=self.headers.get('Authorization')=='Bearer fixed-fixture-only'
         self.server.calls.append(fixed)
         status=self.server.status
-        if status == 403 and self.server.case == 'transient-403':
-            fixed=len(self.server.calls)>2
+        recover_after={'transient-403':2,'persistent-403':4,'zero-403':1,'retry-after-403':1}
+        if self.server.case in recover_after:
+            fixed=len(self.server.calls)>recover_after[self.server.case]
         code='membership_required' if self.server.case == 'membership-403' else 'invalid_api_key'
         data=({'id':'fixture','model':'fixture-model','choices':[{'index':0,'message':{'role':'assistant','content':'fixture ok'},'finish_reason':'stop'}]}
               if fixed else {'error':{'code':code,'message':'Fixture rejection'}})
         payload=json.dumps(data).encode();self.send_response(200 if fixed else status)
+        if not fixed and self.server.case in ('route-403','retry-after-403'):
+            self.send_header('Retry-After', '4' if self.server.case=='route-403' else '1')
         self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(payload)))
         self.end_headers();self.wfile.write(payload)
 
@@ -106,8 +125,10 @@ def main():
             for case, status, limit, retries, waits, calls in (
                 ('credential-401', 401, 2, 0, 1, [False, True, True]),
                 ('transient-403', 403, 2, 2, 0, [False, False, False]),
-                ('persistent-403', 403, 2, 2, 1, [False, False, False, True, True]),
-                ('zero-403', 403, 0, 0, 1, [False, True, True]),
+                ('persistent-403', 403, 2, 2, 2, [False, False, False, False, False]),
+                ('zero-403', 403, 0, 0, 1, [False, False]),
+                ('retry-after-403', 403, 0, 0, 1, [False, False]),
+                ('route-403', 403, 0, 0, 1, [False, True, True]),
                 ('membership-403', 403, 2, 0, 0, [False]),
             ):
                 server.case,server.status,server.calls=case,status,[]
@@ -120,7 +141,7 @@ def main():
                 })
                 assert f'configured_recovery_passed=1 retries={retries} waits={waits}' in output,(case,output)
                 assert server.calls==calls,(case,server.calls)
-                print(f'PASS {case}: {len(calls)} HTTP requests, {retries} automatic retries, {waits} configuration waits')
+                print(f'PASS {case}: {len(calls)} HTTP requests, {retries} immediate retries, {waits} recovery waits')
     finally:server.shutdown();server.server_close();worker.join(timeout=3)
 
 if __name__=='__main__':main()

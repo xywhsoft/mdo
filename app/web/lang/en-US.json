@@ -3696,6 +3696,7 @@
   "recovery.waiting.resource": "Waiting for system resources; task retained",
   "recovery.waiting.account": "Waiting for account recovery; task retained",
   "recovery.waiting.model": "Waiting for model or configuration changes; task retained",
+  "recovery.waiting.forbidden": "Model request denied; task retained",
   "recovery.waiting.allowance": "Waiting for account allowance or access",
   "recovery.waiting.rateLimit": "Waiting for the model service to accept requests",
   "recovery.waiting.quotaReset": "Waiting for the model allowance to reset",

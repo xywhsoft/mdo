@@ -485,19 +485,18 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
              !strcmp(Kind,"quota_exceeded")));
         MaxAttempts=MdoRecoveryRetryLimit()+1u;
         bool Exhausted=Attempt>=MaxAttempts;
-        /* A configured provider or relay can reject a request intermittently
-         * with 403. Retry only this HTTP denial before any model output, then
-         * wait for a route change. Typed account and quota denials stay on
-         * their own recovery paths. */
+        /* A provider or relay can briefly return 403 on a valid route. Once
+         * the short retries are exhausted, retained runs periodically retry
+         * the same model request. Typed account and quota denials use their
+         * own recovery paths. */
         bool RetryForbidden = Route && Error.iHttpStatus == 403 &&
             (!strcmp(Kind,"authentication_failed") || !strcmp(Kind,"permission_denied")) &&
             !*Response && !Error.tDiagnostics.bModelDataDelivered &&
             !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE);
-        bool WaitRoute = Route && !WaitAccount && !RenewAuthentication &&
-            (!RetryForbidden || Exhausted) &&
+        bool WaitRoute = Route && !WaitAccount && !RenewAuthentication && !RetryForbidden &&
             (!strncmp(Kind,"profile_",8) || !strcmp(Kind,"model_changed") ||
-             !strcmp(Kind,"model_unavailable") || !strcmp(Kind,"authentication_failed") || RetryForbidden ||
+             !strcmp(Kind,"model_unavailable") || !strcmp(Kind,"authentication_failed") ||
              !strcmp(Kind,"invalid_request"));
         bool ExternalWait=(WaitAccount||WaitAllowance||WaitRoute||WaitReset)&&Retain&&
             !*Response&&!xrtAtomic32Load(&Guard.Stopped,XMEMORY_ACQUIRE)&&
@@ -513,7 +512,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
         if(!Retryable&&!ExternalWait)break;
         bool Waiting = Retain && (Exhausted || ExternalWait);
-        bool NeedsRouteChange = WaitRoute || (Exhausted && !Resource && !RenewAuthentication &&
+        bool NeedsRouteChange = WaitRoute || (Exhausted && !Resource && !RenewAuthentication && !RetryForbidden &&
             !MdoModelsRetryable(&Error) && !WaitAllowance && !WaitAccount && !WaitReset);
         if (NeedsRouteChange && !Route) Waiting = false;
         if(Exhausted&&!Waiting)break;
@@ -586,6 +585,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             WaitReset ? "waiting_quota_reset" :
             WaitAllowance ? "waiting_allowance" :
             MdoModelsRateLimited(Kind) ? "waiting_rate_limit" :
+            RetryForbidden ? "waiting_forbidden" :
             MdoModelsRetryable(&Error) ? "waiting_network" : "waiting_model";
         if (Observer && Observer->Notify && !Observer->Notify(Observer->UserData,
                 &Error, WaitKind, Attempt == UINT32_MAX ? Attempt : Attempt + 1u, Delay)) {
@@ -616,7 +616,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
                         g_MdoModelsOnline.State && g_MdoModelsOnline.State()==MDO_MODEL_LOGIN_READY &&
                         Facts.LoginRevision != Before.LoginRevision) break;
                 }
-                if (NeedsRouteChange) {
+                if (NeedsRouteChange || RetryForbidden) {
                     uint8 CurrentRoute[XRT_SHA256_SIZE];
                     MdoModelsRouteStamp(Route, CurrentRoute);
                     if (memcmp(CurrentRoute, AttemptRoute, sizeof(AttemptRoute))) break;

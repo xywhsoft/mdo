@@ -35,6 +35,7 @@ def check(host):
     retry_attempts = 0
     release = threading.Event()
     release.set()
+    allow_forbidden_fixture = threading.Event()
 
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -45,6 +46,9 @@ def check(host):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             current = payload["messages"][-1]
             content = current.get("content", "")
+            forbidden_fixture = any(message["role"] == "user" and
+                "403 recovery goal fixture" in str(message.get("content", ""))
+                for message in payload["messages"])
             arguments = None
             goal_tool = next((tool["function"] for tool in payload.get("tools", [])
                               if tool["type"] == "function" and tool["function"]["name"] == "goal"), None)
@@ -61,9 +65,19 @@ def check(host):
                 elif "finish fixture" in content and goal_tool:
                     arguments = dict(action="update", generation=1,
                                      evidence="Fixture test exited with code 0.", result="complete")
+                elif forbidden_fixture and goal_tool:
+                    arguments = dict(action="get")
             calls.append((content, bool(goal_tool)))
             wire_models.append(payload["model"])
             release.wait(20)
+            if forbidden_fixture and current["role"] == "tool" and not allow_forbidden_fixture.is_set():
+                data = b'{"error":{"code":"invalid_api_key","message":"Fixture HTTP 403"}}'
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if current["role"] == "user" and "temporary model error fixture" in content:
                 retry_attempts += 1
                 if retry_attempts == 1:
@@ -104,6 +118,10 @@ def check(host):
             folder = Path(raw)
             port = free_port()
             config = write_site(folder, port)
+            unity = folder / "generated/mdo_unity.c"
+            unity.write_text("#define MDO_MODEL_RETRY_BASE_MS 5u\n#define MDO_MODEL_RETRY_MAX_MS 50u\n"
+                             "#define MDO_RECOVERY_WAIT_MS 150u\n" + unity.read_text(encoding="utf-8"),
+                             encoding="utf-8")
             router = folder / "src/api/router.c"
             routes = router.read_text(encoding="utf-8")
             table = "static const MdoApiRoute g_MdoApiRoutes[] = {"
@@ -258,6 +276,24 @@ def check(host):
                     recovered = wait_for(lambda: state(transient, "budget_limited"), "Network retry did not recover the goal")
                     assert retry_attempts == 2 and recovered["rounds"] == 1, recovered
 
+                    denied = [session(f"403 recovery {index}") for index in range(3)]
+                    for index, path in enumerate(denied):
+                        create(path, f"403 recovery goal fixture {index}", token_budget=30)
+                    for path in denied:
+                        wait_for(lambda: any(event.get("model_wait_kind") == "waiting_forbidden" and
+                                             event.get("model_http_status") == 403 and
+                                             event.get("model_retry_after_ms", 0) > 0
+                                             for event in call("GET", path + "/events")[0]["data"]["items"]),
+                                 "Goal did not enter timed 403 recovery")
+                    allow_forbidden_fixture.set()
+                    for path in denied:
+                        recovered = wait_for(lambda: state(path, "budget_limited"),
+                                             "Goal did not recover after the provider accepted its request")
+                        assert recovered["rounds"] == 1 and recovered["tokens"] == 30, recovered
+                        events = call("GET", path + "/events")[0]["data"]["items"]
+                        tools = [event for event in events if event["kind"] == "tool_done"]
+                        assert len(tools) == 1 and tools[0]["tool_name"] == "goal" and tools[0]["success"], tools
+
                     stopped = session("Explicit stop")
                     before = len(calls)
                     release.clear()
@@ -314,6 +350,7 @@ def check(host):
                     assert len(calls) == before + 2 and recovered["tokens"] == 30, (recovered, calls[before:])
                 finally:
                     release.set()
+                    allow_forbidden_fixture.set()
                     if process.poll() is None:
                         process.terminate()
                     process.wait(timeout=15)
@@ -327,4 +364,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True, type=Path)
     check(parser.parse_args().host.resolve())
-    print("PASS: goal creation, completion, queue priority, budget, stop, transient retry and safe crash recovery")
+    print("PASS: goal creation, completion, queue priority, budget, stop, transient retry, parallel 403 recovery and safe crash recovery")

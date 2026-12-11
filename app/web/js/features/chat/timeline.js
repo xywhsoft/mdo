@@ -920,7 +920,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
       writeUiText(namesText, names.slice(0, 3).join(" · ") + (names.length > 3
         ? t("timeline.toolGroup.more", { count: names.length - 3 }, ` 等 ${names.length - 3} 种`) : ""));
       namesText.title = names.join(" · ");
-      status.hidden = item.state !== "running";
+      status.hidden = item.state !== "running" || Boolean(nextRetry);
       retry = nextRetry;
       const signature = JSON.stringify(retry ?? null);
       if (signature !== retrySignature) {

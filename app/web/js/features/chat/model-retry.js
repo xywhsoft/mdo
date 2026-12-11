@@ -6,7 +6,7 @@ const waitTitles = {
   waiting_network: "network", waiting_resource: "resource", recovering_resource: "resource",
   waiting_account: "account", waiting_allowance: "allowance", waiting_rate_limit: "rateLimit",
   waiting_quota_reset: "quotaReset",
-  waiting_model: "model", waiting_storage: "storage", waiting_context: "context",
+  waiting_model: "model", waiting_forbidden: "forbidden", waiting_storage: "storage", waiting_context: "context",
   waiting_compaction: "compaction", waiting_callback: "callback",
   waiting_verification: "verification", waiting_tools: "tools",
 };
@@ -28,7 +28,8 @@ export function modelRetryCopy(item, now = Date.now()) {
         : t("model.retry.temporary", {}, "模型请求暂时失败，正在重试…");
   const seconds = Math.max(0, Math.ceil((item.retryAt - now) / 1000));
   const attempts = Math.max(0, Number(item.attempts) || 0);
-  const reason = item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited"
+  const reason = waitKind !== "waiting_forbidden" &&
+      (item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited")
     ? modelErrorMessage(item.errorKind, "") : "";
   const needsChange = conditionWaits.has(waitKind) ||
     (waitKind === "waiting_account" && item.errorKind === "profile_login_required");

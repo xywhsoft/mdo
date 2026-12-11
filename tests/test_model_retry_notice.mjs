@@ -110,6 +110,19 @@ test("condition waits do not promise another model call after a countdown", () =
   assert.equal(detail.textContent,copy.detail);
 });
 
+test("a retained 403 shows timed recovery and clears after model output", () => {
+  const denied = retry(2, { model_error_kind: "authentication_failed", model_wait_kind: "waiting_forbidden",
+    model_http_status: 403, model_attempts: 11, model_retry_after_ms: 300000 });
+  const [waiting] = notices([denied]);
+  const copy = modelRetryCopy(waiting, 7000);
+  assert.match(copy.title, /403/);
+  assert.match(copy.detail, /295/);
+  assert.doesNotMatch(copy.detail, /credentials|凭据|API/);
+  const started = { ...denied, event_id: 3, model_retry_after_ms: 0 };
+  assert.equal(notices([denied, started])[0].retryWaiting, false);
+  assert.equal(notices([denied, started, event("model_text_delta", 4, { text: "Recovered" })]).length, 0);
+});
+
 test("waiting preserves the original diagnosis and the exact recovery stage", () => {
   const notice = { errorKind: "invalid_request", waitKind: "waiting_model",
     httpStatus: 400, attempts: 1, retryWaiting: true, retryAt: 1000 };

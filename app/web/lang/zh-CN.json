@@ -3696,6 +3696,7 @@
   "recovery.waiting.resource": "等待系统资源释放，任务已保留",
   "recovery.waiting.account": "等待账号恢复，任务已保留",
   "recovery.waiting.model": "等待模型或配置调整，任务已保留",
+  "recovery.waiting.forbidden": "模型请求被拒绝，任务已保留",
   "recovery.waiting.allowance": "等待账号额度或权益恢复，任务已保留",
   "recovery.waiting.rateLimit": "等待模型服务限流解除",
   "recovery.waiting.quotaReset": "等待模型额度重置",

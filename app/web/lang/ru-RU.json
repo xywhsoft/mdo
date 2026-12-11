@@ -3696,6 +3696,7 @@
   "recovery.waiting.resource": "Ожидание системных ресурсов; задача сохранена",
   "recovery.waiting.account": "Ожидание восстановления аккаунта; задача сохранена",
   "recovery.waiting.model": "Ожидание изменения модели или настроек; задача сохранена",
+  "recovery.waiting.forbidden": "Запрос к модели отклонён; задача сохранена",
   "recovery.waiting.allowance": "Ожидание восстановления лимита или доступа аккаунта",
   "recovery.waiting.rateLimit": "Ожидание снятия ограничения на запросы к модели",
   "recovery.waiting.quotaReset": "Ожидание сброса лимита модели",
