@@ -708,6 +708,32 @@ static xwork_result MdoGoalToolPermissions(void* Data, const xwork_tool_context*
         XWORK_RESOURCE_ACCESS_CONTROL, Binding->Session) ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
 }
 
+static const char* MdoGoalUnexpectedField(const xvalue* Input, const char* Action,
+    const char* const* Fields, size_t Count, char Detail[160])
+{
+    for (size_t i = 0; i < xrtValueCount(Input); ++i) {
+        xstrview Key = {0};
+        xrtValueObjectAt(Input, i, &Key);
+        if (xrtStrEqual(Key, XRT_STR_LITERAL("action"))) continue;
+        size_t Field = 0;
+        while (Field < Count && !xrtStrEqual(Key, xrtStrView(Fields[Field]))) ++Field;
+        if (Field == Count) {
+            if (!Key.Size || Key.Size > 64u)
+                return "Remove unrecognized fields and retry the goal action";
+            for (size_t j = 0; j < Key.Size; ++j) {
+                char Byte = Key.Data[j];
+                if ((Byte < 'a' || Byte > 'z') && (Byte < 'A' || Byte > 'Z') &&
+                    (Byte < '0' || Byte > '9') && Byte != '_' && Byte != '-')
+                    return "Remove unrecognized fields and retry the goal action";
+            }
+            snprintf(Detail, 160u, "goal.%s does not accept field '%.*s'. Remove it and retry.",
+                Action, (int)Key.Size, Key.Data);
+            return Detail;
+        }
+    }
+    return NULL;
+}
+
 static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Context,
     const char* Arguments, xwork_tool_output* Output, xwork_error* Error)
 {
@@ -720,28 +746,42 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
             XWORK_RESULT_OK : XWORK_RESULT_ERROR;
     xvalue* Input = xrtJsonParse(xrtStrView(Arguments));
     char Action[16];
+    char Detail[160];
     MdoGoal Goal;
     bool Changed = false;
     const char* Failure = NULL;
     xrtMutexLock(g_MdoQueueLock);
     if (!MdoGoalRead(Run->Project, Run->Session, &Goal)) Failure = "The goal could not be read";
-    else if (!MdoGoalText(Input, "action", Action, sizeof(Action), true)) Failure = "Choose get, create, or update";
+    else if (xrtValueType(Input) != XVALUE_OBJECT ||
+        !MdoGoalText(Input, "action", Action, sizeof(Action), true))
+        Failure = "Send a JSON object with action set to get, create, or update";
     else if (!strcmp(Action, "get")) {
-        if (xrtValueCount(Input) != 1u) Failure = "get takes only action";
+        Failure = MdoGoalUnexpectedField(Input, Action, NULL, 0u, Detail);
     } else if (!strcmp(Action, "create")) {
+        static const char* const Fields[] = {"objective", "criteria", "next_step", "result"};
+        const char* Unexpected = MdoGoalUnexpectedField(Input, Action, Fields, sizeof(Fields) / sizeof(*Fields), Detail);
+        char Result[16];
         if (!Binding->UserCreate || Goal.Generation != Run->Generation || Goal.Run[0] ||
             (Goal.Status != MDO_GOAL_NONE && Goal.Status != MDO_GOAL_COMPLETE))
             Failure = "Creating a goal requires the current user's explicit long-task request and an available goal slot";
+        else if (Unexpected) Failure = Unexpected;
         else if (!MdoGoalText(Input, "objective", Goal.Objective, sizeof(Goal.Objective), true) ||
-            !MdoGoalNonblank(Goal.Objective) ||
-            !MdoGoalText(Input, "criteria", Goal.Criteria, sizeof(Goal.Criteria), false) ||
-            xrtValueCount(Input) != 2u + (xrtValueObjectHas(Input, XRT_STR_LITERAL("criteria")) ? 1u : 0u))
-            Failure = "Provide the requested objective and its acceptance criteria";
+            !MdoGoalNonblank(Goal.Objective))
+            Failure = "goal.create requires a nonblank objective of at most 8192 UTF-8 bytes";
+        else if (!MdoGoalText(Input, "criteria", Goal.Criteria, sizeof(Goal.Criteria), false))
+            Failure = "goal.create criteria must be text of at most 4096 UTF-8 bytes";
+        else if (!MdoGoalText(Input, "next_step", Goal.Next, sizeof(Goal.Next), false))
+            Failure = "goal.create next_step must be text of at most 4096 UTF-8 bytes";
+        else if (xrtValueObjectHas(Input, XRT_STR_LITERAL("result")) &&
+            (!MdoGoalText(Input, "result", Result, sizeof(Result), true) || strcmp(Result, "progress")))
+            Failure = "Omit result when creating a goal, or use progress. Use goal.update with evidence to report complete or blocked.";
         else {
-            Goal.Evidence[0] = Goal.Next[0] = 0;
+            Goal.Evidence[0] = 0;
             Goal.Tokens = Goal.Budget = Goal.Rounds = Goal.IdleRounds = 0u;
             Goal.Member = MdoAccountMemberIdentity();
             Goal.InterruptedRun[0] = 0;
+            Goal.RecoveryChecked = false;
+            Goal.NewEvidence = Goal.FinishRequested = Goal.BlockRequested = false;
             ++Goal.Generation;
             MdoGoalBind(&Goal, Run, Context->uRunId);
             MdoGoalStatusSet(&Goal, MDO_GOAL_ACTIVE, "");
@@ -750,19 +790,23 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
             else Failure = "The goal could not be saved";
         }
     } else if (!strcmp(Action, "update")) {
+        static const char* const Fields[] = {"generation", "evidence", "next_step", "result"};
+        const char* Unexpected = MdoGoalUnexpectedField(Input, Action, Fields, sizeof(Fields) / sizeof(*Fields), Detail);
         char Evidence[MDO_GOAL_NOTE + 1u], Next[MDO_GOAL_NOTE + 1u], Result[16];
         uint64 Generation;
         if (Goal.Status != MDO_GOAL_ACTIVE || Goal.Generation != Run->Generation ||
             (Goal.Run[0] && strcmp(Goal.Run, Run->Run)))
             Failure = "The goal changed or is paused. Use get to inspect its current state.";
-        else if (!MdoQueueUInt(Input, "generation", &Generation) || Generation != Goal.Generation ||
-            !MdoGoalText(Input, "evidence", Evidence, sizeof(Evidence), true) || !MdoGoalNonblank(Evidence) ||
-            !MdoGoalText(Input, "next_step", Next, sizeof(Next), false) ||
-            !MdoGoalText(Input, "result", Result, sizeof(Result), false) ||
-            (Result[0] && strcmp(Result, "progress") && strcmp(Result, "complete") && strcmp(Result, "blocked")) ||
-            xrtValueCount(Input) != 3u + (xrtValueObjectHas(Input, XRT_STR_LITERAL("result")) ? 1u : 0u) +
-                (xrtValueObjectHas(Input, XRT_STR_LITERAL("next_step")) ? 1u : 0u))
-            Failure = "Provide the current generation and concrete evidence, with an optional result and next step";
+        else if (Unexpected) Failure = Unexpected;
+        else if (!MdoQueueUInt(Input, "generation", &Generation) || Generation != Goal.Generation)
+            Failure = "goal.update requires the current generation. Use goal.get to read it.";
+        else if (!MdoGoalText(Input, "evidence", Evidence, sizeof(Evidence), true) || !MdoGoalNonblank(Evidence))
+            Failure = "goal.update requires nonblank evidence of at most 4096 UTF-8 bytes";
+        else if (!MdoGoalText(Input, "next_step", Next, sizeof(Next), false))
+            Failure = "goal.update next_step must be text of at most 4096 UTF-8 bytes";
+        else if (!MdoGoalText(Input, "result", Result, sizeof(Result), false) ||
+            (Result[0] && strcmp(Result, "progress") && strcmp(Result, "complete") && strcmp(Result, "blocked")))
+            Failure = "goal.update result must be omitted or set to progress, complete, or blocked";
         else {
             if (!Goal.Run[0]) MdoGoalBind(&Goal, Run, Context->uRunId);
             if (strcmp(Goal.Evidence, Evidence)) Goal.NewEvidence = true;
@@ -784,6 +828,12 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
     xrtValueRelease(View);
     return Ok ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
 }
+
+#define MDO_GOAL_UPDATE_PROPERTIES \
+    "\"generation\":{\"type\":\"integer\",\"description\":\"Required for update. Use the generation returned by get or create.\"}," \
+    "\"evidence\":{\"type\":\"string\",\"description\":\"Required for update. Concrete evidence of work, up to 4096 UTF-8 bytes.\"}," \
+    "\"next_step\":{\"type\":\"string\",\"description\":\"Optional step for create or update, up to 4096 UTF-8 bytes.\"}," \
+    "\"result\":{\"enum\":[\"progress\",\"complete\",\"blocked\"],\"description\":\"Optional for update. Omit on create.\"}"
 
 bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char* Session,
     const char* Run, const char* UserPrompt, bool UserOrigin, bool Continuation,
@@ -810,13 +860,19 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
     xwork_tool_definition Tool = {0};
     Tool.sName = "goal";
     Tool.sDescription = Create ?
-        "The current user explicitly requested a long-running goal. Use action create once to save their objective and acceptance criteria, then work on it. Use get and update to read it and record progress." :
+        "The current user explicitly requested a long-running goal. Call create once with objective and optional criteria and next_step. "
+        "Only report the goal as started after create succeeds. Use get to read the goal, and update to record evidence and progress." :
         "Read the active conversation goal with get. Use update with its generation and concrete evidence of work. Set result complete only after checking the acceptance criteria. Use blocked only when progress requires a genuine external change. The host controls scheduling.";
-    Tool.sParametersJson =
-        "{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[\"get\",\"create\",\"update\"]},"
-        "\"generation\":{\"type\":\"integer\"},\"objective\":{\"type\":\"string\"},"
-        "\"criteria\":{\"type\":\"string\"},\"evidence\":{\"type\":\"string\"},"
-        "\"next_step\":{\"type\":\"string\"},\"result\":{\"enum\":[\"progress\",\"complete\",\"blocked\"]}},"
+    Tool.sParametersJson = Create ?
+        "{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[\"get\",\"create\",\"update\"],"
+        "\"description\":\"get: action only. create: objective, optional criteria and next_step. "
+        "update: generation and evidence, optional next_step and result.\"},"
+        "\"objective\":{\"type\":\"string\",\"description\":\"Required for create, up to 8192 UTF-8 bytes.\"},"
+        "\"criteria\":{\"type\":\"string\",\"description\":\"Optional for create, up to 4096 UTF-8 bytes.\"},"
+        MDO_GOAL_UPDATE_PROPERTIES "},\"required\":[\"action\"],\"additionalProperties\":false}" :
+        "{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[\"get\",\"update\"],"
+        "\"description\":\"get: action only. update: generation and evidence, optional next_step and result.\"},"
+        MDO_GOAL_UPDATE_PROPERTIES "},"
         "\"required\":[\"action\"],\"additionalProperties\":false}";
     Tool.uEffects = XWORK_TOOL_EFFECT_SCHEDULE;
     Tool.sSource = "mdo-goals";
@@ -835,3 +891,5 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
     xrtFree(Binding);
     return !Continuation;
 }
+
+#undef MDO_GOAL_UPDATE_PROPERTIES

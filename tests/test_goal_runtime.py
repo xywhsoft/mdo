@@ -25,6 +25,13 @@ def wait_for(probe, description):
 def check(host):
     calls = []
     wire_models = []
+    goal_actions = {}
+    natural_prompt = "开启一项长期任务，"
+    invalid_creates = {
+        "invalid result": ({"result": "complete"}, "Use goal.update with evidence"),
+        "invalid field": ({"evidence": "Not recorded yet"}, "goal.create does not accept field 'evidence'"),
+        "invalid criteria": ({"criteria": 17}, "goal.create criteria must be text"),
+    }
     retry_attempts = 0
     release = threading.Event()
     release.set()
@@ -39,15 +46,22 @@ def check(host):
             current = payload["messages"][-1]
             content = current.get("content", "")
             arguments = None
-            goal_tool = any(tool["function"]["name"] == "goal"
-                            for tool in payload.get("tools", []) if tool["type"] == "function")
+            goal_tool = next((tool["function"] for tool in payload.get("tools", [])
+                              if tool["type"] == "function" and tool["function"]["name"] == "goal"), None)
             if current["role"] == "user":
-                if content.startswith("开启一项长期任务") and goal_tool:
-                    arguments = dict(action="create", objective="Natural goal fixture")
+                if goal_tool:
+                    goal_actions[content] = goal_tool["parameters"]["properties"]["action"]
+                if content.startswith(natural_prompt) and goal_tool:
+                    arguments = dict(action="create", objective="Natural goal fixture",
+                                     criteria="Fixture acceptance criteria", next_step="Run the first fixture",
+                                     result="progress")
+                    case = invalid_creates.get(content.removeprefix(natural_prompt))
+                    if case:
+                        arguments.update(case[0])
                 elif "finish fixture" in content and goal_tool:
                     arguments = dict(action="update", generation=1,
                                      evidence="Fixture test exited with code 0.", result="complete")
-            calls.append((content, goal_tool))
+            calls.append((content, bool(goal_tool)))
             wire_models.append(payload["model"])
             release.wait(20)
             if current["role"] == "user" and "temporary model error fixture" in content:
@@ -142,6 +156,11 @@ def check(host):
                 goal = call("GET", path + "/goal")[0]["data"]
                 return goal if goal["status"] == expected and not goal["running"] else None
 
+            def tool_result(path):
+                events = call("GET", path + "/events")[0]["data"]["items"]
+                return next((event for event in events
+                             if event["kind"] == "tool_done" and event["tool_name"] == "goal"), None)
+
             def restart(previous, log):
                 if previous:
                     previous.kill()
@@ -200,9 +219,26 @@ def check(host):
                     assert result["tokens"] == 15 and len(calls) == before + 1, result
 
                     natural = session("Natural language")
-                    call("POST", natural + "/runs", {"prompt": "开启一项长期任务，完成测试"}, 202)
+                    prompt = natural_prompt + "完成测试"
+                    call("POST", natural + "/runs", {"prompt": prompt}, 202)
+                    started = wait_for(lambda: tool_result(natural), "Natural goal did not call its tool")
+                    assert started["success"], started
                     blocked = wait_for(lambda: state(natural, "blocked"), "Idle turns did not stop")
                     assert blocked["objective"] == "Natural goal fixture" and blocked["reason"] == "no_progress"
+                    assert blocked["criteria"] == "Fixture acceptance criteria", blocked
+                    assert blocked["next_step"] == "Run the first fixture" and blocked["evidence"] == "", blocked
+                    assert "create: objective" in goal_actions[prompt]["description"], goal_actions[prompt]
+                    continuation_actions = next(action for content, action in goal_actions.items()
+                                                if "finish fixture" in content)
+                    assert continuation_actions["enum"] == ["get", "update"], continuation_actions
+
+                    for case, (_, message) in invalid_creates.items():
+                        invalid = session(case)
+                        call("POST", invalid + "/runs", {"prompt": natural_prompt + case}, 202)
+                        rejected = wait_for(lambda: tool_result(invalid), f"Missing goal rejection for {case}")
+                        assert not rejected["success"] and message in rejected["text"], rejected
+                        absent = state(invalid, "none")
+                        assert absent and absent["generation"] == 0, absent
 
                     priority = session("Queue priority")
                     before = len(calls)
