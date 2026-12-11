@@ -3,6 +3,91 @@ from pathlib import Path
 import argparse,difflib,hashlib,json,re,subprocess
 ROOT=Path(__file__).resolve().parents[2]
 
+def apply_close_confirmation(change):
+    name = 'src/webview/xs_app_window.c'
+    change(name, 'enum { XS_APP_CLOSE_STOP = 0, XS_APP_CLOSE_HIDE };',
+        'enum { XS_APP_CLOSE_STOP = 0, XS_APP_CLOSE_HIDE };\n'
+        'enum { XS_APP_TEST_AUTOCLOSE = 1 }; /* WM_CLOSE wParam used by the QA timer */')
+    change(name, '\tchar\t\t\tsTitle[128];',
+        '\tchar\t\t\tsTitle[128];\n\twchar_t\t\t\tsCloseConfirm[512];\n'
+        '\tbool\t\t\tbConfirmingClose; /* UI thread only */')
+    change(name, 'static DWORD WINAPI app_ui_thread(LPVOID pParam)', '''static LRESULT CALLBACK app_close_confirm_proc(HWND hWnd, UINT uMsg,
+	WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR data)
+{
+	XS_AppWindow* pWin = (XS_AppWindow*)data;
+
+	if (uMsg == WM_NCDESTROY)
+		RemoveWindowSubclass(hWnd, app_close_confirm_proc, id);
+	if (uMsg == WM_CLOSE && wParam != XS_APP_TEST_AUTOCLOSE && !g_XS_Stop
+		&& InterlockedCompareExchange(&pWin->iNavState, 0, 0) != XS_APP_NAV_SHUTDOWN) {
+		wchar_t sTitle[128] = {0};
+		if (pWin->bConfirmingClose) return 0;
+		GetWindowTextW(hWnd, sTitle, sizeof sTitle / sizeof *sTitle);
+		pWin->bConfirmingClose = true;
+		int iAnswer = MessageBoxW(hWnd, pWin->sCloseConfirm, sTitle,
+			MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
+		pWin->bConfirmingClose = false;
+		if (iAnswer != IDOK || !IsWindow(hWnd)) return 0;
+	}
+	return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+}
+
+static DWORD WINAPI app_ui_thread(LPVOID pParam)''')
+    change(name, '\txws_install(pWin->hWnd,pWin->sStateFile);',
+        '\txws_install(pWin->hWnd,pWin->sStateFile);\n'
+        '\tif (pWin->hWnd && pWin->iClose == XS_APP_CLOSE_STOP && pWin->sCloseConfirm[0])\n'
+        '\t\tSetWindowSubclass(pWin->hWnd, app_close_confirm_proc, (UINT_PTR)pWin, (DWORD_PTR)pWin);')
+    change(name, '\t\tchar sClose[16], sFallback[16];',
+        '\t\tchar sClose[16], sFallback[16], sCloseConfirm[512];')
+    change(name, '\t\t\tapp_cfg_str(pCfg, "close", sClose, sizeof sClose, "stop");',
+        '\t\t\tapp_cfg_str(pCfg, "close", sClose, sizeof sClose, "stop");\n'
+        '\t\t\tapp_cfg_str(pCfg, "close_confirm", sCloseConfirm, sizeof sCloseConfirm, "");\n'
+        '\t\t\tif (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sCloseConfirm, -1,\n'
+        '\t\t\t\tpWin->sCloseConfirm, sizeof pWin->sCloseConfirm / sizeof *pWin->sCloseConfirm))\n'
+        '\t\t\t\tpWin->sCloseConfirm[0] = 0;')
+    change(name, 'PostMessageW(pWin->hWnd, WM_CLOSE, 0, 0);',
+        'PostMessageW(pWin->hWnd, WM_CLOSE, XS_APP_TEST_AUTOCLOSE, 0);')
+
+    name = 'src/webview/xs_linux_window.c'
+    change(name, '#include <spawn.h>', '#include <spawn.h>\n#include <stdlib.h>')
+    change(name, '        char* Close = Config ? app_cfg_profile_text(Config, "close") : NULL;',
+        '        char* Close = Config ? app_cfg_profile_text(Config, "close") : NULL;\n'
+        '        char* CloseConfirm = Config ? app_cfg_profile_text(Config, "close_confirm") : NULL;')
+    change(name, 'Close ? Close : "stop", StateFile ? StateFile : "", NULL};',
+        'Close ? Close : "stop", StateFile ? StateFile : "", CloseConfirm ? CloseConfirm : "", NULL};')
+    change(name, 'xrtFree(Title); xrtFree(Close);',
+        'xrtFree(Title); xrtFree(Close); xrtFree(CloseConfirm);')
+
+    name = 'src/webview/xs_linux_ui.c'
+    change(name, 'static gboolean HideOnClose;',
+        'static gboolean HideOnClose;\nstatic const char* CloseConfirm;\nstatic GtkWidget* CloseDialog;')
+    change(name, 'static gboolean CloseWindow(GtkWidget* Widget, GdkEvent* Event, gpointer Data)',
+        '''static void CloseResponse(GtkDialog* Dialog, gint Response, gpointer Data)
+{
+    (void)Data;
+    CloseDialog = NULL;
+    gtk_widget_destroy(GTK_WIDGET(Dialog));
+    if (Response == GTK_RESPONSE_OK) { Notify('C'); gtk_main_quit(); }
+}
+static gboolean CloseWindow(GtkWidget* Widget, GdkEvent* Event, gpointer Data)''')
+    change(name, '    if (HideOnClose) { gtk_widget_hide(Widget); return TRUE; }',
+        '''    if (HideOnClose) { gtk_widget_hide(Widget); return TRUE; }
+    if (CloseConfirm && *CloseConfirm) {
+        if (CloseDialog) { gtk_window_present(GTK_WINDOW(CloseDialog)); return TRUE; }
+        CloseDialog = gtk_message_dialog_new(GTK_WINDOW(Widget),
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
+            GTK_BUTTONS_OK_CANCEL, "%s", CloseConfirm);
+        gtk_window_set_title(GTK_WINDOW(CloseDialog), gtk_window_get_title(GTK_WINDOW(Widget)));
+        gtk_dialog_set_default_response(GTK_DIALOG(CloseDialog), GTK_RESPONSE_CANCEL);
+        g_signal_connect(CloseDialog, "response", G_CALLBACK(CloseResponse), NULL);
+        gtk_widget_show(CloseDialog);
+        return TRUE;
+    }''')
+    change(name, 'if ((argc != 9 && argc != 10) || fcntl', 'if (argc < 9 || argc > 11 || fcntl')
+    change(name, 'WindowStateInstall(argc==10?argv[9]:NULL,Geometry.min_width,Geometry.min_height);',
+        'WindowStateInstall(argc>=10?argv[9]:NULL,Geometry.min_width,Geometry.min_height);\n'
+        '    CloseConfirm = argc == 11 ? argv[10] : NULL;')
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source',type=Path,help='Existing Git checkout containing the pinned xs revision')
@@ -76,6 +161,7 @@ def main():
     change(name,'if (argc != 9 || fcntl','if ((argc != 9 && argc != 10) || fcntl')
     change(name,'    HideOnClose = !strcmp(argv[8], "hide");','    WindowStateInstall(argc==10?argv[9]:NULL,Geometry.min_width,Geometry.min_height);\n    HideOnClose = !strcmp(argv[8], "hide");')
     change(name,'    gtk_widget_destroy(AppWindow); g_object_unref(Context);','    WindowStateFinish();\n    gtk_widget_destroy(AppWindow); g_object_unref(Context);')
+    apply_close_confirmation(change)
     for header in ['xs_browser.inc.hpp','xs_window_geometry.h','xs_window_state_win.h','xs_window_state_gtk.h','xs_browser_fallback_win.h']:
         files['src/webview/'+header]=('',(ROOT/'tools/native'/header).read_text(encoding='utf-8'))
     # Replace only owned WebView sections. Other fixes may have been appended

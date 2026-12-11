@@ -24,6 +24,7 @@
         "url": "/",
         "devtools": false,
         "close": "stop",
+        "close_confirm": "关闭窗口会退出墨斗，正在运行的任务也会停止。已保存的会话和进度会保留。\n\n确定要退出吗？",
         "profile_dir": {
           "argument": "--home",
           "environment": "MDO_HOME",

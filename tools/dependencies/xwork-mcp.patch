@@ -5226,7 +5226,7 @@ index 1d0c782..9128d07 100644
  
  void xsWvRun(void* pWebview)
 diff --git a/src/webview/xs_app_window.c b/src/webview/xs_app_window.c
-index 293534e..c22490e 100644
+index 293534e..a78b5d1 100644
 --- a/src/webview/xs_app_window.c
 +++ b/src/webview/xs_app_window.c
 @@ -18,6 +18,8 @@
@@ -5238,7 +5238,7 @@ index 293534e..c22490e 100644
  
  /* webview_impl.cpp 提供的 C ABI 出口（webview 库薄封装，语义一致） */
  extern void* xsWvCreate(int iDebug, const char* sProfileDir);
-@@ -31,6 +33,7 @@ extern void xsWvSetTitle(void* pWebview, const char* sTitle);
+@@ -31,6 +33,7 @@
  extern void xsWvSetSize(void* pWebview, int iWidth, int iHeight, int iHint);
  extern void* xsWvGetWindow(void* pWebview);
  extern int xsWvEnableDirectoryDrop(void* pWebview, const char* sUrl);
@@ -5246,8 +5246,20 @@ index 293534e..c22490e 100644
  
  /* TCC 探测契约（/xs/xs_webview.h + import_webview.inc）：只回答构建期事实 */
  int xsWebviewAvailable(void)
-@@ -260,16 +263,21 @@ typedef struct XS_AppWindow {
+@@ -242,6 +245,7 @@
+  * ============================================================ */
+ 
+ enum { XS_APP_CLOSE_STOP = 0, XS_APP_CLOSE_HIDE };
++enum { XS_APP_TEST_AUTOCLOSE = 1 }; /* WM_CLOSE wParam used by the QA timer */
+ enum { XS_APP_FB_ASK = 0, XS_APP_FB_SILENT, XS_APP_FB_HEADLESS };
+ 
+ /* 前端导航状态：主线程只写状态与缓冲（Interlocked 全屏障保序），
+@@ -258,18 +262,25 @@
+ 	HWND			hWnd;		/* 同上 */
+ 	WNDPROC			pOrigProc;	/* close=hide 子类化原_proc */
  	char			sTitle[128];
++	wchar_t			sCloseConfirm[512];
++	bool			bConfirmingClose; /* UI thread only */
  	char			sTargetUrl[1024];	/* 状态缓冲：写缓冲在置状态之前 */
  	char			sFailPage[2560];
 +	char*			sStateFile;
@@ -5268,7 +5280,35 @@ index 293534e..c22490e 100644
  static HANDLE g_hSingleMutex, g_hWakeEvent;
  static void* g_pWaitRegistration;
  
-@@ -376,10 +384,11 @@ static DWORD WINAPI app_ui_thread(LPVOID pParam)
+@@ -369,6 +380,27 @@
+ 	return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+ }
+ 
++static LRESULT CALLBACK app_close_confirm_proc(HWND hWnd, UINT uMsg,
++	WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR data)
++{
++	XS_AppWindow* pWin = (XS_AppWindow*)data;
++
++	if (uMsg == WM_NCDESTROY)
++		RemoveWindowSubclass(hWnd, app_close_confirm_proc, id);
++	if (uMsg == WM_CLOSE && wParam != XS_APP_TEST_AUTOCLOSE && !g_XS_Stop
++		&& InterlockedCompareExchange(&pWin->iNavState, 0, 0) != XS_APP_NAV_SHUTDOWN) {
++		wchar_t sTitle[128] = {0};
++		if (pWin->bConfirmingClose) return 0;
++		GetWindowTextW(hWnd, sTitle, sizeof sTitle / sizeof *sTitle);
++		pWin->bConfirmingClose = true;
++		int iAnswer = MessageBoxW(hWnd, pWin->sCloseConfirm, sTitle,
++			MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
++		pWin->bConfirmingClose = false;
++		if (iAnswer != IDOK || !IsWindow(hWnd)) return 0;
++	}
++	return DefSubclassProc(hWnd, uMsg, wParam, lParam);
++}
++
+ static DWORD WINAPI app_ui_thread(LPVOID pParam)
+ {
+ 	XS_AppWindow* pWin = (XS_AppWindow*)pParam;
+@@ -376,10 +408,11 @@
  
  	/* webview 官方契约：STA 前置（设计 §14 M0 记录第 3 条） */
  	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -5281,11 +5321,13 @@ index 293534e..c22490e 100644
  		CoUninitialize();
  		if ( pWin->iClose == XS_APP_CLOSE_STOP )
  			InterlockedDecrement(&g_iLiveStopWindows);
-@@ -398,10 +407,12 @@ static DWORD WINAPI app_ui_thread(LPVOID pParam)
+@@ -398,10 +431,14 @@
  		pWin->pOrigProc = (WNDPROC)SetWindowLongPtrW(pWin->hWnd,
  			GWLP_WNDPROC, (LONG_PTR)app_wnd_proc);
  	}
 +	xws_install(pWin->hWnd,pWin->sStateFile);
++	if (pWin->hWnd && pWin->iClose == XS_APP_CLOSE_STOP && pWin->sCloseConfirm[0])
++		SetWindowSubclass(pWin->hWnd, app_close_confirm_proc, (UINT_PTR)pWin, (DWORD_PTR)pWin);
  	/* 创建完成，自查导航状态：早于本线程完成的通知在此生效 */
  	iState = InterlockedCompareExchange(&pWin->iNavState, 0, 0);
  	if ( iState == XS_APP_NAV_URL ) {
@@ -5294,7 +5336,7 @@ index 293534e..c22490e 100644
  		pWin->iDirectoryDropChecked = 1;
  		xsWvNavigate((void*)pWin->pWebview, pWin->sTargetUrl);
  	} else if ( iState == XS_APP_NAV_FAIL )
-@@ -416,7 +427,8 @@ static DWORD WINAPI app_ui_thread(LPVOID pParam)
+@@ -416,7 +453,8 @@
  	pWin->pWebview = NULL;
  	CoUninitialize();
  	if ( pWin->iClose == XS_APP_CLOSE_STOP
@@ -5304,7 +5346,7 @@ index 293534e..c22490e 100644
  		XS_RequestStop();	/* 全部 stop 型窗口已关闭：请求优雅停机 */
  	}
  	pWin->iAlive = 0;
-@@ -429,6 +441,7 @@ static void app_job_navigate(void* pWv, void* pArg)
+@@ -429,6 +467,7 @@
  	XS_AppWindow* pWin = (XS_AppWindow*)pArg;
  	if ( !pWin->iDirectoryDropChecked ) {
  		xsWvEnableDirectoryDrop(pWv, pWin->sTargetUrl);
@@ -5312,7 +5354,7 @@ index 293534e..c22490e 100644
  		pWin->iDirectoryDropChecked = 1;
  	}
  	xsWvNavigate(pWv, pWin->sTargetUrl);
-@@ -479,6 +492,8 @@ static VOID CALLBACK app_wake_cb(PVOID pParam, BOOLEAN bTimeout)
+@@ -479,6 +518,8 @@
  	for ( i = 0; i < g_iWindowCount; i++ ) {
  		XS_AppWindow* pWin = &g_tWindows[i];
  
@@ -5321,7 +5363,16 @@ index 293534e..c22490e 100644
  		if ( pWin->iClose == XS_APP_CLOSE_HIDE && pWin->iAlive
  			&& pWin->hWnd != NULL ) {
  			app_dispatch(pWin, app_job_show, pWin->hWnd);
-@@ -622,21 +637,26 @@ bool XS_AppWindowBoot(XS_App* pApp)
+@@ -537,7 +578,7 @@
+ 		XS_AppWindow* pWin = &g_tWindows[i];
+ 
+ 		if ( pWin->hWnd != NULL )
+-			PostMessageW(pWin->hWnd, WM_CLOSE, 0, 0);
++			PostMessageW(pWin->hWnd, WM_CLOSE, XS_APP_TEST_AUTOCLOSE, 0);
+ 		else if ( pWin->pWebview != NULL )
+ 			app_dispatch(pWin, app_job_terminate, NULL);
+ 	}
+@@ -622,21 +663,26 @@
  	XS_ServerInfo* pFirst = app_first_server(pApp);
  	xvalue* pWin;
  	char sFallback[16];
@@ -5351,7 +5402,7 @@ index 293534e..c22490e 100644
  	if ( iFallback == XS_APP_FB_HEADLESS ) {
  		printf("[xs] app: WebView2 Runtime missing, headless "
  			"(install_fallback=headless)\n");
-@@ -647,14 +667,14 @@ bool XS_AppWindowBoot(XS_App* pApp)
+@@ -647,14 +693,14 @@
  			L"系统缺少 WebView2 运行时（约 240 MB），需要联网下载安装。\n"
  			L"现在安装吗？（取消则转为浏览器访问）",
  			L"xs", MB_OKCANCEL | MB_ICONQUESTION) != IDOK ) {
@@ -5370,12 +5421,12 @@ index 293534e..c22490e 100644
  	}
  	printf("[xs] app: WebView2 Runtime installed\n");
  	return true;
-@@ -668,20 +688,27 @@ void XS_AppWindowOpen(XS_App* pApp)
+@@ -668,20 +714,27 @@
  		XS_ServerInfo* pServer = pApp->Servers[i];
  		XS_AppWindow* pWin;
  		xvalue* pCfg;
 -		char sClose[16];
-+		char sClose[16], sFallback[16];
++		char sClose[16], sFallback[16], sCloseConfirm[512];
  
  		if ( pServer == NULL || !pServer->Enabled || !XS_ServerIsApp(pServer) )
  			continue;
@@ -5400,7 +5451,18 @@ index 293534e..c22490e 100644
  			app_cfg_str(pCfg, "title", pWin->sTitle, sizeof pWin->sTitle, "xs app");
  			app_cfg_str(pCfg, "url", pWin->sTargetUrl, sizeof pWin->sTargetUrl, "/");
  			pWin->iWidth = app_cfg_int(pCfg, "width", 1280, 200, 32767);
-@@ -707,6 +734,8 @@ void XS_AppWindowOpen(XS_App* pApp)
+@@ -690,6 +743,10 @@
+ 			pWin->iMinHeight = app_cfg_int(pCfg, "min_height", 0, 0, 32767);
+ 			pWin->iDebug = app_cfg_bool(pCfg, "devtools", 0);
+ 			app_cfg_str(pCfg, "close", sClose, sizeof sClose, "stop");
++			app_cfg_str(pCfg, "close_confirm", sCloseConfirm, sizeof sCloseConfirm, "");
++			if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sCloseConfirm, -1,
++				pWin->sCloseConfirm, sizeof pWin->sCloseConfirm / sizeof *pWin->sCloseConfirm))
++				pWin->sCloseConfirm[0] = 0;
+ 			pWin->iClose = strcmp(sClose, "hide") == 0
+ 				? XS_APP_CLOSE_HIDE : XS_APP_CLOSE_STOP;
+ 		}
+@@ -707,6 +764,8 @@
  		if ( pWin->hThread == NULL ) {
  			printf("[xs] app '%s': UI thread create failed, headless\n",
  				pServer->Name);
@@ -5409,7 +5471,7 @@ index 293534e..c22490e 100644
  			xrtFree(pWin->sProfileDir);
  			pWin->sProfileDir = NULL;
  			if ( pWin->iClose == XS_APP_CLOSE_STOP )
-@@ -714,7 +743,6 @@ void XS_AppWindowOpen(XS_App* pApp)
+@@ -714,7 +773,6 @@
  			pWin->iAlive = 0;
  			continue;
  		}
@@ -5417,7 +5479,7 @@ index 293534e..c22490e 100644
  		printf("[xs] app '%s': frontend window loading (close=%s)\n",
  			pServer->Name, pWin->iClose == XS_APP_CLOSE_HIDE ? "hide" : "stop");
  	}
-@@ -760,6 +788,7 @@ void XS_AppWindowNavigate(XS_App* pApp)
+@@ -760,6 +818,7 @@
  		 * 后自查生效；若窗口已就绪则直接 dispatch 导航 */
  		snprintf(pWin->sTargetUrl, sizeof pWin->sTargetUrl, "%s", sUrl);
  		InterlockedExchange(&pWin->iNavState, XS_APP_NAV_URL);
@@ -5425,7 +5487,7 @@ index 293534e..c22490e 100644
  		if ( pWin->iAlive && pWin->pWebview != NULL )
  			app_dispatch(pWin, app_job_navigate, pWin);
  		printf("[xs] app '%s': frontend ready -> %s\n",
-@@ -813,6 +842,7 @@ void XS_AppWindowClose(void)
+@@ -813,6 +872,7 @@
  			g_tWindows[i].hThread = NULL;
  			/* A timed-out UI thread still reads this path during creation. */
  			if ( iWait == WAIT_OBJECT_0 ) {
@@ -8974,10 +9036,10 @@ index 0000000..46a948a
 +  KillTimer(view->window,xb_world_timer);xb_world_views.erase(view->window);
 +}
 diff --git a/src/webview/xs_linux_ui.c b/src/webview/xs_linux_ui.c
-index 9d3a5cb..0702fbe 100644
+index 9d3a5cb..e6b4748 100644
 --- a/src/webview/xs_linux_ui.c
 +++ b/src/webview/xs_linux_ui.c
-@@ -14,6 +14,7 @@
+@@ -14,21 +14,42 @@
  #include "xs_linux_webkit.h"
  
  static GtkWidget* AppWindow;
@@ -8985,24 +9047,60 @@ index 9d3a5cb..0702fbe 100644
  static WebKitWebView* View;
  static GByteArray* Input;
  static char* Origin;
-@@ -159,7 +160,7 @@ static gboolean StopSignal(gpointer Data) { (void)Data; gtk_main_quit(); return
+ static char* LastUrl;
+ static gboolean HideOnClose;
++static const char* CloseConfirm;
++static GtkWidget* CloseDialog;
+ static guint Recoveries;
+ 
+ static void Notify(char Event)
+ {
+     (void)send(198, &Event, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+ }
++static void CloseResponse(GtkDialog* Dialog, gint Response, gpointer Data)
++{
++    (void)Data;
++    CloseDialog = NULL;
++    gtk_widget_destroy(GTK_WIDGET(Dialog));
++    if (Response == GTK_RESPONSE_OK) { Notify('C'); gtk_main_quit(); }
++}
+ static gboolean CloseWindow(GtkWidget* Widget, GdkEvent* Event, gpointer Data)
+ {
+     (void)Event; (void)Data;
+     if (HideOnClose) { gtk_widget_hide(Widget); return TRUE; }
++    if (CloseConfirm && *CloseConfirm) {
++        if (CloseDialog) { gtk_window_present(GTK_WINDOW(CloseDialog)); return TRUE; }
++        CloseDialog = gtk_message_dialog_new(GTK_WINDOW(Widget),
++            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
++            GTK_BUTTONS_OK_CANCEL, "%s", CloseConfirm);
++        gtk_window_set_title(GTK_WINDOW(CloseDialog), gtk_window_get_title(GTK_WINDOW(Widget)));
++        gtk_dialog_set_default_response(GTK_DIALOG(CloseDialog), GTK_RESPONSE_CANCEL);
++        g_signal_connect(CloseDialog, "response", G_CALLBACK(CloseResponse), NULL);
++        gtk_widget_show(CloseDialog);
++        return TRUE;
++    }
+     Notify('C'); gtk_main_quit(); return TRUE;
+ }
+ static void ErrorPage(const char* Error)
+@@ -159,7 +180,7 @@
  
  int main(int argc, char** argv)
  {
 -    if (argc != 9 || fcntl(198, F_GETFD) < 0) return 2;
-+    if ((argc != 9 && argc != 10) || fcntl(198, F_GETFD) < 0) return 2;
++    if (argc < 9 || argc > 11 || fcntl(198, F_GETFD) < 0) return 2;
      /* The control descriptor must not leak into WebKit children or xdg-open. */
      fcntl(198, F_SETFD, FD_CLOEXEC);
      gchar* Cache = g_build_filename(argv[1], "cache", NULL);
-@@ -186,6 +187,7 @@ int main(int argc, char** argv)
+@@ -186,6 +207,8 @@
      gtk_window_set_default_size(GTK_WINDOW(AppWindow), atoi(argv[3]), atoi(argv[4]));
      GdkGeometry Geometry = {0}; Geometry.min_width = atoi(argv[5]); Geometry.min_height = atoi(argv[6]);
      gtk_window_set_geometry_hints(GTK_WINDOW(AppWindow), NULL, &Geometry, GDK_HINT_MIN_SIZE);
-+    WindowStateInstall(argc==10?argv[9]:NULL,Geometry.min_width,Geometry.min_height);
++    WindowStateInstall(argc>=10?argv[9]:NULL,Geometry.min_width,Geometry.min_height);
++    CloseConfirm = argc == 11 ? argv[10] : NULL;
      HideOnClose = !strcmp(argv[8], "hide");
      View = WEBKIT_WEB_VIEW(webkit_web_view_new_with_context(Context));
      WebKitSettings* Settings = webkit_web_view_get_settings(View);
-@@ -204,6 +206,7 @@ int main(int argc, char** argv)
+@@ -204,6 +227,7 @@
      g_unix_signal_add(SIGINT, StopSignal, NULL);
      webkit_web_view_load_html(View, "<!doctype html><meta charset=utf-8><style>body{background:#202020;color:#eee;font:16px sans-serif;padding:40px}</style><p>Starting application…</p>", NULL);
      gtk_widget_show_all(AppWindow); Notify('R'); gtk_main();
@@ -9011,10 +9109,18 @@ index 9d3a5cb..0702fbe 100644
      g_byte_array_unref(Input); g_free(Origin); g_free(LastUrl); close(198);
      return 0;
 diff --git a/src/webview/xs_linux_window.c b/src/webview/xs_linux_window.c
-index c4c1c31..42e8f7c 100644
+index c4c1c31..aa0d15a 100644
 --- a/src/webview/xs_linux_window.c
 +++ b/src/webview/xs_linux_window.c
-@@ -123,11 +123,13 @@ void XS_AppWindowOpen(XS_App* App)
+@@ -6,6 +6,7 @@
+ #include <fcntl.h>
+ #include <poll.h>
+ #include <spawn.h>
++#include <stdlib.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/wait.h>
+@@ -123,14 +124,17 @@
          XS_ServerInfo* Server = App->Servers[Index];
          if (!Server || !Server->Enabled || !XS_ServerIsApp(Server)) continue;
          xvalue* Config = Server->Custom ? xrtValueObjectGet(Server->Custom, XRT_STR_LITERAL("window")) : NULL;
@@ -9029,21 +9135,25 @@ index c4c1c31..42e8f7c 100644
          char* Helper = Profile ? WindowHelper(Profile) : NULL;
          char* Title = Config ? app_cfg_profile_text(Config, "title") : NULL;
          char* Close = Config ? app_cfg_profile_text(Config, "close") : NULL;
-@@ -142,7 +144,7 @@ void XS_AppWindowOpen(XS_App* App)
++        char* CloseConfirm = Config ? app_cfg_profile_text(Config, "close_confirm") : NULL;
+         int Pair[2] = {-1, -1};
+         if (Helper && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, Pair) == 0) {
+             char Width[20], Height[20], MinWidth[20], MinHeight[20];
+@@ -142,7 +146,7 @@
              if (Config) xrtValueGetBool(xrtValueObjectGet(Config, XRT_STR_LITERAL("devtools")), &Debug);
              char* Arguments[] = {Helper, Profile, Title ? Title : Server->Name,
                  Width, Height, MinWidth, MinHeight, Debug ? "1" : "0",
 -                Close ? Close : "stop", NULL};
-+                Close ? Close : "stop", StateFile ? StateFile : "", NULL};
++                Close ? Close : "stop", StateFile ? StateFile : "", CloseConfirm ? CloseConfirm : "", NULL};
              posix_spawn_file_actions_t Actions;
              int Error = posix_spawn_file_actions_init(&Actions);
              bool Initialized = Error == 0;
-@@ -162,7 +164,7 @@ void XS_AppWindowOpen(XS_App* App)
+@@ -162,7 +166,7 @@
                  printf("[xs] Linux window could not start: %s\n", strerror(Error));
              }
          } else printf("[xs] Linux window extraction/socket failed; using browser/service mode\n");
 -        xrtFree(Helper); xrtFree(Profile); xrtFree(Title); xrtFree(Close);
-+        xrtFree(StateFile); xrtFree(Helper); xrtFree(Profile); xrtFree(Title); xrtFree(Close);
++        xrtFree(StateFile); xrtFree(Helper); xrtFree(Profile); xrtFree(Title); xrtFree(Close); xrtFree(CloseConfirm);
      }
  }
  

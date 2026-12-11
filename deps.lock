@@ -79,7 +79,7 @@
   },
   "sdk_overlay": {
     "path": "tools/dependencies/xwork-mcp.patch",
-    "sha256": "ed10a80a9711310fe5cd6cd3962f109ff1f1312e46a74aeb075173d8a4eb6483",
+    "sha256": "8ed4338090d3f232e6736f1fa1fc7111552dd4ca49c34605f203151200a15eb7",
     "base_commit": "e9a3551a5a533de34e2ca4291a8def71612fbf35",
     "purpose": "Pinned XRT agent exports, native browser automation, lifecycle/transfer guards and model media compatibility",
     "xrt_single_header_sha256": "1dcba425a378d4e29504d1fbec721f90b544b687e39d44221a35937e7fc5834a",
