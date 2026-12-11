@@ -23,11 +23,14 @@ let items = ["First", "Middle", "Last"].map((label, index) => ({
   text: `${label} ${"long text ".repeat(25)}`,
   state: "pending", attachments: [], priority: false,
 }));
-let deleteCalls = 0;
+let deleteCalls = 0, settle;
 window.fetch = async (url, options = {}) => {
   if (options.method === "DELETE") {
     deleteCalls += 1;
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    const accepted = await new Promise(resolve => { settle = resolve; });
+    if (!accepted) return new Response(JSON.stringify({ ok: false,
+      error: { code: "queue_state_conflict", message: "Queue item changed" } }),
+    { status: 409, headers: { "Content-Type": "application/json" } });
     items = items.filter((item) => !String(url).endsWith(`/${item.id}`));
   }
   return new Response(JSON.stringify({ ok: true, data: { items } }), {
@@ -48,32 +51,38 @@ try {
   const remove = middle.querySelector("button[data-queue-index]");
   remove.focus({ preventScroll: true });
   remove.click();
-  const during = document.activeElement;
-  const focusHeldWhileBusy = during.dataset.queueFocus === "2".repeat(32) &&
-    during.getAttribute("aria-disabled") === "true";
-  during.click();
-  await new Promise((resolve) => setTimeout(resolve, 60));
   list = container.querySelector(".prompt-queue-list");
   const next = list.children[1];
   const nextTop = next.getBoundingClientRect().top -
     list.getBoundingClientRect().top;
   const focusedId = document.activeElement?.dataset.queueFocus;
-  const firstRemovalWorks = items.length === 2 && deleteCalls === 1 && focusHeldWhileBusy &&
+  const firstRemovalWorks = items.length === 3 && list.children.length === 2 &&
     next.dataset.queueItemId === "3".repeat(32) &&
     Math.abs(nextTop) <= 1 && focusedId === "3".repeat(32);
   document.activeElement.click();
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  const bothRemovedBeforeAck = container.querySelector(".prompt-queue-list").children.length === 1;
+  async function waitFor(predicate) {
+    for (let i = 0; i < 90 && !predicate(); ++i) await new Promise(requestAnimationFrame);
+    if (!predicate()) throw new Error("Deletion fixture did not advance");
+  }
+  await waitFor(() => deleteCalls === 1 && settle);
+  settle(true);
+  await waitFor(() => deleteCalls === 2);
+  const noResurrection = container.querySelector(".prompt-queue-list").children.length === 1;
+  settle(false);
+  await waitFor(() => !queue.hasInFlight());
   list = container.querySelector(".prompt-queue-list");
   const viewport = list.getBoundingClientRect();
   const focused = document.activeElement;
   const focusBounds = focused.getBoundingClientRect();
   const priorFocusVisible = focusBounds.top >= viewport.top - 1 &&
     focusBounds.bottom <= viewport.bottom + 1;
-  const passed = firstRemovalWorks && items.length === 1 && deleteCalls === 2 &&
+  const passed = firstRemovalWorks && bothRemovedBeforeAck && noResurrection &&
+    items.length === 2 && list.children[1].dataset.queueItemId === "3".repeat(32) && deleteCalls === 2 &&
     focused.dataset.queueFocus === "1".repeat(32) && priorFocusVisible;
   output.dataset.passed = String(passed);
   output.textContent = JSON.stringify({ passed, count: items.length,
-    deleteCalls, focusHeldWhileBusy, nextTop, focusedId,
+    deleteCalls, bothRemovedBeforeAck, noResurrection, nextTop, focusedId,
     priorFocusVisible, finalScrollTop: list.scrollTop }, null, 2);
 } catch (error) {
   output.dataset.passed = "false";

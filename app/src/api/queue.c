@@ -369,8 +369,7 @@ static bool MdoQueueReceiptClaim(const char* ProjectId,
         MdoHomeAtomicWrite(Path, Bytes, (size_t)Written, false);
 }
 
-static bool MdoQueueRead(const char* Path, const char* ProjectId,
-    const char* SessionId, MdoQueue* Queue)
+static bool MdoQueueLoad(const char* Path, MdoQueue* Queue)
 {
     bool Exists = false, Ok = false;
     xfileinfo Info;
@@ -386,48 +385,60 @@ static bool MdoQueueRead(const char* Path, const char* ProjectId,
          xrtReadFull(File, Bytes, (size_t)Info.Size, NULL)) ) {
         Bytes[Info.Size] = '\0';
         Ok = MdoQueueParse(xrtStrViewN(Bytes, (size_t)Info.Size), Queue);
-        if ( Ok ) {
-            size_t i;
-            for ( i = 0u; i < Queue->Count; ++i ) {
-                bool ReceiptExists;
-                char ReceiptRunId[MDO_RUN_ID_CAPACITY];
-                MdoQueueItem* Item = &Queue->Items[i];
-                bool Cancelled = false;
-                if ( !MdoQueueCancelled(ProjectId, SessionId, Item->Id, &Cancelled) ) { Ok = false; break; }
-                if ( Cancelled ) {
-                    /* Once history owns this input, it must not also survive
-                     * as an editable pre-start draft. */
-                    if ( !MdoQueueReceiptResolve(ProjectId, SessionId, Item->Id, &ReceiptExists, ReceiptRunId) ) { Ok = false; break; }
-                    uint64 Input = 0u;
-                    if (!MdoQueueInputAnchor(ProjectId, SessionId, Item->Id, &Input)) { Ok = false; break; }
-                    if ( Input ) { MdoQueueRemove(Queue, i--); continue; }
-                    if ( Item->State != MDO_QUEUE_EDITING ) Item->State = MDO_QUEUE_CANCELLED;
-                    Item->HoldForEdit = false;
-                    Item->StartClaimed = false; Item->RunId[0] = '\0'; Item->Priority = false;
-                    continue;
-                }
-                if ( !MdoQueueReceiptResolve(ProjectId, SessionId, Item->Id, &ReceiptExists, ReceiptRunId) ||
-                     !MdoQueueReceiptApply(Item, ReceiptExists, ReceiptRunId) ) { Ok = false; break; }
-            }
-        }
     }
     xrtFree(Bytes);
-    if ( Ok ) {
-        /* Recover a crash between the fence and the queue rewrite. Cancelled
-         * drafts never block a newer pending input at the dispatch head. */
-        for ( size_t a = 0u; a < Queue->Count; ++a )
-            if ( Queue->Items[a].State == MDO_QUEUE_CANCELLED ) {
-                size_t b = a + 1u;
-                while ( b < Queue->Count && Queue->Items[b].State == MDO_QUEUE_CANCELLED ) ++b;
-                if ( b == Queue->Count ) break;
-                MdoQueueItem Item = Queue->Items[b];
-                memmove(&Queue->Items[a+1u], &Queue->Items[a], (b-a)*sizeof(Item));
-                Queue->Items[a] = Item;
-            }
-    }
     if ( File != NULL && !xrtClose(File) ) Ok = false;
-    if ( !Ok ) { MdoQueueRelease(Queue); }
+    if ( !Ok ) MdoQueueRelease(Queue);
     return Ok;
+}
+
+static bool MdoQueueResolveItem(cstr Project, cstr Session, MdoQueueItem* Item, bool* Consumed)
+{
+    bool ReceiptExists, Cancelled = false;
+    char ReceiptRunId[MDO_RUN_ID_CAPACITY];
+    *Consumed = false;
+    if (!MdoQueueCancelled(Project, Session, Item->Id, &Cancelled) ||
+        !MdoQueueReceiptResolve(Project, Session, Item->Id, &ReceiptExists, ReceiptRunId)) return false;
+    if (!Cancelled) return MdoQueueReceiptApply(Item, ReceiptExists, ReceiptRunId);
+    uint64 Input = 0u;
+    if (!MdoQueueInputAnchor(Project, Session, Item->Id, &Input)) return false;
+    if (Input) *Consumed = true;
+    else {
+        if (Item->State != MDO_QUEUE_EDITING) Item->State = MDO_QUEUE_CANCELLED;
+        Item->HoldForEdit = false;
+        Item->StartClaimed = false;
+        Item->RunId[0] = '\0';
+        Item->Priority = false;
+    }
+    return true;
+}
+
+static bool MdoQueueRead(const char* Path, const char* ProjectId,
+    const char* SessionId, MdoQueue* Queue)
+{
+    if (!MdoQueueLoad(Path, Queue)) return false;
+    for (size_t i = 0u; i < Queue->Count;) {
+        bool Consumed;
+        if (!MdoQueueResolveItem(ProjectId, SessionId, &Queue->Items[i], &Consumed)) {
+            MdoQueueRelease(Queue);
+            return false;
+        }
+        if (Consumed) MdoQueueRemove(Queue, i);
+        else ++i;
+    }
+
+    /* Recover a crash between the fence and the queue rewrite. Cancelled
+     * drafts never block a newer pending input at the dispatch head. */
+    for ( size_t a = 0u; a < Queue->Count; ++a )
+        if ( Queue->Items[a].State == MDO_QUEUE_CANCELLED ) {
+            size_t b = a + 1u;
+            while ( b < Queue->Count && Queue->Items[b].State == MDO_QUEUE_CANCELLED ) ++b;
+            if ( b == Queue->Count ) break;
+            MdoQueueItem Item = Queue->Items[b];
+            memmove(&Queue->Items[a+1u], &Queue->Items[a], (b-a)*sizeof(Item));
+            Queue->Items[a] = Item;
+        }
+    return true;
 }
 
 bool MdoApiQueueAttachmentReferenced(const char* ProjectId,
@@ -518,6 +529,7 @@ static xvalue* MdoQueueValue(const MdoQueue* Queue, bool IncludeClaim)
         xrtValueRelease(Action);
     }
     if ( Ok ) Ok = MdoApiValueSetUInt(Root, "revision", Queue->Revision) &&
+        (!IncludeClaim || MdoApiValueSetBool(Root, "compact_actions", true)) &&
         (!IncludeClaim || MdoApiValueSetUInt(Root, "remaining_items",
             MDO_QUEUE_MAX_ITEMS - Queue->Count)) &&
         MdoApiValueSetBool(Root, "managed", Queue->Managed) &&

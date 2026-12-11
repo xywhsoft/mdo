@@ -180,7 +180,8 @@ bool MdoQueueActionParse(const xvalue* Value, MdoQueueAction* Action)
          !MdoQueueString(Value, "kind", &Kind) ||
          !MdoQueueCaptureId(Kind, Action->Kind, sizeof(Action->Kind)) ||
          (strcmp(Action->Kind, "move") && strcmp(Action->Kind, "steer") &&
-          strcmp(Action->Kind, "withdraw") && strcmp(Action->Kind, "resume")) ||
+          strcmp(Action->Kind, "withdraw") && strcmp(Action->Kind, "resume") &&
+          strcmp(Action->Kind, "remove")) ||
          !MdoQueueString(Value, "item", &Item) ||
          (Item.Size && !MdoQueueId(Item, Action->Item)) ||
          !MdoQueueString(Value, "before", &Before) ||

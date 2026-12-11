@@ -65,6 +65,22 @@ static int MdoQueueWithdrawReplay(const char* Project, const char* Session,
     return !memcmp(&Saved, Action, sizeof(Saved)) ? 1 : 2;
 }
 
+static bool MdoQueueCompactReply(MdoApiContext* Context, const MdoQueue* Queue,
+    const MdoQueueAction* Action, uint64 Previous)
+{
+    xvalue* Data = xrtValueObject();
+    xvalue* Receipt = MdoQueueActionValue(Action);
+    bool Ok = Data && Receipt && MdoApiValueSetTake(Data, "action", &Receipt) &&
+        MdoApiValueSetUInt(Data, "previous_revision", Previous) &&
+        MdoApiValueSetUInt(Data, "revision", Queue->Revision) &&
+        MdoApiValueSetBool(Data, "managed", Queue->Managed) &&
+        MdoApiValueSetUInt(Data, "remaining_items", MDO_QUEUE_MAX_ITEMS - Queue->Count);
+    xrtValueRelease(Receipt);
+    if (Ok) return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+    xrtValueRelease(Data);
+    return MdoApiReplyError(Context, 503u, "queue_unavailable", "The queue receipt could not be created", NULL);
+}
+
 bool MdoApiQueueActionsRoute(MdoApiContext* Context)
 {
     char Path[MDO_SESSION_PATH_CAPACITY], Project[MDO_PROJECT_ID_CAPACITY],
@@ -78,15 +94,24 @@ bool MdoApiQueueActionsRoute(MdoApiContext* Context)
         "session_state_conflict", "Restore the session before changing its queue", NULL);
     MdoApiBodyStatus BodyStatus = MdoApiJsonBodyRead(Context, &Body);
     if ( BodyStatus != MDO_API_BODY_OK ) return MdoApiReplyBodyError(Context, BodyStatus);
+    xstrview Query = Context->Target.Query;
+    bool Compact = Query.Size == sizeof("response=delta") - 1u &&
+        !memcmp(Query.Data, "response=delta", Query.Size);
     bool Valid = MdoQueueActionParse(Body.Value, &Action);
     MdoApiJsonBodyUnit(&Body);
-    if ( !Valid ) return MdoApiReplyError(Context, 422u, "queue_action_invalid", "Invalid queue action", NULL);
+    if ( !Valid || (Compact && strcmp(Action.Kind, "move") && strcmp(Action.Kind, "remove")) )
+        return MdoApiReplyError(Context, 422u, "queue_action_invalid", "Invalid queue action", NULL);
+    bool Remove = !strcmp(Action.Kind, "remove");
     MdoQueue Queue;
     bool Ok, Edit = false, Duplicate = false;
     const char* Conflict = NULL;
+    uint64 Previous = 0u;
     xrtMutexLock(g_MdoQueueLock);
-    Ok = MdoQueueRead(Path, Project, Session, &Queue);
+    /* Only the touched rows participate in compact mutations. In particular,
+     * an unrelated prepared receipt cannot trigger a history scan here. */
+    Ok = Compact ? MdoQueueLoad(Path, &Queue) : MdoQueueRead(Path, Project, Session, &Queue);
     if ( Ok ) {
+        Previous = Queue.Revision;
         for ( size_t i = 0u; i < Queue.ActionCount; ++i ) {
             if ( strcmp(Queue.Actions[i].Id, Action.Id) ) continue;
             if ( memcmp(&Queue.Actions[i], &Action, sizeof(Action)) ) Conflict = "queue_action_conflict";
@@ -99,13 +124,23 @@ bool MdoApiQueueActionsRoute(MdoApiContext* Context)
             else if ( Replay == 1 ) Duplicate = true;
             else if ( Replay == 2 ) Conflict = "queue_item_consumed";
         }
+        size_t Index = MdoQueueFind(&Queue, Action.Item);
+        MdoQueueItem* Item = Index != SIZE_MAX ? &Queue.Items[Index] : NULL;
+        if (Ok && Compact && !Duplicate && !Conflict) {
+            bool Consumed = false;
+            if (Item) Ok = MdoQueueResolveItem(Project, Session, Item, &Consumed);
+            if (Consumed) Conflict = "queue_item_consumed";
+            size_t Before = MdoQueueFind(&Queue, Action.Before);
+            if (Ok && !Conflict && Before != SIZE_MAX) {
+                Ok = MdoQueueResolveItem(Project, Session, &Queue.Items[Before], &Consumed);
+                if (Consumed) Conflict = "queue_state_conflict";
+            }
+        }
         if ( Ok && !Duplicate && !Conflict ) {
-            size_t Index = MdoQueueFind(&Queue, Action.Item);
-            MdoQueueItem* Item = Index != SIZE_MAX ? &Queue.Items[Index] : NULL;
             if ( Item && Queue.Paused && Item->State == MDO_QUEUE_PENDING ) Item->Priority = false;
             if ( Item && Item->State == MDO_QUEUE_EDITING &&
                  !memcmp(&Item->Edit, &Action, sizeof(Action)) ) Edit = true;
-            else if ( Queue.Revision != Action.Revision ) Conflict = "queue_revision_conflict";
+            else if ( !Remove && Queue.Revision != Action.Revision ) Conflict = "queue_revision_conflict";
             else if ( !strcmp(Action.Kind, "resume") ) {
                 if ( Queue.Count && Queue.Items[0].State == MDO_QUEUE_SENDING ) {
                     MdoQueueItem* Head = &Queue.Items[0];
@@ -116,6 +151,17 @@ bool MdoApiQueueActionsRoute(MdoApiContext* Context)
                     Queue.Paused = false; Queue.Error[0] = '\0';
                     Queue.LastRunId[0] = '\0'; Queue.CancelRunId[0] = '\0';
                     for ( size_t i = 0u; i < Queue.Count; ++i ) Queue.Items[i].Priority = false;
+                }
+            } else if ( Remove ) {
+                uint64 Input = 0u;
+                Ok = MdoQueueInputAnchor(Project, Session, Action.Item, &Input);
+                if (Input) Conflict = "queue_item_consumed";
+                else if (Item && ((Item->State != MDO_QUEUE_PENDING && Item->State != MDO_QUEUE_CANCELLED) ||
+                    Item->StartClaimed || Item->RunId[0] || Item->Priority)) Conflict = "queue_state_conflict";
+                if (Ok && !Conflict && Item) {
+                    for (size_t i = 0u; i < Item->AttachmentCount; ++i)
+                        if (!MdoQueueDiscardAdd(&Queue, Item->Attachments[i])) Conflict = "queue_cleanup_full";
+                    if (!Conflict) MdoQueueRemove(&Queue, Index);
                 }
             } else if ( !Item || (Item->State != MDO_QUEUE_PENDING &&
                         !(Item->State == MDO_QUEUE_CANCELLED && !strcmp(Action.Kind, "withdraw"))) ||
@@ -154,12 +200,16 @@ bool MdoApiQueueActionsRoute(MdoApiContext* Context)
                     Queue.Paused = false; Queue.Error[0] = '\0'; Queue.CancelRunId[0] = '\0';
                 }
             }
-            if ( !Conflict ) {
-                Queue.Managed = true;
+            if ( Ok && !Conflict ) {
+                if (!Remove) Queue.Managed = true;
                 if ( !Edit ) MdoQueueActionRemember(&Queue, &Action);
                 Ok = MdoQueueWrite(Path, &Queue);
             }
         }
+    }
+    if (Ok && Compact && Duplicate) {
+        MdoQueueRelease(&Queue);
+        Ok = MdoQueueRead(Path, Project, Session, &Queue);
     }
     xrtMutexUnlock(g_MdoQueueLock);
     if ( Ok && Edit && !Conflict ) {
@@ -179,5 +229,8 @@ bool MdoApiQueueActionsRoute(MdoApiContext* Context)
             Conflict ? Conflict : "queue_unavailable",
             Conflict ? "The queue or draft changed; refresh before retrying" : "The queue action could not be confirmed", NULL);
     }
-    return MdoQueueReply(Context, 200u, &Queue);
+    if (!Compact || Duplicate) return MdoQueueReply(Context, 200u, &Queue);
+    bool Replied = MdoQueueCompactReply(Context, &Queue, &Action, Previous);
+    MdoQueueRelease(&Queue);
+    return Replied;
 }

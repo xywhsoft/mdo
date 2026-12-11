@@ -118,13 +118,14 @@ def check(host, temp_root=None):
 
             sequence = 10
 
-            def action(kind, item="", before="", draft_revision=0):
+            def action(kind, item="", before="", draft_revision=0, compact=False):
                 nonlocal sequence
                 for _ in range(8):
                     sequence += 1
                     body = {"id": f"{sequence:032x}", "kind": kind, "item": item, "before": before,
                         "revision": call("GET", q)["revision"], "draft_revision": draft_revision}
-                    status, _, raw_reply = request(port, "POST", q + "/actions", body=json.dumps(body).encode(),
+                    route = q + "/actions" + ("?response=delta" if compact else "")
+                    status, _, raw_reply = request(port, "POST", route, body=json.dumps(body).encode(),
                         headers={"Content-Type": "application/json"})
                     reply = json.loads(raw_reply)
                     if status == 409 and reply["error"]["code"] == "queue_revision_conflict":
@@ -135,15 +136,24 @@ def check(host, temp_root=None):
             def disk_queue():
                 state = call("GET", q)
                 return {key: value for key, value in state.items()
-                        if key not in {"remaining_items", "remaining_text_bytes"}}
+                        if key not in {"remaining_items", "remaining_text_bytes", "compact_actions"}}
 
             wait(lambda: call("GET", q)["last_run_id"] == run["id"])
-            status, moved, move = action("move", ids[2], ids[0])
+            status, moved, move = action("move", ids[2], ids[0], compact=True)
             assert status == 200, moved
-            assert [x["id"] for x in moved["data"]["items"]] == [ids[2], ids[0], ids[1]]
-            assert call("POST", q + "/actions", move)["revision"] == moved["data"]["revision"]
+            delta = moved["data"]
+            assert "items" not in delta and delta["action"] == move
+            assert delta["revision"] == delta["previous_revision"] + 1
+            assert [x["id"] for x in call("GET", q)["items"]] == [ids[2], ids[0], ids[1]]
+            assert call("POST", q + "/actions", move)["revision"] == delta["revision"]
             stale = {**move, "id": "f" * 32}
             assert call("POST", q + "/actions", stale, 409)["error"]["code"] == "queue_revision_conflict"
+            removable = "a" * 32
+            call("POST", q, {"id": removable, "text": "remove without waiting for the model", "first": False, "managed": True}, 201)
+            status, removed, removal = action("remove", removable, compact=True)
+            assert status == 200 and "items" not in removed["data"] and removed["data"]["action"] == removal, removed
+            assert removable not in [row["id"] for row in call("GET", q)["items"]]
+            assert call("POST", q + "/actions", removal)["revision"] == removed["data"]["revision"]
 
             status, withdrawn, extraction = action("withdraw", ids[1])
             assert status == 200, withdrawn

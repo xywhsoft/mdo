@@ -36,6 +36,7 @@ export function queueResponse(response) {
       [data.remaining_items, data.remaining_text_bytes].some(value =>
         value !== undefined && (!Number.isSafeInteger(value) || value < 0)) ||
       (data.managed !== undefined && typeof data.managed !== "boolean") ||
+      (data.compact_actions !== undefined && typeof data.compact_actions !== "boolean") ||
       (data.actions !== undefined && (!Array.isArray(data.actions) || data.actions.length > 32)))
     throw new ApiError(uiErrorText("error.detail.invalidPromptQueueMetadata", {}, "Invalid prompt queue metadata"), { code: "invalid_response" });
   return response;
@@ -69,7 +70,7 @@ export function createPromptQueueTransport({ createRecovery = createRequestRecov
   // absent item may have been removed by another page. Confirm by exact ID,
   // desired state or its immutable run receipt, sharing one bounded budget.
   async function mutate(key, id, send, proves, { origin = stamp(),
-    runReceipt = false, conflicts = [] } = {}) {
+    runReceipt = false, conflicts = [], acceptsReceipt } = {}) {
     const recovery = createRecovery(), token = currentPageWriteToken();
     let submitted = false, confirming = false;
     function assertOwner(signal) {
@@ -92,6 +93,8 @@ export function createPromptQueueTransport({ createRecovery = createRequestRecov
         const reply = await recovery.request(signal => {
           assertOwner(signal); submitted = true; return send(signal);
         }, { retry: false });
+        verify(reply);
+        if (acceptsReceipt?.(reply.data)) return reply;
         checked(reply);
         if (proves(reply.data.items, reply.data)) return reply;
         throw new ApiError(uiErrorText("error.detail.invalidQueueWriteAcknowledgement", {}, "Invalid queue write acknowledgement"), { code: "invalid_response" });
@@ -170,16 +173,21 @@ export function createPromptQueueTransport({ createRecovery = createRequestRecov
     promote: (key, id) => state(key, id, "pending", ["pending", "sending"], true),
     markSending: (key, id) => state(key, id, "sending", ["sending"], true),
     retry: (key, id) => state(key, id, "pending", ["pending"]),
-    action(key, body) {
-      return mutate(key, body.item || body.id,
-        signal => api.post(`${path(key)}/actions`, body, { signal }), (_items, data) => {
+    action(key, body, { compact = false, origin = stamp() } = {}) {
+      const matches = action => ["id", "kind", "item", "before", "revision", "draft_revision"]
+        .every(name => action[name] === body[name]);
+      return mutate(key, body.item || body.id, signal => api.post(
+        `${path(key)}/actions${compact ? "?response=delta" : ""}`, body, { signal }), (_items, data) => {
           const accepted = data.actions?.find(action => action.id === body.id);
           if (!accepted) return false;
-          if (!["kind", "item", "before", "revision", "draft_revision"]
-            .every(name => accepted[name] === body[name]))
+          if (!matches(accepted))
             throw new ApiError(uiErrorText("error.detail.queueActionIdHasDifferentContent", {}, "Queue action ID has different content"), { code: "queue_action_conflict", status: 409 });
           return true;
-        });
+        }, { origin, acceptsReceipt: compact ? data => data?.action && matches(data.action) &&
+          Number.isSafeInteger(data.previous_revision) && data.previous_revision >= 0 &&
+          data.revision === data.previous_revision + 1 && Number.isSafeInteger(data.revision) &&
+          typeof data.managed === "boolean" && Number.isSafeInteger(data.remaining_items) &&
+          data.remaining_items >= 0 && data.remaining_items <= MAX_QUEUE_ITEMS : undefined });
     },
     remove: (key, id) => mutate(key, id, signal => api.delete(path(key, id), { signal }),
       items => !items.some(item => item.id === id)),

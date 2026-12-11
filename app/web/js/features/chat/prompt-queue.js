@@ -26,6 +26,17 @@ function stagedStatus(entry) {
   return "queue.awaitingAdmission";
 }
 
+function applyQueueEdit(items, { kind, item, before }) {
+  const entry = items.find(row => row.id === item);
+  if (!entry) return items;
+  const rest = items.filter(row => row.id !== item);
+  if (kind === "remove") return rest;
+  const position = before ? rest.findIndex(row => row.id === before) : rest.length;
+  if (position < 0) return items;
+  rest.splice(position, 0, entry);
+  return rest;
+}
+
 export function createPromptQueue({ container, navigation, isRunActive, stagedEntries,
   createRecovery, stamp,
   isRunFinishing = () => false, storageWaitKey = () => "", onUpdated = () => {},
@@ -40,6 +51,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   const expanded = new Map();
   const busy = new Set();
   const actionBusy = new Set();
+  const edits = new Map();
   const metadata = new Map();
   const transport = createPromptQueueTransport({ createRecovery, stamp });
   const unusedImages = createUnusedImageCleanup({
@@ -48,10 +60,8 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   const reorder = createQueueReorder({ container,
     snapshot: () => { const key = selectedKey(); return { key,
       origin: transport.stamp(),
-      revision: metadata.get(key)?.revision ?? 0,
-      ids: (queues.get(key) ?? []).filter(item => canChange(item) && !isMessagePresented(item.id)).map(item => item.id) }; },
-    onMove: (id, before, owner) => runAction(owner.key,
-      () => performAction(owner.key, "move", id, before, 0, owner.revision), owner.origin),
+      ids: visibleItems(key).filter(item => canChange(item) && !isMessagePresented(item.id)).map(item => item.id) }; },
+    onMove: (id, before, owner) => editQueue(owner.key, "move", id, before, owner.origin),
     onEnd: () => render(),
   });
 
@@ -60,11 +70,81 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       !item.start_claimed && !item.run_id;
   }
 
+  function visibleItems(key) {
+    const pending = edits.get(key);
+    const items = queues.get(key) ?? [];
+    return pending?.origin === transport.stamp()
+      ? pending.operations.reduce(applyQueueEdit, items) : items;
+  }
+
+  function editQueue(key, kind, item, before, origin) {
+    if (!key || transport.stamp() !== origin || (kind !== "remove" && !isSessionWritable()) || busy.has(key) ||
+        actionBusy.has(key) || !visibleItems(key).some(row => row.id === item)) return;
+    let pending = edits.get(key);
+    const start = pending?.origin !== origin;
+    if (start) {
+      pending = { origin, operations: [] };
+      edits.set(key, pending);
+    }
+    pending.operations.push({ id: newId(), kind, item, before, draft_revision: 0 });
+    render();
+    if (start) void commitEdits(key, pending);
+  }
+
+  async function commitEdits(key, pending) {
+    while (pending.operations.length && transport.stamp() === pending.origin) {
+      const edit = pending.operations[0];
+      const meta = metadata.get(key) ?? {};
+      const body = { ...edit, revision: meta.revision ?? 0 };
+      const removed = edit.kind === "remove" && queues.get(key)?.find(entry => entry.id === edit.item);
+      try {
+        const compact = meta.compact_actions === true && removed?.state !== "sending" && isSessionWritable();
+        const reply = edit.kind === "remove" && !compact ? await transport.remove(key, edit.item) :
+          await transport.action(key, body, { compact, origin: pending.origin });
+        if (transport.stamp() !== pending.origin) break;
+        pending.operations.shift();
+        if (reply.data.action) {
+          const current = metadata.get(key);
+          if (current.revision < reply.data.revision) {
+            const gap = current.revision !== reply.data.previous_revision;
+            update(key, { data: { ...current,
+              items: applyQueueEdit(queues.get(key), edit), revision: reply.data.revision,
+              managed: reply.data.managed, remaining_items: reply.data.remaining_items,
+              remaining_text_bytes: undefined } });
+            if (gap) void resyncQueue(key);
+          }
+        } else update(key, reply);
+        if (removed) {
+          unusedImages.remember(key, removed.attachments);
+          void Promise.resolve(onRemoved?.(key, removed)).catch(error => toast(errorMessage(error), "error"));
+        }
+      } catch (error) {
+        if (pending.operations[0] === edit) pending.operations.shift();
+        if (error?.name !== "AbortError" && transport.stamp() === pending.origin) {
+          toast(errorMessage(error), "error");
+          await resyncQueue(key);
+        }
+      }
+      render();
+    }
+    if (edits.get(key) === pending) edits.delete(key);
+    render();
+  }
+
+  async function resyncQueue(key) {
+    try {
+      // A read already in flight may predate the command. Join it and then
+      // start one fresh read rather than letting it overwrite the receipt.
+      if (loads.has(key)) await loads.get(key);
+      await load(key, true);
+    } catch { /* The next resource refresh can reconcile the confirmed revision. */ }
+  }
+
   async function performAction(key, kind, item = "", before = "", draftRevision = 0,
     revision = metadata.get(key)?.revision ?? 0) {
     const body = { id: newId(), kind, item, before, revision, draft_revision: draftRevision };
     update(key, await transport.action(key, body));
-    await onChanged(key);
+    void Promise.resolve(onChanged(key)).catch(error => toast(errorMessage(error), "error"));
   }
 
   async function runAction(key, operation, origin = transport.stamp()) {
@@ -160,9 +240,10 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const staged = stagedEntries?.() ?? [];
     // Display ownership is independent of durable queue ownership. Retain
     // every item for dispatch/receipts, but never repeat a conversation row.
-    const entries = [...saved, ...staged].filter(item => !isMessagePresented(item.id));
+    const visible = visibleItems(key);
+    const entries = [...visible, ...staged].filter(item => !isMessagePresented(item.id));
     const meta = metadata.get(key) ?? {};
-    const head = saved.find(item => item.state !== "cancelled");
+    const head = visible.find(item => item.state !== "cancelled");
     const uncertain = head?.state === "sending";
     // This page still owns the dispatch while exclusive() is running. A
     // persisted sending item without that owner needs review after reload.
@@ -263,8 +344,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
         type: "button", "data-queue-focus": "review-remove" } });
       reviewRemove.disabled = !writable || busy.has(key) || actionBusy.has(key) ||
         (!canChange(entry) && !(meta.paused && entry.state === "sending"));
-      reviewRemove.addEventListener("click", () => void runAction(key,
-        () => removeItem(entry.id, key), origin));
+      reviewRemove.addEventListener("click", () => editQueue(key, "remove", entry.id, "", origin));
       header.append(reviewRemove);
     }
     container.insertBefore(header, previousList);
@@ -318,18 +398,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
           title: uiMessage("queue.remove"),
           "data-queue-focus": entry.id, "data-queue-index": String(index) },
       });
-      // Keep the focused remove button focusable while its request is in flight.
-      // The click guard below blocks repeats; aria-disabled exposes that state.
-      remove.disabled = (!canChange(entry) && !(meta.paused && entry.state === "sending")) || busy.has(key);
-      if (actionBusy.has(key)) remove.setAttribute("aria-disabled", "true");
-      remove.addEventListener("click", async () => {
-        if (transport.stamp() !== origin || busy.has(key) || actionBusy.has(key)) return;
-        actionBusy.add(key);
-        render();
-        try { await removeItem(entry.id, key); }
-        catch (error) { toast(errorMessage(error), "error"); }
-        finally { actionBusy.delete(key); render(); }
-      });
+      remove.disabled = (!canChange(entry) && !(meta.paused && entry.state === "sending")) ||
+        busy.has(key) || actionBusy.has(key);
+      remove.addEventListener("click", () => editQueue(key, "remove", entry.id, "", origin));
       const body = element("div", { className: "prompt-queue-item-body" }, [
         element("span", { className: "prompt-queue-text",
           text: promptContextSummary(entry.text) || uiMessage("queue.imageMessage"), attrs: {
@@ -438,14 +509,6 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     }
   }
 
-  async function removeItem(id, key = selectedKey()) {
-    if (!key) return;
-    const removed = queues.get(key)?.find((entry) => entry.id === id);
-    update(key, await transport.remove(key, id));
-    try { await onRemoved?.(key, removed); }
-    finally { unusedImages.remember(key, removed?.attachments); }
-  }
-
   navigation.subscribe(render);
   modelsStore?.subscribe(render);
   subscribeLocale(render);
@@ -518,7 +581,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     },
     hasUnsettled(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
-      return Boolean(key && (loads.has(key) || busy.has(key) ||
+      return Boolean(key && (loads.has(key) || busy.has(key) || edits.has(key) ||
         queues.get(key)?.length));
     },
     async promote(projectId, sessionId, id) {
@@ -551,7 +614,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       try { await callback(); return true; }
       finally { busy.delete(key); render(); }
     },
-    hasInFlight: () => Boolean(busy.size || actionBusy.size || reorder.active()),
+    hasInFlight: () => Boolean(busy.size || actionBusy.size || edits.size || reorder.active()),
     render,
     rememberUnusedImages(projectId, sessionId, ids) {
       unusedImages.remember(sessionKey(projectId, sessionId), ids);
