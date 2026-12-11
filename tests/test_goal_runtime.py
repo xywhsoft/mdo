@@ -286,6 +286,7 @@ def check(host):
                     for path in denied:
                         wait_for(lambda: any(event.get("model_wait_kind") == "waiting_forbidden" and
                                              event.get("model_http_status") == 403 and
+                                             event.get("model_request_bytes", 0) > 0 and
                                              event.get("model_retry_after_ms", 0) > 0
                                              for event in call("GET", path + "/events")[0]["data"]["items"]),
                                  "Goal did not enter timed 403 recovery")

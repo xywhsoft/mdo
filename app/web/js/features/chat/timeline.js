@@ -42,8 +42,15 @@ export function searchResultTop(row, content, searchBottom, viewportBottom, line
   return room < content.top - row.top + firstLine ? content.top : row.top;
 }
 
+function eventRunKey(event) {
+  const run = String(event.run_id || event.agent_id || event.event_id);
+  // Delegated Agents can share the root's run ID while owning their own
+  // output, retry notices, and terminal events.
+  return event.agent_depth > 0 ? `${run}/agent/${event.agent_id || event.agent_depth}` : run;
+}
+
 function modelKey(event, epoch) {
-  return `${event.run_id || event.agent_id || event.event_id}-${epoch}-${event.agent_turn || 0}`;
+  return `${eventRunKey(event)}-${epoch}-${event.agent_turn || 0}`;
 }
 
 function durationLabel(seconds) {
@@ -123,7 +130,7 @@ export function eventsToTimeline(events, historyLost = false,
   const terminalRuns = new Map();
   const compactions = new Map();
   const scopedModelKey = (event, epoch) => {
-    const scope = `${String(event.run_id || event.agent_id || event.event_id)}:${epoch}`;
+    const scope = `${eventRunKey(event)}:${epoch}`;
     return modelKey(event, epoch) + (compactions.has(scope) ? `-compaction-${compactions.get(scope)}` : "");
   };
   const finalErrors = new Map();
@@ -132,8 +139,8 @@ export function eventsToTimeline(events, historyLost = false,
     .filter(id => Number.isSafeInteger(id) && id > 0))].sort((a, b) => a - b);
   let boundary = 0, streamSection = "";
   function clearRetryNotice(event, wholeRun = false) {
-    const key = scopedModelKey(event, runEpochs.get(String(event.run_id || event.agent_id || event.event_id)) ?? 0);
-    const run = String(event.run_id || event.agent_id || event.event_id);
+    const run = eventRunKey(event);
+    const key = scopedModelKey(event, runEpochs.get(run) ?? 0);
     for (const [id, notice] of retryNotices) {
       if (wholeRun ? notice.runKey === run : id === key) {
         notice.retryResolved = true;
@@ -168,7 +175,7 @@ export function eventsToTimeline(events, historyLost = false,
     const sourceKey = event.source?.member ? `${event.source.namespace}/${event.source.member}` : "";
     latestMainPrompt = promptsBySource.get(sourceKey) || null;
     const itemCount = items.length;
-    const runKey = String(event.run_id || event.agent_id || event.event_id);
+    const runKey = eventRunKey(event);
     const epoch = runEpochs.get(runKey) ?? 0;
     const scope = `${runKey}:${epoch}`;
     if (event.kind === "compaction_start") compactions.set(scope, event.event_id);
@@ -188,6 +195,7 @@ export function eventsToTimeline(events, historyLost = false,
         }
         Object.assign(notice, { time: event.time, errorKind: event.model_error_kind,
           waitKind: event.model_wait_kind,
+          requestBytes: Number(event.model_request_bytes || 0),
           httpStatus: Number(event.model_http_status || 0), attempts: Number(event.model_attempts || 0),
           retryWaiting: Number(event.model_retry_after_ms) > 0,
           retryAt: Number(event.time) / 1000 + Number(event.model_retry_after_ms || 0) });

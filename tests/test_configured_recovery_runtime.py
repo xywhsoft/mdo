@@ -43,7 +43,8 @@ static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 N,uin
   ExpectedRetryAt=0;
   return true;
  }
- if(strcmp(MdoModelErrorKind(E),"authentication_failed"))return false;
+ const char* Kind=IsCase("transient-403")?"permission_denied":"authentication_failed";
+ if(strcmp(MdoModelErrorKind(E),Kind))return false;
  if(!WaitKind){
   if(E->iHttpStatus!=403 || N!=++Retries+1u || Retries>MdoRecoveryRetryLimit())return false;
  }else if(!strcmp(WaitKind,"waiting_model")){
@@ -104,10 +105,13 @@ class Service(BaseHTTPRequestHandler):
         code='membership_required' if self.server.case == 'membership-403' else 'invalid_api_key'
         data=({'id':'fixture','model':'fixture-model','choices':[{'index':0,'message':{'role':'assistant','content':'fixture ok'},'finish_reason':'stop'}]}
               if fixed else {'error':{'code':code,'message':'Fixture rejection'}})
-        payload=json.dumps(data).encode();self.send_response(200 if fixed else status)
+        html_denial = not fixed and self.server.case == 'transient-403'
+        payload=b'<html><title>Access denied</title></html>' if html_denial else json.dumps(data).encode()
+        self.send_response(200 if fixed else status)
         if not fixed and self.server.case in ('route-403','retry-after-403'):
             self.send_header('Retry-After', '4' if self.server.case=='route-403' else '1')
-        self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(payload)))
+        self.send_header('Content-Type','text/html' if html_denial else 'application/json')
+        self.send_header('Content-Length',str(len(payload)))
         self.end_headers();self.wfile.write(payload)
 
 def main():

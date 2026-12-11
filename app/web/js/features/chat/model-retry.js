@@ -1,5 +1,5 @@
 import { element } from "../../utils/dom.js";
-import { t } from "../../i18n.js";
+import { currentLocale, t } from "../../i18n.js";
 import { modelErrorMessage } from "../../utils/model-errors.js";
 
 const waitTitles = {
@@ -40,8 +40,10 @@ export function modelRetryCopy(item, now = Date.now()) {
     : item.retryWaiting
       ? t("model.retry.scheduled", { attempts }, `已尝试 ${attempts} 次，即将再次尝试…`)
       : t("model.retry.connecting", { attempt: attempts + 1 }, `正在进行第 ${attempts + 1} 次尝试…`);
+  const requestSize = status === 403 && item.requestBytes > 0
+    ? t("model.retry.requestSize", { bytes: new Intl.NumberFormat(currentLocale()).format(item.requestBytes) }) : "";
   return { title: status ? `${title} (${status})` : title,
-    detail: reason ? `${reason} ${progress}` : progress };
+    detail: [reason, progress, requestSize].filter(Boolean).join(" ") };
 }
 
 export function modelRetryNode(item) {
@@ -51,6 +53,7 @@ export function modelRetryNode(item) {
     "data-retry-at": String(item.retryAt), "data-retry-waiting": String(item.retryWaiting),
     "data-retry-attempts": String(item.attempts), role: "status", "aria-live": "polite",
     "data-retry-kind": item.errorKind || "", "data-wait-kind": item.waitKind || "",
+    "data-retry-status": String(item.httpStatus), "data-retry-request-bytes": String(item.requestBytes),
   } }, [element("span", { className: "model-retry-dot", attrs: { "aria-hidden": "true" } }),
     element("div", {}, [element("div", { className: "model-retry-title", text: copy.title }),
       element("div", { className: "model-retry-detail", text: copy.detail,
@@ -64,6 +67,7 @@ export function modelRetryInlineNode(item) {
     "data-model-retry": "", "data-retry-at": String(item.retryAt),
     "data-retry-waiting": String(item.retryWaiting), "data-retry-attempts": String(item.attempts),
     "data-retry-kind": item.errorKind || "", "data-wait-kind": item.waitKind || "",
+    "data-retry-status": String(item.httpStatus), "data-retry-request-bytes": String(item.requestBytes),
     role: "status", "aria-live": "polite",
   } }, [element("span", { className: "model-retry-title", text: copy.title }),
     element("span", { className: "model-retry-detail", text: copy.detail, attrs: { "aria-live": "off" } })]);
@@ -73,6 +77,7 @@ export function updateModelRetryCountdowns(container, now = Date.now()) {
   const notices = container.querySelectorAll("[data-model-retry]");
   for (const node of notices) {
     const copy = modelRetryCopy({ errorKind: node.dataset.retryKind, waitKind: node.dataset.waitKind,
+      httpStatus: Number(node.dataset.retryStatus), requestBytes: Number(node.dataset.retryRequestBytes),
       retryAt: Number(node.dataset.retryAt),
       retryWaiting: node.dataset.retryWaiting === "true", attempts: Number(node.dataset.retryAttempts) }, now);
     const detail = node.querySelector(".model-retry-detail");

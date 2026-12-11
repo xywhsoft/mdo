@@ -215,6 +215,7 @@ typedef struct MdoSessionEventInfo {
     /* Completed stream records replace only transient previews in this range. */
     uint64 StreamFirstId, StreamThroughId;
     bool StreamVolatile;
+    uint64 ModelRequestBytes;
 } MdoSessionEventInfo;
 
 /* Product bootstrap (or an embedder) initializes MdoProjectLifecycle before

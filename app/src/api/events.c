@@ -248,6 +248,8 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetUInt(Item, "model_http_status", Event->ModelHttpStatus) &&
             MdoApiValueSetUInt(Item, "model_attempts", Event->ModelAttempts) &&
             MdoApiValueSetUInt(Item, "model_retry_after_ms", Event->ModelRetryAfterMs);
+    if (Ok && Event->Kind == MDO_AGENT_EVENT_MODEL_RETRY && Event->ModelRequestBytes)
+        Ok = MdoApiValueSetUInt(Item, "model_request_bytes", Event->ModelRequestBytes);
     if (Ok && Event->Kind == XWORK_EVENT_TOOL_START && !Event->RunId && !Event->AgentDepth) {
         xvalue* Outcome=NULL;
         Ok=MdoApplicationToolOutcome(ProjectId,SessionId,Event->ToolCallId,Event->ToolName,&Outcome);

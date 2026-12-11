@@ -93,6 +93,7 @@ static bool MdoAgentsRetryProgress(void* User, const xllm_error* Error, const ch
     Event.uHttpStatus = Error->iHttpStatus > 0 ? (uint32)Error->iHttpStatus : 0u;
     Event.tDiagnostics.uAttemptCount = NextAttempt ? NextAttempt - 1u : 0u;
     Event.tDiagnostics.uRetryAfterMs = DelayMs;
+    if (Event.uHttpStatus == 403u) Event.tDiagnostics.uRequestBytes = Error->tDiagnostics.uRequestBytes;
     Event.sText = Progress->Identity.eKind == XWORK_EVENT_COMPACTION_START ?
         "Context summary recovery is in progress" : "Model request recovery is in progress";
     Event.iTextLength = strlen(Event.sText);

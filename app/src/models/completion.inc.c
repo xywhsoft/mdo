@@ -96,9 +96,13 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (MdoModelsCode(Error, "model_unavailable") ||
         Error->eCode == XLLM_ERROR_MODEL_NOT_FOUND || Error->iHttpStatus == 404)
         return "model_unavailable";
+    /* xllm uses its auth error for any HTTP 403, including unstructured
+     * refusals from intermediaries. Require a credential diagnosis. */
+    if (Error->iHttpStatus == 403)
+        return MdoModelsCode(Error, "invalid_api_key") || MdoModelsCode(Error, "invalid_token") ||
+            MdoModelsCode(Error, "authentication_error") ? "authentication_failed" : "permission_denied";
     if (Error->eCode == XLLM_ERROR_AUTH || Error->iHttpStatus == 401)
         return "authentication_failed";
-    if (Error->iHttpStatus == 403) return "permission_denied";
     if (Error->iHttpStatus == 402) return "insufficient_balance";
     if (Error->iHttpStatus == 413) return "request_too_large";
     if (Error->eCode == XLLM_ERROR_RATE_LIMIT || Error->iHttpStatus == 429)
@@ -146,7 +150,7 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
     if (!strcmp(Kind, "authentication_failed")) return
         "The model service rejected the credentials. Check the provider key and its API permissions.";
     if (!strcmp(Kind, "permission_denied")) return
-        "The model service denied access to this model. Check account permissions or choose another model.";
+        "The model service refused this request. Check the provider's request restrictions or choose another model.";
     if (!strcmp(Kind, "account_restricted")) return
         "The model provider has restricted this account. Review the account with the provider before continuing.";
     if (!strcmp(Kind, "request_pending")) return

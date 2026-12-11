@@ -255,6 +255,7 @@ export async function boot() {
   let sessionWritable = true;
   let selectedSessionStatus = "active";
   let activeRun = null;
+  let stoppedRecoveryOwner = null;
   const runPollReads = createRunPollRead({ read: readRun });
   const missingRunReads = createRunPollRead({ read: readRun });
   let missingRunId = "";
@@ -1629,8 +1630,12 @@ export async function boot() {
   window.addEventListener("pagehide", () => { submissionCoordinator.destroy(); submissionTimeline.destroy(); }, { once: true });
 
   function composerRecovery() {
+    if (!sessionWritable) return null;
+    const selected = navigation.get();
+    if (!activeRun && recoveryStore.isPending() && recoveryMatchesWorkspace(stoppedRecoveryOwner, selected))
+      return { checking: true, ready: false, busy: false };
     const data = recoveryStore.get().data;
-    return sessionWritable && recoveryMatchesWorkspace(data, navigation.get()) ? recoveryDock?.action() : null;
+    return recoveryMatchesWorkspace(data, selected) ? recoveryDock?.action() : null;
   }
 
   function selectedModelHandoff() {
@@ -1691,7 +1696,7 @@ export async function boot() {
       !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error);
     const handoff = selectedModelHandoff();
     const storageWait = runStorageWaitKey(activeRun);
-    runStatus.dataset.state = handoff || pending || recovery?.busy || storageWait ? "preparing" : recovery ? "cancelled" : shown.state;
+    runStatus.dataset.state = handoff || pending || recovery?.busy || recovery?.checking || storageWait ? "preparing" : recovery ? "cancelled" : shown.state;
     writeUiText(runStatus.lastElementChild, handoff ? uiMessage("profile.switching") : pending
       ? uiMessage(pending.displayPhase === "stopping" ? "submission.stopping" :
           pending.displayPhase === "unconfirmed" ? "submission.confirming" :
@@ -1701,7 +1706,8 @@ export async function boot() {
       : stopPhase || activeRun?.cancel_requested ? uiMessage("task.stopping", {}, "正在停止…")
       : storageWait ? uiMessage(storageWait)
       : runAwaitingRelease(activeRun, timelineStore.get().data)
-        ? uiMessage("task.finishing", {}, "正在结束上一轮…") : recovery
+        ? uiMessage("task.finishing", {}, "正在结束上一轮…") : recovery?.checking
+          ? uiMessage("recovery.checking") : recovery
           ? uiMessage(recovery.busy ? "recovery.continuing" : "recovery.title") : runStateText(shown.state));
   }
 
@@ -1710,9 +1716,19 @@ export async function boot() {
     run = observeRun(run);
     if (!run || terminalState(run) || activeRun?.id !== run.id) { runPollReads.cancel(); missingRunReads.cancel(); }
     if (resolvesRunStopError(composerErrorState?.error, run)) hideComposerError();
-    const wasActive = Boolean(activeRun);
+    const previousRun = activeRun;
+    const wasActive = Boolean(previousRun);
     const previousStorageWait = runStorageWaitKey(activeRun);
     activeRun = run && !terminalState(run) ? run : null;
+    const released = previousRun && (run?.id === previousRun.id && terminalState(run) ||
+      !run && observeRun.isRetired(previousRun));
+    if (activeRun) stoppedRecoveryOwner = null;
+    else if (released && recoveryMatchesWorkspace(previousRun, navigation.get())) {
+      stoppedRecoveryOwner = previousRun.cancel_requested || run?.state === "cancelled" ? previousRun : null;
+      // Live resource reads can finish before the run releases the session.
+      // Inspect again using the now-authoritative terminal run state.
+      void loadRecovery({ retry: true });
+    }
     timelineView.refresh();
     if (wasActive !== Boolean(activeRun) || previousStorageWait !== runStorageWaitKey(activeRun)) promptQueue.render();
     const guide = settingsStore.get().data?.composer?.submit_mode === "guide";
@@ -2442,6 +2458,7 @@ export async function boot() {
     window.clearTimeout(runMonitor);
     runMonitor = 0;
     activeRun = null;
+    stoppedRecoveryOwner = null;
     setRun(null);
     if (!key) {
       selectRecovery("", "");
@@ -2534,6 +2551,8 @@ export async function boot() {
   function syncRecoveryNotice(state) {
     const selected = navigation.get();
     const recovery = state.data;
+    if (stoppedRecoveryOwner && (state.status === "ready" || state.status === "error"))
+      stoppedRecoveryOwner = null;
     const required = !activeRun && recovery?.resume_required === true &&
       !recovery.unavailable && recovery.project_id === selected.projectId &&
       recovery.session_id === selected.sessionId;

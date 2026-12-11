@@ -62,6 +62,22 @@ test("reused run IDs and late progress do not resurrect completed errors", () =>
   assert.equal(notices([retry(1), event("model_text_delta", 2, { run_id: "b", text: "Unrelated" })]).length, 1);
 });
 
+test("delegated Agents sharing the root run ID cannot hide its 403", () => {
+  const root = { agent_id: 177, agent_depth: 0 };
+  const child = { agent_id: 178, agent_depth: 1 };
+  const sibling = { agent_id: 179, agent_depth: 1 };
+  const events = [event("agent_start", 1, root), event("agent_start", 2, child),
+    event("agent_start", 3, sibling), retry(4, child),
+    event("agent_done", 5, { ...child, success: true }),
+    event("error", 6, sibling),
+    retry(7, { ...root, model_http_status: 403, model_wait_kind: "waiting_forbidden" })];
+  const [notice] = notices(events);
+  assert.equal(notices(events).length, 1);
+  assert.equal(notice.httpStatus, 403);
+  assert.equal(notice.turnState, "running");
+  assert.equal(notices([...events, event("agent_done", 8, root)]).length, 0);
+});
+
 test("a final error before output retains an explicit retry target for the original input", () => {
   const items = eventsToTimeline([event("agent_start", 1, { agent_depth: 0,
     user_message_sequence: 2, text: "Original question" }), retry(2),
@@ -112,11 +128,13 @@ test("condition waits do not promise another model call after a countdown", () =
 
 test("a retained 403 shows timed recovery and clears after model output", () => {
   const denied = retry(2, { model_error_kind: "authentication_failed", model_wait_kind: "waiting_forbidden",
-    model_http_status: 403, model_attempts: 11, model_retry_after_ms: 300000 });
+    model_http_status: 403, model_attempts: 11, model_retry_after_ms: 300000,
+    model_request_bytes: 824731 });
   const [waiting] = notices([denied]);
   const copy = modelRetryCopy(waiting, 7000);
   assert.match(copy.title, /403/);
   assert.match(copy.detail, /295/);
+  assert.match(copy.detail, /824[,.\s]731/);
   assert.doesNotMatch(copy.detail, /credentials|凭据|API/);
   const started = { ...denied, event_id: 3, model_retry_after_ms: 0 };
   assert.equal(notices([denied, started])[0].retryWaiting, false);

@@ -26,13 +26,21 @@ def wait(predicate, description, seconds=15):
     raise AssertionError(description)
 
 
-def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, start_new=False):
-    action = "new-turn" if start_new else "resume"
+def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, start_new=False, stop_first=False):
+    action = "stop-resume" if stop_first else "new-turn" if start_new else "resume"
     script = base / f"{action}.js"
     script.write_text("""
       addEventListener("DOMContentLoaded", () => {
+        let stopped = !STOP_FIRST;
         const check = setInterval(() => {
           const send = document.querySelector("#send");
+          if (!stopped) {
+            if (send?.dataset.action === "stop" && !send.disabled) {
+              stopped = true;
+              send.click();
+            }
+            return;
+          }
           if (send?.dataset.action !== "resume" || send.disabled) return;
           clearInterval(check);
           const prompt = document.querySelector("#prompt");
@@ -58,7 +66,7 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
           document.body.append(result);
         }, 50);
       });
-    """.replace("START_NEW", json.dumps(start_new)), encoding="utf-8")
+    """.replace("START_NEW", json.dumps(start_new)).replace("STOP_FIRST", json.dumps(stop_first)), encoding="utf-8")
     command = ["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser),
         str(base / f"chrome-{action}"), f"http://127.0.0.1:{port}/#{path}", "1400",
         str(base / f"{action}.png"), str(script), "desktop"]
@@ -89,7 +97,7 @@ def check(packed: Path, browser: Path | None = None):
                 tool = ("pending-exec", "exec", {"argv": [sys.executable, "-c", "print('fixture')"]})
             if prompt == "queued original" and count == 1:
                 tool = ("saved-read", "read", {"path": "proof.txt"})
-            if ((prompt in {"standalone original", "replace original", "legacy original", "explicit stop"} and count == 1) or
+            if ((prompt in {"standalone original", "replace original", "legacy original", "explicit stop", "composer stop fixture"} and count == 1) or
                     (prompt == "queued original" and count == 2)):
                 gate.wait(30)
             if prompt == "queued original" and count == 3:
@@ -157,6 +165,12 @@ def check(packed: Path, browser: Path | None = None):
         try:
             assert wait_bootstrap(first, port, first_site / "packed.log")[1]["data"]["ready"]
             configure_model(port, f"http://127.0.0.1:{peer.server_port}/v1")
+            if browser:
+                live = session("Stop and continue using the composer")
+                run(live, "composer stop fixture")
+                wait(lambda: calls("composer stop fixture") == 1, "The live run did not start")
+                continue_in_browser(browser, base, port, live, stop_first=True)
+                wait(lambda: calls("composer stop fixture") == 2, "The triangle did not continue the stopped run")
             queued, standalone, replacement, legacy, unsafe, stopped = [session(name) for name in
                 ("Queued", "Standalone", "Replace interrupted turn", "Old format", "Uncertain effect", "Explicit stop")]
             enqueue(queued, "a", "queued original")

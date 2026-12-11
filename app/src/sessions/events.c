@@ -397,6 +397,9 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
             !MdoEventsObjectTake(Object, "model_attempts", xrtValueUInt(Event->tDiagnostics.uAttemptCount)) ||
             !MdoEventsObjectTake(Object, "model_retry_after_ms", xrtValueUInt(Event->tDiagnostics.uRetryAfterMs)))
             goto done;
+        if (Event->tDiagnostics.uRequestBytes &&
+            !MdoEventsObjectTake(Object, "model_request_bytes", xrtValueUInt(Event->tDiagnostics.uRequestBytes)))
+            goto done;
     }
     Json = xrtJsonStringify(Object, false, Size);
     if ( Json != NULL && *Size > MDO_SESSION_EVENT_RECORD_LIMIT ) {
@@ -595,6 +598,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     if (Root && xrtValueObjectGet(Root, xrtStrView("stream"))) --FieldCount;
     if (Root && xrtValueObjectGet(Root, xrtStrView("goal_continuation"))) --FieldCount;
     if (Root && xrtValueObjectGet(Root, xrtStrView("goal_host_run_id"))) --FieldCount;
+    const xvalue* RequestBytes = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_request_bytes"));
+    if (RequestBytes) --FieldCount;
     if ( Root == NULL || xrtValueType(Root) != XVALUE_OBJECT ||
          (FieldCount != 25u && FieldCount != 28u &&
           FieldCount != 29u && FieldCount != 31u &&
@@ -764,6 +769,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
             memcpy(Result->Info.ModelRequestId, RequestId.Data, RequestId.Size);
         }
     } else if (FieldCount == 36u || FieldCount == 38u) goto done;
+    if (RequestBytes && (Kind != (uint64)MDO_AGENT_EVENT_MODEL_RETRY ||
+        !MdoEventsValueUInt(Root, "model_request_bytes", &Result->Info.ModelRequestBytes))) goto done;
     const xvalue* Goal = xrtValueObjectGet(Root, XRT_STR_LITERAL("goal_continuation"));
     if (Goal && (Kind != XWORK_EVENT_AGENT_START || AgentDepth != 0u ||
         !xrtValueGetBool(Goal, &Result->Info.GoalContinuation))) goto done;
@@ -1115,6 +1122,7 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
             Event.uHttpStatus = Entry.Info.ModelHttpStatus;
             Event.tDiagnostics.uAttemptCount = Entry.Info.ModelAttempts;
             Event.tDiagnostics.uRetryAfterMs = Entry.Info.ModelRetryAfterMs;
+            Event.tDiagnostics.uRequestBytes = Entry.Info.ModelRequestBytes;
         }
         Json = MdoEventsRecord(Bridge, Bridge->NextEventId, &Event,
             Entry.Info.ModelId, Entry.Info.ContextWindowTokens, &Entry.Info.Source, &JsonSize);
