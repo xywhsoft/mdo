@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { testDocument, descendants, TestElement } from "./helpers/extension-dom.mjs";
-import { mcpActivationAction, mcpActivationLabel } from "../app/web/js/features/settings/mcp-activation.js";
+import { mcpActivationAction, mcpActivationLabel, mcpActivationDetails } from "../app/web/js/features/settings/mcp-activation.js";
 
 test("activation states offer only the necessary user action",()=>{
   for(const state of ["ready","starting","disabled","unsupported"])assert.equal(mcpActivationAction({enabled:true,state}),null);
@@ -10,6 +10,15 @@ test("activation states offer only the necessary user action",()=>{
   assert.equal(mcpActivationAction({enabled:true,state:"needs_configuration"}),"configure");
   assert.equal(mcpActivationAction({enabled:false,state:"failed"}),null);
   assert.notEqual(mcpActivationLabel({enabled:true,state:"starting"}),mcpActivationLabel({enabled:true,state:"needs_configuration"}));
+});
+
+test("retrying and ready connections display authoritative status", () => {
+  const retry={enabled:true,state:"waiting",retry_after_seconds:18,attempt:2,error_code:"mcp_http_error",http_status:503};
+  assert.equal(mcpActivationAction(retry),"retry");
+  assert.match(String(mcpActivationLabel(retry)),/18/);
+  assert.match(mcpActivationDetails(retry),/HTTP 503/);
+  assert.equal(mcpActivationDetails({...retry,state:"ready",tool_count:2}),"");
+  assert.match(String(mcpActivationLabel({enabled:true,state:"ready",tool_count:0})),/0/);
 });
 
 test("a default service asks only for business inputs and saves with one action",async t=>{

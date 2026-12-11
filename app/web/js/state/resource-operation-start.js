@@ -9,7 +9,7 @@ import { awaitResourceOperation, resourceOperationEpoch } from "./resource-opera
 // through GET, including when a remote write's receipt is uncertain. Never
 // retry this POST or create a replacement ID after uncertain acceptance.
 export async function startResourceOperation(path, expected, { signal, isCurrent = () => true,
-  epoch = resourceOperationEpoch, recoveryOptions = {}, createId = () => `op-c-${clientActionId()}` } = {}) {
+  epoch = resourceOperationEpoch, recoveryOptions = {}, createId = () => `op-c-${clientActionId()}`, onUpdate } = {}) {
   const id = createId(), originalEpoch = epoch();
   if (!/^op-c-[0-9a-f]{32}$/.test(id)) throw new TypeError(uiErrorText("error.detail.invalidOperationRequestIdentity", {}, "Invalid operation request identity"));
   const pending = { id, ...expected, state: "pending", terminal: false, message: "", acceptance_unknown: true };
@@ -40,7 +40,7 @@ export async function startResourceOperation(path, expected, { signal, isCurrent
     }
     assertOwner();
     return await awaitResourceOperation(operation, { signal, isCurrent, epoch, originalEpoch,
-      recoveryOptions, recovery, expected: { id, ...expected } });
+      recoveryOptions, recovery, onUpdate, expected: { id, ...expected } });
   } catch (error) {
     // Leaving the page cancels observation, not native execution. Keep the
     // original identity so returning to settings can read, never resubmit.

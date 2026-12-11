@@ -1,4 +1,10 @@
 {
+  "mcpActivation.readyTools": "已连接 · {count} 个工具",
+  "mcpActivation.retryIn": "暂时离线 · {seconds} 秒后重试",
+  "mcpActivation.waiting": "暂时离线 · 自动重试",
+  "mcpActivation.attempt": "第 {count} 次尝试",
+  "resource.mcpProcessExited": "MCP 程序在响应前退出，请检查启动参数和工作目录。",
+  "resource.mcpDependencyMissing": "MCP 程序缺少依赖，请检查启动命令使用的 Python 或 Node 环境。",
   "mcpQuick.add": "添加 MCP",
   "mcpQuick.createTemplate": "创建服务模板",
   "mcpQuick.importZip": "导入服务 ZIP",

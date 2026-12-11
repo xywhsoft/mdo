@@ -34,7 +34,7 @@ import { saveBlobFile } from "../../utils/file-download.js";
 import { createExtensionReads } from "./extension-reads.js";
 import { openLayer } from "../../components/layers.js";
 import { awaitResourceOperation } from "../../state/resource-operation.js";
-import { mcpActivationLabel, mcpActivationAction } from "./mcp-activation.js";
+import { mcpActivationLabel, mcpActivationAction, mcpActivationDetails } from "./mcp-activation.js";
 import { extensionFieldError, requiredExtensionFields, validateExtensionForm } from "./extension-validation.js";
 
 const label = (key, fallback, args = {}) => t(`ecosystem.${key}`, args, fallback);
@@ -266,6 +266,7 @@ export function createExtensionPanels() {
         toggle.disabled = state.busy;
         controls.forEach(control => { control.disabled = state.busy; });
         const status = kind === "mcp" ? mcpActivationLabel(item) : !item.valid ? browserText("needsAttention", "需要处理") : "";
+        const connectionDetails = kind === "mcp" ? mcpActivationDetails(item) : "";
         rows.push({ ...extensionPresentation(item),key: item.id||item.directory_id, kind, title: item.name || item.id, description: descriptionText(kind,item), byline: credits?.submitter,
           meta: credits ? [...credits.meta, owner?.source === "store" || item.store_managed ? browserText("storeInstalled", "商店安装") : item.source==="manual" ? browserText("custom", "自定义") : item.source==="store" ? browserText("storeInstalled", "商店安装") : label("builtin", "内置")] : [owner?.author, owner?.version, item.source==="manual" ? browserText("custom", "自定义") : item.source==="store" ? browserText("storeInstalled", "商店安装") : label("builtin", "内置")],
           badge: { text: status, tone: !item.valid || item.state === "failed" ? "error" : "" },
@@ -274,7 +275,7 @@ export function createExtensionPanels() {
           detail: () => {
             const description = element("div", {}, [element("p", { text: descriptionText(kind,item) }), !item.valid ? element("p", { className: "extension-error", text: item.error }) : null]);
             description.append(localDependencyPanel(kind,item));if(credits)description.append(credits.facts());if(!editable)description.append(element("p",{className:"extension-help",text:storeReadOnlyMessage(item)}));
-            if(kind==="mcp"&&item.activation_error)description.append(element("p",{className:"extension-error",text:item.activation_error}));
+            if(connectionDetails)description.append(element("p",{className:"extension-help",text:connectionDetails}));
             const usage = element("div", {}, [element("p", { text: kind === "skills" ? `$${item.alias} · /skill:${item.alias}` : kind === "commands" ? `/${item.alias}` : kind === "mcp" ? status : kind === "knowledge" ? `${item.directory}/${item.index}\n${item.inject_prompt ? item.prompt : uiMessage("ui.extensionPanels.promptInjectionDisabled", {}, "已关闭提示词注入")}` : item.name || item.id }),
               kind === "tools" ? element("div", { className: "tool-exports" }, (item.tools || []).map(tool => element("code", { text: tool.id }))) : null]);
             const source = element("div", {}, [meta]), preview = element("div"); source.append(preview); let sourceLoaded = false;

@@ -149,54 +149,6 @@ static void MdoOperationFinish(cstr Id, MdoOperationState State,
 /* xwork can include arbitrary JSON-RPC provider text in sMessage. HTTP status
  * comes only from transport metadata; other reasons use the enum and exact
  * host diagnostics. Never publish or parse remote text as an HTTP status. */
-static cstr MdoOperationMcpErrorCode(const xwork_error* Error,
-    uint32* HttpStatus)
-{
-    cstr Message = Error->sMessage;
-    *HttpStatus = 0u;
-    if(Error->eCode==XWORK_ERROR_POLICY&&strcmp(Message,"MCP server is disabled")&&strcmp(Message,"MCP server is disabled or unavailable")) {
-        if(Error->uHttpStatus>=400u&&Error->uHttpStatus<=599u)*HttpStatus=Error->uHttpStatus;
-        return "mcp_authorization_required";
-    }
-    if ( Error->eCode == XWORK_ERROR_IO ) {
-        if ( strcmp(Message, "failed to start MCP stdio server") == 0 )
-            return "mcp_start_failed";
-        if ( strcmp(Message, "MCP HTTP session expired; reconnect is required") == 0 ) {
-            if ( Error->uHttpStatus == 404u ) *HttpStatus = 404u;
-            return "mcp_session_expired";
-        }
-        if ( Error->uHttpStatus >= 400u && Error->uHttpStatus <= 599u ) {
-            *HttpStatus = Error->uHttpStatus;
-            return "mcp_http_error";
-        }
-        return "mcp_io";
-    }
-    if ( Error->eCode == XWORK_ERROR_TOOL ) {
-        if ( strcmp(Message, "MCP server selected an unsupported protocol version") == 0 ||
-             strcmp(Message, "modern MCP server does not support the configured revision") == 0 )
-            return "mcp_protocol_version";
-        if ( strncmp(Message, "MCP protocol error: ", 20u) == 0 )
-            return "mcp_remote_error";
-        if ( strcmp(Message, "MCP message exceeds configured byte limit") == 0 ||
-             strcmp(Message, "MCP tool count exceeds configured limit") == 0 )
-            return "mcp_limit";
-        return "mcp_invalid_response";
-    }
-    if ( Error->eCode == XWORK_ERROR_CONTEXT &&
-         strcmp(Message, "MCP client already has an active request") == 0 )
-        return "mcp_busy";
-    if ( Error->eCode == XWORK_ERROR_POLICY &&
-         strcmp(Message, "MCP server is disabled") == 0 )
-        return "mcp_disabled";
-    switch ( Error->eCode ) {
-    case XWORK_ERROR_TIMEOUT: return "mcp_timeout";
-    case XWORK_ERROR_LIMIT: return "mcp_limit";
-    case XWORK_ERROR_OUT_OF_MEMORY: return "mcp_memory";
-    case XWORK_ERROR_INVALID_ARGUMENT: return "mcp_configuration";
-    default: return "mcp_failed";
-    }
-}
-
 static void MdoOperationFinishMcp(cstr Id, MdoOperationState State,
     const MdoMcpServerStatus* Status, cstr Message, cstr ErrorCode,
     uint32 HttpStatus)
@@ -269,7 +221,7 @@ static xtaskoutcome MdoOperationRun(xcancel* Cancel, ptr Data,
         xrtMutexLock(g_MdoOperations.Lock);Entry=MdoOperationFindLocked(Job->Id);
         if(Entry&&!Entry->Info.CancelRequested){Entry->ContextResult=Result;Result=NULL;}
         xrtMutexUnlock(g_MdoOperations.Lock);xrtFree(Result);
-        uint32 Status=0;cstr Code=Ok?"":MdoOperationMcpErrorCode(&Error,&Status);
+        uint32 Status=0;cstr Code=Ok?"":MdoMcpErrorCode(&Error,&Status);
         MdoOperationFinishMcp(Job->Id,Ok?MDO_OPERATION_SUCCEEDED:xrtCancelRequested(Cancel)?MDO_OPERATION_CANCELLED:MDO_OPERATION_FAILED,
             NULL,Ok?"MCP context received":"MCP context request failed",Code,Status);
         return Ok?XTASK_SUCCESS:XTASK_FAILED;
@@ -347,7 +299,7 @@ static xtaskoutcome MdoOperationRun(xcancel* Cancel, ptr Data,
                     NULL, "MCP refresh was cancelled", "mcp_cancelled", 0u);
                 return XTASK_CANCELLED;
             }
-            ErrorCode = MdoOperationMcpErrorCode(&Error, &HttpStatus);
+            ErrorCode = MdoMcpErrorCode(&Error, &HttpStatus);
             Ok = MdoMcpManagerGetStatus(Job->Target, &Status);
             MdoOperationFinishMcp(Job->Id, MDO_OPERATION_FAILED,
                 Ok ? &Status : NULL,

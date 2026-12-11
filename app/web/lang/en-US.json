@@ -1,4 +1,10 @@
 {
+  "mcpActivation.readyTools": "Connected · {count} tools",
+  "mcpActivation.retryIn": "Temporarily offline · retry in {seconds}s",
+  "mcpActivation.waiting": "Temporarily offline · retrying automatically",
+  "mcpActivation.attempt": "Attempt {count}",
+  "resource.mcpProcessExited": "The MCP process exited before replying. Check its arguments and working directory.",
+  "resource.mcpDependencyMissing": "The MCP program is missing a dependency. Check the Python or Node environment used to launch it.",
   "mcpQuick.add": "Add MCP",
   "mcpQuick.createTemplate": "Create service template",
   "mcpQuick.importZip": "Import service ZIP",

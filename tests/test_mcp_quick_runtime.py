@@ -61,9 +61,20 @@ def run(host, cc):
             call("POST", f"/extensions/mcp/{identity}/enabled",
                  dict(enabled=True, expected_revision=pending["revision"]))
             deadline = time.monotonic() + attempts
+            observed_retry = False
             while time.monotonic() < deadline:
                 row = call("GET", f"/extensions/mcp/{identity}")
+                if row["state"] == "waiting":
+                    assert row["retry_after_seconds"] > 0 and row["attempt"] > 0, row
+                    assert row["http_status"] == 503 and row["error_code"] == "mcp_http_error", row
+                    observed_retry = True
                 if row["state"] == expected:
+                    if identity == "quick-public":
+                        assert observed_retry, row
+                    activation = call("GET", f"/mcp/connections/{identity}")["activation"]
+                    assert activation["state"] == expected, activation
+                    if expected == "ready":
+                        assert not activation["error_code"] and not activation["http_status"], activation
                     return row
                 time.sleep(0.1)
             raise AssertionError((identity, expected, row))

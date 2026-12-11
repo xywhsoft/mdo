@@ -1,4 +1,10 @@
 {
+  "mcpActivation.readyTools": "Подключено · инструментов: {count}",
+  "mcpActivation.retryIn": "Временно недоступно · повтор через {seconds} с",
+  "mcpActivation.waiting": "Временно недоступно · автоматический повтор",
+  "mcpActivation.attempt": "Попытка {count}",
+  "resource.mcpProcessExited": "Процесс MCP завершился до ответа. Проверьте аргументы и рабочий каталог.",
+  "resource.mcpDependencyMissing": "Программе MCP не хватает зависимости. Проверьте окружение Python или Node, используемое при запуске.",
   "mcpQuick.add": "Добавить MCP",
   "mcpQuick.createTemplate": "Создать шаблон сервиса",
   "mcpQuick.importZip": "Импортировать ZIP сервиса",

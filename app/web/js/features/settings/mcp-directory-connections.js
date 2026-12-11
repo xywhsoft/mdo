@@ -8,6 +8,7 @@ import { mcpVariantInputs } from "./mcp-template.js";
 import { createMcpContext } from "./mcp-context.js";
 import { createMcpAuthorization } from "./mcp-authorization.js";
 import { refreshMcp, disconnectMcp, setMcpEnabled } from "../../state/resources.js";
+import { mcpActivationLabel, mcpActivationAction, mcpActivationDetails } from "./mcp-activation.js";
 
 const target=()=>targetState().selected?.id||"local";
 export function createMcpConnections(onChange=()=>{}) {
@@ -24,15 +25,83 @@ export function createMcpConnections(onChange=()=>{}) {
     async function run(fn){if(state.busy||!live())return;state.busy=true;lock();try{await fn();}catch(e){if(live()&&e.name!=="AbortError")writeUiText(message, errorMessage(e));}finally{state.busy=false;lock();}}
     const button=(name,fn,primary=false)=>{const b=element("button",{text:name,className:primary?"primary-button":"secondary-button",attrs:{type:"button"}});b.addEventListener("click",()=>void run(fn));return b;};
     const dismiss=button(uiMessage("context.close", {}, "关闭"),()=>{state.busy=false;return view.close();});let templates=[],projects=[],knownConnections=[];
-    async function list(){
-      const [connections,runtime]=await Promise.all([api.get("/mcp/connections",options()),api.get("/mcp",options())]);if(!live())return;
-      knownConnections=connections.data;content.replaceChildren(element("p",{className:"extension-help",text:uiMessage("ui.mcpDirectoryConnections.oneServiceDirectoryCanHaveMultiplePrivateConnectionsParameters", {}, "一个服务目录可以创建多个私有连接。参数、项目和凭据只保存在本机，不进入发布 ZIP。")}));view.footer.replaceChildren(button(uiMessage("ui.mcpDirectoryConnections.newConnection", {}, "新建连接"),()=>edit(null)),button(uiMessage("resource.refresh", {}, "刷新"),list),dismiss);
-      for(const connection of connections.data){const status=runtime.data.items?.find(r=>r.id===connection.id),row=element("article",{className:"resource-card"},[element("h3",{text:connection.name||connection.id}),element("p",{text:`${connection.extension_id||uiMessage("ui.mcpDirectoryConnections.serviceUnavailable", {}, "服务不可用")} · ${connection.project_id||uiMessage("ui.mcpDirectoryConnections.allProjects", {}, "所有项目")} · ${status?.state||uiMessage("resource.mcpDisconnected", {}, "未连接")}`})]);
-        row.append(button(uiMessage("ui.mcpDirectoryConnections.configuration", {}, "配置"),()=>edit(connection)),button(uiMessage("ecosystem.test", {}, "测试连接"),()=>refreshMcp(connection.id,{signal:view.signal,isCurrent:live})),button(uiMessage("ui.mcpDirectoryConnections.resourcesAndPrompts", {}, "资源与提示词"),()=>context.open(connection.id)),button(uiMessage("ui.mcpDirectoryConnections.authorization", {}, "授权"),()=>authorization.open(connection.id)),button(uiMessage("resource.disconnect", {}, "断开"),()=>disconnectMcp(connection.id)),...(connection.managed_default?[button(uiMessage(connection.enabled?"resource.disable":"resource.enable",{},connection.enabled?"停用":"启用"),async()=>{await setMcpEnabled(connection.id,!connection.enabled);if(live()){onChange();await list();}})]:[button(uiMessage("ui.mcpDirectoryConnections.deleteConnection", {}, "删除连接"),async()=>{if(!confirm(uiMessage("ui.mcpDirectoryConnections.deletePrivateConnectionValue1", { value1: connection.name||connection.id }, "删除私有连接 {value1}？")))return;const current=(await api.get(`/mcp/connections/${encodeURIComponent(connection.id)}`,options())).data;await api.post("/mcp/connections",{action:"remove",id:current.id,expected_revision:current.revision},options());if(live()){onChange();await list();}})]));content.append(row);
+    const device=targetState().selected?.name||uiMessage("devices.local",{},"本机");
+    let listing=false,timer;
+    view.signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
+    const refreshLater=()=>{
+      clearTimeout(timer);
+      if(listing&&live())timer=setTimeout(()=>{
+        if(listing&&live()&&!state.busy&&!content.contains(document.activeElement))void run(list);
+        else if(listing&&live())refreshLater();
+      },2500);
+    };
+    async function testConnection(connection) {
+      let operation;
+      const cancel=element("button",{text:uiMessage("sidebar.cancel",{},"取消"),attrs:{type:"button"},className:"secondary-button"});
+      cancel.disabled=true;
+      cancel.addEventListener("click",async()=>{
+        if(!operation||operation.terminal||!live())return;
+        cancel.disabled=true;
+        try { await api.delete(`/operations/${encodeURIComponent(operation.id)}`,options()); }
+        catch(error) { if(live()){writeUiText(message,errorMessage(error));cancel.disabled=false;} }
+      });
+      const progress=element("span",{text:uiMessage("mcpActivation.starting",{},"正在连接…")});
+      message.replaceChildren(progress,cancel);
+      try {
+        const receipt=await refreshMcp(connection.id,{signal:view.signal,isCurrent:live,onUpdate:current=>{
+          operation=current;
+          cancel.disabled=current.terminal||current.acceptance_unknown===true;
+        }});
+        if(live())writeUiText(message,mcpActivationLabel({state:"ready",tool_count:receipt.result?.discovered_tool_count}));
+      } finally {
+        cancel.remove();
+        if(live()){onChange();await list().catch(()=>refreshLater());}
       }
-      if(!connections.data.length)content.append(element("p",{text:uiMessage("ui.mcpDirectoryConnections.noConfiguredConnectionsInstallOrCreateAServiceDirectory", {}, "尚未配置连接。请先安装或创建服务目录，然后新建连接。")}));
+    }
+    async function changeEnabled(connection, enabled) {
+      await setMcpEnabled(connection.id,enabled);
+      if(live()){onChange();await list();}
+    }
+    async function list(){
+      const {data:connections}=await api.get("/mcp/connections",options());if(!live())return;
+      knownConnections=connections;listing=true;
+      content.replaceChildren(element("p",{className:"extension-help",text:uiMessage("mcpQuick.device",{name:device},"运行设备：{name}")}));
+      view.footer.replaceChildren(button(uiMessage("ui.mcpDirectoryConnections.newConnection", {}, "新建连接"),()=>edit(null)),button(uiMessage("resource.refresh", {}, "刷新"),list),dismiss);
+      for(const connection of connections){
+        const status={enabled:connection.enabled,state:connection.error?"failed":"disconnected",...connection.activation};
+        const action=mcpActivationAction(status);
+        const scope=projects.find(project=>project.id===connection.project_id)?.name||connection.project_id||
+          uiMessage("ui.mcpDirectoryConnections.allProjects",{},"所有项目");
+        const row=element("article",{className:"resource-card"},[
+          element("h3",{text:connection.name||connection.id}),
+          element("p",{text:`${scope} · ${mcpActivationLabel(status)}`})
+        ]);
+        const detail=mcpActivationDetails(status)||connection.error;
+        if(detail)row.append(element("p",{className:"extension-help",text:detail}));
+        const canConnect=connection.enabled&&connection.extension?.enabled!==false;
+        if(action==="authorize")row.append(button(uiMessage("mcpActivation.authorize",{},"登录授权"),()=>authorization.open(connection.id),true));
+        row.append(button(uiMessage("ui.mcpDirectoryConnections.configuration",{},"配置"),()=>edit(connection),action==="configure"));
+        if(canConnect&&action!=="authorize"&&action!=="configure")
+          row.append(button(action==="retry"?uiMessage("mcpActivation.retry",{},"重新连接"):uiMessage("ecosystem.test",{},"测试连接"),()=>testConnection(connection),action==="retry"));
+        if(status.state==="ready")row.append(
+          button(uiMessage("ui.mcpDirectoryConnections.resourcesAndPrompts",{},"资源与提示词"),()=>context.open(connection.id)),
+          button(uiMessage("resource.disconnect",{},"断开"),async()=>{await disconnectMcp(connection.id);if(live()){onChange();await list();}})
+        );
+        if(connection.extension?.enabled!==false&&!connection.error)
+          row.append(button(uiMessage(connection.enabled?"resource.disable":"resource.enable",{},connection.enabled?"停用":"启用"),()=>changeEnabled(connection,!connection.enabled)));
+        if(!connection.managed_default)row.append(button(uiMessage("ui.mcpDirectoryConnections.deleteConnection",{},"删除连接"),async()=>{
+          if(!confirm(uiMessage("ui.mcpDirectoryConnections.deletePrivateConnectionValue1",{value1:connection.name||connection.id},"删除私有连接 {value1}？")))return;
+          const current=(await api.get(`/mcp/connections/${encodeURIComponent(connection.id)}`,options())).data;
+          await api.post("/mcp/connections",{action:"remove",id:current.id,expected_revision:current.revision},options());
+          if(live()){onChange();await list();}
+        }));
+        content.append(row);
+      }
+      if(!connections.length)content.append(element("p",{text:uiMessage("ui.mcpDirectoryConnections.noConfiguredConnectionsInstallOrCreateAServiceDirectory", {}, "尚未配置连接。请先安装或创建服务目录，然后新建连接。")}));
+      refreshLater();
     }
     async function edit(old,technical=advanced){
+      listing=false;clearTimeout(timer);
       if(old)old=(await api.get(`/mcp/connections/${encodeURIComponent(old.id)}`,options())).data;if(!live())return;
       state.dirty=false;state.approval=null;const form=element("form",{className:"extension-form"}),fields=element("div"),preview=element("pre",{className:"store-source"});
       const simple=Boolean(old?.managed_default&&old.approval_digest&&!technical&&templates.find(t=>t.id===old.extension_id)?.state!=="needs_approval"),technicalFields=element("div");

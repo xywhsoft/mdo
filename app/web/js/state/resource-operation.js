@@ -11,6 +11,8 @@ const aborted = () => new DOMException("Operation observation cancelled", "Abort
 const mcpFailures = Object.freeze({
   mcp_authorization_required: ["mcpAuthorizationRequired", uiText("ui.resourceOperation.completeServerAuthorizationInMcpSettingsAndCheckPermissions", {}, "请在 MCP 设置中完成该服务器授权，并检查权限配置。")],
   mcp_start_failed: ["mcpStartFailed", uiText("resource.mcpStartFailed", {}, "无法启动 MCP 程序，请检查程序路径、工作目录和环境配置。")],
+  mcp_process_exited: ["mcpProcessExited", "MCP 程序在响应前退出，请检查启动参数和工作目录。"],
+  mcp_dependency_missing: ["mcpDependencyMissing", "MCP 程序缺少依赖，请检查启动命令使用的 Python 或 Node 环境。"],
   mcp_timeout: ["mcpTimeout", uiText("resource.mcpTimeout", {}, "MCP 服务器未在时限内响应，请检查服务器状态或调整超时设置。")],
   mcp_io: ["mcpIo", uiText("resource.mcpIo", {}, "MCP 连接中断或无法读取响应，请检查网络或服务器进程。")],
   mcp_busy: ["mcpBusy", uiText("resource.mcpBusy", {}, "MCP 服务器正在处理另一个请求，请稍后测试连接。")],
@@ -27,6 +29,9 @@ const mcpFailures = Object.freeze({
 });
 function failureMessage(operation) {
   if (operation.kind !== "mcp_refresh") return t("resource.reloadFailed", {}, "目录刷新失败");
+  return mcpFailureMessage(operation);
+}
+export function mcpFailureMessage(operation) {
   if (Object.hasOwn(mcpFailures, operation.error_code)) {
     const [key, fallback] = mcpFailures[operation.error_code];
     return t(`resource.${key}`, {}, fallback);
@@ -61,7 +66,7 @@ function validate(value, original) {
 // uncertainty so the page can explicitly recheck without repeating the POST.
 export async function awaitResourceOperation(operation, { signal, isCurrent = () => true,
   epoch = resourceOperationEpoch, originalEpoch = epoch(), get = api.get,
-  recoveryOptions = {}, recovery: sharedRecovery = null, expected = null } = {}) {
+  recoveryOptions = {}, recovery: sharedRecovery = null, expected = null, onUpdate } = {}) {
   let current = operation, polls = 0, accepted = false;
   const recovery = sharedRecovery || createRequestRecovery(recoveryOptions);
   const cancel = () => recovery.dispose();
@@ -81,7 +86,7 @@ export async function awaitResourceOperation(operation, { signal, isCurrent = ()
   try {
     validate(operation);
     if (expected && Object.entries(expected).some(([key, value]) => operation[key] !== value)) throw invalid();
-    accepted = true; assertOwner();
+    accepted = true; assertOwner(); onUpdate?.(current);
     while (!current.terminal) {
       const delay = Math.min(250 * 2 ** Math.min(polls++, 2), 1000);
       current = await recovery.request(async requestSignal => {
@@ -90,6 +95,7 @@ export async function awaitResourceOperation(operation, { signal, isCurrent = ()
         assertOwner(); validate(data, operation); return data;
       }, { retryable: error => isTransientReadError(error) ||
         current.acceptance_unknown === true && error?.status === 404 && error?.code === "operation_not_found" });
+      onUpdate?.(current);
     }
     assertOwner();
     if (current.state === "cancelled") throw new ApiError(t("resource.operationCancelled", {}, "操作已取消。"), { code: "resource_operation_cancelled" });

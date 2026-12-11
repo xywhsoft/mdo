@@ -1,3 +1,4 @@
+static xvalue* McpPrivateActivation(cstr Id);
 static bool McpPrivateError(char Error[512],cstr Message){if(Error)snprintf(Error,512,"%s",Message);return false;}
 static xvalue* McpPrivateLoad(cstr Id,char** Raw,bool* Missing){
  *Raw=NULL;*Missing=false;if(!MdoMcpIdValid(Id))return NULL;char* Path=xrtFormat(MDO_MCP_CONNECTIONS "/%s.json",Id);
@@ -16,6 +17,8 @@ static xvalue* McpPrivatePublic(const xvalue* Doc,cstr Raw){
  for(size_t I=xrtValueCount(Values);I>0;I--){xstrview Key={0};const xvalue* Child=xrtValueObjectAt(Values,I-1,&Key);xstrview Ref={0};if(xrtValueGetString(Child,&Ref)&&MdoSecretReferenceSyntaxValid(Ref))xrtValueObjectRemove(Values,Key);}
  char Revision[65];Ok=Ok&&Raw&&MdoExtensionHash(Raw,Revision)&&McpDirectoryPut(Out,"revision",Revision)&&xrtValueObjectSet(Out,XRT_STR_LITERAL("values"),Values)&&xrtValueObjectSet(Out,XRT_STR_LITERAL("secrets_set"),Secrets);
  if(Ok&&Meta)Ok=xrtValueObjectSet(Out,XRT_STR_LITERAL("extension"),Meta);
+ xvalue* Activation=Ok?McpPrivateActivation(MdoExtensionText(Doc,"id",96)):NULL;
+ if(Activation){Ok=xrtValueObjectSet(Out,XRT_STR_LITERAL("activation"),Activation);xrtValueRelease(Activation);}
  xrtValueRelease(Meta);xrtFree(Entry);xrtFree(Text);xrtValueRelease(Template);xrtValueRelease(Values);xrtValueRelease(Secrets);if(!Ok){xrtValueRelease(Out);return NULL;}return Out;
 }
 xvalue* MdoMcpConnections(cstr Id,char Error[512]){
