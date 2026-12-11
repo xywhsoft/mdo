@@ -8,6 +8,10 @@ cstr MdoMcpErrorCode(const xwork_error* Error,
 {
     cstr Message = Error->sMessage;
     *HttpStatus = 0u;
+    if(Error->eCode==XWORK_ERROR_INVALID_ARGUMENT){
+        if(!strcmp(Message,"MCP program path is unavailable"))return "mcp_program_unavailable";
+        if(!strcmp(Message,"MCP working directory is unavailable"))return "mcp_directory_unavailable";
+    }
     if(Error->eCode==XWORK_ERROR_POLICY&&strcmp(Message,"MCP server is disabled")&&strcmp(Message,"MCP server is disabled or unavailable")) {
         if(Error->uHttpStatus>=400u&&Error->uHttpStatus<=599u)*HttpStatus=Error->uHttpStatus;
         return "mcp_authorization_required";
@@ -127,7 +131,7 @@ static xtaskoutcome McpPrepareJobRun(xcancel* Cancel,ptr Data,xtaskvalue* Result
     uint64 Deadline=MdoDeadlineAfterUs((Ms>60000?60000:Ms)*1000);
     McpPrepareResult(Entry->Id,Job->Ticket,Job->Generation,"starting",NULL,Job->Attempt-1,0);
     xwork_error Error;xworkErrorInit(&Error);
-    bool Ok=xworkRuntimeRefreshMcpServer(g_MdoMcp.Runtime,Entry->Id,Cancel,Deadline,&Error);
+    bool Ok=MdoMcpManagerRefresh(Entry->Id,Cancel,Deadline,&Error);
     if(xrtCancelRequested(Cancel))return XTASK_CANCELLED;
     if(Ok){MdoMcpServerStatus Ready={0};Ready.Size=sizeof(Ready);(void)MdoMcpManagerGetStatus(Entry->Id,&Ready);}
     xvalue* Auth=MdoMcpAuthorizationStatus(Entry->Id);

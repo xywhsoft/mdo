@@ -1,4 +1,6 @@
 {
+  "resource.mcpProgramUnavailable": "运行设备上找不到指定的 MCP 程序，请修改程序路径。",
+  "resource.mcpDirectoryUnavailable": "运行设备上找不到 MCP 工作目录，请修改目录。",
   "mcpQuick.authorizationHelp": "选填，填写完整的请求头值，例如 Bearer <token>。",
   "mcpQuick.bearerToken": "API Key（Bearer）",
   "mcpQuick.duplicateAuthorization": "API Key 和自定义 Authorization 请求头只填写一处。",

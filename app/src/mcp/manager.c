@@ -1856,9 +1856,36 @@ bool MdoMcpManagerDisconnect(cstr ServerId, xwork_error* pError)
 bool MdoMcpManagerRefresh(cstr ServerId, xcancel* pCancel, uint64 Deadline,
     xwork_error* pError)
 {
-    return g_MdoMcp.Initialized &&
-        xworkRuntimeRefreshMcpServer(g_MdoMcp.Runtime, ServerId, pCancel,
-            Deadline, pError);
+    if(!g_MdoMcp.Initialized)return false;
+    MdoMcpCatalog* Catalog=MdoMcpCatalogSnapshot();
+    MdoMcpServerInfo Info={0};Info.Size=sizeof(Info);
+    cstr Failure=NULL;
+    if(MdoMcpCatalogFind(Catalog,ServerId,&Info)&&Info.Enabled&&Info.Transport==MDO_MCP_TRANSPORT_STDIO){
+        xfileinfo File;
+        if(Info.WorkingDirectory&&(!xrtPathStat(Info.WorkingDirectory,true,&File)||File.Type!=XFILE_TYPE_DIRECTORY))
+            Failure="MCP working directory is unavailable";
+        if(!Failure&&Info.Program&&xrtPathIsRooted(Info.Program)){
+            bool Exists=xrtPathStat(Info.Program,true,&File)&&File.Type==XFILE_TYPE_FILE;
+#if defined(_WIN32) || defined(_WIN64)
+            /* CreateProcess also accepts an absolute executable name without
+             * its .exe suffix. Preserve that path before reporting missing. */
+            if(!Exists){
+                char* Candidate=xrtFormat("%s.exe",Info.Program);
+                Exists=Candidate&&xrtPathStat(Candidate,true,&File)&&File.Type==XFILE_TYPE_FILE;
+                xrtFree(Candidate);
+            }
+#endif
+            if(!Exists)Failure="MCP program path is unavailable";
+        }
+    }
+    MdoMcpCatalogRelease(Catalog);
+    if(Failure){
+        xrtClearError();
+        if(pError){xworkErrorInit(pError);pError->eCode=XWORK_ERROR_INVALID_ARGUMENT;
+            snprintf(pError->sMessage,sizeof(pError->sMessage),"%s",Failure);}
+        return false;
+    }
+    return xworkRuntimeRefreshMcpServer(g_MdoMcp.Runtime,ServerId,pCancel,Deadline,pError);
 }
 
 MdoMcpDiagnostics* MdoMcpDiagnosticsSnapshot(void)

@@ -12,6 +12,7 @@ export function mcpActivationLabel(item) {
 }
 export function mcpActivationAction(item) {
   if(!item.enabled)return null;
+  if(item.state==="failed"&&["mcp_program_unavailable","mcp_directory_unavailable"].includes(item.error_code))return "configure";
   if(item.state==="starting"&&item.retry_after_seconds>0)return "retry";
   return ({needs_configuration:"configure",needs_approval:"configure",needs_authorization:"authorize",failed:"retry",waiting:"retry",disconnected:"retry"})[item.state]||null;
 }

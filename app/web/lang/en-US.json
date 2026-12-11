@@ -1,4 +1,6 @@
 {
+  "resource.mcpProgramUnavailable": "The MCP executable was not found on the device running it. Check the program path.",
+  "resource.mcpDirectoryUnavailable": "The MCP working directory was not found on the device running it. Check the directory.",
   "mcpQuick.authorizationHelp": "Optional. Enter the full header value, for example Bearer <token>.",
   "mcpQuick.bearerToken": "API key (Bearer)",
   "mcpQuick.duplicateAuthorization": "Use the API key field or an Authorization header.",

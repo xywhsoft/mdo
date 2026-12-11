@@ -1,4 +1,6 @@
 {
+  "resource.mcpProgramUnavailable": "Исполняемый файл MCP не найден на устройстве. Проверьте путь к программе.",
+  "resource.mcpDirectoryUnavailable": "Рабочий каталог MCP не найден на устройстве. Проверьте путь к каталогу.",
   "mcpQuick.authorizationHelp": "Необязательно. Введите полное значение заголовка, например Bearer <token>.",
   "mcpQuick.bearerToken": "Ключ API (Bearer)",
   "mcpQuick.duplicateAuthorization": "Укажите ключ API или заголовок Authorization.",

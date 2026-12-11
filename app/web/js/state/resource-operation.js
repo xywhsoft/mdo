@@ -11,6 +11,8 @@ const aborted = () => new DOMException("Operation observation cancelled", "Abort
 const mcpFailures = Object.freeze({
   mcp_authorization_required: ["mcpAuthorizationRequired", uiText("ui.resourceOperation.completeServerAuthorizationInMcpSettingsAndCheckPermissions", {}, "请在 MCP 设置中完成该服务器授权，并检查权限配置。")],
   mcp_start_failed: ["mcpStartFailed", uiText("resource.mcpStartFailed", {}, "无法启动 MCP 程序，请检查程序路径、工作目录和环境配置。")],
+  mcp_program_unavailable: ["mcpProgramUnavailable", "运行设备上找不到指定的 MCP 程序，请修改程序路径。"],
+  mcp_directory_unavailable: ["mcpDirectoryUnavailable", "运行设备上找不到 MCP 工作目录，请修改目录。"],
   mcp_process_exited: ["mcpProcessExited", "MCP 程序在响应前退出，请检查启动参数和工作目录。"],
   mcp_dependency_missing: ["mcpDependencyMissing", "MCP 程序缺少依赖，请检查启动命令使用的 Python 或 Node 环境。"],
   mcp_timeout: ["mcpTimeout", uiText("resource.mcpTimeout", {}, "MCP 服务器未在时限内响应，请检查服务器状态或调整超时设置。")],

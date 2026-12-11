@@ -114,6 +114,8 @@ def run(host, cc, browser=None):
                 raise AssertionError("Static Authorization did not recover a connection that first returned HTTP 401")
             local = add("quick-stdio", {"command": str(program), "args": ["word with spaces"]}, "ready")
             assert local["tool_count"] >= 1
+            missing = add("quick-missing", {"command": str(base / "missing.exe")}, "failed")
+            assert missing["error_code"] == "mcp_program_unavailable", missing
             scopes = {row["id"]: row for row in call("GET", "/mcp/availability/mdo.default?project=default")}
             assert scopes["quick-stdio"]["restriction"] == "", scopes
             rules = home / "workspace" / ".mdo"
