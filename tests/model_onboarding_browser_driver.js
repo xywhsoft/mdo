@@ -14,8 +14,21 @@
     assert(empty?.textContent.includes('还没有添加模型'),'Empty model management explains that no models have been added');
     assert(!document.querySelector('.supplier-list'),'An empty supplier list does not leave a blank bordered sidebar');
     assert(document.querySelector('.supplier-toolbar').textContent.includes('尚未设置默认模型'),'Empty configuration has a clear default-model status');
-    layout();empty.querySelector('button').click();await until(()=>button('Fixture'),'supplier catalog');click('Fixture');
-    assert(!document.querySelector('.supplier-connection-advanced').open,'Advanced connection settings start collapsed');
+    const advanced=()=>document.querySelector('.supplier-connection-advanced');
+    const connectionFields=()=>['connection-name','base-url'].map(name=>document.querySelector(`[name="${name}"]`));
+    layout();empty.querySelector('button').click();await until(()=>button('自定义供应商'),'supplier catalog');click('自定义供应商');
+    assert(!advanced().open&&connectionFields().every(field=>field?.checkVisibility()&&!advanced().contains(field)),
+      'Custom supplier name and service address are visible with advanced settings collapsed');
+    assert(advanced().querySelector('[name="credential-ref"]'),'Custom supplier credential reference stays in advanced settings');
+    input('connection-name','Custom fixture');input('base-url',globalThis.__qaSupplier+'/v1');input('api-key','browser-fixture-only');
+    click('下一步');click('上一步');
+    assert(connectionFields().map(field=>field?.value).join('|')==='Custom fixture|'+globalThis.__qaSupplier+'/v1',
+      'Custom supplier name and address survive wizard navigation');
+    click('取消');
+    await until(()=>button('添加供应商')?.disabled===false,'supplier settings reloaded after cancel');
+    click('添加供应商');await until(()=>button('Fixture'),'supplier catalog');click('Fixture');
+    assert(!advanced().open&&connectionFields().every(field=>field&&advanced().contains(field)),
+      'Preset supplier name and service address stay in collapsed advanced settings');
     const groups=[...document.querySelectorAll('.model-proxy-inline h4')].map(n=>n.textContent);
     assert(groups[0].includes('供应商')&&groups[1].includes('新模型'),'Supplier and model proxy settings share one advanced group in order');
     assert(document.querySelector('[name="model_proxy_kind"]').value==='provider','New models inherit supplier proxy');

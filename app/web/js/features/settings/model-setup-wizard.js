@@ -179,16 +179,17 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
     }
     if(choice.key_note)body.append(element("p",{className:"model-parameter-warning",text:choice.key_note}));
     if(choice.source_url&&/^https:\/\//.test(choice.source_url))body.append(element("a",{text:text("productDocs","接口与套餐说明"),attrs:{href:choice.source_url,target:"_blank",rel:"noopener noreferrer"}}));
-    if(existing)body.append(element("p",{text:text("savedConnection","使用已保存的供应商连接与凭据。") }));
-    else body.append(input("API Key","api-key",key,value=>{key=value;invalidate();},{type:"password",required:!preset.local&&!ref.trim()}));
-    if(!existing&&preset.keyUrl)body.append(element("a",{text:t("modelSetup.getKey",{},"获取 API Key"),attrs:{href:preset.keyUrl,target:"_blank",rel:"noopener noreferrer"}}));
     const advanced=element("details",{className:"supplier-connection-advanced"},[element("summary",{text:t("modelSetup.advancedConnection",{},"高级设置")})]);advanced.open=advancedOpen;
     advanced.addEventListener("toggle",()=>{if(root.contains(advanced))advancedOpen=advanced.open;});
-    if(!existing){
-      advanced.append(input(text("supplierName","供应商名称"),"connection-name",connection.name,value=>{connection.name=value;}));
-      advanced.append(input(text("baseUrl","服务地址（含 /v1）"),"base-url",choice.base,value=>{
+    if(existing)body.append(element("p",{text:text("savedConnection","使用已保存的供应商连接与凭据。") }));
+    else{
+      const connectionFields=preset.custom?body:advanced;
+      connectionFields.append(input(text("supplierName","供应商名称"),"connection-name",connection.name,value=>{connection.name=value;}));
+      connectionFields.append(input(text("baseUrl","服务地址（含 /v1）"),"base-url",choice.base,value=>{
         choice={...choice,base:value};const previous=connection;connection={...presetProvider(preset,choice,[],value),id:previous.id,name:previous.name,proxy:previous.proxy};invalidate();records.clear();
       },{type:"url",required:true}));
+      body.append(input("API Key","api-key",key,value=>{key=value;invalidate();},{type:"password",required:!preset.local&&!ref.trim()}));
+      if(preset.keyUrl)body.append(element("a",{text:t("modelSetup.getKey",{},"获取 API Key"),attrs:{href:preset.keyUrl,target:"_blank",rel:"noopener noreferrer"}}));
       advanced.append(input(t("modelSetup.credentialReference",{},"凭据引用（可代替 Key）"),"credential-ref",ref,value=>{ref=value;invalidate();const field=root.querySelector('input[name="api-key"]');if(field)field.required=!preset.local&&!ref.trim();}));
     }
     const proxy=createModelProxyEditor(connection.proxy,{collapsible:false,titleKey:"modelProxy.providerTitle",namePrefix:"provider_proxy_",onChange:value=>{connection.proxy=value;invalidate();}});
