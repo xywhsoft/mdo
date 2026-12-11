@@ -32,6 +32,14 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
     script.write_text("""
       addEventListener("DOMContentLoaded", () => {
         let stopped = !STOP_FIRST;
+        let resumeAcknowledged = false;
+        const originalFetch = window.fetch;
+        window.fetch = async (url, options) => {
+          const response = await originalFetch(url, options);
+          if (options?.method === "POST" && String(url).endsWith("/resume") && response.ok)
+            resumeAcknowledged = true;
+          return response;
+        };
         const check = setInterval(() => {
           const send = document.querySelector("#send");
           if (!stopped) {
@@ -62,8 +70,14 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
           send.click();
           const result = document.createElement("pre");
           result.id = "result";
-          result.textContent = JSON.stringify({ passed: !!triangleVisible && sendNew && canResume && noSeparateButton });
           document.body.append(result);
+          const report = () => result.textContent = JSON.stringify({ passed: !!triangleVisible && sendNew && canResume && noSeparateButton });
+          if (START_NEW) report();
+          else {
+            const ack = setInterval(() => {
+              if (resumeAcknowledged) { clearInterval(ack); report(); }
+            }, 25);
+          }
         }, 50);
       });
     """.replace("START_NEW", json.dumps(start_new)).replace("STOP_FIRST", json.dumps(stop_first)), encoding="utf-8")
@@ -191,7 +205,11 @@ def check(packed: Path, browser: Path | None = None):
             assert busy == 409 and reply["error"]["code"] == "session_runtime_busy", reply
             wait(lambda: call("GET", "/approvals")["items"], "The process approval was not pending")
             call("DELETE", "/runs/" + cancelled["id"])
-            wait(lambda: call("GET", "/runs/" + cancelled["id"])["terminal"], "Stop did not settle")
+            def stopped_checkpoint():
+                state = call("GET", "/runs/" + cancelled["id"])
+                return state if state["terminal"] else None
+            settled = wait(stopped_checkpoint, "Stop did not settle")
+            assert settled["state"] == "cancelled" and settled["resume_required"] is True, settled
             for path in (queued, standalone, unsafe):
                 assert (directory(path) / "run-restart").read_text().startswith("rrun-")
 

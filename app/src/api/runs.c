@@ -54,6 +54,8 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
             MdoApiValueSetString(Item, "storage_wait",
                 Info->StorageWait == MDO_AGENT_STORAGE_FULL ? "disk_full" : "io")) &&
         MdoApiValueSetBool(Item, "terminal", Info->Terminal) &&
+        MdoApiValueSetBool(Item, "finishing", Info->Finishing) &&
+        (!Info->RecoveryKnown || MdoApiValueSetBool(Item, "resume_required", Info->RecoveryRequired)) &&
         MdoApiValueSetBool(Item, "cancel_requested", Info->CancelRequested) &&
         MdoApiValueSetBool(Item, "resume", Info->Resume) &&
         MdoApiValueSetBool(Item, "goal_continuation", Info->GoalContinuation) &&
@@ -570,6 +572,22 @@ bool MdoApiRunRoute(MdoApiContext* Context)
          !MdoApiRunNoBody(Context) )
         return MdoApiReplyError(Context, 400u, "body_not_allowed",
             "This operation does not accept a request body", NULL);
+    if ( Context->Request->head->MethodCode == XHTTP_METHOD_DELETE ) {
+        memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
+        if ( !MdoRunGetInfo(RunId, &Info) )
+            return MdoApiReplyError(Context, 404u, "run_not_found",
+                "The requested interactive run does not exist", NULL);
+        if ( !Info.Terminal && !Info.CancelRequested && !Info.Finishing &&
+             !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId) )
+            xrtClearError(); /* Goal persistence must not block cancellation. */
+        if ( !MdoRunCancel(RunId, &Info, &Error) )
+            return MdoApiReplyError(Context, 404u, "run_not_found",
+                "The requested interactive run does not exist", NULL);
+        if ( !MdoApiRunValue(&Info, NULL, 0u, false, &Data) )
+            return MdoApiReplyError(Context, 500u, "run_result_unavailable",
+                "The cancellation result could not be created", NULL);
+        return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+    }
     memset(&Error, 0, sizeof(Error));
     if ( !MdoRunManagerPump(NULL, &Error) )
         return MdoApiReplyError(Context, 503u, "run_service_unavailable",
@@ -584,19 +602,6 @@ bool MdoApiRunRoute(MdoApiContext* Context)
             Unavailable ? "run_service_unavailable" : "run_not_found",
             Unavailable ? "The interactive run service is unavailable" :
             "The requested interactive run does not exist", NULL);
-    }
-    if ( Context->Request->head->MethodCode == XHTTP_METHOD_DELETE ) {
-        MdoRunSnapshotRelease(Snapshot);
-        if (!Info.Terminal && !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId))
-            xrtClearError(); /* Goal persistence must not block cancellation. */
-        memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
-        if ( !MdoRunCancel(RunId, &Info, &Error) )
-            return MdoApiReplyError(Context, 404u, "run_not_found",
-                "The requested interactive run does not exist", NULL);
-        if ( !MdoApiRunValue(&Info, NULL, 0u, false, &Data) )
-            return MdoApiReplyError(Context, 500u, "run_result_unavailable",
-                "The cancellation result could not be created", NULL);
-        return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
     }
     if ( !MdoRunSnapshotResult(Snapshot, RunId, &FinalText, &FinalTextSize) ||
          !MdoApiRunValue(&Info, FinalText, FinalTextSize, true, &Data) ) {

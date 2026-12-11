@@ -5,10 +5,14 @@ import { createRequestRecovery } from "../../api/request-recovery.js";
 
 // A later, authoritative state resolves only the error for that exact run.
 // Other conversation errors must remain visible.
+function stopSettled(run) {
+  return run?.terminal === true || run?.cancel_requested === true || run?.finishing === true;
+}
+
 export function resolvesRunStopError(error, run) {
   const owner = error?.runStopOwner;
   return Boolean(owner && run?.id === owner.id && run.project_id === owner.project_id &&
-    run.session_id === owner.session_id && (run.terminal === true || run.cancel_requested === true));
+    run.session_id === owner.session_id && stopSettled(run));
 }
 
 // Cancellation is idempotent for one exact run. Keep that intent through a
@@ -75,14 +79,14 @@ export function createRunStopController({ cancel, read, canWrite = () => true,
         const run = await request(entry, signal => read(entry.owner.id, { signal }));
         if (!current(entry)) return;
         check(run, entry.owner);
-        if (run.terminal || run.cancel_requested) { accept(entry, run); return; }
+        if (stopSettled(run)) { accept(entry, run); return; }
       }
       // A restart or target change can occur while the read is in flight.
       if (!canWrite()) { waitForConnection(entry); return; }
       const run = await request(entry, signal => cancel(entry.owner.id, { signal }));
       if (!current(entry)) return;
       check(run, entry.owner);
-      if (!run.terminal && !run.cancel_requested)
+      if (!stopSettled(run))
         throw Object.assign(new Error(uiErrorText("error.detail.invalidRunStopAcknowledgement", {}, "Invalid run stop acknowledgement")),
           { code: "run_stop_invalid_response" });
       accept(entry, run);
@@ -113,7 +117,7 @@ export function createRunStopController({ cancel, read, canWrite = () => true,
   }
   return Object.freeze({
     request(run, returnFocus = false) {
-      if (disposed || !run?.id || run.terminal || run.cancel_requested || pending.has(run.id)) return false;
+      if (disposed || !run?.id || stopSettled(run) || pending.has(run.id)) return false;
       const owner = Object.freeze({ id: run.id, project_id: run.project_id,
         session_id: run.session_id, returnFocus });
       const entry = { owner, phase: "waiting", retries: 0, timer: 0,
@@ -126,7 +130,7 @@ export function createRunStopController({ cancel, read, canWrite = () => true,
       owner.project_id === projectId && owner.session_id === sessionId),
     observe(run) {
       const entry = pending.get(run?.id);
-      if (entry && matches(run, entry.owner) && (run.terminal || run.cancel_requested)) accept(entry, run);
+      if (entry && matches(run, entry.owner) && stopSettled(run)) accept(entry, run);
     },
     resume() {
       for (const entry of pending.values())
@@ -157,9 +161,12 @@ export function createRunObservation(scope) {
     check();
     if (!run?.id) return run;
     const key = keyOf(run), previous = facts.get(key);
-    const next = previous?.terminal ? previous : previous?.cancel_requested && !run.cancel_requested
-      ? { ...run, cancel_requested: true } : run;
-    if (next.terminal || next.cancel_requested) facts.set(key, next);
+    const next = previous?.terminal
+      ? run.terminal && typeof run.resume_required === "boolean" && previous.resume_required === undefined
+        ? { ...previous, resume_required: run.resume_required } : previous
+      : previous ? { ...run, cancel_requested: previous.cancel_requested || run.cancel_requested,
+        finishing: !run.terminal && (previous.finishing || run.finishing) } : run;
+    if (stopSettled(next)) facts.set(key, next);
     while (facts.size > 128) facts.delete(facts.keys().next().value);
     return next;
   };

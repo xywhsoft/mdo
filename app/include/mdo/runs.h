@@ -111,6 +111,10 @@ typedef struct MdoRunInfo {
     char ReasoningEffort[MDO_SESSION_REASONING_CAPACITY];
     char ClientResumeId[33];
     MdoAgentStorageWait StorageWait;
+    /* Captured from the durable Agent tail before releasing the runtime. */
+    bool RecoveryKnown;
+    bool RecoveryRequired;
+    bool Finishing;
 } MdoRunInfo;
 
 typedef struct MdoRunManagerStatus {

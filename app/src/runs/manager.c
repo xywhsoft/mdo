@@ -395,6 +395,16 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             }
             xworkRunResultUnit(&Items[i].Result);
         }
+        bool RecoveryRequired = false;
+        bool RecoveryKnown = Items[i].State == XWORK_RUN_SUCCEEDED;
+        if (!RequestCancel && !RecoveryKnown && !MdoApplicationRunRouteMember(Items[i].Route)) {
+            MdoAgentSession* Agent = MdoSessionAgentRef(Items[i].Session);
+            if (Agent) {
+                xwork_error Error;
+                RecoveryKnown = MdoAgentSessionRecoveryRequired(Agent, &RecoveryRequired, &Error);
+                MdoAgentSessionRelease(Agent);
+            }
+        }
         MdoSessionInfo SessionInfo = {0}; SessionInfo.Size = sizeof(SessionInfo);
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
             if (!RequestCancel && !(Items[i].RestartOnCancel && Items[i].State == XWORK_RUN_CANCELLED))
@@ -418,7 +428,10 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             Index = MdoRunsFindLocked(Items[i].Id);
             Entry = &g_MdoRuns.Entries[Index];
             Entry->Info.State = Items[i].State;
+            Entry->Info.RecoveryKnown = RecoveryKnown;
+            Entry->Info.RecoveryRequired = RecoveryRequired;
             Entry->Info.Terminal = true;
+            Entry->Info.Finishing = false;
             Entry->Info.StorageWait = MDO_AGENT_STORAGE_READY;
             Entry->Finishing = false;
             --g_MdoRuns.FinishingCount;
@@ -544,6 +557,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Cleanup[CleanupCount].RestartOnCancel = Entry->RestartOnCancel;
         ++CleanupCount;
         Entry->Finishing = true;
+        Entry->Info.Finishing = true;
         ++g_MdoRuns.FinishingCount;
         Entry->Run = NULL;
         Entry->Route = NULL;
@@ -1203,12 +1217,14 @@ bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
         return false;
     }
     if ( !g_MdoRuns.Entries[Index].Info.Terminal &&
+         !g_MdoRuns.Entries[Index].Info.CancelRequested &&
          !g_MdoRuns.Entries[Index].Finishing ) {
         MdoRunEntry* Entry = &g_MdoRuns.Entries[Index];
         MdoRunsRestartMark(&Entry->Info, MDO_RUN_RESTART_STOPPED);
         Entry->RestartOnCancel = false;
         g_MdoRuns.Entries[Index].Info.CancelRequested = true;
         Cancel = xrtCancelRef(g_MdoRuns.Entries[Index].Cancel);
+        if ( g_MdoRuns.Observer != NULL ) g_MdoRuns.Observer(g_MdoRuns.ObserverData);
     }
     Value = g_MdoRuns.Entries[Index].Info;
     (void)xrtMutexUnlock(g_MdoRuns.Lock);

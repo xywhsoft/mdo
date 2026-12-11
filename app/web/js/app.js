@@ -256,6 +256,7 @@ export async function boot() {
   let selectedSessionStatus = "active";
   let activeRun = null;
   let stoppedRecoveryOwner = null;
+  let stoppedRecoveryRequest = null;
   const runPollReads = createRunPollRead({ read: readRun });
   const missingRunReads = createRunPollRead({ read: readRun });
   let missingRunId = "";
@@ -1630,11 +1631,18 @@ export async function boot() {
   window.addEventListener("pagehide", () => { submissionCoordinator.destroy(); submissionTimeline.destroy(); }, { once: true });
 
   function composerRecovery() {
-    if (!sessionWritable) return null;
+    if (!sessionWritable || activeRun) return null;
     const selected = navigation.get();
-    if (!activeRun && recoveryStore.isPending() && recoveryMatchesWorkspace(stoppedRecoveryOwner, selected))
-      return { checking: true, ready: false, busy: false };
     const data = recoveryStore.get().data;
+    if (recoveryMatchesWorkspace(stoppedRecoveryOwner, selected)) {
+      if (stoppedRecoveryRequest === stoppedRecoveryOwner)
+        return { checking: true, ready: false, busy: true };
+      if (data?.inspection_id > stoppedRecoveryOwner.inspection &&
+          recoveryMatchesWorkspace(data, selected) && recoveryDock?.action())
+        return recoveryDock.action();
+      if (!stoppedRecoveryOwner.resume) return null;
+      return { checking: recoveryStore.isPending(), ready: true, busy: false, inspect: true };
+    }
     return recoveryMatchesWorkspace(data, selected) ? recoveryDock?.action() : null;
   }
 
@@ -1670,7 +1678,7 @@ export async function boot() {
         extractingQueue || composerAgent?.isBusy() || recovery?.busy || handoff ||
         ((composerImages?.isUploading() || composerFileImports?.isBusy() ||
           composerImages?.hasUnsupportedDraft()) && !localCommand),
-      stopDisabled: composerStopDisabled() || handoff,
+      stopDisabled: composerStopDisabled() || handoff || activeRun?.finishing,
       stopBusy: Boolean(submissionStopping || activeRun &&
         (activeRun.cancel_requested || runStops.has(activeRun.id))),
       resume: Boolean(recovery || handoff),
@@ -1705,7 +1713,7 @@ export async function boot() {
       : stopPhase === "waiting" ? uiMessage("shell.stopWaiting", {}, "连接恢复后停止任务")
       : stopPhase || activeRun?.cancel_requested ? uiMessage("task.stopping", {}, "正在停止…")
       : storageWait ? uiMessage(storageWait)
-      : runAwaitingRelease(activeRun, timelineStore.get().data)
+      : activeRun?.finishing || runAwaitingRelease(activeRun, timelineStore.get().data)
         ? uiMessage("task.finishing", {}, "正在结束上一轮…") : recovery?.checking
           ? uiMessage("recovery.checking") : recovery
           ? uiMessage(recovery.busy ? "recovery.continuing" : "recovery.title") : runStateText(shown.state));
@@ -1724,7 +1732,10 @@ export async function boot() {
       !run && observeRun.isRetired(previousRun));
     if (activeRun) stoppedRecoveryOwner = null;
     else if (released && recoveryMatchesWorkspace(previousRun, navigation.get())) {
-      stoppedRecoveryOwner = previousRun.cancel_requested || run?.state === "cancelled" ? previousRun : null;
+      const mayContinue = run?.resume_required ?? (run?.state !== "succeeded" &&
+        (previousRun.cancel_requested || run?.state === "cancelled"));
+      stoppedRecoveryOwner = { ...previousRun, resume: mayContinue,
+        inspection: recoveryStore.get().data?.inspection_id ?? 0 };
       // Live resource reads can finish before the run releases the session.
       // Inspect again using the now-authoritative terminal run state.
       void loadRecovery({ retry: true });
@@ -2551,7 +2562,9 @@ export async function boot() {
   function syncRecoveryNotice(state) {
     const selected = navigation.get();
     const recovery = state.data;
-    if (stoppedRecoveryOwner && (state.status === "ready" || state.status === "error"))
+    if (stoppedRecoveryOwner && state.status === "ready" &&
+        recoveryMatchesWorkspace(recovery, selected) && !recovery.unavailable &&
+        recovery.inspection_id > stoppedRecoveryOwner.inspection && !recovery.resume_required)
       stoppedRecoveryOwner = null;
     const required = !activeRun && recovery?.resume_required === true &&
       !recovery.unavailable && recovery.project_id === selected.projectId &&
@@ -2915,6 +2928,25 @@ export async function boot() {
 
   async function resumeWithSelectedModel() {
     if (modelHandoff || navigation.get().view !== "workspace") return;
+    if (composerRecovery()?.inspect) {
+      const owner = stoppedRecoveryOwner;
+      const stillStopped = () => stoppedRecoveryOwner === owner && !activeRun &&
+        recoveryMatchesWorkspace(owner, navigation.get());
+      stoppedRecoveryRequest = owner;
+      syncRecoveryAction();
+      try {
+        const data = await readRecovery(owner.project_id, owner.session_id);
+        if (!stillStopped()) return;
+        recoveryStore.setData(data);
+      } catch (error) {
+        if (stillStopped() && error?.name !== "AbortError") showComposerError(error);
+        return;
+      } finally {
+        if (stoppedRecoveryRequest === owner) stoppedRecoveryRequest = null;
+        syncRecoveryAction();
+      }
+      if (!stillStopped() || composerRecovery()?.inspect) return;
+    }
     const expected = continuationProfile();
     if (!expected) return;
     const session = sessionDetailStore.get().data;
