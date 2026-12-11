@@ -3688,6 +3688,8 @@
   "modelParameters.budgetOfficialDefault": "Основание бюджета: официальное значение по умолчанию",
   "modelParameters.budgetOfficialRecommendation": "Основание бюджета: официальная рекомендация",
   "modelParameters.budgetCapabilityLimit": "Основание бюджета: лимит возможностей модели, не значение по умолчанию",
+  "settings.modelRequestTimeout": "Тайм-аут запроса к модели (секунды)",
+  "settings.modelRequestTimeoutDescription": "Применяется к онлайн-моделям mdo и управляемым локальным моделям. По умолчанию 600 секунд. Изменение действует со следующего запроса.",
   "settings.recoveryRetries": "Попытки автоматического восстановления",
   "settings.recoveryRetriesDescription": "По умолчанию 10, диапазон 0–100. После попыток задача ожидает восстановления; 0 — сразу ожидать. Остановка и заданные сроки действуют всегда.",
   "recovery.waiting.network": "Ожидание сети или сервиса; задача сохранена",

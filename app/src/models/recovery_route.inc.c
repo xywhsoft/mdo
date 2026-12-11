@@ -28,7 +28,7 @@ static void MdoModelsRouteStamp(const MdoModelClientOptions* Options,
         uint64 Limits[] = { Protocol, Model->Protocols, Provider->Protocols,
             Model->Capabilities, Model->Attachments, Model->MaxOutputTokens,
             Model->MaxInputTokens, Model->ContextWindowTokens, Provider->VerifyPeer,
-            Provider->TimeoutMilliseconds, Model->OutputReserveTokens,
+            MdoModelsProviderTimeout(Provider), Model->OutputReserveTokens,
             Model->SummaryTokens, Model->WindowMode, Model->HasTemperature };
         (void)xrtSha256Update(&Hash, Limits, sizeof(Limits));
         if (Model->HasTemperature)

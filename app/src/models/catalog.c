@@ -28,13 +28,21 @@ typedef struct MdoProviderEntry {
     char* CredentialReference;
     char* DraftCredential;
     xvalue* Proxy;
-    uint32 TimeoutMilliseconds;
+    uint32 TimeoutMilliseconds; /* Zero inherits the Agent request timeout. */
     MdoModelProtocolFlags Protocols;
     bool Builtin;
     bool Editable;
     bool Removable;
     bool VerifyPeer;
 } MdoProviderEntry;
+
+static uint32 MdoModelsProviderTimeout(const MdoProviderEntry* Provider)
+{
+    if (Provider->TimeoutMilliseconds) return Provider->TimeoutMilliseconds;
+    MdoConfigAgentSettings Settings = { .Size = sizeof(Settings) };
+    return (MdoConfigGetAgentSettings(&Settings) ? Settings.ModelRequestTimeoutSeconds :
+        MDO_MODEL_REQUEST_TIMEOUT_DEFAULT_SECONDS) * 1000u;
+}
 
 typedef struct MdoModelEntry {
     char* Id;
@@ -808,7 +816,7 @@ static bool MdoModelsProviderInfo(const MdoModelCatalog* pCatalog,
     pInfo->HasCredentialReference = pProvider->CredentialReference != NULL;
     pInfo->Id = pProvider->Id;
     pInfo->Name = pProvider->Name;
-    pInfo->TimeoutMilliseconds = pProvider->TimeoutMilliseconds;
+    pInfo->TimeoutMilliseconds = MdoModelsProviderTimeout(pProvider);
     pInfo->Protocols = pProvider->Protocols;
     pInfo->ChatCompletionsEndpoint = pProvider->Endpoints[0];
     pInfo->ResponsesEndpoint = pProvider->Endpoints[1];
@@ -1249,7 +1257,7 @@ static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
         (!(Profile.uCapabilities & XLLM_CAP_REASONING_CONTROL) && !strcmp(ReasoningEffort, "none"))) ? NULL : ReasoningEffort;
     Config.sUserAgent = "mdo/" MDO_VERSION_TEXT;
     Config.uMaxOutputTokens = MaxOutputTokens;
-    Config.uTimeoutMs = pProvider->TimeoutMilliseconds;
+    Config.uTimeoutMs = MdoModelsProviderTimeout(pProvider);
     Config.bVerifyPeer = pProvider->VerifyPeer;
     /* One transport attempt: product completion owns classification, backoff
      * and the recovery budget for both online and configured providers. */

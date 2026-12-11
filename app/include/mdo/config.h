@@ -30,6 +30,8 @@ typedef struct MdoConfigPreview {
     char Message[256];
 } MdoConfigPreview;
 
+#define MDO_MODEL_REQUEST_TIMEOUT_DEFAULT_SECONDS 600u
+
 typedef struct MdoConfigAgentSettings {
     uint32 Size;
     uint64 Revision;
@@ -41,6 +43,7 @@ typedef struct MdoConfigAgentSettings {
     char PermissionProfile[64];
     char ReplyLanguage[129];     /* Empty follows the latest user message. */
     uint32 MaxTurns;             /* Per run, zero means unlimited. */
+    uint32 ModelRequestTimeoutSeconds;
 } MdoConfigAgentSettings;
 
 typedef struct MdoConfigPowerSettings {

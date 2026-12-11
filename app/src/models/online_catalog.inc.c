@@ -20,7 +20,7 @@ static bool MdoModelsMergeOnline(MdoModelCatalog* Catalog,const xvalue* Value)
     /* A non-secret marker for the read-only provider card. Online execution
      * obtains its actual bearer exclusively from the account lease. */
     Provider->CredentialReference=xrtStrDup("account:session");
-    Provider->TimeoutMilliseconds=600000;Provider->Protocols=7;
+    Provider->Protocols=7;
     const char* Paths[]={"/api/v1/ai/chat/completions","/api/v1/ai/responses","/api/v1/ai/messages"};
     for(size_t p=0;p<3;p++){Provider->Endpoints[p]=MdoModelsOnlineJoin(g_MdoModelsOnline.Origin,Paths[p]);if(!Provider->Endpoints[p])return false;}
     if(!Provider->Id || !Provider->Name || !Provider->CredentialReference)return false;

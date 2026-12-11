@@ -7,7 +7,7 @@ function fixture() {
   const names = ["locale", "theme", "font_size", "density", "submit_mode", "completion_sound",
     "prevent_sleep", "permission_profile", "reasoning_effort", "user_instructions", "reply_language",
     "reply_language_custom", "web_search", "memory", "schedules", "max_parallel_tools",
-    "max_parallel_subagents", "max_turns", "recovery_retries", "ca_pem_path", "open_mode", "confirm_external_write", "proxy_kind",
+    "max_parallel_subagents", "max_turns", "model_request_timeout_seconds", "recovery_retries", "ca_pem_path", "open_mode", "confirm_external_write", "proxy_kind",
     "proxy_host", "proxy_port", "proxy_user", "proxy_secret_ref", "proxy_bypass", "proxy_clear_secret"];
   const elements = Object.fromEntries(names.map(name => [name, {
     value: "", checked: false, disabled: false, validity: { valid: true },
@@ -67,6 +67,18 @@ test("recovery retries retain zero and configured counts in the settings form pa
   }
   delete form.elements.recovery_retries;
   assert.equal(settingsPatch(form).agent.recovery_retries, 10);
+});
+
+test("Agent model timeout is sent in seconds and the related controls are adjacent", async () => {
+  const form = fixture();
+  form.elements.model_request_timeout_seconds.value = "900";
+  assert.equal(settingsPatch(form).agent.model_request_timeout_seconds, 900);
+  const { readFile } = await import("node:fs/promises");
+  const page = await readFile(new URL("../app/web/index.html", import.meta.url), "utf8");
+  const agent = page.match(/<section [^>]*data-settings-panel="agent"[^>]*>([\s\S]*?)<\/section>/)[1];
+  const fields = Array.from(agent.matchAll(/<(?:input|select|textarea) [^>]*\bname="([^"]+)"/g), match => match[1]);
+  assert.equal(fields[fields.indexOf("max_parallel_tools") + 1], "max_parallel_subagents");
+  assert.equal(fields[fields.indexOf("model_request_timeout_seconds") + 1], "recovery_retries");
 });
 
 test("multiline proxy bypass rules save as a comma-separated list without newline characters", () => {

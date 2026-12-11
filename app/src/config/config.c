@@ -459,6 +459,17 @@ static bool MdoConfigReplyLanguageValid(const xvalue* Value)
 
 static bool MdoConfigReadSearch(const xvalue* Web, MdoConfigSearchSettings* Search);
 
+static bool MdoConfigModelRequestTimeout(const xvalue* Agent, uint64* Seconds)
+{
+    const xvalue* Value = xrtValueObjectGet(Agent, MdoConfigKey("model_request_timeout_seconds"));
+    if (!Value) {
+        *Seconds = MDO_MODEL_REQUEST_TIMEOUT_DEFAULT_SECONDS;
+        return true;
+    }
+    /* xllm takes a positive uint32 timeout in milliseconds. */
+    return MdoConfigUnsigned(Value, Seconds) && *Seconds > 0u && *Seconds <= UINT32_MAX / 1000u;
+}
+
 static bool MdoConfigSettingsValidate(const xvalue* pSettings)
 {
     static const char* const Themes[] = { "system", "light", "dark" };
@@ -547,6 +558,7 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
          !MdoConfigUnsigned(xrtValueObjectGet(pAgent,
             MdoConfigKey("max_turns")), &iValue) ||
          iValue > 1024u ||
+         !MdoConfigModelRequestTimeout(pAgent, &iValue) ||
          (xrtValueObjectHas(pAgent,MdoConfigKey("recovery_retries")) &&
           (!MdoConfigUnsigned(xrtValueObjectGet(pAgent,MdoConfigKey("recovery_retries")),&iValue)||iValue>100u)) ||
          !MdoConfigUnsigned(xrtValueObjectGet(pAgent,
@@ -1452,6 +1464,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
     uint64 MaxTools;
     uint64 MaxSubagents;
     uint64 MaxTurns;
+    uint64 ModelRequestTimeoutSeconds;
     bool MemoryEnabled;
     bool SchedulesEnabled;
     uint32 Size;
@@ -1496,6 +1509,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
             MdoConfigKey("max_parallel_subagents")), &MaxSubagents) &&
           MdoConfigUnsigned(xrtValueObjectGet(pAgent,
              MdoConfigKey("max_turns")), &MaxTurns) &&
+         MdoConfigModelRequestTimeout(pAgent, &ModelRequestTimeoutSeconds) &&
          Reasoning.Size < sizeof(pSettings->ReasoningEffort) &&
          Permission.Size < sizeof(pSettings->PermissionProfile) &&
           MaxTools <= UINT32_MAX && MaxSubagents <= UINT32_MAX && MaxTurns <= 1024u ) {
@@ -1507,6 +1521,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
         pSettings->MaxParallelTools = (uint32)MaxTools;
         pSettings->MaxParallelSubagents = (uint32)MaxSubagents;
         pSettings->MaxTurns = (uint32)MaxTurns;
+        pSettings->ModelRequestTimeoutSeconds = (uint32)ModelRequestTimeoutSeconds;
         memcpy(pSettings->ReasoningEffort, Reasoning.Data, Reasoning.Size);
         memcpy(pSettings->PermissionProfile, Permission.Data, Permission.Size);
         if ( ReplyLanguage.Size != 0u )

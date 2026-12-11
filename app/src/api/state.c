@@ -184,6 +184,8 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
         MdoApiValueSetBool(AgentValue, "schedules",
             Service.Agent.SchedulesEnabled) &&
         MdoApiValueSetUInt(AgentValue, "max_turns", Service.Agent.MaxTurns) &&
+        MdoApiValueSetUInt(AgentValue, "model_request_timeout_seconds",
+            Service.Agent.ModelRequestTimeoutSeconds) &&
         /* Keep zero and read from this revision-checked effective snapshot.
          * Older defaults may omit the optional field; only then use 10. */
         (EffectiveRecoveryRetries != NULL ?

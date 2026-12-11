@@ -1,4 +1,4 @@
-"""Recovery retry edits survive settings readback, later saves and restart.
+"""Agent request timeout and retries survive readback, later saves and restart.
 
 Uses current product sources and the existing host in place. Only a tiny
 owned Home, log and HTTP configuration are created; no model requests.
@@ -40,9 +40,10 @@ def run(host):
             assert status == expected, (status, document)
             return document.get("data"), headers.get("etag")
 
-        def check(expected):
+        def check(expected, timeout=600):
             snapshot, etag = call("GET")
             assert snapshot["agent"].get("recovery_retries") == expected, snapshot["agent"]
+            assert snapshot["agent"].get("model_request_timeout_seconds") == timeout, snapshot["agent"]
             return snapshot, etag
 
         def save(patch):
@@ -57,14 +58,14 @@ def run(host):
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             wait_ready(port, process)
 
-        def restart(expected):
+        def restart(expected, timeout=600):
             nonlocal process
             stop_host(process)
             process = None
             stored = json.loads((home / "config/settings.json").read_text(encoding="utf-8"))
             assert stored["patch"]["agent"]["recovery_retries"] == expected, stored
             start()
-            check(expected)
+            check(expected, timeout)
 
         try:
             start()
@@ -83,9 +84,19 @@ def run(host):
                      etag, expected=422)
                 check(100)
             restart(100)
-            save({"agent": {"recovery_retries": 0}})
-            restart(0)
-            _, etag = check(0)
+            save({"agent": {"recovery_retries": 0, "model_request_timeout_seconds": 900}})
+            snapshot, _ = check(0, 900)
+            save({"appearance": {"theme": "light"}, "agent": snapshot["agent"]})
+            restart(0, 900)
+            for invalid in (0, -1, 4294968, 1.5, True, "900", None):
+                _, etag = call("GET")
+                call("PATCH", "/settings/settings", {"agent": {"model_request_timeout_seconds": invalid}},
+                     etag, expected=422)
+                check(0, 900)
+            for boundary in (1, 4294967):
+                save({"agent": {"model_request_timeout_seconds": boundary}})
+                check(0, boundary)
+            _, etag = check(0, 4294967)
             call("DELETE", "/settings/settings", etag=etag)
             check(10)
         except BaseException as error:
@@ -93,7 +104,7 @@ def run(host):
         finally:
             if process:
                 stop_host(process)
-    print("PASS recovery retries: readback, later full-Agent saves, 0/3/100, invalid values, restart and reset")
+    print("PASS request timeout and recovery retries: readback, full-Agent saves, validation, restart and reset")
 
 
 if __name__ == "__main__":
