@@ -25,58 +25,30 @@ static bool MdoQueueDispatchPaths(cstr Project, cstr Session,
  * ledger inspection, recovery token and run reservation. */
 static bool MdoQueueTryAutomaticRestart(const MdoSessionInfo* Session)
 {
-    /* Rule out completed or deliberately stopped histories before opening
-     * an exclusive Agent runtime to resolve the interrupted tool ledger. */
-    char Epoch[65] = {0};
-    if (!MdoApiRecoveryMayContinue(Session, Epoch)) return !Epoch[0];
-    xhttp1head Head = {0}; Head.MethodCode = XHTTP_METHOD_GET;
-    XS_HttpReq Request = {0}; Request.head = &Head;
-    MdoApplicationResponse Response = {0};
-    MdoApiContext Context = {0}; Context.Request = &Request;
-    Context.ParamCount = 2u;
-    Context.Params[0] = xrtStrView(Session->ProjectId);
-    Context.Params[1] = xrtStrView(Session->Id);
-    Context.ApplicationResponse = &Response;
-    (void)MdoApiSessionRecoveryRoute(&Context);
-    bool Retry = Response.Status == 503u || Response.Status == 429u;
-    xvalue* Reply = Response.Body ?
-        xrtJsonParse(xrtStrViewN(Response.Body, Response.Bytes)) : NULL;
-    if (Response.Status == 409u) {
-        const xvalue* Error = xrtValueObjectGet(Reply, XRT_STR_LITERAL("error"));
-        xstrview Code;
-        Retry = MdoQueueString(Error, "code", &Code) &&
-            !strcmp(Code.Data, "session_runtime_busy");
-    }
-    MdoQueueResponseUnit(&Response);
-    char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
+    MdoRecoveryView View;
+    xwork_error Error;
+    if (!MdoApiRecoveryInspect(Session->ProjectId, Session->Id, &View, &Error))
+        return MdoApiRecoveryRetryable(&Error);
+    bool Retry = false;
     xwork_recovery_decision Decisions[MDO_API_RECOVERY_CALL_MAX];
     xwork_resume_options Resume;
-    if (!xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) &&
-        MdoBackgroundResumeOptions(Reply, false, Decisions, sizeof(Decisions) / sizeof(Decisions[0]),
-            &Resume, Token)) {
+    if (!xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) && View.Interrupted &&
+        MdoApiRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
         MdoRunStartOptions Options;
         MdoRunInfo Run = {.Size = sizeof(Run)};
-        xwork_error Error;
         MdoRunStartOptionsInit(&Options);
         Options.ProjectId = Session->ProjectId;
         Options.SessionId = Session->Id;
         Options.Resume = true;
-        Options.RecoveryToken = Token;
+        Options.RecoveryToken = View.Token;
         Options.ResumeOptions = &Resume;
         Options.Origin = MDO_ORIGIN_USER;
         bool Entered = false;
         if (MdoRunStartWithOutcome(&Options, &Run, &Error, &Entered))
             MdoApiQueueFollowRecovery(Session->ProjectId, Session->Id, Run.Id);
-        else if (!Entered)
-            Retry = Error.eCode == XWORK_ERROR_LIMIT ||
-                (Error.eCode == XWORK_ERROR_CONTEXT &&
-                 (!strcmp(Error.sMessage, MDO_SESSION_RUNTIME_BUSY_ERROR) ||
-                  !strcmp(Error.sMessage, MDO_SESSION_RUNTIME_CLAIMED_ERROR))) ||
-                (Error.eCode == XWORK_ERROR_MODEL &&
-                 (!strcmp(MdoModelErrorKind(&Error.tModelError), "profile_login_pending") ||
-                  !strcmp(MdoModelErrorKind(&Error.tModelError), "profile_login_unavailable")));
+        else if (!Entered) Retry = MdoApiRecoveryRetryable(&Error);
     }
-    xrtValueRelease(Reply);
+    MdoApiRecoveryUnit(&View);
     return Retry;
 }
 
@@ -166,8 +138,11 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             goto done;
         }
     }
-    if (GoalExists && !Active.Id[0])
-        MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, Queue.CancelRunId, NULL);
+    if (GoalExists && !Active.Id[0]) {
+        const char* Stopped = Queue.Paused && Queue.Count && Queue.LastRunId[0] &&
+            !strcmp(Queue.Error, "queue_stopped") ? Queue.LastRunId : NULL;
+        MdoGoalDispatch(Session, (!Queue.Count && !Queue.Paused) || Stopped, Queue.CancelRunId, Stopped);
+    }
     if (!Queue.Managed || !Queue.Count || Queue.Paused ||
         (Queue.Items[0].State != MDO_QUEUE_SENDING && Queue.Items[0].State != MDO_QUEUE_PENDING)) {
         MdoQueueRelease(&Queue); goto done;

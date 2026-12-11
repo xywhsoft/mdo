@@ -578,7 +578,7 @@ bool MdoApiRunRoute(MdoApiContext* Context)
             return MdoApiReplyError(Context, 404u, "run_not_found",
                 "The requested interactive run does not exist", NULL);
         if ( !Info.Terminal && !Info.CancelRequested && !Info.Finishing &&
-             !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId) )
+             !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId, RunId) )
             xrtClearError(); /* Goal persistence must not block cancellation. */
         if ( !MdoRunCancel(RunId, &Info, &Error) )
             return MdoApiReplyError(Context, 404u, "run_not_found",

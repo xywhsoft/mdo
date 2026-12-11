@@ -12,6 +12,7 @@ export function createGoals({ ensureSession, canWrite, onChanged }) {
   let editSnapshot = null;
 
   function stateText(goal) {
+    if (goal.resume_pending) return t("recovery.continuing");
     return t(`goal.state.${goal.status === "active" && goal.running ? "running" : goal.status}`);
   }
 
@@ -80,11 +81,12 @@ export function createGoals({ ensureSession, canWrite, onChanged }) {
   async function apply(body, baseline) {
     if (saving || !path || !canWrite()) throw new Error(t("goal.unavailable"));
     const current = version;
-    const latest = await load();
+    const latest = snapshot ?? await load();
     if (current !== version || !latest || saving || !canWrite()) throw new Error(t("goal.unavailable"));
     if (baseline && baseline.data.generation !== latest.data.generation)
       throw new Error(t("goal.changed"));
     const selected = path;
+    reader?.controller.abort();
     saving = true;
     render();
     try {
@@ -103,7 +105,6 @@ export function createGoals({ ensureSession, canWrite, onChanged }) {
       if (version === current) {
         saving = false;
         render();
-        void load().catch(() => {});
       }
     }
   }

@@ -176,7 +176,7 @@ def check(host):
 
             def state(path, expected):
                 goal = call("GET", path + "/goal")[0]["data"]
-                return goal if goal["status"] == expected and not goal["running"] else None
+                return goal if goal["status"] == expected and not goal["round_pending"] else None
 
             def tool_result(path):
                 events = call("GET", path + "/events")[0]["data"]["items"]
@@ -306,16 +306,23 @@ def check(host):
                     wait_for(lambda: len(calls) > before, "Stop fixture never started")
                     runs = call("GET", "/runs")[0]["data"]["items"]
                     run = next(item for item in runs if item["goal_continuation"] and not item["terminal"])
+                    pending_text = "Send after resuming the stopped goal"
+                    call("POST", stopped + "/queue", {"id": "7" * 32, "text": pending_text,
+                         "managed": True, "first": False}, status=201)
                     _, headers = call("GET", stopped + "/goal")
                     call("PUT", stopped + "/goal", {"action": "pause"}, etag=headers["etag"])
                     call("DELETE", "/runs/" + run["id"])
                     release.set()
                     wait_for(lambda: state(stopped, "paused"), "Stop did not pause the goal")
+                    wait_for(lambda: call("GET", stopped + "/queue")[0]["data"]["paused"],
+                             "Stop released the next queued message")
                     assert len(calls) == before + 1, calls[before:]
 
                     resume(stopped)
                     wait_for(lambda: state(stopped, "budget_limited"), "Goal did not continue the stopped model request")
-                    assert calls[before:] == [calls[before], calls[before]], calls[before:]
+                    wait_for(lambda: any(text == pending_text for text, _ in calls[before:]),
+                             "Queue did not follow the resumed goal")
+                    assert calls[before:] == [calls[before], calls[before], (pending_text, False)], calls[before:]
 
                     stopped_forbidden = session("Stop during 403 recovery")
                     allow_forbidden_fixture.clear()

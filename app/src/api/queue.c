@@ -710,7 +710,7 @@ void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run)
     xrtMutexLock(g_MdoQueueLock);
     MdoQueue Queue;
     bool Changed = MdoQueueRead(Path, Project, Session, &Queue) && Queue.Paused &&
-        !strcmp(Queue.Error, "queue_previous_run_unknown") &&
+        (!strcmp(Queue.Error, "queue_previous_run_unknown") || !strcmp(Queue.Error, "queue_stopped")) &&
         (!Queue.Count || Queue.Items[0].State == MDO_QUEUE_PENDING);
     if (Changed) {
         Queue.Paused = false;

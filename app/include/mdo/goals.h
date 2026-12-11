@@ -8,7 +8,7 @@
 bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project,
     const char* Session, const char* Run, const char* UserPrompt,
     bool UserOrigin, bool Continuation, bool* Installed, xwork_error* Error);
-bool MdoGoalPauseForStop(const char* Project, const char* Session);
+bool MdoGoalPauseForStop(const char* Project, const char* Session, const char* RunId);
 void MdoSessionGoalMark(MdoSession* Session, uint64 AgentRunId,
     const char* ManagedRunId, bool Continuation);
 

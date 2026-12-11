@@ -135,8 +135,9 @@ static bool MdoApiRecoveryItemValue(const xwork_recovery_call_info* Info,
     return true;
 }
 
-bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session, char Epoch[65])
+static bool MdoApiRecoveryInspectHistory(MdoRecoveryView* View)
 {
+    const MdoSessionInfo* Session = &View->Info;
     MdoConversationPageInfo Page;
     MdoSessionEventSnapshot* Events;
     xwork_error Error;
@@ -150,9 +151,10 @@ bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session, char Epoch[65])
     for (Index = 0u; Index < MdoSessionEventSnapshotCount(Events); ++Index) {
         MdoSessionEventInfo Event;
         memset(&Event, 0, sizeof(Event)); Event.Size = sizeof(Event);
-        if (!MdoSessionEventSnapshotAt(Events, Index, &Event) || Event.AgentDepth != 0u) continue;
+        if (!MdoSessionEventSnapshotAt(Events, Index, &Event) || Event.AgentDepth != 0u || Event.Source.Member[0]) continue;
         if (Event.Kind == XWORK_EVENT_AGENT_START) {
             Run = Event.RunId; Started = true; Done = Succeeded = Failed = PersistenceFailed = false;
+            snprintf(View->GoalRun, sizeof(View->GoalRun), "%s", Event.GoalHostRunId);
         } else if (Started && Event.RunId == Run) {
             if (Event.Kind == XWORK_EVENT_AGENT_DONE) {
                 Done = true;
@@ -167,7 +169,8 @@ bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session, char Epoch[65])
     MdoSessionEventSnapshotRelease(Events);
     /* Include the history identity in recovery tokens. History edits can
      * replace the journal and reuse the old turn numbers. */
-    memcpy(Epoch, Page.Epoch, sizeof(Page.Epoch));
+    memcpy(View->Epoch, Page.Epoch, sizeof(View->Epoch));
+    View->StableHistory = Page.StableEpoch;
     if (!Page.StableEpoch) return false;
     char Saved[MDO_RUN_ID_CAPACITY];
     bool Stopped, Shutdown;
@@ -181,20 +184,67 @@ bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session, char Epoch[65])
     return Started && ((!Done && !Failed) || PersistenceFailed);
 }
 
-static bool MdoApiRecoveryReply(MdoApiContext* Context,
-    const MdoSessionInfo* SessionInfo, xwork_recovery_snapshot* Snapshot,
-    bool ResumeRequired, uint64 LastSequence)
+static bool MdoApiRecoveryCall(const MdoRecoveryView* View, size_t Index, xwork_recovery_call_info* Info)
 {
+    memset(Info, 0, sizeof(*Info));
+    Info->uSize = sizeof(*Info);
+    Info->uAbiVersion = XWORK_ABI_VERSION;
+    if (!xworkRecoverySnapshotAt(View->Snapshot, Index, Info) ||
+        !Info->sToolCallId || !Info->sToolCallId[0] || !Info->sToolName || !Info->sArgumentsJson) return false;
+    const char* Tool = MdoBuiltinToolCanonicalId(Info->sToolName);
+    /* Asking or searching again can affect the user or billing. */
+    if (!strcmp(Tool, "ask") || !strcmp(Tool, "search")) Info->bAutomaticRetrySafe = false;
+    return true;
+}
+
+void MdoApiRecoveryUnit(MdoRecoveryView* View)
+{
+    xworkRecoverySnapshotRelease(View->Snapshot);
+    View->Snapshot = NULL;
+}
+
+bool MdoApiRecoveryRetryable(const xwork_error* Error)
+{
+    return Error->eCode == XWORK_ERROR_NONE || Error->eCode == XWORK_ERROR_IO ||
+        Error->eCode == XWORK_ERROR_OUT_OF_MEMORY || Error->eCode == XWORK_ERROR_LIMIT ||
+        (Error->eCode == XWORK_ERROR_CONTEXT &&
+         (!strcmp(Error->sMessage, MDO_SESSION_RUNTIME_BUSY_ERROR) ||
+          !strcmp(Error->sMessage, MDO_SESSION_RUNTIME_CLAIMED_ERROR) ||
+          !strcmp(Error->sMessage, "recovery state changed after it was inspected"))) ||
+        (Error->eCode == XWORK_ERROR_MODEL &&
+         (!strcmp(MdoModelErrorKind(&Error->tModelError), "profile_login_pending") ||
+          !strcmp(MdoModelErrorKind(&Error->tModelError), "profile_login_unavailable")));
+}
+
+bool MdoApiRecoveryPlan(const MdoRecoveryView* View, xwork_recovery_decision* Decisions,
+    size_t Capacity, xwork_resume_options* Resume)
+{
+    size_t Count = xworkRecoverySnapshotCount(View->Snapshot);
+    if (!View->Required || !View->Token[0] || Count > Capacity) return false;
+    for (size_t i = 0u; i < Count; ++i) {
+        xwork_recovery_call_info Info;
+        if (!MdoApiRecoveryCall(View, i, &Info)) return false;
+        xworkRecoveryDecisionInit(&Decisions[i]);
+        Decisions[i].sToolCallId = Info.sToolCallId;
+        Decisions[i].eAction = Info.bToolAvailable && Info.bAutomaticRetrySafe ?
+            XWORK_RECOVERY_RETRY : XWORK_RECOVERY_RECORD_UNCERTAIN;
+    }
+    xworkResumeOptionsInit(Resume);
+    Resume->pDecisions = Decisions;
+    Resume->iDecisionCount = Count;
+    return true;
+}
+
+static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* View)
+{
+    const MdoSessionInfo* SessionInfo = &View->Info;
     xvalue* Data = xrtValueObject();
     xvalue* Items = xrtValueArray();
-    size_t Count = xworkRecoverySnapshotCount(Snapshot);
+    size_t Count = xworkRecoverySnapshotCount(View->Snapshot);
     size_t ArgumentTotal = 0u;
     uint64 CatalogGeneration = 0u;
-    char RecoveryToken[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
-    char HistoryEpoch[65] = {0};
     size_t Index;
     bool AllRead = true;
-    bool Automatic = false;
     bool Ok = Data != NULL && Items != NULL &&
         Count <= MDO_API_RECOVERY_CALL_MAX;
 
@@ -204,16 +254,8 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
         size_t CallIdSize;
         size_t ToolSize;
         size_t ArgumentSize;
-        memset(&Info, 0, sizeof(Info));
-        Info.uSize = sizeof(Info);
-        Info.uAbiVersion = XWORK_ABI_VERSION;
-        Ok = xworkRecoverySnapshotAt(Snapshot, Index, &Info) &&
-            Info.sToolCallId != NULL && Info.sToolName != NULL &&
-            Info.sArgumentsJson != NULL;
+        Ok = MdoApiRecoveryCall(View, Index, &Info);
         if ( !Ok ) break;
-        const char* Tool = MdoBuiltinToolCanonicalId(Info.sToolName);
-        /* Repeating a question or a search can affect the user or billing. */
-        if (!strcmp(Tool, "ask") || !strcmp(Tool, "search")) Info.bAutomaticRetrySafe = false;
         AllRead = AllRead && Info.bToolAvailable && Info.bAutomaticRetrySafe;
         CallIdSize = strlen(Info.sToolCallId);
         ToolSize = strlen(Info.sToolName);
@@ -235,28 +277,17 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
             MdoApiValueAppendTake(Items, &Item);
         xrtValueRelease(Item);
     }
-    if ( Ok ) {
-        if (ResumeRequired)
-            Automatic = MdoApiRecoveryMayContinue(SessionInfo, HistoryEpoch);
-        if (ResumeRequired && !HistoryEpoch[0]) {
-            xrtValueRelease(Data); xrtValueRelease(Items);
-            return MdoApiReplyError(Context, 503u, "recovery_result_unavailable",
-                "The session history could not be inspected for recovery", NULL);
-        }
-        Ok = MdoAgentRecoverySnapshotToken(Snapshot, ResumeRequired, LastSequence,
-            HistoryEpoch, RecoveryToken);
-    }
     if ( Ok ) Ok =
         MdoApiValueSetString(Data, "project_id", SessionInfo->ProjectId) &&
         MdoApiValueSetString(Data, "session_id", SessionInfo->Id) &&
         MdoApiValueSetUInt(Data, "revision", SessionInfo->Revision) &&
-        MdoApiValueSetUInt(Data, "last_sequence", LastSequence) &&
+        MdoApiValueSetUInt(Data, "last_sequence", View->LastSequence) &&
         MdoApiValueSetUInt(Data, "catalog_generation", CatalogGeneration) &&
-        MdoApiValueSetString(Data, "recovery_token", RecoveryToken) &&
-        MdoApiValueSetBool(Data, "resume_required", ResumeRequired) &&
-        MdoApiValueSetBool(Data, "service_interrupted", ResumeRequired && Automatic) &&
-        MdoApiValueSetBool(Data, "automatic_resume", ResumeRequired && AllRead && Automatic) &&
-        MdoApiValueSetString(Data, "history_epoch", HistoryEpoch) &&
+        MdoApiValueSetString(Data, "recovery_token", View->Token) &&
+        MdoApiValueSetBool(Data, "resume_required", View->Required) &&
+        MdoApiValueSetBool(Data, "service_interrupted", View->Interrupted) &&
+        MdoApiValueSetBool(Data, "automatic_resume", AllRead && View->Interrupted) &&
+        MdoApiValueSetString(Data, "history_epoch", View->Epoch) &&
         MdoApiValueSetUInt(Data, "total", Count) &&
         MdoApiValueSetTake(Data, "items", &Items);
     xrtValueRelease(Items);
@@ -282,66 +313,49 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context,
     }
 }
 
+bool MdoApiRecoveryInspect(cstr Project, cstr SessionId, MdoRecoveryView* View, xwork_error* Error)
+{
+    memset(View, 0, sizeof(*View));
+    xworkErrorInit(Error);
+    xrtClearError();
+    MdoSession* Session = MdoSessionOpen(Project, SessionId, NULL, Error);
+    if (!Session) return false;
+    View->Info.Size = sizeof(View->Info);
+    MdoAgentSession* Agent = MdoSessionAgentRef(Session);
+    bool Ok = Agent && MdoSessionGetInfo(Session, &View->Info) &&
+        (View->Snapshot = MdoAgentSessionRecoverySnapshot(Agent, Error)) &&
+        MdoAgentSessionRecoveryRequired(Agent, &View->Required, Error) &&
+        MdoAgentSessionLastSequence(Agent, &View->LastSequence, Error);
+    if (Ok && View->Required) {
+        View->Interrupted = MdoApiRecoveryInspectHistory(View);
+        Ok = View->Epoch[0] != '\0';
+    }
+    if (Ok) Ok = MdoAgentRecoverySnapshotToken(View->Snapshot, View->Required,
+        View->LastSequence, View->Epoch, View->Token);
+    MdoAgentSessionRelease(Agent);
+    MdoSessionRelease(Session);
+    if (!Ok) MdoApiRecoveryUnit(View);
+    return Ok;
+}
+
 bool MdoApiSessionRecoveryRoute(MdoApiContext* Context)
 {
-    char Project[MDO_PROJECT_ID_CAPACITY];
-    char SessionId[MDO_SESSION_ID_CAPACITY];
-    MdoSession* Session;
-    MdoAgentSession* Agent;
-    MdoSessionInfo Info;
-    xwork_recovery_snapshot* Snapshot;
+    char Project[MDO_PROJECT_ID_CAPACITY], SessionId[MDO_SESSION_ID_CAPACITY];
+    if (!MdoApiRecoveryPath(Context, Project, SessionId))
+        return MdoApiReplyError(Context, 400u, "invalid_session_path", "The project or session ID is invalid", NULL);
+    if (MdoApiQueueContinuationPending(Project, SessionId))
+        return MdoApiReplyError(Context, 409u, "session_busy", "A saved message is continuing this conversation", NULL);
+    MdoRecoveryView View;
     xwork_error Error;
-    bool Result;
-    bool ResumeRequired = false;
-    uint64 LastSequence = 0u;
-
-    if ( !MdoApiRecoveryPath(Context, Project, SessionId) )
-        return MdoApiReplyError(Context, 400u, "invalid_session_path",
-            "The project or session ID is invalid", NULL);
-    if ( MdoApiQueueContinuationPending(Project, SessionId) )
-        return MdoApiReplyError(Context, 409u, "session_busy",
-            "A saved message is continuing this conversation", NULL);
-    memset(&Error, 0, sizeof(Error));
-    xrtClearError();
-    Session = MdoSessionOpen(Project, SessionId, NULL, &Error);
-    if ( Session == NULL )
-        return MdoApiRecoveryFailure(Context, &Error,
-            "recovery_state_conflict");
-    memset(&Info, 0, sizeof(Info));
-    Info.Size = sizeof(Info);
-    Agent = MdoSessionAgentRef(Session);
-    if ( Agent == NULL || !MdoSessionGetInfo(Session, &Info) ) {
-        MdoAgentSessionRelease(Agent);
-        MdoSessionRelease(Session);
-        return MdoApiReplyError(Context, 500u,
-            "recovery_result_unavailable",
-            "The recovery state could not be inspected", NULL);
-    }
-    Snapshot = MdoAgentSessionRecoverySnapshot(Agent, &Error);
-    if ( Snapshot != NULL && !MdoAgentSessionRecoveryRequired(Agent,
-            &ResumeRequired, &Error) ) {
-        xworkRecoverySnapshotRelease(Snapshot);
-        Snapshot = NULL;
-    }
-    if ( Snapshot != NULL && !MdoAgentSessionLastSequence(Agent,
-            &LastSequence, &Error) ) {
-        xworkRecoverySnapshotRelease(Snapshot);
-        Snapshot = NULL;
-    }
-    MdoAgentSessionRelease(Agent);
-    if ( Snapshot == NULL ) {
-        MdoSessionRelease(Session);
-        return MdoApiRecoveryFailure(Context, &Error,
-            "recovery_state_conflict");
-    }
-    /* The queue may have received input while this read held the runtime.
-     * Do not publish an obsolete recovery decision in that handoff window. */
-    Result = MdoApiQueueContinuationPending(Project, SessionId) ?
-        MdoApiReplyError(Context, 409u, "session_busy",
-            "A saved message is continuing this conversation", NULL) :
-        MdoApiRecoveryReply(Context, &Info, Snapshot, ResumeRequired, LastSequence);
-    xworkRecoverySnapshotRelease(Snapshot);
-    MdoSessionRelease(Session);
+    if (!MdoApiRecoveryInspect(Project, SessionId, &View, &Error))
+        return Error.eCode == XWORK_ERROR_NONE ?
+            MdoApiReplyError(Context, 503u, "recovery_result_unavailable", "The recovery state could not be inspected", NULL) :
+            MdoApiRecoveryFailure(Context, &Error, "recovery_state_conflict");
+    /* Do not publish a recovery decision made before the queue acquired ownership. */
+    bool Result = MdoApiQueueContinuationPending(Project, SessionId) ?
+        MdoApiReplyError(Context, 409u, "session_busy", "A saved message is continuing this conversation", NULL) :
+        MdoApiRecoveryReply(Context, &View);
+    MdoApiRecoveryUnit(&View);
     return Result;
 }
 

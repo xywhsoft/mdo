@@ -309,7 +309,22 @@ bool MdoApiSessionRestoreRoute(MdoApiContext* pContext);
 bool MdoApiSessionPurgeRoute(MdoApiContext* pContext);
 bool MdoApiSessionHistoryRoute(MdoApiContext* pContext);
 bool MdoApiSessionRecoveryRoute(MdoApiContext* pContext);
-bool MdoApiRecoveryMayContinue(const MdoSessionInfo* Session, char Epoch[65]);
+typedef struct MdoRecoveryView {
+    MdoSessionInfo Info;
+    xwork_recovery_snapshot* Snapshot;
+    uint64 LastSequence;
+    bool Required;
+    bool Interrupted;
+    bool StableHistory;
+    char Epoch[65];
+    char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
+    char GoalRun[MDO_RUN_ID_CAPACITY];
+} MdoRecoveryView;
+bool MdoApiRecoveryInspect(cstr Project, cstr Session, MdoRecoveryView* View, xwork_error* Error);
+bool MdoApiRecoveryRetryable(const xwork_error* Error);
+void MdoApiRecoveryUnit(MdoRecoveryView* View);
+bool MdoApiRecoveryPlan(const MdoRecoveryView* View, xwork_recovery_decision* Decisions,
+    size_t Capacity, xwork_resume_options* Resume);
 bool MdoApiSessionResumeRoute(MdoApiContext* pContext);
 bool MdoApiSessionAbandonRoute(MdoApiContext* pContext);
 bool MdoApiSessionForkRoute(MdoApiContext* pContext);

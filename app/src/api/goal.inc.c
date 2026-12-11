@@ -62,6 +62,12 @@ static bool MdoGoalPath(char Path[MDO_SESSION_PATH_CAPACITY], const char* Projec
 
 static xvalue* MdoGoalValue(const MdoGoal* Goal, bool Storage)
 {
+    MdoRunInfo Run = {.Size = sizeof(Run)};
+    bool Found = !Storage && Goal->Run[0] && MdoRunGetInfo(Goal->Run, &Run);
+    bool Running = Found && !Run.Terminal && !Run.CancelRequested && !Run.Finishing &&
+        Run.State == XWORK_RUN_RUNNING;
+    bool Resuming = Goal->Status == MDO_GOAL_ACTIVE && !Running &&
+        (!strcmp(Goal->Reason, "resume_requested") || (Found && Run.Resume && !Run.Terminal && !Run.Finishing));
     xvalue* Value = xrtValueObject();
     bool Ok = Value && MdoApiValueSetString(Value, "status", MdoGoalStatuses[Goal->Status]) &&
         MdoApiValueSetString(Value, "objective", Goal->Objective) &&
@@ -74,7 +80,9 @@ static xvalue* MdoGoalValue(const MdoGoal* Goal, bool Storage)
         MdoApiValueSetUInt(Value, "rounds", Goal->Rounds) &&
         MdoApiValueSetUInt(Value, "tokens", Goal->Tokens) &&
         MdoApiValueSetUInt(Value, "token_budget", Goal->Budget) &&
-        MdoApiValueSetBool(Value, "running", Goal->Run[0] != 0);
+        MdoApiValueSetBool(Value, "running", Storage ? Goal->Run[0] != 0 : Running) &&
+        (Storage || (MdoApiValueSetBool(Value, "resume_pending", Resuming) &&
+            MdoApiValueSetBool(Value, "round_pending", Goal->Run[0] != 0)));
     if (Ok && Storage) Ok = MdoApiValueSetUInt(Value, "schema_version", 1u) &&
         MdoApiValueSetString(Value, "run", Goal->Run) &&
         MdoApiValueSetString(Value, "interrupted_run", Goal->InterruptedRun) &&
@@ -305,9 +313,10 @@ static bool MdoGoalQueueAllows(const MdoGoalRun* Run)
     MdoQueue Queue;
     bool Ok = MdoQueueRead(Path, Run->Project, Run->Session, &Queue) &&
         ((!Queue.Count && !Queue.Paused) ||
-         (Run->Recover && Run->QueueWaitRun && Queue.Managed && Queue.Count &&
+         ((Run->Recover || Run->ManualResume) && Run->QueueWaitRun && Queue.Managed && Queue.Count &&
           Queue.Items[0].State == MDO_QUEUE_PENDING && Queue.Paused &&
-          !Queue.CancelRunId[0] && !strcmp(Queue.Error, "queue_previous_run_unknown") &&
+          !Queue.CancelRunId[0] && (!strcmp(Queue.Error, "queue_previous_run_unknown") ||
+             (Run->ManualResume && !strcmp(Queue.Error, "queue_stopped"))) &&
           (!Queue.LastRunId[0] || !strcmp(Queue.LastRunId, Run->QueueWaitRun))));
     MdoQueueRelease(&Queue);
     return Ok;
@@ -369,39 +378,7 @@ static bool MdoGoalPrepare(void* Value, const char* RunId, uint64 AgentRun)
     return Ok;
 }
 
-static xvalue* MdoGoalRecoveryView(const MdoGoalRun* Run, const char* InterruptedRun, bool* Owned)
-{
-    MdoConversationPageInfo Page = {0};
-    MdoSessionEventSnapshot* Events = MdoSessionConversationPage(Run->Project, Run->Session,
-        0u, 0u, NULL, 1u, &Page, NULL);
-    /* Older stopped goals left no run reference. Only the latest main turn
-     * with a goal tool binding can supply it, including a user-led turn. */
-    *Owned = false;
-    for (size_t i = 0u; i < MdoSessionEventSnapshotCount(Events); ++i) {
-        MdoSessionEventInfo Event = {0}; Event.Size = sizeof(Event);
-        if (MdoSessionEventSnapshotAt(Events, i, &Event) &&
-            Event.Kind == XWORK_EVENT_AGENT_START && !Event.AgentDepth && !Event.Source.Member[0])
-            *Owned = Event.GoalHostRunId[0] &&
-                (!InterruptedRun[0] || !strcmp(Event.GoalHostRunId, InterruptedRun));
-    }
-    MdoSessionEventSnapshotRelease(Events);
-    if (!*Owned) return NULL;
-    xhttp1head Head = {0}; Head.MethodCode = XHTTP_METHOD_GET;
-    XS_HttpReq Request = {0}; Request.head = &Head;
-    MdoApplicationResponse Response = {0};
-    MdoApiContext Context = {0}; Context.Request = &Request;
-    Context.ParamCount = 2u;
-    Context.Params[0] = xrtStrView(Run->Project);
-    Context.Params[1] = xrtStrView(Run->Session);
-    Context.ApplicationResponse = &Response;
-    (void)MdoApiSessionRecoveryRoute(&Context);
-    xvalue* View = Response.Status == 200u && Response.Body ?
-        xrtJsonParse(xrtStrViewN(Response.Body, Response.Bytes)) : NULL;
-    xrtFree(Response.Body); xrtFree(Response.ContentType); xrtFree(Response.Revision);
-    return View;
-}
-
-static void MdoGoalRecoveryUnavailable(const MdoGoalRun* Run)
+static void MdoGoalRecoveryNeedsReview(const MdoGoalRun* Run, const char* Reason)
 {
     MdoGoal Goal;
     xrtMutexLock(g_MdoQueueLock);
@@ -409,7 +386,7 @@ static void MdoGoalRecoveryUnavailable(const MdoGoalRun* Run)
         !Goal.Run[0] && Goal.Generation == Run->Generation &&
         (Run->ManualResume ? MdoGoalResumeRequested(&Goal) : Goal.Status == MDO_GOAL_WAITING);
     if (Changed) {
-        if (Run->ManualResume) MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING, "interrupted");
+        MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING, Reason);
         Goal.RecoveryChecked = true;
         Changed = MdoGoalWrite(Run->Project, Run->Session, &Goal);
     }
@@ -432,34 +409,6 @@ static bool MdoGoalOwnsQueueRecovery(const MdoSessionInfo* Session, const char* 
          (Goal.Status == MDO_GOAL_WAITING && !strcmp(Goal.InterruptedRun, InterruptedRun)));
     xrtMutexUnlock(g_MdoQueueLock);
     return Owns;
-}
-
-static bool MdoBackgroundResumeOptions(const xvalue* Reply, bool Manual, xwork_recovery_decision* Decisions,
-    size_t Capacity, xwork_resume_options* Resume, char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY])
-{
-    const xvalue* Data = xrtValueObjectGet(Reply, XRT_STR_LITERAL("data"));
-    const xvalue* Items = xrtValueObjectGet(Data, XRT_STR_LITERAL("items"));
-    bool Interrupted;
-    size_t Count = xrtValueCount(Items);
-    if (!MdoQueueBool(Data, Manual ? "resume_required" : "service_interrupted", &Interrupted) || !Interrupted ||
-        Count > Capacity || !MdoGoalText(Data, "recovery_token", Token,
-            MDO_AGENT_RECOVERY_TOKEN_CAPACITY, true)) return false;
-    for (size_t i = 0u; i < Count; ++i) {
-        const xvalue* Item = xrtValueArrayGet(Items, i);
-        xstrview Id;
-        bool Available, Safe;
-        if (!MdoQueueString(Item, "tool_call_id", &Id) || !Id.Size ||
-            !MdoQueueBool(Item, "tool_available", &Available) ||
-            !MdoQueueBool(Item, "automatic_retry_safe", &Safe)) return false;
-        xworkRecoveryDecisionInit(&Decisions[i]);
-        Decisions[i].sToolCallId = Id.Data;
-        Decisions[i].eAction = Available && Safe ?
-            XWORK_RECOVERY_RETRY : XWORK_RECOVERY_RECORD_UNCERTAIN;
-    }
-    xworkResumeOptionsInit(Resume);
-    Resume->pDecisions = Decisions;
-    Resume->iDecisionCount = Count;
-    return true;
 }
 
 static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
@@ -502,7 +451,8 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
             Run.ManualResume = MdoGoalResumeRequested(&Goal);
             Run.Generation = Goal.Generation;
             Start = (Goal.Status == MDO_GOAL_ACTIVE && !QueueWaitRun) ||
-                (Run.Recover && (!QueueWaitRun || !strcmp(Goal.InterruptedRun, QueueWaitRun)));
+                ((Run.Recover || Run.ManualResume) &&
+                 (!QueueWaitRun || !strcmp(Goal.InterruptedRun, QueueWaitRun)));
         }
     }
     xrtMutexUnlock(g_MdoQueueLock);
@@ -526,35 +476,44 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     Options.OnReserved = MdoGoalReserve;
     Options.OnPrepared = MdoGoalPrepare;
     Options.PreparedUserData = &Run;
-    xvalue* RecoveryView = NULL;
+    MdoRecoveryView View = {0};
     xwork_recovery_decision Decisions[MDO_API_RECOVERY_CALL_MAX];
     xwork_resume_options Resume;
-    char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
+    xwork_error Error = {0};
     if (Run.Recover || Run.ManualResume) {
-        bool Owned;
-        RecoveryView = MdoGoalRecoveryView(&Run, Goal.InterruptedRun, &Owned);
-        bool Required = false;
-        const xvalue* Data = xrtValueObjectGet(RecoveryView, XRT_STR_LITERAL("data"));
-        bool StartNewRound = Run.ManualResume && (!Owned ||
-            (MdoQueueBool(Data, "resume_required", &Required) && !Required));
-        if (!StartNewRound && !MdoBackgroundResumeOptions(RecoveryView, Run.ManualResume, Decisions,
-                sizeof(Decisions) / sizeof(Decisions[0]), &Resume, Token)) {
-            xrtValueRelease(RecoveryView);
-            MdoGoalRecoveryUnavailable(&Run);
+        if (!MdoApiRecoveryInspect(Run.Project, Run.Session, &View, &Error)) {
+            if (!MdoApiRecoveryRetryable(&Error))
+                MdoGoalRecoveryNeedsReview(&Run, "start_unavailable");
             return;
         }
-        if (!StartNewRound) {
+        if (View.Required) {
+            if (!View.StableHistory) {
+                MdoApiRecoveryUnit(&View);
+                return;
+            }
+            bool Owned = View.GoalRun[0] &&
+                (!Goal.InterruptedRun[0] || !strcmp(View.GoalRun, Goal.InterruptedRun));
+            if (!Owned || (!Run.ManualResume && !View.Interrupted) ||
+                !MdoApiRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
+                MdoApiRecoveryUnit(&View);
+                MdoGoalRecoveryNeedsReview(&Run, "review_run");
+                return;
+            }
             Run.Recover = true;
             Options.Prompt = NULL;
             Options.Resume = true;
-            Options.RecoveryToken = Token;
+            Options.RecoveryToken = View.Token;
             Options.ResumeOptions = &Resume;
+        } else if (!Run.ManualResume) {
+            MdoApiRecoveryUnit(&View);
+            MdoGoalRecoveryNeedsReview(&Run, "review_run");
+            return;
         }
     }
-    xwork_error Error = {0};
+
     bool Attempted = false;
     bool Started = MdoRunStartWithOutcome(&Options, NULL, &Error, &Attempted);
-    xrtValueRelease(RecoveryView);
+    MdoApiRecoveryUnit(&View);
     if (Started) {
         if (QueueWaitRun) MdoApiQueueFollowRecovery(Run.Project, Run.Session, Run.Run);
         return;
@@ -567,8 +526,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
         MdoGoalReleaseRound(&Goal);
         if (Goal.Status == MDO_GOAL_ACTIVE && Goal.Generation == Run.Generation &&
             (!Goal.Member || Goal.Member == MdoAccountMemberIdentity()) &&
-            strcmp(Error.sMessage, MDO_SESSION_RUNTIME_CLAIMED_ERROR) &&
-            MdoGoalQueueAllows(&Run)) {
+            !MdoApiRecoveryRetryable(&Error) && MdoGoalQueueAllows(&Run)) {
             MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING,
                 Run.Recover || !strcmp(Error.sMessage, "goal_recovery_required") ? "interrupted" : "start_unavailable");
         }
@@ -578,11 +536,16 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     if (Changed) MdoGoalChanged();
 }
 
-bool MdoGoalPauseForStop(const char* Project, const char* Session)
+bool MdoGoalPauseForStop(const char* Project, const char* Session, const char* RunId)
 {
     MdoGoal Goal;
     if (!g_MdoQueueLock) return true;
     xrtMutexLock(g_MdoQueueLock);
+    MdoRunInfo Target = {.Size = sizeof(Target)};
+    if (!MdoRunGetActive(Project, Session, &Target) || strcmp(Target.Id, RunId) || Target.Finishing) {
+        xrtMutexUnlock(g_MdoQueueLock);
+        return true;
+    }
     bool Ok = MdoGoalRead(Project, Session, &Goal);
     bool Changed = Ok && (Goal.Status == MDO_GOAL_ACTIVE || Goal.Status == MDO_GOAL_WAITING ||
         (Goal.Status == MDO_GOAL_PAUSED && strcmp(Goal.Reason, "stopped")));
