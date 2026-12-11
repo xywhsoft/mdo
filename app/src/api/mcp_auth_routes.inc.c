@@ -1,3 +1,5 @@
+#include "../mcp/oauth_handoff.h"
+
 /* Browser navigation is state/PKCE protected; all other mutations use the
  * normal loopback/write-token admission path. Never echo callback data. */
 static bool McpAuthCallback(MdoApiContext* C)
@@ -34,6 +36,8 @@ static bool McpAuthCallback(MdoApiContext* C)
 
 static bool McpAuthHandoff(MdoApiContext* C)
 {
+    if(C->ApplicationResponse)return MdoApiReplyError(C,403,"mcp_handoff_local_ui",
+        "Only the local controlling UI can open or read its browser handoff",NULL);
     MdoApiJsonBody Body={0};MdoApiBodyStatus Read=MdoApiJsonBodyRead(C,&Body);
     if(Read!=MDO_API_BODY_OK)return MdoApiReplyBodyError(C,Read);
     cstr Action=MdoExtensionText(Body.Value,"action",16),State=MdoExtensionText(Body.Value,"state",127);

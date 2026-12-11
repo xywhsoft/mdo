@@ -284,7 +284,14 @@ xvalue* MdoMcpAuthorizationHandoff(cstr Action,cstr State,cstr Url)
     xvalue* Result=NULL;
     if(Slot){
         if(Drop)McpOAuthHandoffClear(Slot);
-        Result=Read&&Slot->Result?xrtValueClone(Slot->Result):xrtValueObject();
+        Result=xrtValueObject();
+        if(Result&&Read&&Slot->Result){
+            const cstr Fields[]={"state","code","issuer","error"};
+            for(size_t I=0;I<sizeof(Fields)/sizeof(*Fields);I++)
+                if(!McpOAuthSet(Result,Fields[I],McpOAuthText(Slot->Result,Fields[I]))){
+                    McpOAuthSecretFree(Result);Result=NULL;break;
+                }
+        }
     }
     xrtMutexUnlock(g_MdoMcpOAuth.Lock);
     if(Result&&Open&&!xsOpenExternalUrl(Url)){xrtValueRelease(Result);return NULL;}

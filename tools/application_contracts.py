@@ -261,6 +261,14 @@ BODY['GoalRoute']='Goal'
 RESULT['GoalRoute']='Goal'
 DEFS['RunModelAcknowledgement']=obj({'accepted':{'type':'boolean','const':True}}, ('accepted',), True)
 RESULT['RunModelRoute']='RunModelAcknowledgement'
+NO_BODY.add('McpAvailabilityRoute')
+QUERY['McpAvailabilityRoute']='project:s'
+DEFS['McpAvailability']=array(document('id:s name:s extension_id:s restriction:s', ('id','name','extension_id','restriction'), True))
+RESULT['McpAvailabilityRoute']='McpAvailability'
+DEFS['McpControllerStartInput']=document('controller_origin:s', ('controller_origin',), True)
+DEFS['McpOAuthHandoffInput']=document('action:s state:s url:s', ('action','state'), True)
+DEFS['McpOAuthCompleteInput']=document('state:s code:s issuer:s error:s', ('state',), True)
+DEFS['McpOAuthCompleteInput']['properties']['code']={**S,'writeOnly':True}
 
 def contract(row):
     handler=row['handler'].removeprefix('MdoApi');method=row['method'];path=row['path']
@@ -276,6 +284,9 @@ def contract(row):
     if handler=='AccountRoute':body_name='AccountCallback' if path.endswith('/callback') else 'AccountLogin' if path.endswith('/login') else None
     if handler=='AccountRoute' and method=='POST' and not body_name:body_name='AccountSkip' if path.endswith('/search/skip') else 'Empty'
     if handler=='DraftSubmissionRoute':body_name='QueueState'
+    if handler=='McpAuthRoute':
+        body_name={'start-controller':'McpControllerStart','handoff':'McpOAuthHandoff',
+                   'complete':'McpOAuthComplete','open':'Empty','start':'Empty'}.get(path.rsplit('/',1)[-1],body_name)
     if path.endswith('/enabled'):body_name='Enabled'
     if handler=='QueueItemRoute':body_name='QueueState'
     if handler=='RemoteRoute' and path.endswith('/ticket'):body_name=None;properties['body']=document('job_id:s',('job_id',),True)

@@ -131,9 +131,6 @@ xvalue* MdoMcpAuthorizationStatus(const char* ServerId);
 bool MdoMcpAuthorizationStart(const char* ServerId,const char* LocalOrigin);
 bool MdoMcpAuthorizationOpen(const char* ServerId);
 bool MdoMcpAuthorizationCallback(const char* State,const char* Code,const char* Issuer,const char* Error);
-bool MdoMcpAuthorizationComplete(cstr Server,cstr State,cstr Code,cstr Issuer,cstr Error);
-bool MdoMcpAuthorizationHandoffReceive(cstr State,cstr Code,cstr Issuer,cstr Error);
-xvalue* MdoMcpAuthorizationHandoff(cstr Action,cstr State,cstr Url);
 bool MdoMcpAuthorizationForget(const char* ServerId);
 
 MdoMcpDiagnostics* MdoMcpDiagnosticsSnapshot(void);

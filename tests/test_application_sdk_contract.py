@@ -11,6 +11,17 @@ import application_sdk
 import application_contracts
 
 class ApplicationSdkContractTests(unittest.TestCase):
+    def test_mcp_availability_and_controller_authorization_have_typed_contracts(self):
+        rows={row['id']:row for row in application_sdk.services(ROOT)}
+        request,response=application_contracts.contract(rows['product.mcp.availability.by_agent.get'])
+        self.assertEqual(set(request['properties']['query']['properties']),{'project'})
+        self.assertEqual(response['$defs']['McpAvailability']['type'],'array')
+        request,_=application_contracts.contract(rows['product.mcp.by_server.oauth.start_controller.post'])
+        self.assertEqual(request['$defs']['McpControllerStartInput']['required'],['controller_origin'])
+        request,_=application_contracts.contract(rows['product.mcp.by_server.oauth.complete.post'])
+        self.assertTrue(request['$defs']['McpOAuthCompleteInput']['properties']['code']['writeOnly'])
+        self.assertNotIn('MdoMcpAuthorizationHandoff',dict(application_sdk.native_symbols(ROOT)))
+
     def test_project_open_directory_accepts_an_identity_and_empty_body_only(self):
         rows={row['id']:row for row in application_sdk.services(ROOT)}
         schema,_=application_contracts.contract(rows['project.open_directory'])

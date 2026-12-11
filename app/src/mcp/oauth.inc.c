@@ -1,5 +1,6 @@
 #include "../../include/mdo/time.h"
 #include "../../include/mdo/http_url.h"
+#include "oauth_handoff.h"
 #include <xoauth2.h>
 
 #define MDO_MCP_OAUTH_LIMIT 512u
