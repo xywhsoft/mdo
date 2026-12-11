@@ -284,6 +284,27 @@ def main():
                 assert rows['metadata-false']['fields']['reasoning']['value']['kind'] == 'none'
                 assert rows['metadata-effort']['fields']['reasoning']['value']['efforts'] == ['low', 'high']
                 assert not rows['unknown-gpt-5.4']['fields'], rows
+                if not args.packed:
+                    protocol_pair = {'bases': ['https://api.openai.com/v1'], 'ids': ['gpt-6.2-sol'],
+                        'fields': {'context_tokens': 1050000, 'max_output_tokens': 128000, 'tools': True},
+                        'source_url': 'https://example.invalid/model-spec', 'checked_at': '2026-11-25'}
+                    Supplier.catalog['entries'].extend([
+                        dict(protocol_pair, protocols=['openai-responses'], upstream=True),
+                        dict(protocol_pair, protocols=['openai-chat-completions'], upstream=False,
+                             fields=dict(protocol_pair['fields'], tools=False)),
+                    ])
+                    params = {'catalog_only': True, 'protocol': 'openai-chat-completions',
+                              'models': ['gpt-6.2-sol', 'relay/gpt-6.2-sol']}
+                    for address, source, tools in (
+                            ('https://relay.example.invalid/v1', 'upstream-recommendation', True),
+                            ('https://api.openai.com/v1', 'server', False)):
+                        status, _, result = call('POST', 'models/parameters', dict(params,
+                            provider={'endpoints': {'chat_completions': address + '/chat/completions'}}))
+                        assert status == 200, result
+                        matched, alias = result['data']['items']
+                        assert matched['fields']['context_tokens'] == {'value': 1050000,
+                            'source': source, 'url': protocol_pair['source_url'], 'checked_at': '2026-11-25'}, result
+                        assert matched['fields']['tools']['value'] is tools and not alias['fields'], result
                 metadata_provider['endpoints']['responses'] = 'https://api.openai.com/v1/responses'
                 status, _, result = call('POST', 'models/parameters', {'provider': metadata_provider,
                     'refresh_catalog': False, 'protocol': 'openai-responses', 'models': ['gpt-6.1-sol']})

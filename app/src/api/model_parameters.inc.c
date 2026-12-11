@@ -120,7 +120,8 @@ static xvalue* MdoParameterResolve(const xvalue* Registry, cstr Endpoint, cstr P
     xvalue* Result = xrtValueObject(); xvalue* Fields = xrtValueObject();
     xvalue* Api = MdoParameterApiFields(Row); xvalue* Now = xrtValueInt(MdoUtcUs() / 1000);
     const xvalue* Entries = xrtValueObjectGet(Registry, XRT_STR_LITERAL("entries"));
-    const xvalue* Match = NULL; const xvalue* Upstream = NULL; bool KnownHost = false, Ambiguous = false;
+    const xvalue* Match = NULL; const xvalue* Upstream = NULL;
+    bool KnownHost = false, Ambiguous = false, UpstreamProtocolMatch = false;
     for (size_t i = 0; i < xrtValueCount(Entries); ++i) {
         const xvalue* Entry = xrtValueArrayGet(Entries, i);
         const xvalue* Bases = xrtValueObjectGet(Entry, XRT_STR_LITERAL("bases"));
@@ -136,11 +137,20 @@ static xvalue* MdoParameterResolve(const xvalue* Registry, cstr Endpoint, cstr P
                 BaseMatch |= !strcmp(Tail, "/responses") || !strcmp(Tail, "/chat/completions") || !strcmp(Tail, "/messages");
             }
         }
-        if (!MdoParameterContains(xrtValueObjectGet(Entry, XRT_STR_LITERAL("ids")), Id) ||
-            !MdoParameterContains(xrtValueObjectGet(Entry, XRT_STR_LITERAL("protocols")), Protocol)) continue;
+        if (!MdoParameterContains(xrtValueObjectGet(Entry, XRT_STR_LITERAL("ids")), Id)) continue;
+        bool ProtocolMatch = MdoParameterContains(xrtValueObjectGet(Entry, XRT_STR_LITERAL("protocols")), Protocol);
         bool Recommend = false; xrtValueGetBool(xrtValueObjectGet(Entry, XRT_STR_LITERAL("upstream")), &Recommend);
-        if (BaseMatch) { Match = Entry; break; }
+        if (BaseMatch && ProtocolMatch) { Match = Entry; break; }
         if (Recommend) {
+            /* A relay's API protocol does not identify its upstream model.
+             * Prefer the same protocol when available, but allow a unique
+             * recommendation across protocols for an unrecognized host. */
+            if (UpstreamProtocolMatch && !ProtocolMatch) continue;
+            if (ProtocolMatch && !UpstreamProtocolMatch) {
+                Upstream = NULL;
+                Ambiguous = false;
+                UpstreamProtocolMatch = true;
+            }
             if (Upstream && (!xrtValueEqual(xrtValueObjectGet(Upstream, XRT_STR_LITERAL("fields")),
                 xrtValueObjectGet(Entry, XRT_STR_LITERAL("fields"))) ||
                 !xrtValueEqual(xrtValueObjectGet(Upstream, XRT_STR_LITERAL("request_defaults")),
