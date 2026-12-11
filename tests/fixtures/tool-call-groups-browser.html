@@ -9,7 +9,7 @@
 <script type="module">
 import {createTimelineView} from "/app/web/js/features/chat/timeline.js";
 import {createResourceStore} from "/app/web/js/state/store.js";
-import {loadLocale} from "/app/web/js/i18n.js";
+import {loadLocale,t} from "/app/web/js/i18n.js";
 const output=document.querySelector("#result"),container=document.querySelector("#timeline");
 const checks={},errors=[];window.addEventListener("error",event=>errors.push(event.message));
 try {
@@ -77,8 +77,14 @@ try {
     e(15,"model_retry",{agent_turn:2,model_error_kind:"rate_limited",model_http_status:429,model_attempts:1,model_retry_after_ms:60000}));await publish();
   checks.closedRetained=!process().open;
   checks.retryVisible=process().querySelector("summary [data-model-retry]")?.textContent.includes("429");
-  events.push(e(16,"model_reasoning_delta",{agent_turn:2,text:"检查完成"}),
-    e(17,"model_text_delta",{agent_turn:2,text:"修改已完成，完整执行记录可展开查看。"}),e(18,"model_done",{agent_turn:2,success:true}),e(19,"agent_done",{success:true}));await publish();
+  events.push(e(16,"model_retry",{agent_turn:2,model_error_kind:"rate_limited",
+    model_http_status:429,model_attempts:1,model_wait_kind:"waiting_retry_limit",model_retry_after_ms:0}));await publish();
+  const waiting=process().querySelector("summary [data-model-retry]");
+  checks.waitLimitRetainsGroup=process()===originalProcess&&process().dataset.state==="waiting"&&
+    process().querySelector(".conversation-process-status").textContent===t("timeline.toolGroup.waiting");
+  checks.waitLimitNoCountdown=waiting?.querySelector(".model-retry-detail").textContent.includes(t("recovery.waiting.retryLimitAction"));
+  events.push(e(17,"model_reasoning_delta",{agent_turn:2,text:"检查完成"}),
+    e(18,"model_text_delta",{agent_turn:2,text:"修改已完成，完整执行记录可展开查看。"}),e(19,"model_done",{agent_turn:2,success:true}),e(20,"agent_done",{success:true}));await publish();
   checks.finishedCompact=!process().open&&!process().querySelector("summary [data-model-retry]");
   checks.finishedNoFailureCount=!process().querySelector("summary .conversation-process-failed");
   checks.stableFinished=process()===originalProcess&&process().querySelector("summary")===originalSummary;

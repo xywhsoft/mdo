@@ -68,9 +68,10 @@ void ServiceInit(XS_HostInfo* Host) {
         "output-protected","output-recover","output-exhausted","malformed-recover","long-recover","local-invalid",
         "persistent-budget","reset","unknown-recover","retry-after-grow",
         "empty-recover","thinking-recover","whitespace-recover","empty-exhausted","empty-protected",
-        "empty-cancel","empty-reset","budget-expired","budget-stall"};
+        "empty-cancel","empty-reset","budget-expired","budget-cumulative","budget-stall"};
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
         TestRecoveryBudget=!strcmp(Names[i],"budget-expired")?50000ULL:
+            !strcmp(Names[i],"budget-cumulative")?150000ULL:
             !strcmp(Names[i],"budget-stall")?200000ULL:900000000ULL;
         Observer O={0}; xllm_request Request; xllmRequestInit(&Request);
         xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,Names[i]);
@@ -234,6 +235,7 @@ class Model(BaseHTTPRequestHandler):
             'invalid': (400, 'invalid_request'),
             'persistent-cancel': (503, 'service_unavailable'),
             'budget-expired': (503, 'service_unavailable'),
+            'budget-cumulative': (503, 'service_unavailable'),
             'cancel': (429, 'rate_limit_exceeded'),
             'deadline': (429, 'rate_limit_exceeded'),
             'hook-stop': (429, 'rate_limit_exceeded'),
@@ -273,7 +275,7 @@ class Model(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(raw)))
-        if name in ('retry-after','retry-after-grow','budget-expired') and attempt == 1:
+        if name == 'budget-cumulative' or (name in ('retry-after','retry-after-grow','budget-expired') and attempt == 1):
             self.send_header('Retry-After-Ms', '80')
         if name in ('cancel', 'deadline'):
             self.send_header('Retry-After', '1')
@@ -322,7 +324,8 @@ def main():
                         'malformed-recover': (0, 'unknown', 2),
                         'long-recover': (0, 'unknown', 2),
                         'local-invalid': (-1, 'request_configuration', 1),
-                        'persistent-budget': (-1, 'service_unavailable', 11), 'budget-expired': (-1, 'service_unavailable', 11), 'reset': (0, 'unknown', 2),
+                        'persistent-budget': (-1, 'service_unavailable', 11), 'budget-expired': (-1, 'service_unavailable', 1),
+                        'budget-cumulative': (-1, 'service_unavailable', 2), 'reset': (0, 'unknown', 2),
                         'unknown-recover': (0, 'unknown', 11), 'retry-after-grow': (0, 'unknown', 3),
                         'empty-recover': (0, 'unknown', 11), 'thinking-recover': (0, 'unknown', 11),
                         'whitespace-recover': (0, 'unknown', 11), 'empty-exhausted': (-1, 'empty_response', 11),
@@ -333,7 +336,10 @@ def main():
                 assert f'case={name} result={result} kind={kind} attempts={count}' in output, output
                 assert Model.calls[name] == (0 if name == 'local-invalid' else count), (name, Model.calls, output)
             assert 'exhausted=1' in next(line for line in output.splitlines() if line.startswith('case=persistent-budget ')), output
-            assert 'exhausted=1' in next(line for line in output.splitlines() if line.startswith('case=budget-expired ')), output
+            expired = next(line for line in output.splitlines() if line.startswith('case=budget-expired '))
+            accumulated = next(line for line in output.splitlines() if line.startswith('case=budget-cumulative '))
+            assert 'retries=0' in expired and 'exhausted=1' in expired, output
+            assert 'retries=1' in accumulated and 'exhausted=1' in accumulated, output
             stalled = next(line for line in output.splitlines() if line.startswith('case=budget-stall '))
             assert int(stalled.split('ms=')[1].split()[0]) >= 200 and 'exhausted=0' in stalled, output
             assert 'backoff_growth=1 cap=80 retry_after_retained=1' in output, output

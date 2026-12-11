@@ -11,6 +11,8 @@ PROBE=r'''
 #define MDO_MODEL_RETRY_BASE_MS 1u
 #define MDO_MODEL_RETRY_MAX_MS 2u
 #define MDO_RECOVERY_WAIT_MS 200u
+static uint64 FixtureWaitBudget=UINT64_C(600000000);
+#define MDO_MODEL_RECOVERY_BUDGET_US FixtureWaitBudget
 #include "src/storage/home.c"
 #include "src/config/config.c"
 #include "src/security/secrets.c"
@@ -107,6 +109,10 @@ void ServiceInit(XS_HostInfo* H){
  uint64 Now=MdoMonotonicUs(),End=MdoModelsCooldown(1,Route.ModelId,Now,0);
  Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==1&&End>Now&&
    !MdoModelsCooldown(2,Route.ModelId,Now,0)&&!MdoModelsCooldown(1,"other-model",Now,0);
+ FixtureWaitBudget=10000u;
+ Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,&Route,1);
+ Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==1&&E.tDiagnostics.bRetryExhausted;
+ FixtureWaitBudget=UINT64_C(600000000);
  R.uDeadline=MdoDeadlineAfterUs(30000);
  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,&Route,1);
  Ok=Ok&&Result==XLLM_RESULT_TIMEOUT&&Calls==1;

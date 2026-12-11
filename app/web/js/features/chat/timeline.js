@@ -20,7 +20,7 @@ import { insertConversationNotices } from "./conversation-notices.js";
 import { createHistoryWindow } from "./history-window.js";
 import { createConversationNavigation } from "./conversation-navigation.js";
 import { modelErrorMessage, modelErrorTitle } from "../../utils/model-errors.js";
-import { modelRetryNode, modelRetryInlineNode, updateModelRetryCountdowns } from "./model-retry.js";
+import { modelRetryNode, modelRetryInlineNode, modelRetryNeedsAction, updateModelRetryCountdowns } from "./model-retry.js";
 import { createStreamScroll } from "./stream-scroll.js";
 import { appendTurnChanges, createTurnChanges } from "./turn-changes.js";
 import { conversationTurnActions } from "./turn-actions.js";
@@ -912,7 +912,8 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
     function update(next) {
       item = next;
       const { count, names, retry: nextRetry } = conversationProcessSummary(item);
-      details.dataset.state = item.state;
+      const needsAction = nextRetry && modelRetryNeedsAction(nextRetry);
+      details.dataset.state = needsAction ? "waiting" : item.state;
       writeUiText(label, count ? t("timeline.toolGroup.title", {}, "工具调用") : t("timeline.toolGroup.thinking", {}, "思考与执行"));
       countText.hidden = !count;
       writeUiText(countText, t("timeline.toolGroup.count", { count }, `${count} 次`));
@@ -921,6 +922,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
         ? t("timeline.toolGroup.more", { count: names.length - 3 }, ` 等 ${names.length - 3} 种`) : ""));
       namesText.title = names.join(" · ");
       status.hidden = item.state !== "running";
+      writeUiText(status, needsAction ? t("timeline.toolGroup.waiting") : t("timeline.toolGroup.running"));
       retry = nextRetry;
       const signature = JSON.stringify(retry ?? null);
       if (signature !== retrySignature) {

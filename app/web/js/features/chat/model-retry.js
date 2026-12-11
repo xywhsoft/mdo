@@ -6,12 +6,18 @@ const waitTitles = {
   waiting_network: "network", waiting_resource: "resource", recovering_resource: "resource",
   waiting_account: "account", waiting_allowance: "allowance", waiting_rate_limit: "rateLimit",
   waiting_quota_reset: "quotaReset",
-  waiting_model: "model", waiting_storage: "storage", waiting_context: "context",
+  waiting_model: "model", waiting_retry_limit: "retryLimit", waiting_storage: "storage", waiting_context: "context",
   waiting_compaction: "compaction", waiting_callback: "callback",
   waiting_verification: "verification", waiting_tools: "tools",
 };
 const conditionWaits = new Set(["waiting_model", "waiting_allowance", "waiting_context",
   "waiting_compaction", "waiting_verification", "waiting_tools"]);
+
+export function modelRetryNeedsAction(item) {
+  const wait = item.waitKind || item.errorKind;
+  return wait === "waiting_retry_limit" || (item.retryWaiting &&
+    (conditionWaits.has(wait) || (wait === "waiting_account" && item.errorKind === "profile_login_required")));
+}
 
 export function modelRetryCopy(item, now = Date.now()) {
   const status = Number(item.httpStatus || 0);
@@ -30,9 +36,9 @@ export function modelRetryCopy(item, now = Date.now()) {
   const attempts = Math.max(0, Number(item.attempts) || 0);
   const reason = item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited"
     ? modelErrorMessage(item.errorKind, "") : "";
-  const needsChange = conditionWaits.has(waitKind) ||
-    (waitKind === "waiting_account" && item.errorKind === "profile_login_required");
-  const progress = needsChange && item.retryWaiting
+  const progress = waitKind === "waiting_retry_limit"
+    ? t("recovery.waiting.retryLimitAction")
+    : modelRetryNeedsAction(item)
     ? t("recovery.waiting.condition")
     : item.retryWaiting && seconds > 0
     ? t("model.retry.waiting", { attempts, seconds }, `已尝试 ${attempts} 次，${seconds} 秒后再次尝试`)
