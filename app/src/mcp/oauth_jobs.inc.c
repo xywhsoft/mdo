@@ -48,6 +48,9 @@ static bool McpOAuthAuthorize(void* Data,cstr Id,cstr Endpoint,bool Force,xcance
     cstr Access=McpOAuthText(Tokens,"access_token");uint64 Expiry=McpOAuthUInt(Tokens,"expires_at");
     uint64 Now=(uint64)(MdoUtcUs()/1000000);
     if(McpOAuthBool(Record,"needs_authorization"))goto record_done;
+    // Quick-add can discover whether the endpoint is public without launching
+    // OAuth. Only authenticated requests ever enter the forced refresh path.
+    if(Entry->OnChallenge&&!Force&&!Tokens){Ok=true;goto record_done;}
     if(Force||(Expiry&&Expiry<=Now+30)) {
         cstr Refresh=McpOAuthText(Tokens,"refresh_token");
         if(!Refresh||!Refresh[0])goto record_done;
@@ -193,7 +196,7 @@ xvalue* MdoMcpAuthorizationStatus(cstr Id)
         McpOAuthSet(Out,"authorization_url",Entry->Status==MDO_MCP_AUTH_READY?Entry->AuthorizationUrl:NULL)&&
         xrtValueObjectSetNew(Out,XRT_STR_LITERAL("busy"),xrtValueBool(Entry->Busy))&&
         xrtValueObjectSetNew(Out,XRT_STR_LITERAL("authorized"),xrtValueBool(Entry->HasToken&&!Entry->NeedsAuthorization))&&
-        xrtValueObjectSetNew(Out,XRT_STR_LITERAL("needs_authorization"),xrtValueBool(Entry->NeedsAuthorization||!Entry->HasToken))&&
+        xrtValueObjectSetNew(Out,XRT_STR_LITERAL("needs_authorization"),xrtValueBool(Entry->NeedsAuthorization||(!Entry->OnChallenge&&!Entry->HasToken)))&&
         xrtValueObjectSetNew(Out,XRT_STR_LITERAL("http_status"),xrtValueUInt(Entry->HttpStatus))&&
         xrtValueObjectSetNew(Out,XRT_STR_LITERAL("expires_at"),xrtValueUInt(Entry->Expires));
     xrtMutexUnlock(Entry->Lock);if(!Ok){xrtValueRelease(Out);return NULL;}return Out;

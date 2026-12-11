@@ -82,7 +82,10 @@ bool MdoExtensionsManage(const xvalue* Input,const xvalue* Credits,xcancel* Canc
  if(Reset&&(!Before||!MdoExtensionsEditableSource(Kind,Source)||!MdoExtensionsBuiltinRole(Kind,Id,MdoExtensionText(Before,"id",MDO_EXTENSION_REF_BYTES)))){MdoExtOpFailure(Error,"Only the matching local builtin role can be restored");goto done;}
  if(!Before&&!Create&&!Save&&!Import&&!Install){MdoExtOpFailure(Error,"Extension directory is not installed");goto done;}
  if(CancelRemove){Ok=MdoExtensionsCancelRemove(Kind,Id,Error);if(Ok)*Result=MdoExtOpItem(Kind,Id,Error);goto done;}
- if(Enable){bool Enabled=MdoExtOpBool(Input,"enabled",true);Ok=MdoExtOpRestore(Kind,Id,Enabled,Error);
+ if(Enable){bool Enabled=MdoExtOpBool(Input,"enabled",true);
+  if(Expected&&Expected[0]){char Actual[65];if(strlen(Expected)!=64||!MdoExtensionsFingerprint(Kind,Id,Actual,Cancel,Error)||strcmp(Actual,Expected)){
+   MdoExtOpFailure(Error,"Extension directory changed; refresh it before applying this operation");goto done;}}
+  Ok=MdoExtOpRestore(Kind,Id,Enabled,Error);
   if(!Ok){char Rollback[512];if(!MdoExtOpRestore(Kind,Id,WasEnabled,Rollback)&&Error)snprintf(Error,512,"Activation failed and its runtime needs recovery: %.400s",Rollback);}else *Result=MdoExtOpItem(Kind,Id,Error);goto done;}
  if((Remove||Edit||Reset||(Before&&(Save||Import||Install)))&&(!Expected||strlen(Expected)!=64)){MdoExtOpFailure(Error,"Inspect the current directory and supply its fingerprint before replacing, editing or uninstalling it");goto done;}
  if((Remove||Edit||Reset||(Before&&(Save||Import||Install)))&&Expected){char Actual[65];if(!MdoExtensionsFingerprint(Kind,Id,Actual,Cancel,Error)||strcmp(Actual,Expected)){MdoExtOpFailure(Error,"Extension directory changed; refresh it before applying this operation");goto done;}}

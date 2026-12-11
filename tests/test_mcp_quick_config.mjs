@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mcpConnectionDraft, parseMcpConnectionImport } from "../app/web/js/features/settings/mcp-quick-config.js";
+
+test("direct URL is a private input and enables OAuth only on challenge", () => {
+  const draft = mcpConnectionDraft("", { url: "http://127.0.0.1:19999/mcp" }, "quick-fixture");
+  assert.equal(draft.name, "127.0.0.1");
+  assert.deepEqual(draft.template.variants[0].config.oauth, { enabled: true, on_challenge: true });
+  assert.deepEqual(draft.values, { endpoint: "http://127.0.0.1:19999/mcp" });
+  assert(!JSON.stringify(draft.template).includes("19999"));
+  assert.throws(() => mcpConnectionDraft("", { url: "http://outside.invalid/mcp" }, "fixture"));
+  assert.throws(() => mcpConnectionDraft("", { url: "https://u:password@outside.invalid/mcp" }, "fixture"));
+});
+
+test("imports common envelopes and keeps credentials outside the template", () => {
+  const source = { remote: { type: "http", url: "https://example.invalid/mcp", headers: { Authorization: "Bearer fixture-only" } } };
+  for (const envelope of [{ mcpServers: source }, { servers: source }, source]) {
+    const [row] = parseMcpConnectionImport(JSON.stringify(envelope));
+    const draft = mcpConnectionDraft(row.name, row.source, "fixture");
+    assert(!JSON.stringify(draft.template).includes("fixture-only"));
+    assert.equal(draft.secrets["header-1"], "Bearer fixture-only");
+    assert.equal(draft.template.variants[0].config.oauth, undefined);
+  }
+});
+
+test("stdio preserves argv and reports unsupported input on the affected entry", () => {
+  const draft = mcpConnectionDraft("Local", { command: "C:\\Some Tools\\service.exe", args: ["--name", "a b", ""], env: { TOKEN: "fixture-token" } }, "fixture");
+  assert.equal(draft.values.program, "C:\\Some Tools\\service.exe");
+  assert.equal(draft.values["argument-2"], "a b");
+  assert.equal(draft.values["argument-3"], "");
+  assert(!JSON.stringify(draft.template).includes("fixture-token"));
+  assert.equal(draft.secrets["env-1"], "fixture-token");
+  assert.throws(() => mcpConnectionDraft("Old", { type: "sse", url: "https://example.invalid/sse" }, "old"));
+});

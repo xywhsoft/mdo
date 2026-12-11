@@ -1,0 +1,117 @@
+import { t } from "../../i18n.js";
+import { newMcpTemplate } from "./mcp-template.js";
+
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const textSize = value => new TextEncoder().encode(value).length;
+const validText = value => typeof value === "string" && !/[\x00-\x1f]/.test(value) && textSize(value) <= 4096;
+const reservedHeader = /^(host|content-type|accept|content-length|transfer-encoding|connection|mcp-.*)$/i;
+
+export function mcpEndpoint(address) {
+  const message = () => t("mcpQuick.addressInvalid", {}, "请使用 HTTPS 地址（本机回环可用 HTTP），并去除用户名、密码及片段。");
+  let url;
+  try {
+    url = new URL(address.trim());
+  } catch {
+    throw Error(message());
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
+      url.username || url.password || url.hash || textSize(url.href) > 4096)
+    throw Error(message());
+  return url;
+}
+
+export function mcpConnectionDraft(name, source, id) {
+  if (!object(source)) throw Error(t("mcpQuick.objectRequired", {}, "服务配置必须是 JSON 对象。"));
+  const unknown = Object.keys(source).find(key => !["name", "type", "url", "command", "args", "cwd", "headers", "env", "timeoutMs", "oauth", "auth"].includes(key));
+  if (unknown) throw Error(t("mcpQuick.unknownField", { field: unknown }, "不支持配置项 {field}。"));
+  const http = Object.hasOwn(source, "url");
+  if (http === Object.hasOwn(source, "command") ||
+      (source.type != null && !(http ? ["http", "streamable-http"] : ["stdio"]).includes(source.type)))
+    throw Error(t("mcpQuick.transportInvalid", {}, "请选择 Streamable HTTP 或本地程序，旧版 SSE 地址需换成服务方提供的 Streamable HTTP 地址。"));
+
+  const endpoint = http ? mcpEndpoint(String(source.url ?? "")) : null;
+  name = String(name || source.name || endpoint?.hostname || source.command || "").trim();
+  if (!name || textSize(name) > 128 || /[\x00-\x1f]/.test(name))
+    throw Error(t("mcpQuick.nameInvalid", {}, "请输入有效的服务名称（最多 128 字节）。"));
+  const template = newMcpTemplate(id);
+  template.inputs = [];
+  const config = template.variants[0].config;
+  config.name = name;
+  const values = {};
+  const secrets = {};
+  function input(id, value, label, secret = false) {
+    if (!validText(value) || (secret && !value) || template.inputs.length >= 32)
+      throw Error(t("mcpQuick.inputInvalid", { field: label }, "参数 {field} 无效，单值最多 4 KiB，每项连接最多 32 个参数。"));
+    // Device values never become template defaults or appear in a distributable ZIP.
+    template.inputs.push({ id, type: "text", label, description: "", required: value !== "", secret });
+    (secret ? secrets : values)[id] = value;
+    return secret ? `input:${id}` : { input: id };
+  }
+  function pairs(sourcePairs, prefix, header) {
+    if (sourcePairs === undefined) return [];
+    if (!object(sourcePairs)) throw Error(t("mcpQuick.objectRequired", {}, "请求头和环境变量必须是 JSON 对象。"));
+    return Object.entries(sourcePairs).map(([key, value], index) => {
+      if (!(header ? /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/ : /^[A-Za-z_][A-Za-z0-9_]{0,127}$/).test(key) ||
+          (header && reservedHeader.test(key)) ||
+          (typeof value === "string" && /\$\{[^}]+\}/.test(value)))
+        throw Error(t("mcpQuick.variableInvalid", { field: key }, "请检查 {field} 的名称，并把变量占位符替换为实际值。"));
+      return { name: key, secret_ref: input(`${prefix}-${index+1}`, value, key, true) };
+    });
+  }
+
+  if (http) {
+    if (source.args !== undefined || source.cwd !== undefined || source.env !== undefined)
+      throw Error(t("mcpQuick.mixedTransport", {}, "请将本地程序参数和 HTTP 服务分开配置。"));
+    const headers = pairs(source.headers, "header", true);
+    config.transport = { type: "streamable-http", endpoint: input("endpoint", endpoint.href, t("ui.mcpTemplate.serviceUrl", {}, "服务地址")), headers };
+    const oauth = source.oauth ?? source.auth;
+    // OAuth discovery is deferred until a protected resource challenges the connection.
+    const staticAuthorization = headers.some(header => header.name.toLowerCase() === "authorization");
+    if (staticAuthorization && oauth !== undefined && oauth !== false)
+      throw Error(t("mcpQuick.authConflict", {}, "请选择 OAuth 或 Authorization 请求头中的一种。"));
+    if (oauth !== false && !staticAuthorization) {
+      if (oauth !== undefined && oauth !== true && !object(oauth))
+        throw Error(t("mcpQuick.objectRequired", {}, "OAuth 配置必须是 JSON 对象。"));
+      const fields = oauth === true || oauth === undefined ? {} : oauth;
+      const allowed = ["client_id", "CLIENT_ID", "client_secret", "CLIENT_SECRET", "scope"];
+      const unsupported = Object.keys(fields).find(key => !allowed.includes(key));
+      if (unsupported) throw Error(t("mcpQuick.unknownField", { field: unsupported }, "不支持配置项 {field}。"));
+      config.oauth = oauth === undefined ? { enabled: true, on_challenge: true } : { enabled: true };
+      const client = fields.client_id ?? fields.CLIENT_ID, secret = fields.client_secret ?? fields.CLIENT_SECRET;
+      if (client) config.oauth.client_id = input("client-id", client, "OAuth Client ID");
+      if (secret) config.oauth.client_secret_ref = input("client-secret", secret, "OAuth Client Secret", true);
+      if (fields.scope) config.oauth.scope = input("oauth-scope", fields.scope, "OAuth Scope");
+    }
+  } else {
+    if (source.headers !== undefined || source.oauth !== undefined || source.auth !== undefined)
+      throw Error(t("mcpQuick.mixedTransport", {}, "请将本地程序参数和 HTTP 服务分开配置。"));
+    if (!validText(source.command) || !source.command.trim() || !Array.isArray(source.args ?? []))
+      throw Error(t("mcpQuick.programInvalid", {}, "请填写可执行程序，参数按顺序逐项填写。"));
+    const argumentsList = (source.args ?? []).map((argument, index) =>
+      input(`argument-${index+1}`, argument, t("mcpQuick.argumentN", { number: index+1 }, "参数 {number}")));
+    config.transport = { type: "stdio", program: input("program", source.command.trim(), t("mcpQuick.program", {}, "可执行程序")),
+      arguments: argumentsList, environment: pairs(source.env, "env", false), inherit_environment: false };
+    template.variants[0].label = t("mcpQuick.localProgram", {}, "本地程序");
+    if (source.cwd) config.transport.working_directory = input("working-directory", source.cwd, t("mcpQuick.workingDirectory", {}, "工作目录"));
+    config.security.default_effects = ["process"];
+  }
+  if (source.timeoutMs !== undefined) {
+    if (!Number.isInteger(source.timeoutMs) || source.timeoutMs < 100 || source.timeoutMs > 300000)
+      throw Error(t("mcpQuick.timeoutInvalid", {}, "连接超时必须是 100 至 300000 毫秒的整数。"));
+    config.startup_timeout_ms = source.timeoutMs;
+    config.request_timeout_ms = source.timeoutMs;
+  }
+  return { name, template, values, secrets, transport: config.transport.type };
+}
+
+export function parseMcpConnectionImport(text) {
+  if (textSize(text) > 131072) throw Error(t("mcpQuick.importSize", {}, "单次导入的配置最多 128 KiB。"));
+  const raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+  if (!object(raw)) throw Error(t("mcpQuick.objectRequired", {}, "服务配置必须是 JSON 对象。"));
+  const group = raw.mcpServers ?? raw.servers ??
+    (Object.hasOwn(raw, "url") || Object.hasOwn(raw, "command") ? { [raw.name || ""]: raw } : raw);
+  if (!object(group) || !Object.keys(group).length || Object.keys(group).length > 32)
+    throw Error(t("mcpQuick.importCount", {}, "每次可导入 1 至 32 个 MCP 服务。"));
+  return Object.entries(group).map(([name, source]) => ({ name, source }));
+}

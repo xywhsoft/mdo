@@ -1,0 +1,250 @@
+import { uiMessage } from "../../i18n.js";
+import { api } from "../../api/client.js";
+import { targetState, subscribeTarget } from "../../api/target.js";
+import { openLayer } from "../../components/layers.js";
+import { element, errorMessage } from "../../utils/dom.js";
+import { directoryManifest, directoryPath, readDirectoryEntry, saveDirectory } from "./directory-documents.js";
+import { mcpConnectionDraft, parseMcpConnectionImport } from "./mcp-quick-config.js";
+
+const label = (key, fallback, args = {}) => uiMessage(`mcpQuick.${key}`, args, fallback);
+const target = () => targetState().selected?.id || "local";
+const canonicalName = name => String(name || "").normalize("NFC").trim().toLowerCase();
+
+export function createMcpAdd({ onChange, onStore }) {
+  let active;
+  const close = () => active?.view.dispose();
+  const unsubscribe = subscribeTarget(() => {
+    if (active && target() !== active.target) close();
+  });
+
+  function open() {
+    if (active?.busy) return;
+    close();
+    const state = { target: target(), busy: false };
+    const view = openLayer({
+      title: label("add", "添加 MCP"), icon: "globe", width: "40rem", height: "85%",
+      beforeClose: () => !state.busy, onClosed: () => { if (active === state) active = null; }
+    });
+    state.view = view;
+    active = state;
+    view.element.classList.add("extension-authoring");
+    const live = () => active === state && !view.signal.aborted && state.target === target();
+    const options = { signal: view.signal };
+    function assertCurrent() {
+      if (!live()) throw new DOMException("MCP target changed", "AbortError");
+    }
+    const mode = element("select");
+    for (const [value, text] of [
+      ["url", label("pasteAddress", "粘贴地址")],
+      ["json", label("pasteConfig", "粘贴或导入配置")],
+      ["stdio", label("localProgram", "添加本地程序")]
+    ]) mode.append(element("option", { text, attrs: { value } }));
+    const form = element("div", { className: "extension-form" });
+    const results = element("div", { className: "extension-form" });
+    const status = element("p", { attrs: { role: "status", "aria-live": "polite" } });
+    let entries = [];
+    let getInput;
+    function field(parent, text, attrs = {}, tag = "input") {
+      const node = element(tag, { attrs: { autocomplete: "off", spellcheck: "false", ...attrs } });
+      parent.append(element("label", { className: "extension-field" }, [element("span", { text }), node]));
+      return node;
+    }
+    const modeRow = element("label", { className: "extension-field" }, [element("span", { text: label("method", "添加方式") }), mode]);
+    const deviceName = targetState().selected?.name || uiMessage("devices.local", {}, "本机");
+    const device = element("p", { className: "extension-help", text: label("device", "运行设备：{name}", { name: deviceName }) });
+    view.body.append(device, modeRow, form, results, status);
+
+    function button(text, action, primary = false) {
+      const control = element("button", { text, className: primary ? "primary-button" : "secondary-button", attrs: { type: "button" } });
+      control.addEventListener("click", () => void action());
+      return control;
+    }
+    const submit = button(label("connect", "保存并连接"), submitDraft, true);
+    const store = button(label("fromStore", "从商店安装"), () => { close(); onStore(); });
+    const dismiss = button(uiMessage("context.close", {}, "关闭"), () => view.close());
+    view.footer.append(store, submit, dismiss);
+
+    function drawForm() {
+      form.replaceChildren();
+      if (mode.value === "json") {
+        const json = field(form, label("configuration", "MCP JSON 配置"), { rows: 8, maxlength: 131072 }, "textarea");
+        const file = field(form, label("jsonFile", "选择 JSON 文件"), { type: "file", accept: ".json,application/json" });
+        file.addEventListener("change", async () => {
+          const selected = file.files?.[0];
+          if (!selected) return;
+          try {
+            if (selected.size > 131072) throw Error(label("importSize", "单次导入的配置最多 128 KiB。"));
+            const text = await selected.text();
+            if (live() && mode.value === "json" && json.isConnected) { json.value = text; resetReview(); }
+          } catch (error) { if (live()) status.textContent = errorMessage(error); }
+        });
+        getInput = () => parseMcpConnectionImport(json.value);
+        return;
+      }
+      const name = field(form, label("name", "名称（选填）"), { maxlength: 128 });
+      const http = mode.value === "url";
+      const address = http ? field(form, label("address", "MCP 地址"), { maxlength: 4096, placeholder: "https://example.com/mcp", inputmode: "url" }) :
+        field(form, label("program", "可执行程序"), { maxlength: 4096, placeholder: "uvx" });
+      const advanced = element("details", {}, [element("summary", { text: label("advanced", "高级设置") })]);
+      const args = http ? null : field(form, label("arguments", "参数（每行一个，路径中的空格保留）"), { rows: 3 }, "textarea");
+      const cwd = http ? null : field(advanced, label("workingDirectory", "工作目录"), { maxlength: 4096 });
+      const vars = field(advanced, http ? label("headers", "请求头（JSON 对象）") : label("environment", "环境变量（JSON 对象）"), { rows: 3, maxlength: 65536 }, "textarea");
+      form.append(advanced);
+      getInput = () => {
+        const pairs = vars.value.trim() ? JSON.parse(vars.value) : undefined;
+        const source = http ? { url: address.value, headers: pairs } : {
+          command: address.value, args: args.value.replaceAll("\r\n", "\n").split("\n").filter(line => line !== ""),
+          cwd: cwd.value || undefined, env: pairs
+        };
+        return [{ name: name.value, source }];
+      };
+    }
+
+    function resetReview() {
+      entries = [];
+      results.replaceChildren();
+      status.textContent = "";
+      submit.textContent = mode.value === "json" ? label("review", "检查配置") : label("connect", "保存并连接");
+      submit.disabled = false;
+    }
+    form.addEventListener("input", resetReview);
+    mode.addEventListener("change", () => { drawForm(); resetReview(); });
+    mode.value = "url";
+    drawForm();
+
+    function showResults() {
+      results.replaceChildren();
+      for (const entry of entries) {
+        const message = entry.error || (entry.saved ? label("queued", "已保存，正在后台连接") :
+          entry.transport === "stdio" ? label("stdioReview", "将在运行设备启动本地程序") : label("remoteReview", "将连接到 MCP 服务地址"));
+        const row = element("div", { className: "extension-field" });
+        const choice = element("input", { attrs: { type: "checkbox", "aria-label": entry.name } });
+        choice.checked = entry.selected;
+        choice.disabled = state.busy || !entry.template || entry.saved || entry.conflict;
+        choice.addEventListener("change", () => { entry.selected = choice.checked; });
+        row.append(element("label", { className: "extension-check" }, [choice, element("span", { text: entry.name || label("unnamed", "未命名服务") })]),
+          element("small", { text: message }));
+        if (entry.template && !entry.saved && !entry.conflict) {
+          // Show destination or executable before authorizing. Avoid showing URL query and secrets.
+          const destination = entry.transport === "stdio" ? entry.values.program : new URL(entry.values.endpoint).origin;
+          row.append(element("small", { text: destination }));
+        }
+        results.append(row);
+      }
+    }
+
+    async function review() {
+      const inputs = getInput();
+      const catalog = (await api.get("/mcp/templates", options)).data.items;
+      assertCurrent();
+      const names = new Set(catalog.map(item => canonicalName(item.name)));
+      const endpoints = new Set();
+      const connections = (await api.get("/mcp/connections", options)).data;
+      assertCurrent();
+      for (const connection of connections)
+        if (connection.values?.endpoint && !connection.project_id) endpoints.add(connection.values.endpoint);
+      entries = inputs.map(({ name, source }) => {
+        const seed = directoryManifest("mcp", "mcp");
+        const id = seed.id.replace("mcp:local.", "connection-");
+        try {
+          const draft = mcpConnectionDraft(name, source, id);
+          const key = canonicalName(draft.name);
+          const duplicate = names.has(key) || (draft.values.endpoint && endpoints.has(draft.values.endpoint));
+          names.add(key);
+          if (draft.values.endpoint) endpoints.add(draft.values.endpoint);
+          const error = duplicate ? label("conflict", "已有同名服务或相同地址，已保留现有连接。") : "";
+          return { ...draft, id, manifest: { ...seed, name: draft.name, alias: id }, error, conflict: !!duplicate, selected: !duplicate };
+        } catch (error) {
+          return { name, error: errorMessage(error) };
+        }
+      });
+      showResults();
+    }
+
+    async function save(entry) {
+      const content = JSON.stringify(entry.template, null, 2);
+      try {
+        if (!entry.directorySaved) {
+          await saveDirectory("mcp", entry.id, entry.manifest, [{ path: "mcp.json", text: content }], "", options);
+          entry.directorySaved = true;
+        }
+        assertCurrent();
+        if (!entry.connectionSaved) {
+          const payload = { id: entry.id, extension_id: entry.manifest.id, variant: "default", name: entry.name,
+            expected_revision: "", enabled: true, values: entry.values, secrets: entry.secrets };
+          const preview = (await api.post("/mcp/connections", { ...payload, action: "preview" }, options)).data;
+          assertCurrent();
+          if (preview.target_changed) throw Error(label("changed", "连接目标已改变，请打开服务配置重新确认。"));
+          await api.post("/mcp/connections", { ...payload, action: "save", approval_digest: preview.approval_digest }, options);
+          entry.connectionSaved = true;
+          entry.secrets = {};
+        }
+        assertCurrent();
+        const directory = await readDirectoryEntry("mcp", entry.id, options);
+        assertCurrent();
+        if (directory?.manifest?.id !== entry.manifest.id || directory.content !== content)
+          throw Error(label("changed", "连接目标已改变，请打开服务配置重新确认。"));
+        if (!directory.enabled)
+          await api.post(`${directoryPath("mcp", entry.id)}/enabled`, { enabled: true, expected_revision: directory.revision }, options);
+        entry.saved = true;
+      } catch (error) {
+        assertCurrent();
+        // A lost acknowledgement can leave either stage committed. Re-read the
+        // exact identity before offering to retry, without replacing anything.
+        if (!entry.directorySaved) {
+          const directory = await readDirectoryEntry("mcp", entry.id, options).catch(() => null);
+          entry.directorySaved = directory?.manifest?.id === entry.manifest.id && directory?.content === content;
+        } else {
+          const connection = (await api.get(`/mcp/connections/${entry.id}`, options).catch(() => null))?.data;
+          entry.connectionSaved = connection?.extension_id === entry.manifest.id && connection.enabled === true;
+          entry.saved = entry.connectionSaved && connection.extension?.enabled === true;
+        }
+        assertCurrent();
+        if (!entry.saved) throw error;
+      }
+      entry.error = "";
+      entry.selected = false;
+      entry.secrets = {};
+    }
+
+    async function submitDraft() {
+      if (state.busy || !live()) return;
+      state.busy = true;
+      mode.disabled = store.disabled = dismiss.disabled = submit.disabled = true;
+      form.querySelectorAll("input, textarea").forEach(node => { node.disabled = true; });
+      status.textContent = label("working", "正在处理…");
+      try {
+        if (!entries.length) {
+          await review();
+          if (mode.value === "json") { status.textContent = ""; return; }
+        }
+        const selected = entries.filter(entry => entry.selected && !entry.saved);
+        for (const entry of selected) {
+          assertCurrent();
+          try { await save(entry); }
+          catch (error) {
+            if (!live()) return;
+            entry.error = errorMessage(error);
+          }
+        }
+        if (entries.some(entry => entry.directorySaved || entry.saved)) onChange();
+        const saved = selected.filter(entry => entry.saved).length;
+        status.textContent = selected.length ? label("result", "已保存 {saved} 项，需处理 {failed} 项。", { saved, failed: selected.length - saved }) : "";
+        if (mode.value !== "json" && saved) close();
+      } catch (error) {
+        if (live()) status.textContent = errorMessage(error);
+      } finally {
+        state.busy = false;
+        if (live()) {
+          mode.disabled = store.disabled = dismiss.disabled = false;
+          form.querySelectorAll("input, textarea").forEach(node => { node.disabled = false; });
+          submit.textContent = entries.length ? label("connectSelection", "连接所选服务") :
+            mode.value === "json" ? label("review", "检查配置") : label("connect", "保存并连接");
+          submit.disabled = entries.length > 0 && !entries.some(entry => entry.template && !entry.saved && !entry.conflict);
+          if (entries.length) showResults();
+        }
+      }
+    }
+  }
+  return { open, hasPendingChanges: () => Boolean(active), destroy() { close(); unsubscribe(); } };
+}

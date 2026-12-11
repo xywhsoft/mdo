@@ -19,6 +19,7 @@ typedef struct MdoMcpOAuthEntry {
     bool Busy;
     bool HasToken;
     bool NeedsAuthorization;
+    bool OnChallenge;
     uint64 Expires;
     unsigned Status;
     uint16 HttpStatus;
@@ -141,7 +142,7 @@ static char* McpOAuthConfig(const xvalue* Value,char Error[1024])
         (!xrtValueGetBool(xrtValueObjectGet(Value,XRT_STR_LITERAL("enabled")),&Enabled)))goto invalid;
     if(!Enabled)return NULL;
     const char* Keys[]={"enabled","client_id","client_metadata_url","client_secret_ref","scope",
-        "resource_metadata_url","authorization_server","redirect_uri","auth_method"};
+        "resource_metadata_url","authorization_server","redirect_uri","auth_method","on_challenge"};
     if(xrtValueType(Value)==XVALUE_OBJECT)for(size_t i=0;i<xrtValueCount(Value);i++) {
         xstrview Key={0};(void)xrtValueObjectAt(Value,i,&Key);bool Known=false;
         for(size_t j=0;j<sizeof(Keys)/sizeof(*Keys);j++)if(Key.Size==strlen(Keys[j])&&!memcmp(Key.Data,Keys[j],Key.Size))Known=true;
@@ -151,6 +152,12 @@ static char* McpOAuthConfig(const xvalue* Value,char Error[1024])
     for(size_t i=1;Ok&&i<sizeof(Keys)/sizeof(*Keys);i++) {
         const xvalue* Field=xrtValueObjectGet(Value,xrtStrView(Keys[i]));
         if(!Field||xrtValueType(Field)==XVALUE_NULL)continue;
+        if(!strcmp(Keys[i],"on_challenge")) {
+            bool Deferred=false;
+            Ok=xrtValueGetBool(Field,&Deferred);
+            if(Ok&&Deferred)Ok=xrtValueObjectSet(Canonical,XRT_STR_LITERAL("on_challenge"),Field);
+            continue;
+        }
         cstr Text=McpOAuthText(Value,Keys[i]);
         if(!Text||strlen(Text)>4096){Ok=false;break;}
         for(cstr P=Text;*P;P++)if((unsigned char)*P<32||(unsigned char)*P==127)Ok=false;
@@ -249,6 +256,9 @@ static bool McpOAuthBeginSource(cstr Source,const MdoMcpCatalog* Catalog)
                     if(Entry->Cancel)xrtCancelDestroy(Entry->Cancel);
                     xrtFree(Entry);Entry=NULL;
                 } else {
+                    xvalue* Config=xrtJsonParse(xrtStrView(Entry->Config));
+                    Entry->OnChallenge=McpOAuthBool(Config,"on_challenge");
+                    xrtValueRelease(Config);
                     g_MdoMcpOAuth.Entries[g_MdoMcpOAuth.Count++]=Entry;
                     xvalue* Record=McpOAuthRead(Entry);McpOAuthCache(Entry,Record);McpOAuthSecretFree(Record);
                 }

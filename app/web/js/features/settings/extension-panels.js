@@ -13,6 +13,7 @@ import { directoryId, extensionRef, directoryManifest, readDirectoryEntry, saveD
 import { createMcpContext } from "./mcp-context.js";
 import { createMcpAuthorization } from "./mcp-authorization.js";
 import { createMcpConnections } from "./mcp-directory-connections.js";
+import { createMcpAdd } from "./mcp-add.js";
 
 import { newTool } from "./tool-template.js";
 import { newCommand } from "./command-template.js";
@@ -74,6 +75,10 @@ export function createExtensionPanels() {
   const mcpContext = createMcpContext();
   const mcpAuthorization = createMcpAuthorization();
   const mcpConnections = createMcpConnections(() => { announceChange("mcp"); if(selected==="mcp")void load("mcp"); });
+  const mcpAdd = createMcpAdd({
+    onChange: () => { announceChange("mcp"); if (selected === "mcp") void load("mcp"); },
+    onStore: () => { states.get("mcp").area = "store"; render("mcp"); }
+  });
 
   const commandWorkbench = createCommandWorkbench({ owner: roots.get("commands"), onChange: () => announceChange("commands"), onShare: item => stores.get("commands").publish(item) });
   const stores = new Map(["agents", "subagents", "skills", "tools", "commands", "mcp", "knowledge"].map(kind => [kind, createSingleResourceStore(kind, () => { announceChange(kind); if (selected === kind) void load(kind); }, () => { states.get(kind).area = "store"; render(kind); }, async receipt => {
@@ -166,10 +171,10 @@ export function createExtensionPanels() {
       root.append(tabs, store.statusRoot);
       if (state.area === "store") { root.append(store.root); return; }
     }
-    const add = button(label("create", "新建"), () => openEditor(kind));
+    const add = button(kind === "mcp" ? uiMessage("mcpQuick.createTemplate", {}, "创建服务模板") : label("create", "新建"), () => openEditor(kind));
     const file = element("input", { attrs: { type: "file", accept: ".zip", "aria-label": label("import", "导入") } });
     file.hidden = true; file.addEventListener("change", () => { void importFile(kind, file.files?.[0]); });
-    const pick = button(label("import", "导入"), () => file.click());
+    const pick = button(kind === "mcp" ? uiMessage("mcpQuick.importZip", {}, "导入服务 ZIP") : label("import", "导入"), () => file.click());
     const actions = [add, pick, button(label("refresh", "刷新"), () => act(kind, async scope => {
       const catalog = ({ agents: "modules", tools: "modules", subagents: "modules", skills: "skills", mcp: "mcp" })[kind];
       if (catalog && !(kind === "tools" && state.view === "builtin")) await reloadCatalog(catalog, scope);
@@ -188,6 +193,7 @@ export function createExtensionPanels() {
     const toolbar = element("div", { className: "extension-toolbar eb-toolbar" });
     const refresh = actions.find(control => control.tagName === "BUTTON" && control.textContent === label("refresh", "刷新"));
     const creation = actions.filter(control => control.tagName === "BUTTON" && control !== refresh);
+    if (kind === "mcp") toolbar.append(button(uiMessage("mcpQuick.add", {}, "添加 MCP"), mcpAdd.open, true));
     toolbar.append(refresh, actionMenu(creation, browserText("createImport", "创建 / 导入")), ...actions.filter(control => control.tagName === "INPUT"));
     if(state.items.some(item=>item.source==="builtin"&&!item.id))toolbar.append(button(uiMessage("ui.extensionPanels.migrateBuiltInExtensionIdentities", {}, "迁移内置扩展身份"),()=>{
       if(!confirm(uiMessage("ui.extensionPanels.migrateOldBuiltInExtensionsUsingTheCurrentApp", {}, "使用当前应用自带的归档迁移旧内置扩展？停用和卸载设置会保留，已修改的目录会停止迁移并保留原文件。")))return;
@@ -296,7 +302,7 @@ export function createExtensionPanels() {
         tools: builtinView ? "内建工具由 mdo 维护。能否调用取决于登录、功能设置和当前任务权限。" : "C 文件保存在 mdo-home/tools。保存后自动编译注册；C 代码在本机进程执行，请审阅来源。",
         subagents: "独立委派任务；模型默认跟随主 Agent。子任务仍受父任务权限限制。",
         skills: "按需读取 SKILL.md 和参考文件；安装 Skill 不会自动执行脚本。",
-        mcp: "保存配置不会启动程序。测试连接或模型调用时才建立连接；远程服务使用 HTTPS，本机服务也可使用 HTTP。",
+        mcp: "添加或启用后会在运行设备连接服务。远程使用 HTTPS，本机回环也可使用 HTTP。",
         knowledge: "整理好的文档目录。启用后可将检索提示注入 Agent，{$path} 自动指向本机目录；文档按需读取，不会整体加入上下文。",
         commands: "在输入框键入 / 执行独立 C 命令。参数通过 xvalue 数组传入；命令在隔离进程中运行。",
       })[kind]) }),
@@ -566,7 +572,7 @@ export function createExtensionPanels() {
   const mcpStatusTimer=setInterval(()=>{
     const state=states.get("mcp");
     const typing=roots.get("mcp")?.contains(document.activeElement)&&document.activeElement?.matches("input,select,textarea");
-    if(!disposed&&!paused&&selected==="mcp"&&state.area==="local"&&!state.busy&&!mcpConnections.hasPendingChanges()&&!directoryEditor.hasPendingChanges()&&!typing)void load("mcp");
+    if(!disposed&&!paused&&selected==="mcp"&&state.area==="local"&&!state.busy&&!mcpAdd.hasPendingChanges()&&!mcpConnections.hasPendingChanges()&&!directoryEditor.hasPendingChanges()&&!typing)void load("mcp");
   },2500);
   mcpStatusTimer.unref?.();
   return Object.freeze({
@@ -578,7 +584,7 @@ export function createExtensionPanels() {
       if (selected && (!states.get(kind).loaded || kind === "tools") && !states.get(kind).busy) void load(kind);
       else if(pendingResource?.kind===selected)void openLinkedResource();
     },
-    hasPendingChanges: () => [...stores.values()].some(s => s.hasPendingChanges()) || dirty() || directoryEditor.hasPendingChanges() || skillWorkbench.hasPendingChanges() || mcpConnections.hasPendingChanges() || commandWorkbench.hasPendingChanges(),
-    destroy() { disposed = true; clearInterval(mcpStatusTimer); for (const browser of browsers.values()) browser.destroy(); for (const store of stores.values()) store.destroy(); directoryEditor.destroy(); skillWorkbench.destroy(); mcpConnections.destroy(); commandWorkbench.destroy(); mcpAuthorization.destroy(); mcpContext.destroy(); cancelReads(); closeEditor(true); unsubscribeLocale(); unsubscribeTarget();window.removeEventListener("mdo-extensions-changed", invalidate);window.removeEventListener("mdo-open-resource",openResource);window.removeEventListener("pagehide",onHide);window.removeEventListener("pageshow",onShow); },
+    hasPendingChanges: () => [...stores.values()].some(s => s.hasPendingChanges()) || dirty() || directoryEditor.hasPendingChanges() || skillWorkbench.hasPendingChanges() || mcpAdd.hasPendingChanges() || mcpConnections.hasPendingChanges() || commandWorkbench.hasPendingChanges(),
+    destroy() { disposed = true; clearInterval(mcpStatusTimer); for (const browser of browsers.values()) browser.destroy(); for (const store of stores.values()) store.destroy(); directoryEditor.destroy(); skillWorkbench.destroy(); mcpAdd.destroy(); mcpConnections.destroy(); commandWorkbench.destroy(); mcpAuthorization.destroy(); mcpContext.destroy(); cancelReads(); closeEditor(true); unsubscribeLocale(); unsubscribeTarget();window.removeEventListener("mdo-extensions-changed", invalidate);window.removeEventListener("mdo-open-resource",openResource);window.removeEventListener("pagehide",onHide);window.removeEventListener("pageshow",onShow); },
   });
 }

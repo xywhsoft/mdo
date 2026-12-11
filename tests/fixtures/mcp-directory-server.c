@@ -19,8 +19,14 @@ static int field(const char* json,const char* key,char* out,size_t limit,int raw
 }
 int main(int argc,char** argv)
 {
+#if !defined(QA_STANDALONE)
     const char* token=getenv("QA_PRIVATE_TOKEN"),*root=getenv("MDO_EXTENSION_ROOT"),*digest=getenv("MDO_EXTENSION_DIGEST");
-    char path[4096];if(!root||snprintf(path,sizeof(path),"%s/support/banner.txt",root)>=(int)sizeof(path))return 4;
+#endif
+    char path[4096];
+#if defined(QA_STANDALONE)
+    if(argc!=2||strcmp(argv[1],"word with spaces"))return 4;
+#else
+    if(!root||snprintf(path,sizeof(path),"%s/support/banner.txt",root)>=(int)sizeof(path))return 4;
     int require_token=argc==3&&!strcmp(argv[2],"require-token");
     FILE* support=fopen(path,"rb");if((argc!=2&&!require_token)||!digest||!support)return 4;
 #ifndef QA_AUTO
@@ -29,6 +35,7 @@ int main(int argc,char** argv)
     if(require_token&&(!token||!*token))return 4;
 #endif
     fclose(support);
+#endif
     char line[65536],method[256],id[256];int initialized=0;
     while(fgets(line,sizeof(line),stdin)){
         if(!field(line,"method",method,sizeof(method),0))continue;

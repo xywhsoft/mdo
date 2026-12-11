@@ -1,0 +1,92 @@
+"""Exercise the quick-add JS recipe through a live product and loopback MCP peers."""
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from current_product_host import APP, product_http_config
+from test_api_runtime import ROOT, free_port, request, wait_ready
+from test_interrupt_runtime import stop_host
+from test_mcp_automatic_native import Peer
+
+
+def run(host, cc):
+    port = free_port()
+    with tempfile.TemporaryDirectory(prefix="mcp-quick-", dir=ROOT / ".build") as raw, product_http_config(port) as config:
+        base = Path(raw)
+        home = base / "home"
+        program = base / "fixture space.exe"
+        subprocess.run([cc, "-Os", "-DQA_STANDALONE", str(ROOT / "tests/fixtures/mcp-directory-server.c"),
+                        "-o", str(program)], check=True, capture_output=True)
+        peer = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        log = base / "host.log"
+        environment = dict(os.environ, MDO_HOME=str(home), USERPROFILE=str(base), USE_WEBVIEW="0")
+        with log.open("wb") as output:
+            process = subprocess.Popen([str(host), str(config), "--", "--home", str(home)],
+                                       cwd=APP, env=environment, stdout=output, stderr=subprocess.STDOUT,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+        def call(method, path, body=None):
+            status, _, raw = request(port, method, "/api/v1" + path,
+                                     body=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+            document = json.loads(raw)
+            assert status < 300 and document["ok"], (method, path, status, document)
+            return document["data"]
+
+        def add(identity, source, expected, attempts=8):
+            generated = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 'import {mcpConnectionDraft} from "./app/web/js/features/settings/mcp-quick-config.js";'
+                 ' console.log(JSON.stringify(mcpConnectionDraft(process.argv[1],JSON.parse(process.argv[2]),process.argv[1])));',
+                 identity, json.dumps(source)], cwd=ROOT, check=True, capture_output=True, encoding="utf-8")
+            draft = json.loads(generated.stdout)
+            ref = "mcp:qa." + identity
+            manifest = dict(kind="mcp", id=ref, alias=identity, name=identity, entry="mcp.json", platforms=["any"])
+            call("PUT", f"/extensions/mcp/{identity}", {"manifest": manifest, "trust_code": True,
+                 "expected_revision": "", "edits": [{"path": "mcp.json", "text": json.dumps(draft["template"])}]})
+            pending = call("GET", f"/extensions/mcp/{identity}")
+            assert pending["state"] == "disabled" and pending["missing_inputs"], pending
+            body = dict(id=identity, extension_id=ref, enabled=True, variant="default", expected_revision="",
+                        values=draft["values"], secrets=draft["secrets"])
+            preview = call("POST", "/mcp/connections", dict(body, action="preview"))
+            saved = call("POST", "/mcp/connections", dict(body, action="save", approval_digest=preview["approval_digest"]))
+            assert saved["id"] == identity, saved
+            call("POST", f"/extensions/mcp/{identity}/enabled",
+                 dict(enabled=True, expected_revision=pending["revision"]))
+            deadline = time.monotonic() + attempts
+            while time.monotonic() < deadline:
+                row = call("GET", f"/extensions/mcp/{identity}")
+                if row["state"] == expected:
+                    return row
+                time.sleep(0.1)
+            raise AssertionError((identity, expected, row))
+
+        try:
+            wait_ready(port, process)
+            base_url = f"http://127.0.0.1:{peer.server_port}"
+            public = add("quick-public", {"url": base_url + "/retry"}, "ready")
+            assert public["tool_count"] == 1
+            add("quick-protected", {"url": base_url + "/auth"}, "needs_authorization")
+            assert Peer.auth_requests == 1
+            local = add("quick-stdio", {"command": str(program), "args": ["word with spaces"]}, "ready")
+            assert local["tool_count"] >= 1
+            print("MCP quick add: public retry, observed HTTP 401, stdio argv, extension and connection writes passed")
+        finally:
+            stop_host(process)
+            peer.shutdown()
+            peer.server_close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", type=Path, required=True)
+    parser.add_argument("--cc", default="E:/software/w64devkit/bin/gcc.exe")
+    args = parser.parse_args()
+    run(args.host.resolve(), args.cc)

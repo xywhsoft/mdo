@@ -127,7 +127,9 @@ static bool MdoMcpTemplateValidate(const xvalue* T,cstr Id,char* Error,size_t Ca
         }
         const xvalue* O=xrtValueObjectGet(C,XRT_STR_LITERAL("oauth"));
         if(O){
-            if(!MdoMcpTemplateKeys(O,"|enabled||client_id||client_metadata_url||client_secret_ref||scope||resource_metadata_url||authorization_server||redirect_uri||auth_method|"))goto bad;
+            bool Deferred;
+            if(!MdoMcpTemplateKeys(O,"|enabled||client_id||client_metadata_url||client_secret_ref||scope||resource_metadata_url||authorization_server||redirect_uri||auth_method||on_challenge|")||
+               (xrtValueObjectHas(O,XRT_STR_LITERAL("on_challenge"))&&!xrtValueGetBool(xrtValueObjectGet(O,XRT_STR_LITERAL("on_challenge")),&Deferred)))goto bad;
             const char* Keys[]={"client_id","client_metadata_url","scope","resource_metadata_url","authorization_server","redirect_uri","auth_method"};
             for(size_t j=0;j<7;j++)if(xrtValueObjectHas(O,xrtStrView(Keys[j]))&&!MdoMcpTemplateLeaf(T,xrtValueObjectGet(O,xrtStrView(Keys[j])),false,j==1||j==3||j==4||j==5,false))goto bad;
             cstr R=MdoExtensionText(O,"client_secret_ref",80);if(xrtValueObjectHas(O,XRT_STR_LITERAL("client_secret_ref"))&&(!R||strncmp(R,"input:",6)||!MdoMcpTemplateFlag(MdoMcpTemplateInput(T,R+6),"secret",false)))goto bad;
