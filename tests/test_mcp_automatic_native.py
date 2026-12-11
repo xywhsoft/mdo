@@ -22,6 +22,16 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  xvalue* R=xrtValueObject();char Error[512]={0};bool Home=QaProductHome(SdkField(P,"root"),SdkField(P,"app"),V),Ok=Home&&MdoConfigInit()&&MdoExtensionsInit();
  Ok=Ok&&MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":2}}}"));
  xwork_runtime_config Config;xworkRuntimeConfigInit(&Config);xwork_error E;xworkErrorInit(&E);xwork_runtime* Runtime=Ok?xworkRuntimeCreate(&Config,&E):NULL;Ok=Ok&&Runtime&&MdoMcpManagerInit(Runtime);
+ cstr RelayState="fixture-controller-state-0123";
+ xrtMutexLock(g_MdoMcpOAuth.Lock);McpOAuthHandoff* Relay=McpOAuthHandoffSlot(RelayState,true);xrtMutexUnlock(g_MdoMcpOAuth.Lock);
+ bool RelayValid=Relay&&MdoMcpAuthorizationHandoffReceive(RelayState,"fixture-code",NULL,NULL)&&
+    !MdoMcpAuthorizationHandoffReceive(RelayState,"duplicate-code",NULL,NULL)&&
+    !MdoMcpAuthorizationHandoffReceive("wrong-controller-state", "fixture-code",NULL,NULL);
+ xvalue* Captured=MdoMcpAuthorizationHandoff("read",RelayState,NULL);cstr CapturedCode=SdkField(Captured,"code");
+ RelayValid=RelayValid&&CapturedCode&&!strcmp(CapturedCode,"fixture-code");xrtValueRelease(Captured);
+ Captured=MdoMcpAuthorizationHandoff("discard",RelayState,NULL);xrtValueRelease(Captured);
+ Captured=MdoMcpAuthorizationHandoff("read",RelayState,NULL);RelayValid=RelayValid&&!Captured;xrtValueRelease(Captured);
+ xrtValueObjectSetNew(R,XRT_STR_LITERAL("controller_callback_mailbox_is_bound_and_discarded"),xrtValueBool(RelayValid));
  cstr Ref="mcp:qa.auto-fixture",Id="qa-auto";char AutoId[97];McpDefaultId(Ref,AutoId);
  Ok=Ok&&QaAutoInstall(Id,"data/ready.zip",Error);bool Ready=Ok&&QaAutoReady(Ref);xrtValueObjectSetNew(R,XRT_STR_LITERAL("install_initializes_and_discovers_without_user_action"),xrtValueBool(Ready));
  if(!Ready){xvalue* Detail=MdoMcpExtensionStatus(Ref);xrtValueObjectSet(R,XRT_STR_LITERAL("initial_status"),Detail);xrtValueRelease(Detail);SdkPut(R,"initial_error",Error);}

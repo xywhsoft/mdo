@@ -207,7 +207,9 @@ bool MdoMcpAuthorizationStart(cstr Id,cstr LocalOrigin)
     if(!xsCredentialProtectionAvailable())return false;
     MdoMcpOAuthEntry* Entry=McpOAuthFind(Id,NULL);if(!Entry)return false;
     xvalue* Config=xrtJsonParse(xrtStrView(Entry->Config));cstr Configured=McpOAuthText(Config,"redirect_uri");
-    char* Redirect=Configured?xrtStrDup(Configured):LocalOrigin&&McpOAuthLoopback(LocalOrigin)?xrtFormat("%s%s",LocalOrigin,MDO_MCP_OAUTH_CALLBACK):NULL;
+    bool Local=LocalOrigin&&MdoHttpUrlValid(xrtStrView(LocalOrigin),true)&&McpOAuthLoopback(LocalOrigin)&&
+        !strpbrk(strstr(LocalOrigin,"://")+3,"/?");
+    char* Redirect=Configured?xrtStrDup(Configured):Local?xrtFormat("%s%s",LocalOrigin,MDO_MCP_OAUTH_CALLBACK):NULL;
     xrtValueRelease(Config);
     if(!Redirect||(!McpOAuthLoopback(Redirect)&&strncmp(Redirect,"https://",8))){xrtFree(Redirect);return false;}
     McpOAuthJob* Job=xrtCalloc(1,sizeof(*Job));if(!Job){xrtFree(Redirect);return false;}
@@ -221,16 +223,72 @@ bool MdoMcpAuthorizationOpen(cstr Id)
     bool Ok=Url&&xsOpenExternalUrl(Url);xrtFree(Url);return Ok;
 }
 
-bool MdoMcpAuthorizationCallback(cstr State,cstr Code,cstr Issuer,cstr Error)
+bool MdoMcpAuthorizationComplete(cstr Server,cstr State,cstr Code,cstr Issuer,cstr Error)
 {
     if(!State||!State[0]||strlen(State)>=128||(!Code&&!Error))return false;
     char Path[128],Key[65]={0};McpOAuthPendingPath(State,Path);xfile File=Path[0]?MdoHomeOpenRead(Path):NULL;
     uint64 Size=0;bool Read=File&&xrtFileSize(File,&Size)&&Size==64&&xrtReadFull(File,Key,64,NULL);if(File)xrtClose(File);
-    MdoMcpOAuthEntry* Entry=Read?McpOAuthFind(NULL,Key):NULL;if(!Entry)return false;
+    MdoMcpOAuthEntry* Entry=Read?McpOAuthFind(NULL,Key):NULL;
+    if(!Entry||(Server&&strcmp(Server,Entry->ServerId)))return false;
     McpOAuthJob* Job=xrtCalloc(1,sizeof(*Job));if(!Job)return false;
     Job->Entry=Entry;Job->State=xrtStrDup(State);Job->Code=xrtStrDup(Code?Code:"");Job->Issuer=xrtStrDup(Issuer?Issuer:"");Job->Denied=Error&&Error[0];
     if(!Job->State||!Job->Code||!Job->Issuer){xrtFree(Job->State);xrtFree(Job->Code);xrtFree(Job->Issuer);xrtFree(Job);return false;}
     return McpOAuthLaunch(Job);
+}
+
+bool MdoMcpAuthorizationCallback(cstr State,cstr Code,cstr Issuer,cstr Error)
+{return MdoMcpAuthorizationComplete(NULL,State,Code,Issuer,Error);}
+
+static void McpOAuthHandoffClear(McpOAuthHandoff* Slot)
+{
+    McpOAuthSecretFree(Slot->Result);
+    memset(Slot,0,sizeof(*Slot));
+}
+
+static McpOAuthHandoff* McpOAuthHandoffSlot(cstr State,bool Create)
+{
+    char Key[65];
+    if(!State||strlen(State)<16||strlen(State)>=128||!McpOAuthHash(State,Key))return NULL;
+    McpOAuthHandoff* Free=NULL;
+    for(size_t I=0;I<MDO_MCP_OAUTH_HANDOFFS;I++){
+        McpOAuthHandoff* Slot=&g_MdoMcpOAuth.Handoffs[I];
+        if(Slot->Key[0]&&MdoDeadlineExpired(Slot->Deadline))McpOAuthHandoffClear(Slot);
+        if(!strcmp(Slot->Key,Key))return Slot;
+        if(!Slot->Key[0]&&!Free)Free=Slot;
+    }
+    if(Create&&Free){memcpy(Free->Key,Key,sizeof(Key));Free->Deadline=MdoDeadlineAfterUs(600000000u);return Free;}
+    return NULL;
+}
+
+bool MdoMcpAuthorizationHandoffReceive(cstr State,cstr Code,cstr Issuer,cstr Error)
+{
+    if(!g_MdoMcpOAuth.Lock||!xrtMutexLock(g_MdoMcpOAuth.Lock))return false;
+    McpOAuthHandoff* Slot=McpOAuthHandoffSlot(State,false);bool Ok=Slot&&!Slot->Result;
+    if(Ok){
+        xvalue* Result=xrtValueObject();
+        Ok=Result&&McpOAuthSet(Result,"state",State)&&McpOAuthSet(Result,"code",Code)&&
+            McpOAuthSet(Result,"issuer",Issuer)&&McpOAuthSet(Result,"error",Error);
+        if(Ok)Slot->Result=Result;else McpOAuthSecretFree(Result);
+    }
+    xrtMutexUnlock(g_MdoMcpOAuth.Lock);return Ok;
+}
+
+xvalue* MdoMcpAuthorizationHandoff(cstr Action,cstr State,cstr Url)
+{
+    bool Open=Action&&!strcmp(Action,"open"),Read=Action&&!strcmp(Action,"read"),Drop=Action&&!strcmp(Action,"discard");
+    if((!Open&&!Read&&!Drop)||!g_MdoMcpOAuth.Lock||
+       (Open&&(!Url||!MdoHttpUrlValid(xrtStrView(Url),true)||
+                (strncmp(Url,"https://",8)&&!McpOAuthLoopback(Url))))||
+       !xrtMutexLock(g_MdoMcpOAuth.Lock))return NULL;
+    McpOAuthHandoff* Slot=McpOAuthHandoffSlot(State,Open);
+    xvalue* Result=NULL;
+    if(Slot){
+        if(Drop)McpOAuthHandoffClear(Slot);
+        Result=Read&&Slot->Result?xrtValueClone(Slot->Result):xrtValueObject();
+    }
+    xrtMutexUnlock(g_MdoMcpOAuth.Lock);
+    if(Result&&Open&&!xsOpenExternalUrl(Url)){xrtValueRelease(Result);return NULL;}
+    return Result;
 }
 
 static bool McpOAuthRevoke(MdoMcpOAuthEntry* Entry,const xvalue* Record)
@@ -301,5 +359,6 @@ static void McpOAuthUnit(xwork_runtime* Runtime)
         xrtFree(Entry->Source);xrtFree(Entry->ServerId);xrtFree(Entry->Endpoint);xrtFree(Entry->Config);xrtFree(Entry->AuthorizationUrl);
         xrtMutexDestroy(Entry->Lock);xrtMutexDestroy(Entry->Tokens);xrtCancelDestroy(Entry->Cancel);xrtFree(Entry);
     }
+    for(size_t i=0;i<MDO_MCP_OAUTH_HANDOFFS;i++)McpOAuthHandoffClear(&g_MdoMcpOAuth.Handoffs[i]);
     xrtMutexDestroy(g_MdoMcpOAuth.Lock);memset(&g_MdoMcpOAuth,0,sizeof(g_MdoMcpOAuth));
 }

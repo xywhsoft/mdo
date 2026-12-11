@@ -271,6 +271,22 @@ def main():
                 code,result=call('DELETE','mcp/oauth-fixture/oauth');assert code==202,result
                 assert not settled()['authorized']
                 assert Provider.revoked==1
+                # The controller may supply only a loopback origin. The target
+                # keeps the verifier/state and accepts the response only for
+                # the connection that started the transaction.
+                endpoint='mcp/oauth-fixture/oauth/'
+                assert call('POST',endpoint+'start-controller',{'controller_origin':'https://outside.invalid'})[0]==409
+                controller=f'http://127.0.0.1:{free_port()}'
+                assert call('POST',endpoint+'start-controller',{'controller_origin':controller})[0]==202
+                delegated=settled();assert delegated['state']=='ready',delegated
+                params=parse_qs(urlsplit(delegated['authorization_url']).query)
+                assert params['redirect_uri']==[controller+'/api/v1/mcp/oauth/callback']
+                Provider.challenge=params['code_challenge'][0]
+                answer=dict(state=params['state'][0],code='fixture-code',issuer=f'http://127.0.0.1:{provider.server_port}')
+                assert call('POST','mcp/another-device/oauth/complete',answer)[0]==409
+                assert call('POST',endpoint+'complete',answer)[0]==202
+                assert settled()['authorized'] and Provider.exchanges==2
+                assert call('POST',endpoint+'complete',answer)[0]==409
                 stop()
                 for path in home.rglob('*'):
                     if path.is_file():

@@ -3,6 +3,7 @@
 #include <xoauth2.h>
 
 #define MDO_MCP_OAUTH_LIMIT 512u
+#define MDO_MCP_OAUTH_HANDOFFS 16u
 #define MDO_MCP_OAUTH_CALLBACK "/api/v1/mcp/oauth/callback"
 
 typedef struct MdoMcpOAuthEntry {
@@ -30,6 +31,12 @@ typedef struct MdoMcpOAuthEntry {
 enum { MDO_MCP_AUTH_IDLE, MDO_MCP_AUTH_DISCOVERY, MDO_MCP_AUTH_READY,
     MDO_MCP_AUTH_EXCHANGE, MDO_MCP_AUTH_ERROR };
 
+typedef struct McpOAuthHandoff {
+    char Key[65];
+    uint64 Deadline;
+    xvalue* Result;
+} McpOAuthHandoff;
+
 static struct {
     xmutex* Lock;
     MdoMcpOAuthEntry* Entries[MDO_MCP_OAUTH_LIMIT];
@@ -39,6 +46,7 @@ static struct {
     const char* CandidateSource;
     size_t Running;
     bool Stopping;
+    McpOAuthHandoff Handoffs[MDO_MCP_OAUTH_HANDOFFS];
 } g_MdoMcpOAuth;
 
 static cstr McpOAuthText(const xvalue* Object,cstr Key)

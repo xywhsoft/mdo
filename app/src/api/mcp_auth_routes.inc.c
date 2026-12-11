@@ -21,17 +21,48 @@ static bool McpAuthCallback(MdoApiContext* C)
         }
         xrtFree(Key);if(Value){xrtSecureZero(Value,Vn);xrtFree(Value);}At=End+1;
     }
-    Ok=Ok&&(Seen&1)&&(((Seen&2)!=0)^((Seen&8)!=0))&&MdoMcpAuthorizationCallback(State,
-        Seen&2?Code:NULL,Seen&4?Issuer:NULL,Seen&8?Error:NULL);
+    if(Ok&&(Seen&1)&&(((Seen&2)!=0)^((Seen&8)!=0))) {
+        cstr Token=Seen&2?Code:NULL,Provider=Seen&4?Issuer:NULL,Denial=Seen&8?Error:NULL;
+        Ok=MdoMcpAuthorizationCallback(State,Token,Provider,Denial)||
+            MdoMcpAuthorizationHandoffReceive(State,Token,Provider,Denial);
+    } else Ok=false;
     xrtSecureZero(Code,sizeof(Code));
     return MdoApiReplyAccountHtml(C,Ok?200:400,Ok?
         "<!doctype html><meta charset=utf-8><title>MCP</title><p>已收到授权结果，请返回墨斗查看状态。</p>":
         "<!doctype html><meta charset=utf-8><title>MCP</title><p>授权请求已过期或不匹配，请返回墨斗重新授权。</p>");
 }
 
+static bool McpAuthHandoff(MdoApiContext* C)
+{
+    MdoApiJsonBody Body={0};MdoApiBodyStatus Read=MdoApiJsonBodyRead(C,&Body);
+    if(Read!=MDO_API_BODY_OK)return MdoApiReplyBodyError(C,Read);
+    cstr Action=MdoExtensionText(Body.Value,"action",16),State=MdoExtensionText(Body.Value,"state",127);
+    cstr Url=MdoExtensionText(Body.Value,"url",8192);
+    xvalue* Result=MdoMcpAuthorizationHandoff(Action,State,Url);
+    MdoApiJsonBodyUnit(&Body);
+    return Result?MdoApiReplySuccessTake(C,200,Result,NULL):
+        MdoApiReplyError(C,409,"mcp_handoff_unavailable","The local OAuth handoff is unavailable or expired",NULL);
+}
+
+static bool McpAuthComplete(MdoApiContext* C,cstr Id)
+{
+    MdoApiJsonBody Body={0};MdoApiBodyStatus Read=MdoApiJsonBodyRead(C,&Body);
+    if(Read!=MDO_API_BODY_OK)return MdoApiReplyBodyError(C,Read);
+    cstr State=MdoExtensionText(Body.Value,"state",127),Code=MdoExtensionText(Body.Value,"code",4096);
+    cstr Issuer=MdoExtensionText(Body.Value,"issuer",4096),Error=MdoExtensionText(Body.Value,"error",256);
+    bool CodePresent=Code&&Code[0],ErrorPresent=Error&&Error[0];
+    bool Ok=CodePresent!=ErrorPresent&&MdoMcpAuthorizationComplete(Id,State,
+        CodePresent?Code:NULL,Issuer,ErrorPresent?Error:NULL);
+    if(Code)xrtSecureZero((void*)Code,strlen(Code));
+    if(Body.Document)xrtSecureZero(Body.Document,Body.Size);
+    MdoApiJsonBodyUnit(&Body);
+    return Ok?MdoApiReplySuccessTake(C,202,MdoMcpAuthorizationStatus(Id),NULL):
+        MdoApiReplyError(C,409,"mcp_handoff_mismatch","The OAuth response did not match a pending authorization for this connection",NULL);
+}
+
 bool MdoApiMcpAuthRoute(MdoApiContext* C)
 {
-    if(!C->ParamCount)return McpAuthCallback(C);
+    if(!C->ParamCount)return C->Request->head->MethodCode==XHTTP_METHOD_POST?McpAuthHandoff(C):McpAuthCallback(C);
     char Id[129];xstrview Param=C->Params[0];
     if(!Param.Size||Param.Size>=sizeof(Id))return MdoApiReplyError(C,400,"invalid_mcp_server","Invalid MCP ID",NULL);
     for(size_t i=0;i<Param.Size;i++)if(!((Param.Data[i]>='a'&&Param.Data[i]<='z')||(Param.Data[i]>='A'&&Param.Data[i]<='Z')||
@@ -46,13 +77,22 @@ bool MdoApiMcpAuthRoute(MdoApiContext* C)
     xstrview Path=C->Target.Path;
     if(C->Request->head->MethodCode==XHTTP_METHOD_DELETE)Ok=MdoMcpAuthorizationForget(Id);
     else if(Path.Size>=5&&!memcmp(Path.Data+Path.Size-5,"/open",5))Ok=MdoMcpAuthorizationOpen(Id);
+    else if(Path.Size>=9&&!memcmp(Path.Data+Path.Size-9,"/complete",9))return McpAuthComplete(C,Id);
     else {
         if(!xsCredentialProtectionAvailable())return MdoApiReplyError(C,409,"credential_protection_unavailable",
             "This device cannot securely store OAuth credentials; system credential protection is unavailable",NULL);
-        const xhttpfield* Host=NULL;char Origin[128];
-        if(xrtHttpFieldGetUnique(C->Request->head->Fields,C->Request->head->FieldCount,XRT_STR_LITERAL("Host"),&Host)==XHTTP_NEXT_ITEM&&Host&&Host->Value.Size<90) {
-            snprintf(Origin,sizeof(Origin),"%s://%.*s",C->Request->tls?"https":"http",(int)Host->Value.Size,Host->Value.Data);
-            Ok=MdoMcpAuthorizationStart(Id,Origin);
+        if(Path.Size>=17&&!memcmp(Path.Data+Path.Size-17,"/start-controller",17)){
+            MdoApiJsonBody Body={0};MdoApiBodyStatus Read=MdoApiJsonBodyRead(C,&Body);
+            if(Read!=MDO_API_BODY_OK)return MdoApiReplyBodyError(C,Read);
+            cstr Controller=MdoExtensionText(Body.Value,"controller_origin",120);
+            Ok=Controller&&MdoMcpAuthorizationStart(Id,Controller);
+            MdoApiJsonBodyUnit(&Body);
+        } else {
+            const xhttpfield* Host=NULL;char Origin[128];
+            if(xrtHttpFieldGetUnique(C->Request->head->Fields,C->Request->head->FieldCount,XRT_STR_LITERAL("Host"),&Host)==XHTTP_NEXT_ITEM&&Host&&Host->Value.Size<90) {
+                snprintf(Origin,sizeof(Origin),"%s://%.*s",C->Request->tls?"https":"http",(int)Host->Value.Size,Host->Value.Data);
+                Ok=MdoMcpAuthorizationStart(Id,Origin);
+            }
         }
     }
     return Ok?MdoApiReplySuccessTake(C,202,MdoMcpAuthorizationStatus(Id),NULL):

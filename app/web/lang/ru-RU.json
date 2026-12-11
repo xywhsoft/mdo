@@ -1,4 +1,5 @@
 {
+  "mcpAvailability.remoteAuthorization": "Войдите через браузер этого устройства. Авторизация сохранится на {name}. Если сервис указывает другой URL возврата, следуйте его процедуре.",
   "mcpAvailability.title": "MCP в текущем сеансе",
   "mcpAvailability.role": "Просмотр роли",
   "mcpAvailability.loading": "Загрузка сервисов MCP для этой роли…",

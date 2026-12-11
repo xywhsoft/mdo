@@ -1,4 +1,5 @@
 {
+  "mcpAvailability.remoteAuthorization": "Sign in from this device’s browser. Authorization stays on {name}. If the service specifies another callback URL, follow its authorization flow.",
   "mcpAvailability.title": "Session MCP",
   "mcpAvailability.role": "View role",
   "mcpAvailability.loading": "Loading MCP services for this role…",

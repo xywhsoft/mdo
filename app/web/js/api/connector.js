@@ -4,7 +4,7 @@ import { t as uiErrorText, t as uiText } from "../i18n.js";
 // It accesses only this installation's account and device connection metadata.
 import { connectorJobError } from "./connector-error.js";
 const endpoints = new Set(["/account", "/account/login", "/account/refresh", "/account/logout", "/account/cancel", "/account/callback",
-  "/connector/state", "/connector/devices", "/connector/ticket"]);
+  "/connector/state", "/connector/devices", "/connector/ticket", "/mcp/oauth/handoff"]);
 let nonce = null;
 // TLS certificate/grant are delivered by the authenticated target, retained
 // only for this attempt. A native loopback gateway handles LAN TLS so WebView

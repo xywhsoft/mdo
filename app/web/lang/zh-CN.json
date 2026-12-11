@@ -1,4 +1,5 @@
 {
+  "mcpAvailability.remoteAuthorization": "从本机浏览器授权，授权结果保存在 {name}。服务指定了其他回调地址时，按服务的授权方式完成。",
   "mcpAvailability.title": "会话 MCP",
   "mcpAvailability.role": "查看角色",
   "mcpAvailability.loading": "正在读取当前角色可用的 MCP…",

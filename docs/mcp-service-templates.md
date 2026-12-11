@@ -26,6 +26,8 @@ MCP 是独立分发的扩展类型。商店作品是整个服务目录的 ZIP，
 
 会话输入 `/mcp` 可查看当前 Agent 和 SubAgent 的服务范围。列表区分服务已连接、角色未选择、项目限制和依赖阻塞，可直接打开相关设置。`/mcp 服务器 提示词名称 {参数JSON}` 仍用于读取指定提示词。
 
+远控时，控制端可用本机浏览器完成目标设备的 MCP OAuth 授权。回调通过已获授权的设备连接交回原目标，验证状态、PKCE 和凭据保存均在目标设备完成。服务明确指定回调地址时沿用服务的配置。
+
 ## 模板格式
 
 每个 MCP 服务是 `mdo-home/mcp/<id>/` 整目录，根 extension.json 声明 kind=mcp、alias、entry=mcp.json 和平台。mcp.json 使用 mdo.mcp-template.v1，实际程序、脚本及依赖作为普通文件同包。发布普通 ZIP，下载后解压到作品 XID 目录；不得把文件编码进配置。详见 [目录商店](ecosystem-store.md)。
