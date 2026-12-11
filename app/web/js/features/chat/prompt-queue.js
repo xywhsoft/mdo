@@ -524,7 +524,10 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       const key = selectedKey();
       if (key) applyDelta(key, data);
     },
-    isManaged(projectId, sessionId) { return metadata.get(sessionKey(projectId, sessionId))?.managed === true; },
+    usesNativeDispatch(projectId, sessionId) {
+      const data = metadata.get(sessionKey(projectId, sessionId));
+      return data?.native_dispatch === true || data?.managed === true;
+    },
     prepareAdmission: (projectId, sessionId) => load(sessionKey(projectId, sessionId)),
     async resume(projectId, sessionId) { return performAction(sessionKey(projectId, sessionId), "resume"); },
     async select(projectId, sessionId) {

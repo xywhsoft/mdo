@@ -80,7 +80,7 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested)
 }
 
 static bool MdoQueuePauseForRestart(const MdoSessionInfo* Session, const char* Path,
-    const MdoQueue* Current)
+    const MdoQueue* Current, cstr Reason)
 {
     MdoQueue Queue;
     xrtMutexLock(g_MdoQueueLock);
@@ -89,13 +89,38 @@ static bool MdoQueuePauseForRestart(const MdoSessionInfo* Session, const char* P
     if (Ready && Queue.Count) {
         if (!Queue.Paused) {
             Queue.Paused = true;
-            snprintf(Queue.Error, sizeof(Queue.Error), "queue_previous_run_unknown");
+            snprintf(Queue.Error, sizeof(Queue.Error), "%s", Reason);
             Ready = MdoQueueWrite(Path, &Queue);
-        } else Ready = !strcmp(Queue.Error, "queue_previous_run_unknown");
+        } else Ready = !strcmp(Queue.Error, Reason);
     }
     MdoQueueRelease(&Queue);
     xrtMutexUnlock(g_MdoQueueLock);
     if (Ready) MdoApiLiveChanged(NULL);
+    return Ready;
+}
+
+static bool MdoQueueAdoptSaved(const MdoSessionInfo* Session, const char* Path, MdoQueue* Queue)
+{
+    if (Queue->Managed || Queue->Paused || !Queue->Count) return true;
+    MdoQueue Current;
+    xrtMutexLock(g_MdoQueueLock);
+    bool Ready = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Current) &&
+        Current.Revision == Queue->Revision;
+    bool Adopt = Ready && !Current.Managed && !Current.Paused && Current.Count;
+    for (size_t i = 0u; Adopt && i < Current.Count; ++i) {
+        MdoQueueItem* Item = &Current.Items[i];
+        Adopt = Item->State == MDO_QUEUE_PENDING && !Item->StartClaimed && !Item->RunId[0];
+    }
+    if (Adopt) {
+        Current.Managed = true;
+        Ready = MdoQueueWrite(Path, &Current);
+    }
+    xrtMutexUnlock(g_MdoQueueLock);
+    if (Ready) {
+        MdoQueueRelease(Queue);
+        *Queue = Current;
+        if (Adopt) MdoApiLiveChanged(NULL);
+    } else MdoQueueRelease(&Current);
     return Ready;
 }
 
@@ -138,11 +163,22 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     bool Ok = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Queue);
     xrtMutexUnlock(g_MdoQueueLock);
     if ( !Ok ) { RetryQueue = true; *RetryRestart = RestartAttempt != 0u; goto done; }
+    if (RestartAttempt && !Active.Id[0] && !MdoQueueAdoptSaved(Session, Path, &Queue)) {
+        *RetryRestart = true;
+        MdoQueueRelease(&Queue); goto done;
+    }
     for ( size_t i = 0u; i < Queue.Count; ++i ) if ( Queue.Items[i].State == MDO_QUEUE_EDITING ) {
         (void)MdoQueueFinishEdit(Session->ProjectId, Session->Id, &Queue.Items[i]);
         RetryQueue = true;
         *RetryRestart = RestartAttempt != 0u;
         MdoQueueRelease(&Queue); goto done;
+    }
+    if (RestartAttempt && ExplicitStop && !Active.Id[0] && Queue.Managed && Queue.Count &&
+        !Queue.Paused && !Queue.CancelRunId[0] && (!Queue.LastRunId[0] || !strcmp(Queue.LastRunId, Saved)) &&
+        Queue.Items[0].State == MDO_QUEUE_PENDING && !Queue.Items[0].Priority) {
+        *RetryRestart = !MdoQueuePauseForRestart(Session, Path, &Queue, "queue_stopped");
+        MdoQueueRelease(&Queue);
+        goto done;
     }
     if (RestartAttempt && !Active.Id[0] && !ExplicitStop && !Queue.CancelRunId[0]) {
         Last.Size = sizeof(Last);
@@ -154,7 +190,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         if (RecoveryQueue && (Saved[0] || UnknownPredecessor)) {
             const char* InterruptedRun = Saved[0] ? Saved : Queue.LastRunId;
             *RetryRestart = true;
-            if (MdoQueuePauseForRestart(Session, Path, &Queue)) {
+            if (MdoQueuePauseForRestart(Session, Path, &Queue, "queue_previous_run_unknown")) {
                 if (GoalExists && MdoGoalOwnsQueueRecovery(Session, InterruptedRun))
                     MdoGoalDispatch(Session, true, "", InterruptedRun);
                 else *RetryRestart = MdoQueueTryRecovery(Session, NULL);

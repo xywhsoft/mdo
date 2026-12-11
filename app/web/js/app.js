@@ -954,7 +954,7 @@ export async function boot() {
       if (draftStore.submission(key) &&
           !await submissionController.reconcile(key)) return;
       if (!sessionWritable) return;
-      if (promptQueue.isManaged(selected.projectId, selected.sessionId)) {
+      if (promptQueue.usesNativeDispatch(selected.projectId, selected.sessionId)) {
         if (first?.state === "staged") await promptQueue.promote(selected.projectId, selected.sessionId, first.id);
         await promptQueue.resume(selected.projectId, selected.sessionId);
         void submissionController.pump(key);
@@ -2196,7 +2196,7 @@ export async function boot() {
   async function maybeCancelPriorityRun() {
     if (purgeRecovery.isPaused()) return;
     const selected = navigation.get();
-    if (promptQueue.isManaged(selected.projectId, selected.sessionId)) return;
+    if (promptQueue.usesNativeDispatch(selected.projectId, selected.sessionId)) return;
     const run = activeRun;
     const key = `${selected.projectId}/${selected.sessionId}`;
     const entry = promptQueue.peek(selected.projectId, selected.sessionId);
@@ -2231,7 +2231,7 @@ export async function boot() {
     if (purgeRecovery.isPaused() || localServiceReconnecting ||
         selectedModelHandoff()) return;
     const selected = navigation.get();
-    if (promptQueue.isManaged(selected.projectId, selected.sessionId)) return;
+    if (promptQueue.usesNativeDispatch(selected.projectId, selected.sessionId)) return;
     const key = `${selected.projectId}/${selected.sessionId}`;
     if (runStops.hasSession(selected.projectId, selected.sessionId)) return;
     const session = sessionDetailStore.get().data;

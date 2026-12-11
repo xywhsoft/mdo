@@ -37,6 +37,7 @@ export function queueResponse(response) {
         value !== undefined && (!Number.isSafeInteger(value) || value < 0)) ||
       (data.managed !== undefined && typeof data.managed !== "boolean") ||
       (data.compact_actions !== undefined && typeof data.compact_actions !== "boolean") ||
+      (data.native_dispatch !== undefined && typeof data.native_dispatch !== "boolean") ||
       (data.actions !== undefined && (!Array.isArray(data.actions) || data.actions.length > 32)))
     throw new ApiError(uiErrorText("error.detail.invalidPromptQueueMetadata", {}, "Invalid prompt queue metadata"), { code: "invalid_response" });
   return response;

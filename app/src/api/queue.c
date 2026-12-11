@@ -530,6 +530,7 @@ static xvalue* MdoQueueValue(const MdoQueue* Queue, bool IncludeClaim)
     }
     if ( Ok ) Ok = MdoApiValueSetUInt(Root, "revision", Queue->Revision) &&
         (!IncludeClaim || MdoApiValueSetBool(Root, "compact_actions", true)) &&
+        (!IncludeClaim || MdoApiValueSetBool(Root, "native_dispatch", true)) &&
         (!IncludeClaim || MdoApiValueSetUInt(Root, "remaining_items",
             MDO_QUEUE_MAX_ITEMS - Queue->Count)) &&
         MdoApiValueSetBool(Root, "managed", Queue->Managed) &&

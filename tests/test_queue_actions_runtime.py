@@ -136,7 +136,7 @@ def check(host, temp_root=None):
             def disk_queue():
                 state = call("GET", q)
                 return {key: value for key, value in state.items()
-                        if key not in {"remaining_items", "remaining_text_bytes", "compact_actions"}}
+                        if key not in {"remaining_items", "remaining_text_bytes", "compact_actions", "native_dispatch"}}
 
             wait(lambda: call("GET", q)["last_run_id"] == run["id"])
             status, moved, move = action("move", ids[2], ids[0], compact=True)

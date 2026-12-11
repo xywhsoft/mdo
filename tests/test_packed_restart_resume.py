@@ -221,6 +221,11 @@ def check(packed: Path, browser: Path | None = None):
             settled = wait(stopped_checkpoint, "Stop did not settle")
             assert settled["state"] == "cancelled" and settled["resume_required"] is True, settled
 
+            old_pending = session("Saved queue without a desktop dispatcher")
+            call("POST", old_pending + "/queue", {"id": "8" * 32, "text": "adopt old pending queue",
+                 "first": False}, 201)
+            assert not call("GET", old_pending + "/queue")["managed"]
+
             scheduled = session("Continue with held queue")
             interrupted = run(scheduled, "scheduled continue")
             wait(lambda: calls("scheduled continue") == 1, "The scheduled continuation fixture did not start")
@@ -262,6 +267,8 @@ def check(packed: Path, browser: Path | None = None):
             assert not calls("queued next")
             assert calls("standalone original") == calls("explicit stop") == 1
             wait(lambda: calls("persisted continue") == 2, "The accepted continuation was lost across restart")
+            wait(lambda: calls("adopt old pending queue") == 1, "The saved queue still needs a browser dispatcher")
+            assert call("GET", old_pending + "/queue")["managed"]
             uncertain = [row["content"] for row in history["uncertain tool"][1]
                          if row.get("tool_call_id") == "pending-exec"]
             assert len(uncertain) == 1 and "not_retried" in uncertain[0]

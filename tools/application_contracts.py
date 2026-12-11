@@ -234,7 +234,7 @@ RESULT['QueueCancelRoute'] = 'QueueItem'
 RESULT['RunContinueRoute'] = 'Run'
 DEFS['Run']['properties'].update(fields('finishing:b resume_required:b user_stopped:b continue_pending:b continue_blocked:b continue_revision:u'))
 DEFS['Recovery']['properties'].update(fields('continue_pending:b'))
-DEFS['QueueItemPage']['properties'].update(fields('compact_actions:b'))
+DEFS['QueueItemPage']['properties'].update(fields('compact_actions:b native_dispatch:b'))
 DEFS['QueueEditReceipt'] = document('action:QueueActionInput previous_revision:u revision:u managed:b remaining_items:u',
     ('action','previous_revision','revision','managed','remaining_items'), True)
 QUERY['QueueActionsRoute'] = 'response:s'
