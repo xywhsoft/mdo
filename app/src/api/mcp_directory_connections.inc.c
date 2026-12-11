@@ -24,5 +24,9 @@ bool MdoApiMcpConnectionsRoute(MdoApiContext* C){
  }
  MdoApiJsonBody Body={0};MdoApiBodyStatus Read=MdoApiJsonBodyRead(C,&Body);if(Read!=MDO_API_BODY_OK)return MdoApiReplyBodyError(C,Read);
  if(C->ApplicationResponse){Ok=MdoMcpConnectionManage(Body.Value,C->SendCancel,&Out,Error);ExtensionBodyUnit(&Body);return MdoArchiveApiResult(C,Ok,Out,Error);}
- bool Sent=MdoArchiveApiStart(C,"",Body.Value,4);ExtensionBodyUnit(&Body);return Sent;
+ bool Sent=MdoArchiveApiStart(C,"",Body.Value,4);
+ /* The queued clone can share decoded values. The job wipes its credentials
+  * after use; this request still clears its original JSON bytes immediately. */
+ if(C->Takeover)MdoApiJsonBodyUnit(&Body);else ExtensionBodyUnit(&Body);
+ return Sent;
 }

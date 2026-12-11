@@ -24,7 +24,10 @@ static bool MdoArchiveApiInstall(MdoApiContext* C,cstr Id,const xvalue* Input){
  xrtValueRelease(Request);xrtValueRelease(Task);xrtFree(Archive);MdoExtensionTaskUseEnd(Use);return MdoArchiveApiResult(C,Ok,Result,Error);
 }
 static void MdoArchiveApiSecrets(xvalue* Input){
- const xvalue* Secrets=xrtValueObjectGet(Input,XRT_STR_LITERAL("secrets"));for(size_t I=0;I<xrtValueCount(Secrets);I++){xstrview Key={0},Value={0};const xvalue* V=xrtValueObjectAt(Secrets,I,&Key);if(xrtValueGetString(V,&Value))xrtSecureZero((void*)Value.Data,Value.Size);}
+ const xvalue* Secrets=xrtValueObjectGet(Input,XRT_STR_LITERAL("secrets"));for(size_t I=0;I<xrtValueCount(Secrets);I++){
+  xstrview Value={0};const xvalue* V=xrtValueType(Secrets)==XVALUE_OBJECT?xrtValueObjectAt(Secrets,I,NULL):xrtValueArrayGet(Secrets,I);
+  if(xrtValueGetString(V,&Value))xrtSecureZero((void*)Value.Data,Value.Size);
+ }
 }
 static void MdoArchiveApiDrop(ptr Value,ptr User){
  (void)User;MdoArchiveApiJob* J=Value;MdoApiWriteLeave(&J->Context);if(J->Operation==4)MdoArchiveApiSecrets(J->Input);xrtValueRelease(J->Input);
