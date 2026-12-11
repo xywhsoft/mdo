@@ -95,6 +95,35 @@ test("remote updates never install or exit the physical controller", () => {
   }
 });
 
+test("install retries an explicit write gate refusal before accepting the installation", async () => {
+  const previous = { document: globalThis.document, window: globalThis.window };
+  const doc = Object.assign(new EventTarget(), testDocument());
+  globalThis.document = doc; globalThis.window = new EventTarget();
+  const root = new TestElement("section");
+  for (const key of ["status", "notes"]) {
+    const node = new TestElement("p"); node.setAttribute(`data-update-${key}`, ""); root.append(node);
+  }
+  doc.body.append(root);
+  const status = { enabled: true, available: true, ready: true, status: "ready", platform: "windows-x86_64" };
+  const requests = [];
+  let accepted;
+  const installing = new Promise(resolve => { accepted = resolve; });
+  const panel = createUpdatePanel({ root, transport: { get: async () => ({ data: status }), post: async path => {
+    requests.push(path);
+    if (requests.length === 1) throw Object.assign(new Error("writer still active"), { code: "write_admission_busy" });
+    status.busy = true; accepted();
+  } } });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    panel.open();
+    doc.body.querySelector("dialog").querySelector("[data-update-action=install]").click();
+    const timeout = AbortSignal.timeout(1000);
+    await Promise.race([installing, new Promise((_, reject) =>
+      timeout.addEventListener("abort", () => reject(timeout.reason), { once: true }))]);
+    assert.deepEqual(requests, ["/update/install", "/update/install"]);
+  } finally { panel.destroy(); Object.assign(globalThis, previous); }
+});
+
 test("closing update details leaves a download running; explicit cancel and stale controls stay distinct", async () => {
   const previous={document:globalThis.document,window:globalThis.window};
   const doc=Object.assign(new EventTarget(),testDocument());globalThis.document=doc;globalThis.window=new EventTarget();

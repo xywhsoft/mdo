@@ -169,14 +169,18 @@ static bool MdoUpdateIdle(void)
     for (i=0;Idle && i<xworkTaskSnapshotCount(Tasks);++i) {
         xwork_task_info Info; xworkTaskInfoInit(&Info);
         Idle = xworkTaskSnapshotTaskAt(Tasks,i,&Info) &&
-            Info.eState != XWORK_TASK_RUNNING && Info.eState != XWORK_TASK_PENDING;
+            Info.eState != XWORK_TASK_RUNNING &&
+            (Info.eState != XWORK_TASK_PENDING || Info.eKind == XWORK_TASK_SCHEDULED);
     }
     xworkTaskSnapshotRelease(Tasks); return Idle;
 }
 /* Request cooperative stops; run managers retain partial results and leases
  * until workers finish. Never wait for workers while holding update.Lock. */
-static void MdoUpdateStopTasks(void)
+static bool MdoUpdateStopTasks(void)
 {
+    bool Starting = false;
+    if (!MdoRunManagerSuspendForUpdate(&Starting)) return false;
+    if (Starting) return true;
     xwork_runtime* Runtime = MdoBootstrapRuntime(); xwork_error Error;
     xwork_task_snapshot* Tasks = Runtime ? xworkRuntimeTaskSnapshot(Runtime,0,&Error) : NULL;
     size_t i;
@@ -192,28 +196,58 @@ static void MdoUpdateStopTasks(void)
             (void)xworkRuntimeCancelTask(Runtime,Info.uTaskId,&Error);
     }
     xworkTaskSnapshotRelease(Tasks);
+    return true;
 }
+
+static bool MdoUpdateDrain(MdoUpdateStatus* Status)
+{
+    uint64 Deadline = MdoDeadlineAfterUs(UINT64_C(30000000));
+    do {
+        if (!MdoUpdateStopTasks()) {
+            MdoUpdateComplete(Status,"ready","update_task_checkpoint_failed");
+            return false;
+        }
+        if (MdoUpdateIdle()) return true;
+        xrtSleep(100);
+    } while (!MdoDeadlineExpired(Deadline) && !xrtThreadStopping() &&
+        !xrtCancelRequested(g_MdoUpdate.Cancel));
+    MdoUpdateComplete(Status,"ready","update_tasks_still_stopping");
+    return false;
+}
+
 static void MdoUpdateDoInstall(MdoUpdateStatus* Status)
 {
-    bool Ok = false;
-    if (!MdoUpdateIdle()) {
-        MdoUpdateComplete(Status,"ready","Finish active tasks before installing the update"); return;
-    }
-    if (!strcmp(Status->Platform,"windows-x86_64")) {
+    bool Windows = !strcmp(Status->Platform,"windows-x86_64");
+    bool Linux = !strncmp(Status->Platform,"linux-",6);
 #if !defined(MDO_SERVER_BUILD)
-        if (!xsAppConfirm("更新包已校验。墨斗将关闭、替换程序并重新打开，配置和会话会保留。\n\n是否继续？")) {
-            MdoUpdateComplete(Status,"ready","Installation cancelled or native window unavailable"); return;
-        }
-#endif
-        Ok = MdoUpdateWindowsInstall(g_MdoUpdate.Source,Status->Hash);
-    } else if (!strncmp(Status->Platform,"linux-",6)) {
-        Ok = MdoUpdateLinuxInstall(g_MdoUpdate.Source,Status->Hash);
-    } else {
-        str Path = MdoHomeExternalPath("data/update/new.apk");
-        Ok = Path && xsAppInstallPackage(Path,Status->Hash); xrtFree(Path);
-        while (Ok && xsAppPackageInstallPending() && !xrtThreadStopping() &&
-            !xrtCancelRequested(g_MdoUpdate.Cancel)) xrtSleep(200);
+    if (Windows && !xsAppConfirm("墨斗将暂停正在运行的会话并安装更新。重新打开后，可恢复的会话将自动继续。\n\n是否继续？")) {
+        MdoUpdateComplete(Status,"ready","Installation cancelled or native window unavailable"); return;
     }
+#endif
+    str Path = MdoHomeExternalPath(MdoUpdateDownloadRelative());
+    char Hash[65];
+    if (!Path || !MdoUpdateFileHash(Path,Hash,Windows || Linux) || strcmp(Hash,Status->Hash)) {
+        xrtFree(Path);
+        Status->Ready = false;
+        MdoUpdateComplete(Status,"available","Download failed or checksum mismatch");
+        return;
+    }
+    if (Windows || Linux) { xrtFree(Path); Path = NULL; }
+    if (!MdoUpdateDrain(Status) || xrtThreadStopping() || xrtCancelRequested(g_MdoUpdate.Cancel)) {
+        xrtFree(Path);
+        return;
+    }
+    if (Windows || Linux) {
+        bool Restart = Windows ? MdoUpdateWindowsInstall(g_MdoUpdate.Source,Status->Hash) :
+            MdoUpdateLinuxInstall(g_MdoUpdate.Source,Status->Hash);
+        /* Keep admission closed until the accepted desktop restart. */
+        if (Restart) return;
+        MdoUpdateComplete(Status,"ready","Cannot start installer; keep the downloaded package and retry");
+        return;
+    }
+    bool Ok = xsAppInstallPackage(Path,Status->Hash); xrtFree(Path);
+    while (Ok && xsAppPackageInstallPending() && !xrtThreadStopping() &&
+        !xrtCancelRequested(g_MdoUpdate.Cancel)) xrtSleep(200);
     MdoUpdateComplete(Status,"ready",Ok ? "Installation requested in the native window" :
         "Cannot start installer; keep the downloaded package and retry");
 }
@@ -230,7 +264,7 @@ static int32 MdoUpdateThread(ptr Data)
         if (!Command) {
             if (MdoDeadlineExpired(NextCheck)) (void)MdoUpdateCheck();
             if (Status.Required && Status.Available && MdoDeadlineExpired(NextStop)) {
-                MdoUpdateStopTasks(); NextStop = MdoDeadlineAfterUs(UINT64_C(1000000));
+                (void)MdoUpdateStopTasks(); NextStop = MdoDeadlineAfterUs(UINT64_C(1000000));
             }
             xrtSleep(100); continue;
         }
@@ -245,11 +279,15 @@ static int32 MdoUpdateThread(ptr Data)
         }
         if (xrtCancelRequested(g_MdoUpdate.Cancel))
             MdoUpdateComplete(&Status,Status.Ready ? "ready" : "error","Update operation cancelled");
-        xrtMutexLock(g_MdoUpdate.Lock); g_MdoUpdate.Status = Status;
+        xrtMutexLock(g_MdoUpdate.Lock);
+        if ((Command == 3 && !Status.Installing) || (Command == 1 &&
+            g_MdoUpdate.Status.Required && g_MdoUpdate.Status.Available &&
+            !(Status.Required && Status.Available))) ++Status.ResumeRevision;
+        g_MdoUpdate.Status = Status;
         g_MdoUpdate.NextCheck = MdoDeadlineAfterUs(MDO_UPDATE_CHECK_INTERVAL);
         xrtMutexUnlock(g_MdoUpdate.Lock);
         if(Command==2)MdoDownloadsRejectUnstarted("update",Status.Hash,Status.Message);
-        if (Status.Required && Status.Available) MdoUpdateStopTasks();
+        if (Status.Required && Status.Available) (void)MdoUpdateStopTasks();
     }
     return 0;
 }

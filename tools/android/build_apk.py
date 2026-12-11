@@ -66,6 +66,10 @@ def overlay_package_installer(source: Path) -> None:
     text = text.replace(original,
         "        File file = MdoPackageInstallPolicy.validateFile(getFilesDir(), candidate);\n"
         "        candidate = file;")
+    denied = 'else { status.setText("未允许安装更新；原应用仍可使用。"); }'
+    if text.count(denied) != 1:
+        raise ValueError("pinned Android package installer permission result changed")
+    text = text.replace(denied, denied.replace("{ status", "{ queued.set(false); status"))
     # Translate fixed installer UI copy while preserving paths, signatures and
     # OS exception details. The pinned SDK checkout itself stays unchanged.
     text = re.sub(r'"(?:\\.|[^"\\])*"', lambda match:

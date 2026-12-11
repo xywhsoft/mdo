@@ -107,12 +107,13 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     char Saved[MDO_RUN_ID_CAPACITY] = {0};
     bool ExplicitStop = false;
     bool QueueExists = false, GoalExists = false;
+    bool UpdateRestart = RestartAttempt && MdoRunUpdateRestartPending(Session->ProjectId, Session->Id);
     if (!MdoQueueDispatchPaths(Session->ProjectId, Session->Id, Path, &QueueExists, &GoalExists)) {
         *RetryRestart = RestartAttempt != 0u;
         return true;
     }
-    if (!QueueExists && !GoalExists) return false;
-    if (RestartAttempt && QueueExists &&
+    if (!QueueExists && !GoalExists && !UpdateRestart) return false;
+    if (RestartAttempt && (QueueExists || UpdateRestart) &&
         !MdoRunRestartRead(Session->ProjectId, Session->Id, Saved, &ExplicitStop, NULL)) {
         *RetryRestart = true;
         return false;
@@ -125,6 +126,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     bool RetryQueue = false, RetryGoal = false;
     Active.Size = sizeof(Active);
     (void)MdoRunGetActive(Session->ProjectId, Session->Id, &Active);
+    if (UpdateRestart && Active.Id[0]) { *RetryRestart = true; goto done; }
     xrtMutexLock(g_MdoQueueLock);
     bool Ok = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Queue);
     xrtMutexUnlock(g_MdoQueueLock);
@@ -156,6 +158,13 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         if (Queue.Count && Queue.Items[0].State == MDO_QUEUE_SENDING && !Queue.Paused &&
             (Saved[0] || UnknownPredecessor || Queue.Items[0].RunId[0]))
             *RetryRestart = true;
+        else if (UpdateRestart) {
+            if (GoalExists && MdoGoalOwnsQueueRecovery(Session, Saved))
+                MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, "", NULL);
+            else *RetryRestart = MdoQueueTryAutomaticRestart(Session);
+            MdoQueueRelease(&Queue);
+            goto done;
+        }
     }
     if (GoalExists && !Active.Id[0])
         MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, Queue.CancelRunId, NULL);
@@ -310,7 +319,7 @@ static bool MdoQueueHasWork(cstr Project, cstr Session)
     bool QueueExists = false, GoalExists = false;
     char Path[MDO_SESSION_PATH_CAPACITY];
     return !MdoQueueDispatchPaths(Project, Session, Path, &QueueExists, &GoalExists) ||
-        QueueExists || GoalExists;
+        QueueExists || GoalExists || MdoRunUpdateRestartPending(Project, Session);
 }
 
 static bool MdoQueueDiscover(bool Startup)
@@ -325,8 +334,10 @@ static bool MdoQueueDiscover(bool Startup)
     for (size_t i = 0u; i < MdoSessionCatalogCount(Catalog) &&
         !xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE); ++i) {
         MdoSessionInfo Session = {0}; Session.Size = sizeof(Session);
-        if (MdoSessionCatalogAt(Catalog, i, &Session))
-            MdoQueueScheduleWork(Session.ProjectId, Session.Id, false, Startup ? 1u : 0u, 0u);
+        if (MdoSessionCatalogAt(Catalog, i, &Session)) {
+            bool Restart = Startup || MdoRunUpdateRestartPending(Session.ProjectId, Session.Id);
+            MdoQueueScheduleWork(Session.ProjectId, Session.Id, false, Restart ? 1u : 0u, 0u);
+        }
     }
     MdoSessionCatalogRelease(Catalog);
     return true;
@@ -336,6 +347,7 @@ static int32 MdoQueueThread(ptr User)
 {
     (void)User;
     uint64 Discovered = 0u;
+    uint64 UpdateRevision = 0u;
     bool Startup = true;
     while ( !xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) ) {
         xrtMutexLock(g_MdoQueueWakeLock);
@@ -343,7 +355,9 @@ static int32 MdoQueueThread(ptr User)
         g_MdoQueuePending = false;
         xrtMutexUnlock(g_MdoQueueWakeLock);
         if (xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE)) break;
-        if ( MdoUpdateInstalling() || MdoUpdateBlocked() ) continue;
+        MdoUpdateStatus Update = {0};
+        (void)MdoUpdateGetStatus(&Update);
+        if (Update.Installing || (Update.Enabled && Update.Required && Update.Available)) continue;
         /* Participate in purge/restore admission just like an HTTP writer. */
         char Token[MDO_API_WRITE_TOKEN_CAPACITY];
         if ( !MdoApiWriteToken(Token) ) continue;
@@ -353,13 +367,20 @@ static int32 MdoQueueThread(ptr User)
         MdoApplicationResponse Response = {0};
         MdoApiContext Gate = {0}; Gate.Request = &Request; Gate.ApplicationResponse = &Response;
         if ( MdoApiWriteEnter(&Gate, false, false) ) {
+            if (MdoUpdateInstalling() || MdoUpdateBlocked()) {
+                MdoApiWriteLeave(&Gate);
+                continue;
+            }
             uint64 Revision = MdoSessionDispatchRevision();
             xrtMutexLock(g_MdoQueueWakeLock);
             bool Rescan = g_MdoQueueRescan;
             g_MdoQueueRescan = false;
             xrtMutexUnlock(g_MdoQueueWakeLock);
-            if (Startup || Rescan || Discovered != Revision) {
-                if (MdoQueueDiscover(Startup)) Startup = false;
+            if (Startup || Rescan || Discovered != Revision || UpdateRevision != Update.ResumeRevision) {
+                if (MdoQueueDiscover(Startup)) {
+                    Startup = false;
+                    UpdateRevision = Update.ResumeRevision;
+                }
                 Discovered = Revision;
             }
             MdoQueueWork* Batch;
@@ -397,9 +418,12 @@ static int32 MdoQueueThread(ptr User)
                     MdoRunManagerStatus Status = {.Size = sizeof(Status)};
                     bool AtCapacity = MdoRunManagerGetStatus(&Status) &&
                         Status.ActiveRuns + Status.StartingRuns >= Status.MaxActive;
-                    if (AtCapacity || Work->RestartAttempt < 6u)
+                    MdoRunInfo Live = {.Size = sizeof(Live)};
+                    bool Draining = MdoRunUpdateRestartPending(Work->Project, Work->Session) &&
+                        MdoRunGetActive(Work->Project, Work->Session, &Live);
+                    if (AtCapacity || Draining || Work->RestartAttempt < 6u)
                         MdoQueueScheduleWork(Work->Project, Work->Session, false,
-                            Work->RestartAttempt + (AtCapacity ? 0u : 1u), MdoDeadlineAfterUs(3000000u));
+                            Work->RestartAttempt + (AtCapacity || Draining ? 0u : 1u), MdoDeadlineAfterUs(3000000u));
                 }
                 xrtFree(Work);
                 Work = Next;
