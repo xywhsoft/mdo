@@ -26,6 +26,8 @@
 #define MDO_LIVE_SEND_US 2000000u
 #define MDO_LIVE_PING_US 20000000u
 #define MDO_LIVE_IDLE_US 60000000u
+#define MDO_LIVE_QUEUE_RECORDS 64u
+#define MDO_LIVE_QUEUE_BYTES 768u
 
 typedef struct MdoLiveRecord {
     uint64 Revision;
@@ -44,7 +46,7 @@ typedef struct MdoLiveClient {
     size_t HeadSize;
     char Project[MDO_PROJECT_ID_CAPACITY];
     char Session[MDO_SESSION_ID_CAPACITY];
-    uint64 Selection, Cursor, Revision, StateRevision, UiRevision;
+    uint64 Selection, Cursor, Revision, StateRevision, UiRevision, QueueRevision;
     char Epoch[65];
     uint64 LastRead, LastPing;
     size_t Slot;
@@ -58,6 +60,12 @@ typedef struct MdoLiveClient {
     size_t MessageSize;
 } MdoLiveClient;
 
+typedef struct MdoLiveQueueRecord {
+    char Project[MDO_PROJECT_ID_CAPACITY];
+    char Session[MDO_SESSION_ID_CAPACITY];
+    char Json[MDO_LIVE_QUEUE_BYTES];
+} MdoLiveQueueRecord;
+
 typedef struct MdoLiveState {
     xmutex* Lock;
     xcond* Changed;
@@ -65,8 +73,9 @@ typedef struct MdoLiveState {
     MdoLiveClient* Clients[MDO_LIVE_CLIENTS];
     xfuture* Futures[MDO_LIVE_CLIENTS];
     MdoLiveRecord Records[MDO_LIVE_RECORDS];
+    MdoLiveQueueRecord Queue[MDO_LIVE_QUEUE_RECORDS];
     size_t First, Count, Bytes;
-    uint64 Revision, StateRevision, UiRevision;
+    uint64 Revision, StateRevision, UiRevision, QueueRevision;
     bool Stopping;
 } MdoLiveState;
 
@@ -95,6 +104,33 @@ void MdoApiLiveChanged(void* Data)
     }
     xrtMutexUnlock(g_MdoLive.Lock);
     MdoApplicationEvent("product.changed",NULL,NULL);
+}
+
+bool MdoApiLiveQueueChanged(cstr Project, cstr Session, xvalue* Delta)
+{
+    if (!g_MdoLive.Lock) return false;
+    xvalue* Event = xrtValueObject();
+    bool Encoded = Event && MdoApiValueSetString(Event, "type", "queue_changed") &&
+        MdoApiValueSetString(Event, "project_id", Project) && MdoApiValueSetString(Event, "session_id", Session) &&
+        xrtValueObjectSet(Event, XRT_STR_LITERAL("data"), Delta);
+    size_t Size = 0u;
+    char* Json = Encoded ? xrtJsonStringify(Event, false, &Size) : NULL;
+    xrtValueRelease(Event);
+    if (!Json || Size >= MDO_LIVE_QUEUE_BYTES) { xrtFree(Json); return false; }
+    xrtMutexLock(g_MdoLive.Lock);
+    bool Published = !g_MdoLive.Stopping;
+    if (Published) {
+        MdoLiveQueueRecord* Record = &g_MdoLive.Queue[g_MdoLive.QueueRevision++ % MDO_LIVE_QUEUE_RECORDS];
+        snprintf(Record->Project, sizeof(Record->Project), "%s", Project);
+        snprintf(Record->Session, sizeof(Record->Session), "%s", Session);
+        memcpy(Record->Json, Json, Size);
+        Record->Json[Size] = '\0';
+        (void)xrtCondBroadcast(g_MdoLive.Changed);
+    }
+    xrtMutexUnlock(g_MdoLive.Lock);
+    xrtFree(Json);
+    if (Published) MdoApplicationEvent("product.changed", NULL, NULL);
+    return Published;
 }
 
 static void MdoApiLiveRunChanged(void* Data)
@@ -462,6 +498,30 @@ static void MdoLiveDrop(ptr Value, ptr Data)
     xrtFree(Client);
 }
 
+static bool MdoLiveQueueEvents(MdoLiveClient* Client)
+{
+    for (size_t i = 0u; i < MDO_LIVE_BATCH; ++i) {
+        char Json[MDO_LIVE_QUEUE_BYTES] = {0};
+        xrtMutexLock(g_MdoLive.Lock);
+        uint64 Latest = g_MdoLive.QueueRevision;
+        if (Client->QueueRevision == Latest) {
+            xrtMutexUnlock(g_MdoLive.Lock);
+            return true;
+        }
+        if (Latest - Client->QueueRevision > MDO_LIVE_QUEUE_RECORDS) {
+            Client->QueueRevision = Latest;
+            xrtMutexUnlock(g_MdoLive.Lock);
+            return MdoLiveText(Client, "{\"type\":\"queue_changed\"}");
+        }
+        const MdoLiveQueueRecord* Record = &g_MdoLive.Queue[Client->QueueRevision++ % MDO_LIVE_QUEUE_RECORDS];
+        if (!strcmp(Record->Project, Client->Project) && !strcmp(Record->Session, Client->Session))
+            memcpy(Json, Record->Json, sizeof(Json));
+        xrtMutexUnlock(g_MdoLive.Lock);
+        if (Json[0] && !MdoLiveText(Client, Json)) return false;
+    }
+    return true;
+}
+
 static xtaskoutcome MdoLiveRun(xcancel* Cancel, ptr Data, xtaskvalue* Result)
 {
     MdoLiveClient* Client = (MdoLiveClient*)Data;
@@ -491,7 +551,7 @@ static xtaskoutcome MdoLiveRun(xcancel* Cancel, ptr Data, xtaskvalue* Result)
         xrtMutexUnlock(g_MdoLive.Lock);
         if ( Stop || xrtCancelRequested(Cancel) ) break;
         if ( Now >= Tick ) {
-            if ( !MdoLiveEvents(Client) ) break;
+            if ( !MdoLiveEvents(Client) || !MdoLiveQueueEvents(Client) ) break;
             if ( Client->StateRevision != StateRevision ) {
                 if ( !MdoLiveText(Client, "{\"type\":\"changed\"}") ) break;
                 Client->StateRevision = StateRevision;
@@ -614,6 +674,7 @@ bool MdoApiLiveRoute(MdoApiContext* Context)
     }
     xrtFutureDestroy(g_MdoLive.Futures[Slot]); g_MdoLive.Futures[Slot] = NULL;
     Client->Slot = Slot; Client->StateRevision = g_MdoLive.StateRevision;
+    Client->QueueRevision = g_MdoLive.QueueRevision;
     g_MdoLive.Clients[Slot] = Client; Args.Destroy = MdoLiveDrop;
     Future = xrtTaskSubmit(g_MdoLive.Pool, MdoLiveRun, Client, &Args);
     if ( Future != NULL ) g_MdoLive.Futures[Slot] = Future;

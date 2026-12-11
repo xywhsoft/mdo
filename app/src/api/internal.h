@@ -23,6 +23,7 @@
 typedef struct MdoApiContext {
     XS_HttpReq* Request;
     xhttptarget Target;
+    bool ScopedChange;
     char RequestId[MDO_API_REQUEST_ID_CAPACITY];
     xstrview Params[MDO_API_ROUTE_PARAM_MAX];
     size_t ParamCount;
@@ -50,6 +51,7 @@ void MdoApiDecisionsUnit(void);
 void MdoApiLiveUnit(void);
 void MdoApiLiveRelease(void);
 void MdoApiLiveChanged(void* Data);
+bool MdoApiLiveQueueChanged(cstr Project, cstr Session, xvalue* Delta);
 bool MdoApiLiveRoute(MdoApiContext* Context);
 bool MdoApiDirectRoute(MdoApiContext* Context);
 bool MdoApiSessionEventValue(const struct MdoSessionEventInfo* Event,

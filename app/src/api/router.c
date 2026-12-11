@@ -668,7 +668,7 @@ static bool MdoApiRouteInvoke(MdoApiContext* Context, const MdoApiRoute* Route)
     }
     Ok = MdoApiRouteInvokeData(Context, Route);
     MdoApiWriteLeave(Context);
-    if ( (Context->Request->head->MethodCode & (XHTTP_METHOD_GET | XHTTP_METHOD_HEAD)) == 0u )
+    if ( !Read && !Context->ScopedChange )
         MdoApiLiveChanged(NULL);
     return Ok;
 }

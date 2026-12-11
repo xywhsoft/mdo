@@ -1,7 +1,7 @@
 import { setUiAttribute as writeUiAttribute, setUiText as writeUiText, uiMessage, t as uiText, subscribeLocale, t } from "../../i18n.js";
 
 import { api, resourceId } from "../../api/client.js";
-import { createPromptQueueTransport, MAX_QUEUE_ITEMS, queueResponse } from "./prompt-queue-transport.js";
+import { createPromptQueueTransport, MAX_QUEUE_ITEMS, queueDelta, queueResponse } from "./prompt-queue-transport.js";
 
 import { clear, element, errorMessage, toast } from "../../utils/dom.js";
 import { createUnusedImageCleanup } from "./unused-image-cleanup.js";
@@ -103,17 +103,8 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
           await transport.action(key, body, { compact, origin: pending.origin });
         if (transport.stamp() !== pending.origin) break;
         pending.operations.shift();
-        if (reply.data.action) {
-          const current = metadata.get(key);
-          if (current.revision < reply.data.revision) {
-            const gap = current.revision !== reply.data.previous_revision;
-            update(key, { data: { ...current,
-              items: applyQueueEdit(queues.get(key), edit), revision: reply.data.revision,
-              managed: reply.data.managed, remaining_items: reply.data.remaining_items,
-              remaining_text_bytes: undefined } });
-            if (gap) void resyncQueue(key);
-          }
-        } else update(key, reply);
+        if (reply.data.action) applyDelta(key, reply.data);
+        else update(key, reply);
         if (removed) {
           unusedImages.remember(key, removed.attachments);
           void Promise.resolve(onRemoved?.(key, removed)).catch(error => toast(errorMessage(error), "error"));
@@ -131,12 +122,26 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     render();
   }
 
+  function applyDelta(key, delta) {
+    const current = metadata.get(key);
+    if (!queueDelta(delta) || !current || !Number.isSafeInteger(current.revision)) {
+      void resyncQueue(key);
+      return;
+    }
+    if (current.revision >= delta.revision) return;
+    update(key, { data: { ...current,
+      items: applyQueueEdit(queues.get(key), delta.action), revision: delta.revision,
+      managed: delta.managed, remaining_items: delta.remaining_items, remaining_text_bytes: undefined } });
+    if (current.revision !== delta.previous_revision) void resyncQueue(key);
+  }
+
   async function resyncQueue(key) {
+    const origin = transport.stamp();
     try {
       // A read already in flight may predate the command. Join it and then
       // start one fresh read rather than letting it overwrite the receipt.
       if (loads.has(key)) await loads.get(key);
-      await load(key, true);
+      if (transport.stamp() === origin) await load(key, true);
     } catch { /* The next resource refresh can reconcile the confirmed revision. */ }
   }
 
@@ -515,6 +520,10 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   return Object.freeze({
     newId,
     stamp: () => transport.stamp(),
+    applyDelta(data) {
+      const key = selectedKey();
+      if (key) applyDelta(key, data);
+    },
     isManaged(projectId, sessionId) { return metadata.get(sessionKey(projectId, sessionId))?.managed === true; },
     prepareAdmission: (projectId, sessionId) => load(sessionKey(projectId, sessionId)),
     async resume(projectId, sessionId) { return performAction(sessionKey(projectId, sessionId), "resume"); },

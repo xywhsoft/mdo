@@ -3462,6 +3462,7 @@ export async function boot() {
   }
   liveConnection.subscribe((event) => {
     if (event.type === "changed") { scheduleLiveRefresh(); void deliveries.refresh(); }
+    else if (event.type === "queue_changed") promptQueue.applyDelta(event.data);
     else if (event.type === "runtime_changed") {
       runPollReads.cancel();
       runStops.clear();

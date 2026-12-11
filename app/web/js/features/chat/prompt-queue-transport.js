@@ -42,6 +42,17 @@ export function queueResponse(response) {
   return response;
 }
 
+export function queueDelta(data) {
+  const action = data?.action;
+  const id = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+  return action && ["move", "remove"].includes(action.kind) && id(action.id) && id(action.item) &&
+    (action.before === "" || (action.kind === "move" && id(action.before))) &&
+    Number.isSafeInteger(data.previous_revision) && data.previous_revision >= 0 &&
+    data.revision === data.previous_revision + 1 && Number.isSafeInteger(data.revision) &&
+    typeof data.managed === "boolean" && Number.isSafeInteger(data.remaining_items) &&
+    data.remaining_items >= 0 && data.remaining_items <= MAX_QUEUE_ITEMS;
+}
+
 async function receipt(key, id, signal, verify, detailed = false) {
   try {
     const reply = await api.get(path(key, id), { signal });
@@ -183,11 +194,7 @@ export function createPromptQueueTransport({ createRecovery = createRequestRecov
           if (!matches(accepted))
             throw new ApiError(uiErrorText("error.detail.queueActionIdHasDifferentContent", {}, "Queue action ID has different content"), { code: "queue_action_conflict", status: 409 });
           return true;
-        }, { origin, acceptsReceipt: compact ? data => data?.action && matches(data.action) &&
-          Number.isSafeInteger(data.previous_revision) && data.previous_revision >= 0 &&
-          data.revision === data.previous_revision + 1 && Number.isSafeInteger(data.revision) &&
-          typeof data.managed === "boolean" && Number.isSafeInteger(data.remaining_items) &&
-          data.remaining_items >= 0 && data.remaining_items <= MAX_QUEUE_ITEMS : undefined });
+        }, { origin, acceptsReceipt: compact ? data => queueDelta(data) && matches(data.action) : undefined });
     },
     remove: (key, id) => mutate(key, id, signal => api.delete(path(key, id), { signal }),
       items => !items.some(item => item.id === id)),

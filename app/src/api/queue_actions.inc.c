@@ -65,8 +65,8 @@ static int MdoQueueWithdrawReplay(const char* Project, const char* Session,
     return !memcmp(&Saved, Action, sizeof(Saved)) ? 1 : 2;
 }
 
-static bool MdoQueueCompactReply(MdoApiContext* Context, const MdoQueue* Queue,
-    const MdoQueueAction* Action, uint64 Previous)
+static bool MdoQueueCompactReply(MdoApiContext* Context, cstr Project, cstr Session,
+    const MdoQueue* Queue, const MdoQueueAction* Action, uint64 Previous)
 {
     xvalue* Data = xrtValueObject();
     xvalue* Receipt = MdoQueueActionValue(Action);
@@ -76,7 +76,10 @@ static bool MdoQueueCompactReply(MdoApiContext* Context, const MdoQueue* Queue,
         MdoApiValueSetBool(Data, "managed", Queue->Managed) &&
         MdoApiValueSetUInt(Data, "remaining_items", MDO_QUEUE_MAX_ITEMS - Queue->Count);
     xrtValueRelease(Receipt);
-    if (Ok) return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+    if (Ok) {
+        Context->ScopedChange = MdoApiLiveQueueChanged(Project, Session, Data);
+        return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+    }
     xrtValueRelease(Data);
     return MdoApiReplyError(Context, 503u, "queue_unavailable", "The queue receipt could not be created", NULL);
 }
@@ -230,7 +233,7 @@ bool MdoApiQueueActionsRoute(MdoApiContext* Context)
             Conflict ? "The queue or draft changed; refresh before retrying" : "The queue action could not be confirmed", NULL);
     }
     if (!Compact || Duplicate) return MdoQueueReply(Context, 200u, &Queue);
-    bool Replied = MdoQueueCompactReply(Context, &Queue, &Action, Previous);
+    bool Replied = MdoQueueCompactReply(Context, Project, Session, &Queue, &Action, Previous);
     MdoQueueRelease(&Queue);
     return Replied;
 }

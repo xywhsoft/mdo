@@ -234,6 +234,10 @@ RESULT['QueueCancelRoute'] = 'QueueItem'
 RESULT['RunContinueRoute'] = 'Run'
 DEFS['Run']['properties'].update(fields('finishing:b resume_required:b user_stopped:b continue_pending:b continue_blocked:b continue_revision:u'))
 DEFS['Recovery']['properties'].update(fields('continue_pending:b'))
+DEFS['QueueItemPage']['properties'].update(fields('compact_actions:b'))
+DEFS['QueueEditReceipt'] = document('action:QueueActionInput previous_revision:u revision:u managed:b remaining_items:u',
+    ('action','previous_revision','revision','managed','remaining_items'), True)
+QUERY['QueueActionsRoute'] = 'response:s'
 DEFS['QueueItem']['properties'].update(fields('phase:s executed:b terminal:b cancel_requested:b'))
 DEFS['QueueItem']['properties'].update(fields('hold_for_edit:b after_event_id:u input_event_id:u retained_input:b'))
 INPUTS['Queue']['properties'].update(fields('hold_for_edit:b'))
@@ -297,6 +301,8 @@ def contract(row):
         output['properties']['data']=ref('Binary')
     if handler=='ApplicationRoute':
         output['properties']['data']=array(ref('Document')) if path.endswith('/services') else ref('JsonValue')
+    if handler=='QueueActionsRoute':
+        output['properties']['data']={'oneOf':[{**ref('QueueItemPage'), 'required':['items']}, ref('QueueEditReceipt')]}
     if handler=='NativeDownloadsRoute':
         output['properties']['data']=array(ref('Document'))
     if handler=='ExtensionsRoute' and path.endswith('/bundle'):output['properties']['data']=ref('Document')

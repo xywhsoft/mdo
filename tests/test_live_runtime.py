@@ -226,9 +226,20 @@ def probe(host: Path | None, packed: Path | None):
                 "reasoning_effort": "medium", "permission_profile": "read-only", "max_output_tokens": 1024})
             assert status == 201, document
             session = document["data"]["id"]; path = f"/api/v1/projects/default/sessions/{session}"
+            item = "1" * 32
+            status, queued = request(port, "POST", path + "/queue", {
+                "id": item, "text": "Remove via queue delta", "first": False})
+            assert status == 201, queued
             client = connect(); assert client.status == 101
             client.select(session)
             initial = client.json(); assert initial["type"] == "events" and initial["next_cursor"] == 0
+            edit = {"id": "2" * 32, "kind": "remove", "item": item, "before": "",
+                    "revision": queued["data"]["revision"], "draft_revision": 0}
+            status, receipt = request(port, "POST", path + "/queue/actions?response=delta", edit)
+            assert status == 200, receipt
+            change = client.json()
+            assert change == {"type": "queue_changed", "project_id": "default",
+                              "session_id": session, "data": receipt["data"]}, change
             # Leave a legitimate application response queued while control
             # frames are tested. A WebSocket need not deliver pong first.
             client.select(session, selection=2)
