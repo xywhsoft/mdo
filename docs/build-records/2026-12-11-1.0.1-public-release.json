@@ -258,5 +258,28 @@
         "manifest_signature": "55b349589b63a4dabdf3a1f19eb19e5302dc6db2ee471b2527ac66586a1f68302474cdf6254618c86820c946577f6381bda82acf4caba600e83aa2111fcd6d00"
       }
     ]
+  },
+  "update_dialog_notes_revision": {
+    "catalog_revision": 51,
+    "published_at": "2026-12-11T14:08:54.025648+08:00",
+    "file": "docs/releases/1.0.1-update-notes.zh-CN.txt",
+    "utf8_bytes": 933,
+    "sha256": "969717373d6f6a64a68a68e0e48ee85821be021605ce43931bc86156339f717d",
+    "signed_channels_verified": 8,
+    "client_version_verified": "1.0.0",
+    "dialog_viewports": [
+      {
+        "width": 1280,
+        "height": 800,
+        "description_exact": true,
+        "download_button_visible": true
+      },
+      {
+        "width": 390,
+        "height": 750,
+        "description_exact": true,
+        "download_button_visible": true
+      }
+    ]
   }
 }
