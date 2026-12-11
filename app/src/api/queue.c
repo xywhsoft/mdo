@@ -61,7 +61,7 @@ static void MdoQueueScheduleWork(const char* Project, const char* Session, bool 
     xrtMutexUnlock(g_MdoQueueWakeLock);
 }
 
-static void MdoQueueSchedule(const char* Project, const char* Session, bool Wake)
+void MdoApiQueueSchedule(cstr Project, cstr Session, bool Wake)
 {
     MdoQueueScheduleWork(Project, Session, Wake, 0u, 0u);
 }
@@ -78,7 +78,7 @@ static void MdoQueueSchedulePath(const char* Path)
     size_t SessionBytes = strcspn(Part, "/");
     if (!Part[SessionBytes] || !SessionBytes || SessionBytes >= sizeof(Session)) return;
     memcpy(Session, Part, SessionBytes); Session[SessionBytes] = 0;
-    MdoQueueSchedule(Project, Session, true);
+    MdoApiQueueSchedule(Project, Session, true);
 }
 
 /* Cancellation is a durable fence independent of a run's admission receipt.
@@ -703,15 +703,17 @@ bool MdoApiQueueContinuationPending(const char* ProjectId, const char* SessionId
     return Pending;
 }
 
-void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run)
+void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run, cstr Previous)
 {
     char Path[MDO_SESSION_PATH_CAPACITY];
     if (!g_MdoQueueLock || !MdoQueueRunPath(Path, Project, Session)) return;
     xrtMutexLock(g_MdoQueueLock);
     MdoQueue Queue;
-    bool Changed = MdoQueueRead(Path, Project, Session, &Queue) && Queue.Paused &&
-        (!strcmp(Queue.Error, "queue_previous_run_unknown") || !strcmp(Queue.Error, "queue_stopped")) &&
-        (!Queue.Count || Queue.Items[0].State == MDO_QUEUE_PENDING);
+    bool Changed = MdoQueueRead(Path, Project, Session, &Queue) && Queue.Count &&
+        Queue.Items[0].State == MDO_QUEUE_PENDING && !Queue.CancelRunId[0] &&
+        ((Queue.Paused && (!strcmp(Queue.Error, "queue_previous_run_unknown") ||
+            !strcmp(Queue.Error, "queue_stopped"))) || (!Queue.Paused && Previous &&
+            (!Queue.LastRunId[0] || !strcmp(Queue.LastRunId, Previous))));
     if (Changed) {
         Queue.Paused = false;
         Queue.Error[0] = Queue.CancelRunId[0] = '\0';

@@ -161,11 +161,15 @@ export function createRunObservation(scope) {
     check();
     if (!run?.id) return run;
     const key = keyOf(run), previous = facts.get(key);
-    const next = previous?.terminal
-      ? run.terminal && typeof run.resume_required === "boolean" && previous.resume_required === undefined
-        ? { ...previous, resume_required: run.resume_required } : previous
+    const intent = (previous?.continue_revision ?? 0) > (run.continue_revision ?? 0) ? previous : run;
+    let next = previous?.terminal
+      ? { ...previous, ...(typeof run.resume_required === "boolean" &&
+          previous.resume_required === undefined && { resume_required: run.resume_required }) }
       : previous ? { ...run, cancel_requested: previous.cancel_requested || run.cancel_requested,
         finishing: !run.terminal && (previous.finishing || run.finishing) } : run;
+    if (intent.continue_revision !== undefined) next = { ...next,
+      continue_revision: intent.continue_revision, continue_pending: intent.continue_pending,
+      continue_blocked: intent.continue_blocked };
     if (stopSettled(next)) facts.set(key, next);
     while (facts.size > 128) facts.delete(facts.keys().next().value);
     return next;

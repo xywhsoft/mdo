@@ -229,7 +229,11 @@ def attach_defs(schema):
 
 NO_BODY.add('MarkdownResourceRoute')
 NO_BODY.add('QueueCancelRoute')
+NO_BODY.add('RunContinueRoute')
 RESULT['QueueCancelRoute'] = 'QueueItem'
+RESULT['RunContinueRoute'] = 'Run'
+DEFS['Run']['properties'].update(fields('finishing:b resume_required:b user_stopped:b continue_pending:b continue_blocked:b continue_revision:u'))
+DEFS['Recovery']['properties'].update(fields('continue_pending:b'))
 DEFS['QueueItem']['properties'].update(fields('phase:s executed:b terminal:b cancel_requested:b'))
 DEFS['QueueItem']['properties'].update(fields('hold_for_edit:b after_event_id:u input_event_id:u retained_input:b'))
 INPUTS['Queue']['properties'].update(fields('hold_for_edit:b'))
@@ -248,7 +252,7 @@ DEFS['WebSearchSettings']=document('provider:s glm_engine:s configured:o', ('pro
 BODY['WebSearchSettingsRoute']='WebSearchSettings'
 RESULT['WebSearchSettingsRoute']='WebSearchSettings'
 DEFS['GoalInput']=document('action:s objective:s criteria:s token_budget:u', ('action',), True)
-DEFS['Goal']=document('status:s objective:s criteria:s evidence:s next_step:s reason:s generation:u revision:u rounds:u tokens:u token_budget:u running:b', closed=True)
+DEFS['Goal']=document('status:s objective:s criteria:s evidence:s next_step:s reason:s generation:u revision:u rounds:u tokens:u token_budget:u running:b resume_pending:b round_pending:b', closed=True)
 BODY['GoalRoute']='Goal'
 RESULT['GoalRoute']='Goal'
 DEFS['RunModelAcknowledgement']=obj({'accepted':{'type':'boolean','const':True}}, ('accepted',), True)

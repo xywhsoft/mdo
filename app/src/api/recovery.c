@@ -245,6 +245,8 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* V
     uint64 CatalogGeneration = 0u;
     size_t Index;
     bool AllRead = true;
+    char Requested[MDO_RUN_ID_CAPACITY];
+    bool ContinuePending = MdoRunContinuePending(SessionInfo->ProjectId, SessionInfo->Id, Requested);
     bool Ok = Data != NULL && Items != NULL &&
         Count <= MDO_API_RECOVERY_CALL_MAX;
 
@@ -285,6 +287,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* V
         MdoApiValueSetUInt(Data, "catalog_generation", CatalogGeneration) &&
         MdoApiValueSetString(Data, "recovery_token", View->Token) &&
         MdoApiValueSetBool(Data, "resume_required", View->Required) &&
+        MdoApiValueSetBool(Data, "continue_pending", ContinuePending) &&
         MdoApiValueSetBool(Data, "service_interrupted", View->Interrupted) &&
         MdoApiValueSetBool(Data, "automatic_resume", AllRead && View->Interrupted) &&
         MdoApiValueSetString(Data, "history_epoch", View->Epoch) &&
@@ -526,7 +529,7 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
         return MdoApiRecoveryFailure(Context, &Error,
             "recovery_state_conflict");
     }
-    MdoApiQueueFollowRecovery(Project, SessionId, Info.Id);
+    MdoApiQueueFollowRecovery(Project, SessionId, Info.Id, NULL);
     {
         xvalue* Data = NULL;
         /* Run JSON is shared with the regular run endpoints. Keep the small

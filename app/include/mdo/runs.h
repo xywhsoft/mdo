@@ -115,6 +115,10 @@ typedef struct MdoRunInfo {
     bool RecoveryKnown;
     bool RecoveryRequired;
     bool Finishing;
+    bool UserStopped;
+    bool ContinuePending;
+    bool ContinueBlocked;
+    uint32 ContinueRevision;
 } MdoRunInfo;
 
 typedef struct MdoRunManagerStatus {
@@ -147,6 +151,9 @@ bool MdoRunStart(const MdoRunStartOptions* Options, MdoRunInfo* Info,
 bool MdoRunRestartRead(cstr Project, cstr Session,
     char Id[MDO_RUN_ID_CAPACITY], bool* Stopped, bool* Shutdown);
 bool MdoRunUpdateRestartPending(cstr Project, cstr Session);
+bool MdoRunContinuePending(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACITY]);
+bool MdoRunRequestContinue(cstr RunId, MdoRunInfo* Info, xwork_error* Error);
+void MdoRunFinishContinue(cstr Project, cstr Session, cstr RunId, bool Blocked);
 /* MayHaveExecuted is set before entering Agent Start. A false result with
  * this flag clear is safe to retry; a set flag requires run review. */
 bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
@@ -154,6 +161,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
 /* Cancellation is idempotent. A retained terminal run is returned unchanged. */
 bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
     xwork_error* Error);
+bool MdoRunStop(const char* RunId, MdoRunInfo* Info, xwork_error* Error);
 bool MdoRunGetInfo(const char* RunId,MdoRunInfo* Info);
 bool MdoRunGetActive(cstr Project, cstr Session, MdoRunInfo* Info);
 bool MdoRunSetNextModel(cstr RunId, cstr ModelId, cstr Reasoning, xwork_error* Error);

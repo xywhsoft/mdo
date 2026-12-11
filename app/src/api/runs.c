@@ -55,6 +55,10 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
                 Info->StorageWait == MDO_AGENT_STORAGE_FULL ? "disk_full" : "io")) &&
         MdoApiValueSetBool(Item, "terminal", Info->Terminal) &&
         MdoApiValueSetBool(Item, "finishing", Info->Finishing) &&
+        MdoApiValueSetBool(Item, "user_stopped", Info->UserStopped) &&
+        MdoApiValueSetBool(Item, "continue_pending", Info->ContinuePending) &&
+        MdoApiValueSetBool(Item, "continue_blocked", Info->ContinueBlocked) &&
+        MdoApiValueSetUInt(Item, "continue_revision", Info->ContinueRevision) &&
         (!Info->RecoveryKnown || MdoApiValueSetBool(Item, "resume_required", Info->RecoveryRequired)) &&
         MdoApiValueSetBool(Item, "cancel_requested", Info->CancelRequested) &&
         MdoApiValueSetBool(Item, "resume", Info->Resume) &&
@@ -149,6 +153,29 @@ static bool MdoApiRunNoBody(const MdoApiContext* Context)
     return !(((Head->Flags & (uint32)XHTTP1_CONTENT_LENGTH) != 0u &&
               Head->ContentLength != 0u) ||
              (Head->Flags & (uint32)XHTTP1_TRANSFER_ENCODING) != 0u);
+}
+
+bool MdoApiRunContinueRoute(MdoApiContext* Context)
+{
+    char Id[MDO_RUN_ID_CAPACITY];
+    if (Context->ApplicationContext && mdoCallOrigin(Context->ApplicationContext) != MDO_ORIGIN_USER)
+        return MdoApiReplyError(Context, 403u, "continue_user_required", "Only the user can continue the stopped turn", NULL);
+    if (!MdoApiRunPath(Context, Id) || !MdoApiRunNoBody(Context))
+        return MdoApiReplyError(Context, 400u, "continue_invalid", "Expected a stopped run ID and an empty body", NULL);
+    MdoRunInfo Info = {.Size = sizeof(Info)};
+    xwork_error Error;
+    if (!MdoRunRequestContinue(Id, &Info, &Error)) {
+        if (Error.eCode == XWORK_ERROR_INVALID_ARGUMENT)
+            return MdoApiReplyError(Context, 404u, "run_not_found", Error.sMessage, NULL);
+        if (Error.eCode == XWORK_ERROR_CONTEXT)
+            return MdoApiReplyError(Context, 409u, "recovery_state_conflict", Error.sMessage, NULL);
+        return MdoApiReplyError(Context, 503u, "recovery_service_unavailable", "The continuation request could not be saved", NULL);
+    }
+    MdoApiQueueSchedule(Info.ProjectId, Info.SessionId, true);
+    xvalue* Data;
+    if (!MdoApiRunValue(&Info, NULL, 0u, false, &Data))
+        return MdoApiReplyError(Context, 503u, "run_result_unavailable", "The continuation request was saved", NULL);
+    return MdoApiReplySuccessTake(Context, 202u, Data, NULL);
 }
 
 static bool MdoApiRunReadUInt32(const xvalue* Object, cstr Name,
@@ -580,7 +607,7 @@ bool MdoApiRunRoute(MdoApiContext* Context)
         if ( !Info.Terminal && !Info.CancelRequested && !Info.Finishing &&
              !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId, RunId) )
             xrtClearError(); /* Goal persistence must not block cancellation. */
-        if ( !MdoRunCancel(RunId, &Info, &Error) )
+        if ( !MdoRunStop(RunId, &Info, &Error) )
             return MdoApiReplyError(Context, 404u, "run_not_found",
                 "The requested interactive run does not exist", NULL);
         if ( !MdoApiRunValue(&Info, NULL, 0u, false, &Data) )

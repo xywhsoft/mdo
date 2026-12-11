@@ -43,6 +43,7 @@ typedef struct MdoRunCleanup {
     xwork_run_state State;
     bool Failed;
     bool RestartOnCancel;
+    bool CancelRequested;
 } MdoRunCleanup;
 
 typedef struct MdoRunManagerState {
@@ -75,6 +76,7 @@ typedef struct MdoRunSnapshotItem {
 typedef enum MdoRunRestartState {
     MDO_RUN_RESTART_ACTIVE = 'r',
     MDO_RUN_RESTART_STOPPED = 's',
+    MDO_RUN_RESTART_CONTINUE = 'c',
     MDO_RUN_RESTART_SHUTDOWN = 'h'
 } MdoRunRestartState;
 
@@ -149,14 +151,13 @@ static bool MdoRunsRestartPath(cstr Project, cstr Session, bool Update,
 }
 
 static bool MdoRunsRestartReadFile(cstr Project, cstr Session, bool Update,
-    char Id[MDO_RUN_ID_CAPACITY], bool* Stopped, bool* Shutdown)
+    char Id[MDO_RUN_ID_CAPACITY], MdoRunRestartState* State)
 {
     char Path[MDO_SESSION_PATH_CAPACITY], Record[MDO_RUN_ID_CAPACITY + 1u];
     bool Exists = false;
     xfileinfo Info;
     Id[0] = '\0';
-    if (Stopped) *Stopped = false;
-    if (Shutdown) *Shutdown = false;
+    *State = 0;
     if (!MdoRunsRestartPath(Project, Session, Update, Path) ||
         !MdoHomeExternalStat(Path, &Exists, &Info)) return false;
     if (!Exists) return true;
@@ -168,27 +169,39 @@ static bool MdoRunsRestartReadFile(cstr Project, cstr Session, bool Update,
     bool Read = xrtReadFull(File, Record, Size, NULL);
     xrtClose(File);
     if (!Read || (Record[0] != MDO_RUN_RESTART_ACTIVE &&
-        Record[0] != MDO_RUN_RESTART_STOPPED && Record[0] != MDO_RUN_RESTART_SHUTDOWN) ||
+        Record[0] != MDO_RUN_RESTART_STOPPED && Record[0] != MDO_RUN_RESTART_CONTINUE &&
+        Record[0] != MDO_RUN_RESTART_SHUTDOWN) ||
         memchr(Record, 0, Size)) return false;
     Record[Size] = '\0';
     if (!MdoRunsIdValid(Record + 1, MDO_RUN_ID_CAPACITY)) return false;
     memcpy(Id, Record + 1, Size);
-    if (Stopped) *Stopped = Record[0] == MDO_RUN_RESTART_STOPPED;
-    if (Shutdown) *Shutdown = Record[0] == MDO_RUN_RESTART_SHUTDOWN;
+    *State = (MdoRunRestartState)Record[0];
     return true;
 }
 
 bool MdoRunRestartRead(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACITY],
     bool* Stopped, bool* Shutdown)
 {
-    return MdoRunsRestartReadFile(Project, Session, false, Id, Stopped, Shutdown);
+    MdoRunRestartState State;
+    bool Ok = MdoRunsRestartReadFile(Project, Session, false, Id, &State);
+    if (Stopped) *Stopped = State == MDO_RUN_RESTART_STOPPED || State == MDO_RUN_RESTART_CONTINUE;
+    if (Shutdown) *Shutdown = State == MDO_RUN_RESTART_SHUTDOWN;
+    return Ok;
+}
+
+bool MdoRunContinuePending(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACITY])
+{
+    MdoRunRestartState State;
+    return MdoRunsRestartReadFile(Project, Session, false, Id, &State) &&
+        State == MDO_RUN_RESTART_CONTINUE;
 }
 
 bool MdoRunUpdateRestartPending(cstr Project, cstr Session)
 {
     char Update[MDO_RUN_ID_CAPACITY], Run[MDO_RUN_ID_CAPACITY];
     bool Shutdown = false;
-    bool Pending = MdoRunsRestartReadFile(Project, Session, true, Update, NULL, NULL) &&
+    MdoRunRestartState State;
+    bool Pending = MdoRunsRestartReadFile(Project, Session, true, Update, &State) &&
         Update[0] && MdoRunRestartRead(Project, Session, Run, NULL, &Shutdown) &&
         Shutdown && !strcmp(Update, Run);
     if (!Pending) xrtClearError();
@@ -407,7 +420,8 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
         }
         MdoSessionInfo SessionInfo = {0}; SessionInfo.Size = sizeof(SessionInfo);
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
-            if (!RequestCancel && !(Items[i].RestartOnCancel && Items[i].State == XWORK_RUN_CANCELLED))
+            bool KeepStop = Items[i].CancelRequested && (!RecoveryKnown || RecoveryRequired);
+            if (!RequestCancel && !KeepStop && !(Items[i].RestartOnCancel && Items[i].State == XWORK_RUN_CANCELLED))
                 MdoRunsRestartClear(SessionInfo.ProjectId, SessionInfo.Id, Items[i].Id);
             MdoSessionOutcome Outcome = RequestCancel ? MDO_SESSION_OUTCOME_CANCELLED :
                 Items[i].State == XWORK_RUN_SUCCEEDED ? MDO_SESSION_OUTCOME_SUCCEEDED :
@@ -430,6 +444,10 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             Entry->Info.State = Items[i].State;
             Entry->Info.RecoveryKnown = RecoveryKnown;
             Entry->Info.RecoveryRequired = RecoveryRequired;
+            if (RecoveryKnown && !RecoveryRequired && Entry->Info.ContinuePending) {
+                Entry->Info.ContinuePending = false;
+                ++Entry->Info.ContinueRevision;
+            }
             Entry->Info.Terminal = true;
             Entry->Info.Finishing = false;
             Entry->Info.StorageWait = MDO_AGENT_STORAGE_READY;
@@ -555,6 +573,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Cleanup[CleanupCount].State = AgentInfo.Run.eState;
         Cleanup[CleanupCount].Failed = WaitResult != XWORK_RESULT_OK;
         Cleanup[CleanupCount].RestartOnCancel = Entry->RestartOnCancel;
+        Cleanup[CleanupCount].CancelRequested = Entry->Info.CancelRequested;
         ++CleanupCount;
         Entry->Finishing = true;
         Entry->Info.Finishing = true;
@@ -1190,8 +1209,8 @@ bool MdoRunSetNextModel(cstr RunId, cstr ModelId, cstr Reasoning, xwork_error* E
     return Ok;
 }
 
-bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
-    xwork_error* Error)
+static bool MdoRunRequestCancellation(const char* RunId, MdoRunInfo* Info,
+    bool UserStop, xwork_error* Error)
 {
     size_t Index;
     xcancel* Cancel = NULL;
@@ -1222,7 +1241,8 @@ bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
         MdoRunEntry* Entry = &g_MdoRuns.Entries[Index];
         MdoRunsRestartMark(&Entry->Info, MDO_RUN_RESTART_STOPPED);
         Entry->RestartOnCancel = false;
-        g_MdoRuns.Entries[Index].Info.CancelRequested = true;
+        Entry->Info.CancelRequested = true;
+        Entry->Info.UserStopped = UserStop;
         Cancel = xrtCancelRef(g_MdoRuns.Entries[Index].Cancel);
         if ( g_MdoRuns.Observer != NULL ) g_MdoRuns.Observer(g_MdoRuns.ObserverData);
     }
@@ -1238,6 +1258,82 @@ bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
         Info->Size = Size;
     }
     return true;
+}
+
+bool MdoRunCancel(const char* RunId, MdoRunInfo* Info, xwork_error* Error)
+{
+    return MdoRunRequestCancellation(RunId, Info, false, Error);
+}
+
+bool MdoRunStop(const char* RunId, MdoRunInfo* Info, xwork_error* Error)
+{
+    return MdoRunRequestCancellation(RunId, Info, true, Error);
+}
+
+bool MdoRunRequestContinue(cstr RunId, MdoRunInfo* Info, xwork_error* Error)
+{
+    xworkErrorInit(Error);
+    if (!g_MdoRuns.Lock || !MdoRunsIdValid(RunId, MDO_RUN_ID_CAPACITY) ||
+        !Info || Info->Size < sizeof(*Info)) return false;
+    xrtMutexLock(g_MdoRuns.Lock);
+    size_t Index = MdoRunsFindLocked(RunId);
+    bool Ok = false;
+    if (Index == SIZE_MAX) {
+        MdoRunsError(Error, XWORK_ERROR_INVALID_ARGUMENT, "The stopped run was not found");
+    } else {
+        MdoRunInfo* Run = &g_MdoRuns.Entries[Index].Info;
+        MdoRunRestartState State;
+        char Saved[MDO_RUN_ID_CAPACITY];
+        if (!Run->UserStopped || Run->GoalContinuation || (Run->RecoveryKnown && !Run->RecoveryRequired)) {
+            MdoRunsError(Error, XWORK_ERROR_CONTEXT, "There is no stopped turn to continue");
+        } else if (!MdoRunsRestartReadFile(Run->ProjectId, Run->SessionId, false, Saved, &State)) {
+            MdoRunsError(Error, XWORK_ERROR_IO, "Cannot read the stopped turn");
+        } else if (strcmp(Saved, RunId) || (State != MDO_RUN_RESTART_STOPPED && State != MDO_RUN_RESTART_CONTINUE)) {
+            MdoRunsError(Error, XWORK_ERROR_CONTEXT, "The stopped turn has changed");
+        } else if (State == MDO_RUN_RESTART_STOPPED && !MdoRunsRestartWrite(Run, MDO_RUN_RESTART_CONTINUE)) {
+            MdoRunsError(Error, XWORK_ERROR_IO, "Cannot save the continuation request");
+        } else {
+            if (!Run->ContinuePending) {
+                Run->ContinuePending = true;
+                Run->ContinueBlocked = false;
+                ++Run->ContinueRevision;
+            }
+            uint32 Size = Info->Size;
+            *Info = *Run;
+            Info->Size = Size;
+            Ok = true;
+            if (g_MdoRuns.Observer) g_MdoRuns.Observer(g_MdoRuns.ObserverData);
+        }
+    }
+    xrtMutexUnlock(g_MdoRuns.Lock);
+    return Ok;
+}
+
+void MdoRunFinishContinue(cstr Project, cstr Session, cstr RunId, bool Blocked)
+{
+    if (!g_MdoRuns.Lock) return;
+    xrtMutexLock(g_MdoRuns.Lock);
+    char Saved[MDO_RUN_ID_CAPACITY];
+    if (MdoRunContinuePending(Project, Session, Saved) && !strcmp(Saved, RunId)) {
+        if (Blocked) {
+            MdoRunInfo Stopped = {0};
+            snprintf(Stopped.ProjectId, sizeof(Stopped.ProjectId), "%s", Project);
+            snprintf(Stopped.SessionId, sizeof(Stopped.SessionId), "%s", Session);
+            snprintf(Stopped.Id, sizeof(Stopped.Id), "%s", RunId);
+            if (!MdoRunsRestartWrite(&Stopped, MDO_RUN_RESTART_STOPPED)) {
+                xrtMutexUnlock(g_MdoRuns.Lock);
+                return;
+            }
+        } else MdoRunsRestartClear(Project, Session, RunId);
+    }
+    size_t Index = MdoRunsFindLocked(RunId);
+    if (Index != SIZE_MAX) {
+        g_MdoRuns.Entries[Index].Info.ContinuePending = false;
+        g_MdoRuns.Entries[Index].Info.ContinueBlocked = Blocked;
+        ++g_MdoRuns.Entries[Index].Info.ContinueRevision;
+    }
+    if (g_MdoRuns.Observer) g_MdoRuns.Observer(g_MdoRuns.ObserverData);
+    xrtMutexUnlock(g_MdoRuns.Lock);
 }
 
 bool MdoRunManagerGetStatus(MdoRunManagerStatus* Status)

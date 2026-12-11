@@ -36,7 +36,7 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
         const originalFetch = window.fetch;
         window.fetch = async (url, options) => {
           const response = await originalFetch(url, options);
-          if (options?.method === "POST" && String(url).endsWith("/resume") && response.ok)
+          if (options?.method === "POST" && /\\/(resume|continue)$/.test(String(url)) && response.ok)
             resumeAcknowledged = true;
           return response;
         };
@@ -111,7 +111,8 @@ def check(packed: Path, browser: Path | None = None):
                 tool = ("pending-exec", "exec", {"argv": [sys.executable, "-c", "print('fixture')"]})
             if prompt == "queued original" and count == 1:
                 tool = ("saved-read", "read", {"path": "proof.txt"})
-            if ((prompt in {"standalone original", "replace original", "legacy original", "explicit stop", "composer stop fixture"} and count == 1) or
+            if ((prompt in {"standalone original", "replace original", "legacy original", "explicit stop", "composer stop fixture",
+                            "scheduled continue", "persisted continue"} and count == 1) or
                     (prompt == "queued original" and count == 2)):
                 gate.wait(30)
             if prompt == "queued original" and count == 3:
@@ -210,12 +211,32 @@ def check(packed: Path, browser: Path | None = None):
                 return state if state["terminal"] else None
             settled = wait(stopped_checkpoint, "Stop did not settle")
             assert settled["state"] == "cancelled" and settled["resume_required"] is True, settled
+
+            scheduled = session("Continue with held queue")
+            interrupted = run(scheduled, "scheduled continue")
+            wait(lambda: calls("scheduled continue") == 1, "The scheduled continuation fixture did not start")
+            enqueue(scheduled, "1", "after scheduled continue")
+            call("DELETE", "/runs/" + interrupted["id"])
+            accepted = call("POST", "/runs/" + interrupted["id"] + "/continue", expected=202)
+            assert accepted["continue_pending"] and accepted["user_stopped"], accepted
+            wait(lambda: calls("after scheduled continue") == 1, "The queue did not follow the stopped run's continuation")
+            assert calls("scheduled continue") == 2
+
+            persisted = session("Restore an accepted continuation")
+            persisted_run = run(persisted, "persisted continue")
+            wait(lambda: calls("persisted continue") == 1, "The persisted continuation fixture did not start")
+            call("DELETE", "/runs/" + persisted_run["id"])
+            marker = directory(persisted) / "run-restart"
+            assert marker.read_text() == "s" + persisted_run["id"]
             for path in (queued, standalone, unsafe):
                 assert (directory(path) / "run-restart").read_text().startswith("rrun-")
 
             first.kill()
             first.wait(timeout=5)
             gate.set()
+            # Emulate restart after the accepted intent was saved and before
+            # it was reserved by the dispatcher, using the same marker format.
+            marker.write_text("c" + persisted_run["id"], encoding="utf-8")
             # An earlier client already paused this queue after a restart.
             (directory(legacy) / "run-restart").unlink()
             old_queue = directory(legacy) / "queue.json"
@@ -231,6 +252,7 @@ def check(packed: Path, browser: Path | None = None):
                 and calls("legacy original") == 2, "The service did not automatically resume the managed queues")
             assert not calls("queued next")
             assert calls("standalone original") == calls("explicit stop") == 1
+            wait(lambda: calls("persisted continue") == 2, "The accepted continuation was lost across restart")
             uncertain = [row["content"] for row in history["uncertain tool"][1]
                          if row.get("tool_call_id") == "pending-exec"]
             assert len(uncertain) == 1 and "not_retried" in uncertain[0]

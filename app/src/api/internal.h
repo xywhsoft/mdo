@@ -256,6 +256,7 @@ bool MdoApiQueueRunRecordReserved(const char* ProjectId,
 bool MdoApiQueueStart(void);
 bool MdoApiGoalRoute(MdoApiContext* Context);
 void MdoApiQueueWake(void);
+void MdoApiQueueSchedule(cstr Project, cstr Session, bool Wake);
 typedef enum MdoApiPreconditionStatus {
     MDO_API_PRECONDITION_OK = 0,
     MDO_API_PRECONDITION_MISSING,
@@ -348,7 +349,7 @@ bool MdoApiQueueCaptureTryLock(void);
 void MdoApiQueueCaptureUnlock(void);
 /* A durable managed send owns the next input across cancellation/settlement. */
 bool MdoApiQueueContinuationPending(const char* ProjectId, const char* SessionId);
-void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run);
+void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run, cstr Previous);
 bool MdoApiRunStartRoute(MdoApiContext* pContext);
 bool MdoApiAttachmentsRoute(MdoApiContext* pContext);
 bool MdoApiUploadsRoute(MdoApiContext* pContext);
@@ -373,6 +374,7 @@ bool MdoAttachmentIdsExist(const char* Project, const char* Session,
 bool MdoAttachmentIdsWriteValue(xvalue* Object, const char Ids[4][33],
     size_t Count);
 bool MdoApiRunRoute(MdoApiContext* pContext);
+bool MdoApiRunContinueRoute(MdoApiContext* pContext);
 bool MdoApiRunModelRoute(MdoApiContext* pContext);
 bool MdoApiScheduleRoute(MdoApiContext* pContext);
 bool MdoApiScheduleEnabledRoute(MdoApiContext* pContext);

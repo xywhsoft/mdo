@@ -159,7 +159,7 @@ static bool MdoGoalWrite(const char* Project, const char* Session, MdoGoal* Goal
     size_t Length = 0u;
     str Json = Value ? xrtJsonStringify(Value, false, &Length) : NULL;
     bool Ok = Json && Length <= MDO_GOAL_FILE_LIMIT && MdoHomeAtomicWrite(Path, Json, Length, false);
-    if (Ok) MdoQueueSchedule(Project, Session, true);
+    if (Ok) MdoApiQueueSchedule(Project, Session, true);
     xrtFree(Json);
     xrtValueRelease(Value);
     return Ok;
@@ -515,7 +515,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     bool Started = MdoRunStartWithOutcome(&Options, NULL, &Error, &Attempted);
     MdoApiRecoveryUnit(&View);
     if (Started) {
-        if (QueueWaitRun) MdoApiQueueFollowRecovery(Run.Project, Run.Session, Run.Run);
+        if (QueueWaitRun) MdoApiQueueFollowRecovery(Run.Project, Run.Session, Run.Run, QueueWaitRun);
         return;
     }
     if (Attempted || !Run.Run[0]) return;
