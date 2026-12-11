@@ -8,6 +8,7 @@ import threading
 import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlencode
 
 from current_product_host import APP, product_http_config
 from test_api_runtime import ROOT, free_port, request, wait_ready
@@ -22,7 +23,7 @@ class QuickPeer(Peer):
         super().do_POST()
 
 
-def run(host, cc):
+def run(host, cc, browser=None):
     port = free_port()
     with tempfile.TemporaryDirectory(prefix="mcp-quick-", dir=ROOT / ".build") as raw, product_http_config(port) as config:
         base = Path(raw)
@@ -120,6 +121,23 @@ def run(host, cc):
             (rules / "mcp.json").write_text(json.dumps({"mcp:qa.quick-stdio": False}), encoding="utf-8")
             scopes = {row["id"]: row for row in call("GET", "/mcp/availability/mdo.default?project=default")}
             assert scopes["quick-stdio"]["restriction"] == "project", scopes
+            if browser:
+                for width in (1400, 390):
+                    query = urlencode({"mcp": base_url + f"/browser-{width}"})
+                    result = subprocess.run(
+                        ["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser),
+                         str(base / f"browser-{width}"), f"http://127.0.0.1:{port}/?{query}#/settings/mcp",
+                         str(width), str(base / f"mcp-{width}.png"),
+                         str(ROOT / "tests/mcp_quick_browser_driver.js"), "desktop"],
+                        capture_output=True, encoding="utf-8", timeout=50)
+                    assert result.returncode == 0 and json.loads(result.stdout)["passed"], (result.stdout, result.stderr)
+                    # Both viewports run the same real add/import interactions.
+                    record = next(row for row in call("GET", "/mcp/connections") if row["name"] == "Browser MCP fixture")
+                    call("POST", "/mcp/connections", dict(action="remove", id=record["id"], expected_revision=record["revision"]))
+                    directory_id = record["directory_id"]
+                    directory = call("GET", f"/extensions/mcp/{directory_id}")
+                    call("POST", f"/extensions/mcp/{directory_id}/actions",
+                         dict(action="remove", expected_revision=directory["revision"]))
             print("MCP quick add: public retry, observed HTTP 401, stdio argv, extension and connection writes passed")
         finally:
             stop_host(process)
@@ -131,5 +149,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", type=Path, required=True)
     parser.add_argument("--cc", default="E:/software/w64devkit/bin/gcc.exe")
+    parser.add_argument("--browser", type=Path)
     args = parser.parse_args()
-    run(args.host.resolve(), args.cc)
+    run(args.host.resolve(), args.cc, args.browser)

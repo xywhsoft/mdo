@@ -80,7 +80,7 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
       hide(); input.value = input.value.startsWith("/skill:") ? `/skill:${command.id} ` : `$${command.id} `;
       input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); return;
     }
-    if (command.argument_hint && !command.argument_hint.startsWith("[")) {
+    if (command.id !== "mcp" && command.argument_hint && !command.argument_hint.startsWith("[")) {
       hide(); input.value = `${command.name} `;input.dispatchEvent(new Event("input", { bubbles: true }));input.focus();return;
     }
     await executeValue(command.name);
