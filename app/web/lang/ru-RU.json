@@ -84,6 +84,8 @@
   "goal.changed": "Цель или диалог изменились. Откройте цель снова.",
   "goal.selectSession": "Выберите диалог или введите /goal и опишите цель.",
   "goal.state.active": "Ожидание",
+  "goal.state.waiting_turn": "Обработка сообщения чата",
+  "goal.state.waiting_queue": "Ожидание очереди сообщений",
   "goal.state.running": "Выполняется",
   "goal.state.paused": "Приостановлено",
   "goal.state.waiting": "Ожидание восстановления",

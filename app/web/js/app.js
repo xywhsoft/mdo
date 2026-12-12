@@ -3402,7 +3402,9 @@ export async function boot() {
       runsTimer = 0;
       // Keep reconciliation independent of both the live channel and slow
       // peripheral reads. Each lane still permits only one in-flight GET.
-      resourceRefresh?.request(["runs", "queue", "queueCapacity"]);
+      const names = ["runs", "queue", "queueCapacity"];
+      if (goals.active()) names.push("goals");
+      resourceRefresh?.request(names);
       scheduleRunsRefresh();
     }, outstanding ? 2500 : 8000);
   }

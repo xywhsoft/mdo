@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { createResourceRefresh } from "../app/web/js/features/shell/resource-refresh.js";
 import { runAwaitingRelease } from "../app/web/js/features/chat/run-finishing.js";
+import { goalStateKey } from "../app/web/js/features/chat/goals.js";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function clock() {
@@ -91,6 +92,7 @@ function fallbackFixture() {
     navigation:{get:()=>({projectId:"p",sessionId:"s"})},
     runsStore:{get:()=>({status:"ready",data:{active_runs:1}})},
     promptQueue:{hasUnsettled:()=>false},liveConnection:{isConnected:()=>true},
+    goals:{active:()=>false},
     submissionController:{hasCapacityWaits:()=>false},
     resourceRefresh:{request:names=>requests.push([...names])}});
   new vm.Script(fallback).runInContext(context);
@@ -103,6 +105,23 @@ test("actual application reconciles outstanding work even with healthy live conn
     ["runs","queue","queueCapacity"],["runs","queue","queueCapacity"]]);
   f.context.document.hidden=true;f.context.scheduleRunsRefresh();assert.equal(f.c.timers.size,0);
 });
+test("an active goal follows the run wait even if the live update was missed", async () => {
+  const f = fallbackFixture();
+  f.context.goals.active = () => true;
+  f.context.scheduleRunsRefresh();
+  await f.c.tick();
+  assert.deepEqual(f.requests, [["runs", "queue", "queueCapacity", "goals"]]);
+  const pending = { status: "active", resume_pending: true };
+  for (const [execution_state, key] of Object.entries({
+    waiting_queue: "goal.state.waiting_queue", waiting_turn: "goal.state.waiting_turn",
+    waiting_recovery: "goal.state.waiting", running: "goal.state.running",
+    waiting_request_limit: "recovery.waiting.requestLimit", waiting_allowance: "recovery.waiting.allowance",
+    waiting_quota_reset: "recovery.waiting.quotaReset", stopping: "task.stopping", finishing: "task.finishing",
+  })) assert.equal(goalStateKey({ ...pending, execution_state }), key);
+  assert.equal(goalStateKey({ ...pending, status: "paused", execution_state: "running" }), "goal.state.paused");
+  assert.equal(goalStateKey(pending), "recovery.continuing");
+});
+
 test("queued messages keep reconciliation alive without an active run; idle live view does no polling",async()=>{
   const f=fallbackFixture();f.context.runsStore.get=()=>({data:{active_runs:0}});
   f.context.scheduleRunsRefresh();assert.equal(f.c.timers.size,0);

@@ -593,6 +593,7 @@ select:focus-visible,
 .sdk-conversation-actions:empty, .sdk-conversation-views:empty { display: none; }
 .sdk-conversation-view { min-width: 0; }
 .run-status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.run-status[data-state="preparing"] > :last-child { max-width: min(24vw, 22em); overflow: hidden; text-overflow: ellipsis; }
 
 .conversation {
   position: relative;
@@ -950,7 +951,7 @@ select:focus-visible,
 .goal-summary { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; border: 0; background: transparent; text-align: start; color: var(--ink); cursor: pointer; }
 .goal-summary span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goal-summary .icon { flex: 0 0 auto; }
-.goal-status { color: var(--muted); font-size: 11px; }
+.goal-status { color: var(--muted); font-size: 11px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goal-bar .secondary-button { white-space: nowrap; }
 .goal-details { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
 .composer-project-row .composer-project { width: auto; min-width: 124px; max-width: min(240px, 100%); height: 34px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); color: var(--ink); font-size: 12px; font-weight: 500; text-overflow: ellipsis; }

@@ -84,6 +84,8 @@
   "goal.changed": "目标或会话已变化，请重新打开。",
   "goal.selectSession": "请先选择会话，或用 /goal 加目标文字新建。",
   "goal.state.active": "等待空闲",
+  "goal.state.waiting_turn": "正在处理会话消息",
+  "goal.state.waiting_queue": "等待消息队列",
   "goal.state.running": "执行中",
   "goal.state.paused": "已暂停",
   "goal.state.waiting": "等待恢复",

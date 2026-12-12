@@ -33,6 +33,7 @@ def check(host):
         "invalid criteria": ({"criteria": 17}, "goal.create criteria must be text"),
     }
     retry_attempts = 0
+    requested_continue = False
     release = threading.Event()
     release.set()
     allow_forbidden_fixture = threading.Event()
@@ -42,7 +43,7 @@ def check(host):
             pass
 
         def do_POST(self):
-            nonlocal retry_attempts
+            nonlocal retry_attempts, requested_continue
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             current = payload["messages"][-1]
             content = current.get("content", "")
@@ -70,6 +71,16 @@ def check(host):
             calls.append((content, bool(goal_tool)))
             wire_models.append(payload["model"])
             release.wait(20)
+            if content == "继续" and not requested_continue:
+                requested_continue = True
+                data = b'{"error":{"code":"quota_exceeded","message":"Request quota reached"}}'
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Retry-After", "1")
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if forbidden_fixture and current["role"] == "tool" and not allow_forbidden_fixture.is_set():
                 data = b'{"error":{"code":"invalid_api_key","message":"Fixture HTTP 403"}}'
                 self.send_response(403)
@@ -219,6 +230,8 @@ def check(host):
                     wait_for(lambda: len(calls) > before, "Original model did not start")
                     run = next(item for item in call("GET", "/runs")[0]["data"]["items"]
                                if item["goal_continuation"] and not item["terminal"])
+                    executing = call("GET", complete + "/goal")[0]["data"]
+                    assert executing["execution_state"] == "running" and executing["running"], executing
                     call("PUT", "/runs/" + run["id"] + "/model", {
                         "model_id": "fixture-second", "reasoning_effort": "none",
                         "permission_profile": "balanced",
@@ -276,6 +289,43 @@ def check(host):
                         assert not rejected["success"] and message in rejected["text"], rejected
                         absent = state(invalid, "none")
                         assert absent and absent["generation"] == 0, absent
+
+                    staged = session("Wait for a staged input")
+                    before = len(calls)
+                    call("POST", staged + "/queue", {"id": "b" * 32, "text": "Staged only",
+                         "first": False, "stage": True, "managed": True}, 201)
+                    create(staged, "staged fixture", token_budget=15)
+                    _, headers = call("GET", staged + "/goal")
+                    call("PUT", staged + "/goal", {"action": "pause"}, etag=headers["etag"])
+                    resume(staged)
+                    held = state(staged, "active")
+                    assert held and held["execution_state"] == "waiting_queue" and not held["resume_pending"], held
+                    call("POST", staged + "/queue/" + "b" * 32 + "/cancel")
+                    wait_for(lambda: state(staged, "budget_limited"), "Cancelled staged input stalled the goal")
+                    assert len(calls) == before + 1 and calls[before][0].startswith("Continue the active goal")
+
+                    follow = session("Goal follows an ordinary user message")
+                    before = len(calls)
+                    release.clear()
+                    call("POST", follow + "/runs", {"prompt": "继续"}, 202)
+                    wait_for(lambda: len(calls) > before, "Ordinary turn did not start")
+                    create(follow, "follow fixture", token_budget=15)
+                    _, headers = call("GET", follow + "/goal")
+                    call("PUT", follow + "/goal", {"action": "pause"}, etag=headers["etag"])
+                    resume(follow)
+                    held = state(follow, "active")
+                    assert held and held["execution_state"] == "waiting_turn", held
+                    assert not held["running"] and not held["reason"] and not held["resume_pending"], held
+                    release.set()
+                    wait_for(lambda: call("GET", follow + "/goal")[0]["data"]["execution_state"]
+                             == "waiting_quota_reset", "Quota wait was hidden by resume_requested")
+                    followed = wait_for(lambda: state(follow, "budget_limited"), "No automatic handoff")
+                    assert followed["rounds"] == 1 and followed["tokens"] == 15, followed
+                    assert len(calls) == before + 3 and [c[0] for c in calls[before:before+2]] == ["继续"] * 2, calls[before:]
+                    assert calls[before + 2][0].startswith("Continue the active goal")
+                    events = call("GET", follow + "/events")[0]["data"]["items"]
+                    assert sum(e.get("text") == "继续" for e in events) == 1
+                    assert sum(bool(e.get("goal_continuation")) for e in events) == 1
 
                     priority = session("Queue priority")
                     before = len(calls)

@@ -134,9 +134,9 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             port=free_port();config=site/'xs.json'
             config.write_text(json.dumps({'services':[{'enabled':True,'class':'http','name':'mdo','ip':'127.0.0.1','port':port,
                 'host_default':{'enabled':True,'name':'mdo','path':'web','devlang':'c','devfile':'generated/mdo_unity.c'}}]}))
-            def call(method,path,body=None,expected=200):
+            def call(method,path,body=None,expected=200,etag=None):
                 status,_,data=request(port,method,'/api/v1'+path,body=json.dumps(body).encode() if body is not None else None,
-                                      headers={'Content-Type':'application/json'})
+                                      headers={'Content-Type':'application/json',**({'If-Match':etag} if etag else {})})
                 result=json.loads(data);assert status==expected,(path,status,result)
                 return result.get('data',result)
             log=base/'native.log'
@@ -170,10 +170,20 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 print(log.read_text(encoding='utf-8',errors='replace')[-7000:])
                 raise AssertionError('initial model request did not start')
             if args.request_quota:
+                def goal_action(action,**fields):
+                    _,headers,_=request(port,'GET','/api/v1'+path+'/goal')
+                    return call('PUT',path+'/goal',dict(action=action,**fields),etag=headers['etag'])
+                goal_action('create',objective='Follow the user turn')
+                goal_action('pause')
+                goal_action('resume')
                 RecoveryService.advance.set()
                 for stage in ('waiting_quota_reset','waiting_request_limit'):
                     live=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['execution_state']==stage else None))
                     assert not live['terminal'] and live['state']=='running',live
+                    goal=call('GET',path+'/goal')
+                    assert goal['status']=='active' and goal['execution_state']==stage,goal
+                    assert not any(goal[k] for k in ('running','resume_pending','round_pending','reason')),goal
+                assert goal_action('pause')['execution_state']=='paused'
                 done=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['terminal'] else None))
                 assert done['execution_state']=='succeeded',done
                 events=session_events(port,'/api/v1'+path)

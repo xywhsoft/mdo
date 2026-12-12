@@ -84,6 +84,8 @@
   "goal.changed": "The goal or conversation has changed. Reopen it to continue.",
   "goal.selectSession": "Select a conversation, or enter /goal followed by an objective.",
   "goal.state.active": "Waiting for idle",
+  "goal.state.waiting_turn": "Processing a chat message",
+  "goal.state.waiting_queue": "Waiting for queued messages",
   "goal.state.running": "Running",
   "goal.state.paused": "Paused",
   "goal.state.waiting": "Waiting for recovery",

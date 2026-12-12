@@ -61,28 +61,27 @@ static bool MdoGoalPath(char Path[MDO_SESSION_PATH_CAPACITY], const char* Projec
     return Length > 0 && (size_t)Length < MDO_SESSION_PATH_CAPACITY;
 }
 
-static xvalue* MdoGoalValue(const MdoGoal* Goal, bool Storage)
+static xvalue* MdoGoalValue(const MdoGoal* Goal, const char* Activity)
 {
-    MdoRunInfo Run = {.Size = sizeof(Run)};
-    bool Found = !Storage && Goal->Run[0] && MdoRunGetInfo(Goal->Run, &Run);
-    bool Running = Found && !Run.Terminal && !Run.CancelRequested && !Run.Finishing &&
-        Run.State == XWORK_RUN_RUNNING;
-    bool Resuming = Goal->Status == MDO_GOAL_ACTIVE && !Running &&
-        (!strcmp(Goal->Reason, "resume_requested") || (Found && Run.Resume && !Run.Terminal && !Run.Finishing));
+    bool Storage = !Activity;
+    bool Running = !Storage && !strcmp(Activity, "running");
+    bool Resuming = !Storage && Goal->Status == MDO_GOAL_ACTIVE && !strcmp(Activity, "waiting_recovery");
+    bool HideRequest = !Storage && !Resuming && !strcmp(Goal->Reason, "resume_requested");
     xvalue* Value = xrtValueObject();
     bool Ok = Value && MdoApiValueSetString(Value, "status", MdoGoalStatuses[Goal->Status]) &&
         MdoApiValueSetString(Value, "objective", Goal->Objective) &&
         MdoApiValueSetString(Value, "criteria", Goal->Criteria) &&
         MdoApiValueSetString(Value, "evidence", Goal->Evidence) &&
         MdoApiValueSetString(Value, "next_step", Goal->Next) &&
-        MdoApiValueSetString(Value, "reason", Goal->Reason) &&
+        MdoApiValueSetString(Value, "reason", HideRequest ? "" : Goal->Reason) &&
         MdoApiValueSetUInt(Value, "generation", Goal->Generation) &&
         MdoApiValueSetUInt(Value, "revision", Goal->Revision) &&
         MdoApiValueSetUInt(Value, "rounds", Goal->Rounds) &&
         MdoApiValueSetUInt(Value, "tokens", Goal->Tokens) &&
         MdoApiValueSetUInt(Value, "token_budget", Goal->Budget) &&
         MdoApiValueSetBool(Value, "running", Storage ? Goal->Run[0] != 0 : Running) &&
-        (Storage || (MdoApiValueSetBool(Value, "resume_pending", Resuming) &&
+        (Storage || (MdoApiValueSetString(Value, "execution_state", Activity) &&
+            MdoApiValueSetBool(Value, "resume_pending", Resuming) &&
             MdoApiValueSetBool(Value, "round_pending", Goal->Run[0] != 0)));
     if (Ok && Storage) Ok = MdoApiValueSetUInt(Value, "schema_version", 1u) &&
         MdoApiValueSetString(Value, "run", Goal->Run) &&
@@ -156,7 +155,7 @@ static bool MdoGoalWrite(const char* Project, const char* Session, MdoGoal* Goal
     char Path[MDO_SESSION_PATH_CAPACITY];
     if (Goal->Revision >= UINT64_C(9007199254740991) || !MdoGoalPath(Path, Project, Session)) return false;
     ++Goal->Revision;
-    xvalue* Value = MdoGoalValue(Goal, true);
+    xvalue* Value = MdoGoalValue(Goal, NULL);
     size_t Length = 0u;
     str Json = Value ? xrtJsonStringify(Value, false, &Length) : NULL;
     bool Ok = Json && Length <= MDO_GOAL_FILE_LIMIT && MdoHomeAtomicWrite(Path, Json, Length, false);
@@ -307,20 +306,20 @@ static void MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
     MdoGoalReleaseRound(Goal);
 }
 
-static bool MdoGoalQueueAllows(const MdoGoalRun* Run)
+static cstr MdoGoalQueueBlock(const MdoGoalRun* Run)
 {
     char Path[MDO_SESSION_PATH_CAPACITY];
-    if (!MdoQueueRunPath(Path, Run->Project, Run->Session)) return false;
+    if (!MdoQueueRunPath(Path, Run->Project, Run->Session)) return "waiting_storage";
     MdoQueue Queue;
-    bool Ok = MdoQueueRead(Path, Run->Project, Run->Session, &Queue) &&
-        (MdoQueueIdleForGoal(&Queue) ||
+    if (!MdoQueueRead(Path, Run->Project, Run->Session, &Queue)) return "waiting_storage";
+    bool Ok = MdoQueueIdleForGoal(&Queue) ||
          ((Run->Recover || Run->ManualResume) && Run->QueueWaitRun && Queue.Managed && Queue.Count &&
           Queue.Items[0].State == MDO_QUEUE_PENDING && Queue.Paused &&
           !Queue.CancelRunId[0] && (!strcmp(Queue.Error, "queue_previous_run_unknown") ||
              (Run->ManualResume && !strcmp(Queue.Error, "queue_stopped"))) &&
-          (!Queue.LastRunId[0] || !strcmp(Queue.LastRunId, Run->QueueWaitRun))));
+          (!Queue.LastRunId[0] || !strcmp(Queue.LastRunId, Run->QueueWaitRun)));
     MdoQueueRelease(&Queue);
-    return Ok;
+    return Ok ? NULL : "waiting_queue";
 }
 
 static bool MdoGoalCanStart(const MdoGoal* Goal, const MdoGoalRun* Run)
@@ -331,7 +330,7 @@ static bool MdoGoalCanStart(const MdoGoal* Goal, const MdoGoalRun* Run)
             !strcmp(Goal->Reason, "interrupted")));
     return Ready && Goal->Generation == Run->Generation &&
         (!Goal->Member || Goal->Member == MdoAccountMemberIdentity()) &&
-        MdoGoalQueueAllows(Run);
+        !MdoGoalQueueBlock(Run);
 }
 
 static bool MdoGoalReserve(void* Value, const char* RunId, xwork_error* Error)
@@ -400,6 +399,33 @@ static bool MdoGoalRecoverable(const MdoGoal* Goal)
 {
     return Goal->Status == MDO_GOAL_WAITING && !Goal->RecoveryChecked &&
         Goal->InterruptedRun[0] && !strcmp(Goal->Reason, "interrupted");
+}
+
+/* A user turn can own this session while the goal has no bound round. Its
+ * wait takes precedence over a saved resume request, without charging that
+ * turn to the goal or submitting the user's input again. Never persist this
+ * projection, or resolve the queue while a live turn owns the session. */
+static xvalue* MdoGoalPublicValue(const MdoGoal* Goal, cstr Project, cstr Session)
+{
+    if (Goal->Status != MDO_GOAL_ACTIVE)
+        return MdoGoalValue(Goal, Goal->Status == MDO_GOAL_WAITING ?
+            "waiting_recovery" : MdoGoalStatuses[Goal->Status]);
+    MdoRunInfo Run = {.Size = sizeof(Run)};
+    if (MdoRunGetActive(Project, Session, &Run)) {
+        cstr Activity = MdoRunActivity(&Run);
+        if (!strcmp(Activity, "running") && strcmp(Goal->Run, Run.Id)) Activity = "waiting_turn";
+        if (!strcmp(Activity, "starting") && Run.Resume) Activity = "waiting_recovery";
+        return MdoGoalValue(Goal, Activity);
+    }
+    if (Goal->Run[0]) return MdoGoalValue(Goal, "finishing");
+    MdoGoalRun Pending = {.Project = Project, .Session = Session,
+        .ManualResume = MdoGoalResumeRequested(Goal),
+        .QueueWaitRun = Goal->InterruptedRun[0] ? Goal->InterruptedRun : NULL};
+    xrtMutexLock(g_MdoQueueLock);
+    cstr Block = MdoGoalQueueBlock(&Pending);
+    xrtMutexUnlock(g_MdoQueueLock);
+    return MdoGoalValue(Goal, Block ? Block :
+        Pending.ManualResume ? "waiting_recovery" : "active");
 }
 
 static bool MdoGoalOwnsQueueRecovery(const MdoSessionInfo* Session, const char* InterruptedRun)
@@ -534,7 +560,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
         MdoGoalReleaseRound(&Goal);
         if (Goal.Status == MDO_GOAL_ACTIVE && Goal.Generation == Run.Generation &&
             (!Goal.Member || Goal.Member == MdoAccountMemberIdentity()) &&
-            !MdoApiRecoveryRetryable(&Error) && MdoGoalQueueAllows(&Run)) {
+            !MdoApiRecoveryRetryable(&Error) && !MdoGoalQueueBlock(&Run)) {
             MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING,
                 Run.Recover || !strcmp(Error.sMessage, "goal_recovery_required") ? "interrupted" : "start_unavailable");
         }
@@ -663,7 +689,7 @@ bool MdoApiGoalRoute(MdoApiContext* Context)
     if (Failure)
         return MdoApiReplyError(Context, Failure, "goal_unavailable", "The goal could not be read or saved", NULL);
     if (Write) MdoGoalChanged();
-    return MdoApiReplySuccessTakeRevision(Context, 200u, MdoGoalValue(&Goal, false), Goal.Revision);
+    return MdoApiReplySuccessTakeRevision(Context, 200u, MdoGoalPublicValue(&Goal, Project, Session), Goal.Revision);
 }
 
 typedef struct MdoGoalToolBinding {
@@ -826,7 +852,7 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
     xrtMutexUnlock(g_MdoQueueLock);
     xrtValueRelease(Input);
     if (Changed) MdoGoalChanged();
-    xvalue* View = Failure ? NULL : MdoGoalValue(&Goal, false);
+    xvalue* View = Failure ? NULL : MdoGoalPublicValue(&Goal, Run->Project, Run->Session);
     char* Json = View ? xrtJsonStringify(View, false, NULL) : NULL;
     bool Ok = xworkToolOutputSet(Output, Json != NULL, Json ? Json : Failure ? Failure : "The goal result could not be encoded");
     xrtFree(Json);

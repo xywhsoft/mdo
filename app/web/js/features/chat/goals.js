@@ -1,6 +1,22 @@
 import { api, resourceId } from "../../api/client.js";
 import { setUiText, subscribeLocale, t } from "../../i18n.js";
 import { errorMessage, toast } from "../../utils/dom.js";
+import { modelWaitKey } from "./model-retry.js";
+
+const activityKeys = {
+  waiting_turn: "goal.state.waiting_turn", waiting_queue: "goal.state.waiting_queue",
+  waiting_recovery: "goal.state.waiting", waiting_disk_full: "recovery.waiting.diskFull",
+  starting: "submission.preparing", stopping: "task.stopping", finishing: "task.finishing",
+  running: "goal.state.running",
+};
+
+export function goalStateKey(goal) {
+  if (goal.status !== "active") return `goal.state.${goal.status}`;
+  const state = goal.execution_state;
+  if (Object.hasOwn(activityKeys, state)) return activityKeys[state];
+  return modelWaitKey(state) || (goal.running ? "goal.state.running" :
+    goal.resume_pending ? "recovery.continuing" : "goal.state.active");
+}
 
 export function createGoals({ ensureSession, canWrite, onChanged }) {
   const find = id => document.getElementById(id);
@@ -12,8 +28,7 @@ export function createGoals({ ensureSession, canWrite, onChanged }) {
   let editSnapshot = null;
 
   function stateText(goal) {
-    if (goal.resume_pending) return t("recovery.continuing");
-    return t(`goal.state.${goal.status === "active" && goal.running ? "running" : goal.status}`);
+    return t(goalStateKey(goal));
   }
 
   function detail(node, text) {
@@ -28,6 +43,7 @@ export function createGoals({ ensureSession, canWrite, onChanged }) {
     if (exists) {
       setUiText(summary, goal.objective);
       setUiText(status, stateText(goal));
+      status.title = stateText(goal);
       toggle.hidden = goal.status === "complete";
       toggle.disabled = saving || !canWrite();
       setUiText(toggle, t(goal.status === "active" ? "goal.pause" : "goal.resume"));
@@ -150,6 +166,7 @@ export function createGoals({ ensureSession, canWrite, onChanged }) {
 
   return {
     select,
+    active: () => snapshot?.data.status === "active",
     refresh: () => load().catch(() => {}),
     async command(raw, scope) {
       const text = raw.trim();
