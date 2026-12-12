@@ -46,6 +46,8 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
         MdoApiValueSetString(Item, "reasoning_effort",
             Info->ReasoningEffort) &&
         MdoApiValueSetString(Item, "state", MdoApiRunStateName(Info->State)) &&
+        MdoApiValueSetString(Item, "execution_state", Info->Terminal ?
+            MdoApiRunStateName(Info->State) : MdoRunActivity(Info)) &&
         MdoApiValueSetString(Item, "result",
             Info->Terminal ? MdoApiRunResultName(Info->Result) : "pending") &&
         MdoApiValueSetString(Item, "error_code",

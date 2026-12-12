@@ -50,6 +50,7 @@ import { todoStore, selectTodo, clearTodo } from "./state/todo.js";
 import { createTimelineView } from "./features/chat/timeline.js";
 import { createQueueGate } from "./features/chat/queue-gate.js";
 import { runAwaitingRelease, runStorageWaitKey } from "./features/chat/run-finishing.js";
+import { modelWaitKey } from "./features/chat/model-retry.js";
 import { createResourceRefresh } from "./features/shell/resource-refresh.js";
 import { createRunStopController, resolvesRunStopError, createRunObservation, applySubmissionCancellation } from "./features/chat/run-stop-controller.js";
 import { createRunPollRead } from "./features/chat/run-poll-read.js";
@@ -1719,8 +1720,8 @@ export async function boot() {
     const pending = !activeRun && !recovery && submissionTimeline?.pending().find(row =>
       !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error);
     const handoff = selectedModelHandoff();
-    const storageWait = runStorageWaitKey(activeRun);
-    runStatus.dataset.state = handoff || pending || recovery?.busy || recovery?.checking || storageWait ? "preparing" : recovery ? "cancelled" : shown.state;
+    const wait = runStorageWaitKey(activeRun) || modelWaitKey(activeRun?.execution_state);
+    runStatus.dataset.state = handoff || pending || recovery?.busy || recovery?.checking || wait ? "preparing" : recovery ? "cancelled" : shown.state;
     writeUiText(runStatus.lastElementChild, handoff ? uiMessage("profile.switching") : pending
       ? uiMessage(pending.displayPhase === "stopping" ? "submission.stopping" :
           pending.displayPhase === "unconfirmed" ? "submission.confirming" :
@@ -1729,7 +1730,7 @@ export async function boot() {
       : stopPhase === "waiting" ? uiMessage("shell.stopWaiting", {}, "连接恢复后停止任务")
       : recovery?.busy ? uiMessage("recovery.continuing")
       : stopPhase || activeRun?.cancel_requested ? uiMessage("task.stopping", {}, "正在停止…")
-      : storageWait ? uiMessage(storageWait)
+      : wait ? uiMessage(wait)
       : activeRun?.finishing || runAwaitingRelease(activeRun, timelineStore.get().data)
         ? uiMessage("task.finishing", {}, "正在结束上一轮…") : recovery?.checking
           ? uiMessage("recovery.checking") : recovery

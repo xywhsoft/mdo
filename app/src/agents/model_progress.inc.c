@@ -13,7 +13,19 @@ typedef struct MdoAgentRouteRecovery {
     MdoAgentModelProgress Progress;
     MdoAgentOwner* Owner;
     bool Replace;
+    bool TrackWait, Waiting;
 } MdoAgentRouteRecovery;
+
+/* Model completion supplies static product codes only. Never retain the
+ * provider's message or a pointer into the per-attempt error. */
+static void MdoAgentsSetModelWait(MdoAgentRouteRecovery* Recovery, const char* Kind)
+{
+    if (!Recovery->TrackWait) return;
+    xrtMutexLock(Recovery->Owner->InstanceLock);
+    Recovery->Owner->ModelWait = Kind;
+    Recovery->Waiting = Kind != NULL;
+    xrtMutexUnlock(Recovery->Owner->InstanceLock);
+}
 
 static bool MdoAgentsReplaceRequest(void* User)
 {
@@ -82,6 +94,7 @@ static bool MdoAgentsRetryProgress(void* User, const xllm_error* Error, const ch
 {
     MdoAgentRouteRecovery* Recovery = User;
     MdoAgentModelProgress* Progress = &Recovery->Progress;
+    MdoAgentsSetModelWait(Recovery, DelayMs ? (WaitKind ? WaitKind : "retrying") : NULL);
     if (!Progress->Emit) return true;
     xwork_event Event = Progress->Identity;
     Event.eKind = MDO_AGENT_EVENT_MODEL_RETRY;

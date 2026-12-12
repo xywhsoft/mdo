@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { eventsToTimeline } from "../app/web/js/features/chat/timeline.js";
-import { modelRetryCopy, updateModelRetryCountdowns } from "../app/web/js/features/chat/model-retry.js";
+import { modelRetryCopy, modelWaitKey, updateModelRetryCountdowns } from "../app/web/js/features/chat/model-retry.js";
 import { loadLocale } from "../app/web/js/i18n.js";
 
 const event = (kind, id, fields = {}) => ({ kind, event_id: id, run_id: "a",
@@ -20,6 +20,17 @@ test("repeated failures update one notice; starting another attempt is not recov
   assert.equal(items[0].retryWaiting, false);
   assert.equal(items[0].sourceEventId, 3);
   assert.equal(items[0].state, "running");
+});
+
+test("run wait labels match the timeline and clear on the next attempt", () => {
+  assert.equal(modelWaitKey("waiting_request_limit"), "recovery.waiting.requestLimit");
+  assert.equal(modelWaitKey("waiting_allowance"), "recovery.waiting.allowance");
+  assert.equal(modelWaitKey("running"), "");
+  const item = { httpStatus: 429, waitKind: "waiting_request_limit", errorKind: "daily_request_limit",
+    retryWaiting: true, retryAt: 10000, attempts: 2 };
+  const connecting = modelRetryCopy({ ...item, retryWaiting: false });
+  assert.notEqual(modelRetryCopy(item).title, connecting.title);
+  assert.doesNotMatch(connecting.detail, /daily request limit|每日请求/);
 });
 
 test("only nonempty model output or a completed model call removes its notice", () => {

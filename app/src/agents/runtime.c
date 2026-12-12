@@ -97,6 +97,7 @@ typedef struct MdoAgentModelProgress MdoAgentModelProgress;
 typedef struct MdoAgentOwner {
     xatomic32 Refs;
     xatomic32 StorageWait;
+    const char* ModelWait; /* Root call only, guarded by InstanceLock. */
     xwork_runtime* Runtime;
     MdoProjectLease* ProjectLease;
     MdoApprovalScope* ApprovalScope;
@@ -584,6 +585,7 @@ static xllm_result MdoAgentsComplete(void* UserData,
     xrtMutexUnlock(Owner->InstanceLock);
     MdoModelRetryObserver Observer = {.Notify = MdoAgentsRetryProgress, .UserData = &Recovery,
         .WaitForRecovery = RetainRecovery && !Recovery.Progress.Identity.uAgentDepth};
+    Recovery.TrackWait = Observer.WaitForRecovery && (!Instance || Instance->Agent == Owner->RootAgent);
     if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)
         Observer.ReplaceRequest = MdoAgentsReplaceRequest;
     xrtMutexLock(Owner->RouteLock);
@@ -617,6 +619,9 @@ static xllm_result MdoAgentsComplete(void* UserData,
             return XLLM_RESULT_ERROR;
         }
         Result = MdoAgentsRouteComplete(Owner, Match, Projected, Callbacks, Response, Error, &Observer);
+        /* Cancellation, route replacement and failed event writes can all
+         * leave the wait loop without a zero-delay retry notification. */
+        if (Recovery.Waiting) MdoAgentsSetModelWait(&Recovery, NULL);
         xllmRequestUnit(&Storage);
         if (!Recovery.Replace) return Result;
         Recovery.Replace = false;
@@ -2553,6 +2558,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     MdoAgentOwner* Owner = Run->Session->Owner;
     Info->StorageWait = (MdoAgentStorageWait)xrtAtomic32Load(&Owner->StorageWait, XMEMORY_ACQUIRE);
     xrtMutexLock(Owner->InstanceLock);
+    Info->ModelWait = Owner->ModelWait;
     if (Owner->LiveRoute) {
         Info->ModelId = Owner->LiveRoute->ModelId;
         Info->WireModel = Owner->LiveRoute->WireModel;

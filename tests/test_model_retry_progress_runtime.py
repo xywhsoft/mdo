@@ -82,13 +82,14 @@ static bool Access(xcancel* Cancel,uint64 Deadline,MdoModelOnlineAccess* Out){
 }
 static void ReleaseAccess(MdoModelOnlineAccess* Out,int Status){(void)Out;(void)Status;}
 void ServiceInit(XS_HostInfo* Host){
-    (void)Host;MdoAgentOwner Owner={0};Owner.RouteLock=xrtMutexCreate();
+    (void)Host;MdoAgentOwner Owner={0};Owner.RouteLock=xrtMutexCreate();Owner.InstanceLock=xrtMutexCreate();
     Seen S={0};S.Agent=11;S.Run=21;Owner.ExternalEvent=Collect;Owner.ExternalEventData=&S;
     xwork_event Start={0};Start.eKind=XWORK_EVENT_MODEL_START;Start.uAgentId=11;
     Start.uRunId=21;Start.uAgentTurn=7;
     MdoAgentsProgressOwnerEvent(&Owner,&Start);
-    MdoAgentModelProgress Progress={0};MdoAgentsProgressSnapshot(&Owner,&Progress);
-    MdoModelRetryObserver Observer={MdoAgentsRetryProgress,&Progress};
+    MdoAgentRouteRecovery Recovery={.Owner=&Owner,.TrackWait=true};
+    MdoAgentsProgressSnapshot(&Owner,&Recovery.Progress);
+    MdoModelRetryObserver Observer={MdoAgentsRetryProgress,&Recovery};
     xllm_request Request;xllmRequestInit(&Request);xllm_error Error;xllm_response* Response=NULL;
     xllm_hooks Hooks={0};Hooks.pOnRetry=RetryHook;Hooks.pUserData=&S;Request.pHooks=&Hooks;
     xllm_result Result=MdoModelsComplete(NULL,&Request,NULL,&Response,&Error,true,Attempt,&S,&Observer,NULL,0);
@@ -99,13 +100,14 @@ void ServiceInit(XS_HostInfo* Host){
     Seen Other={0};Other.Agent=12;Other.Run=22;
     MdoAgentRun Run={0};Run.Session=&Session;Run.ExternalEvent=Collect;Run.ExternalEventData=&Other;
     Start.uAgentId=12;Start.uRunId=22;MdoAgentsProgressRunEvent(&Run,&Start);
-    MdoAgentModelProgress OtherProgress={0};MdoAgentsProgressSnapshot(&Owner,&OtherProgress);
+    MdoAgentRouteRecovery Child={.Owner=&Owner};
+    MdoAgentsProgressSnapshot(&Owner,&Child.Progress);
     xllmErrorInit(&Error);Error.eCode=XLLM_ERROR_RATE_LIMIT;Error.iHttpStatus=429;
-    MdoAgentsRetryProgress(&OtherProgress,&Error,NULL,2,20);
-    printf("isolation=%u\n",Other.Waiting==1&&!Other.Bad&&S.Waiting==2);
+    MdoAgentsRetryProgress(&Child,&Error,NULL,2,20);
+    printf("isolation=%u\n",Other.Waiting==1&&!Other.Bad&&S.Waiting==2&&!Owner.ModelWait);
     Start.eKind=XWORK_EVENT_MODEL_DONE;MdoAgentsProgressRunEvent(&Run,&Start);
-    MdoAgentsProgressSnapshot(&Owner,&OtherProgress);
-    printf("nested_restore=%u\n",OtherProgress.Identity.uAgentId==11);
+    MdoAgentsProgressSnapshot(&Owner,&Child.Progress);
+    printf("nested_restore=%u\n",Child.Progress.Identity.uAgentId==11);
     /* Stop during the waiting notice must not announce or run a next attempt. */
     S.Attempts=S.Waiting=S.Connecting=S.Replayed=S.Api=S.Hooks=0;
     S.Cancel=xrtCancelCreate();S.CancelOnRetry=true;Request.pCancel=S.Cancel;
@@ -158,7 +160,7 @@ void ServiceInit(XS_HostInfo* Host){
             MdoModelCatalogRelease(Owner.Models);Owner.Models=MdoModelCatalogSnapshot();Route.ModelId="mdo-online.retry-online";
         }
         Response=NULL;
-        Result=MdoAgentsRouteComplete(&Owner,&Route,&Request,NULL,&Response,&Error);
+        Result=MdoAgentsRouteComplete(&Owner,&Route,&Request,NULL,&Response,&Error,&Observer);
         printf("http_%s=%u waiting=%u connecting=%u replay=%u api=%u bad=%u\n",
             Online?"online":"configured",Result==XLLM_RESULT_OK,S.Waiting,S.Connecting,S.Replayed,S.Api,S.Bad);
         if(Result!=XLLM_RESULT_OK)printf("http_error=%s kind=%s\n",Error.sMessage,MdoModelErrorKind(&Error));
@@ -166,7 +168,7 @@ void ServiceInit(XS_HostInfo* Host){
     }
     MdoModelManagerSetOnlineAuthority(NULL);xllmClientDestroy(Route.Client);
     MdoModelCatalogRelease(Owner.Models);if(Ready){MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();}
-    MdoAgentsProgressUnit(&Owner);xrtMutexDestroy(Owner.RouteLock);xllmRequestUnit(&Request);
+    MdoAgentsProgressUnit(&Owner);xrtMutexDestroy(Owner.RouteLock);xrtMutexDestroy(Owner.InstanceLock);xllmRequestUnit(&Request);
     printf("probe_done=1\n");fflush(stdout);
 }
 '''

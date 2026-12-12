@@ -129,6 +129,7 @@ typedef struct MdoAgentRunInfo {
     MdoModelProtocol Protocol;
     xwork_run_info Run;
     MdoAgentStorageWait StorageWait;
+    const char* ModelWait; /* Static wait classification for the root call, or NULL. */
 } MdoAgentRunInfo;
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options);

@@ -171,9 +171,13 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 raise AssertionError('initial model request did not start')
             if args.request_quota:
                 RecoveryService.advance.set()
+                for stage in ('waiting_quota_reset','waiting_request_limit'):
+                    live=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['execution_state']==stage else None))
+                    assert not live['terminal'] and live['state']=='running',live
                 done=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['terminal'] else None))
+                assert done['execution_state']=='succeeded',done
                 events=session_events(port,'/api/v1'+path)
-                waits=[e for e in events if e.get('model_wait_kind')=='waiting_quota_reset'
+                waits=[e for e in events if e.get('model_wait_kind') in ('waiting_quota_reset','waiting_request_limit')
                        and e.get('model_retry_after_ms')]
                 times=RecoveryService.request_times
                 assert done['state']=='succeeded' and len(times)==len(RecoveryService.windows)+2 and RecoveryService.tool_results==1

@@ -372,6 +372,11 @@ static xllm_result MdoModelsWaitCooldown(const xllm_request* Request,
             xrtSleep(Remaining > 20u ? 20u : (uint32)Remaining);
             Now = MdoMonotonicUs();
         }
+        if (Observer && Observer->Notify &&
+            !Observer->Notify(Observer->UserData, &Notice, "waiting_rate_limit", Attempt, 0u)) {
+            Error->eCode = XLLM_ERROR_HOOK;
+            return XLLM_RESULT_ERROR;
+        }
     }
 }
 
@@ -602,6 +607,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         uint64 NextProbe=Now;
         const char* WaitKind = !Waiting ? NULL : Resource ? "waiting_resource" :
             RenewAuthentication || WaitAccount ? "waiting_account" :
+            RequestWindow && strcmp(Kind, "quota_exceeded") ? "waiting_request_limit" :
             WaitReset ? "waiting_quota_reset" :
             WaitAllowance ? "waiting_allowance" :
             MdoModelsRateLimited(Kind) ? "waiting_rate_limit" :

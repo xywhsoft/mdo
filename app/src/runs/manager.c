@@ -451,6 +451,7 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             Entry->Info.Terminal = true;
             Entry->Info.Finishing = false;
             Entry->Info.StorageWait = MDO_AGENT_STORAGE_READY;
+            Entry->Info.ModelWait = NULL;
             Entry->Finishing = false;
             --g_MdoRuns.FinishingCount;
             --g_MdoRuns.ActiveCount;
@@ -529,8 +530,10 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         }
         if ( !MdoRunsTerminal(AgentInfo.Run.eState) ) {
             bool Changed = Entry->Info.State != AgentInfo.Run.eState ||
+                Entry->Info.ModelWait != AgentInfo.ModelWait ||
                 Entry->Info.StorageWait != AgentInfo.StorageWait;
             Entry->Info.State = AgentInfo.Run.eState;
+            Entry->Info.ModelWait = AgentInfo.ModelWait;
             Entry->Info.StorageWait = AgentInfo.StorageWait;
             if ( Changed && g_MdoRuns.Observer != NULL )
                 g_MdoRuns.Observer(g_MdoRuns.ObserverData);
@@ -577,6 +580,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         ++CleanupCount;
         Entry->Finishing = true;
         Entry->Info.Finishing = true;
+        Entry->Info.ModelWait = NULL;
         ++g_MdoRuns.FinishingCount;
         Entry->Run = NULL;
         Entry->Route = NULL;

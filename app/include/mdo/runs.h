@@ -119,7 +119,21 @@ typedef struct MdoRunInfo {
     bool ContinuePending;
     bool ContinueBlocked;
     uint32 ContinueRevision;
+    const char* ModelWait;
 } MdoRunInfo;
+
+/* Preserve lifecycle State for cancellation and admission. Both the session
+ * and its goal display the same live activity while the run owns the turn. */
+static inline const char* MdoRunActivity(const MdoRunInfo* Info)
+{
+    if (Info->Terminal) return NULL;
+    if (Info->CancelRequested) return "stopping";
+    if (Info->Finishing) return "finishing";
+    if (Info->StorageWait == MDO_AGENT_STORAGE_FULL) return "waiting_disk_full";
+    if (Info->StorageWait == MDO_AGENT_STORAGE_IO) return "waiting_storage";
+    if (Info->ModelWait) return Info->ModelWait;
+    return Info->State == XWORK_RUN_RUNNING ? "running" : "starting";
+}
 
 typedef struct MdoRunManagerStatus {
     uint32 Size;

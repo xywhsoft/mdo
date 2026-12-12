@@ -5,7 +5,7 @@ import { modelErrorMessage } from "../../utils/model-errors.js";
 const waitTitles = {
   waiting_network: "network", waiting_resource: "resource", recovering_resource: "resource",
   waiting_account: "account", waiting_allowance: "allowance", waiting_rate_limit: "rateLimit",
-  waiting_quota_reset: "quotaReset",
+  waiting_quota_reset: "quotaReset", waiting_request_limit: "requestLimit",
   waiting_model: "model", waiting_forbidden: "forbidden", waiting_storage: "storage", waiting_context: "context",
   waiting_compaction: "compaction", waiting_callback: "callback",
   waiting_verification: "verification", waiting_tools: "tools",
@@ -13,13 +13,17 @@ const waitTitles = {
 const conditionWaits = new Set(["waiting_model", "waiting_allowance", "waiting_context",
   "waiting_compaction", "waiting_verification", "waiting_tools"]);
 
+export function modelWaitKey(state) {
+  if (state === "retrying") return "model.retry.temporary";
+  return Object.hasOwn(waitTitles, state) ? `recovery.waiting.${waitTitles[state]}` : "";
+}
+
 export function modelRetryCopy(item, now = Date.now()) {
   const status = Number(item.httpStatus || 0);
   const limited = item.errorKind === "rate_limited" || status === 429;
   const waitKind = item.waitKind || item.errorKind;
-  const waiting = waitKind === "waiting_quota_reset" && item.errorKind?.endsWith("_request_limit")
-    ? "requestLimit" : waitTitles[waitKind];
-  const title = waiting ? t(`recovery.waiting.${waiting}`)
+  const waiting = item.retryWaiting && modelWaitKey(waitKind);
+  const title = waiting ? t(waiting)
     : limited
     ? t("model.retry.rateLimited", {}, "模型服务暂时限流，正在重试…")
     : item.errorKind === "timeout"
@@ -29,7 +33,7 @@ export function modelRetryCopy(item, now = Date.now()) {
         : t("model.retry.temporary", {}, "模型请求暂时失败，正在重试…");
   const seconds = Math.max(0, Math.ceil((item.retryAt - now) / 1000));
   const attempts = Math.max(0, Number(item.attempts) || 0);
-  const reason = waitKind !== "waiting_forbidden" &&
+  const reason = item.retryWaiting && waitKind !== "waiting_forbidden" &&
       (item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited")
     ? modelErrorMessage(item.errorKind, "") : "";
   const needsChange = conditionWaits.has(waitKind) ||

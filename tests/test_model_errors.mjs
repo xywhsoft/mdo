@@ -57,7 +57,7 @@ test("final model errors use the UI language and preserve unknown explanations",
       const messages = new Set();
       for (const kind of ["minute_request_limit", "daily_request_limit", "global_daily_request_limit"]) {
         const message = errorMessage({ code: `model_${kind}`, message: "raw" });
-        const copy = modelRetryCopy({ httpStatus: 429, waitKind: "waiting_quota_reset",
+        const copy = modelRetryCopy({ httpStatus: 429, waitKind: "waiting_request_limit",
           errorKind: kind, retryAt: 60000, retryWaiting: true, attempts: 1 }, 0);
         assert.match(copy.title, locale === "zh-CN" ? /请求次数/ : locale === "ru-RU" ? /запросов/ : /request limit/);
         assert.ok(copy.detail.includes(message) && copy.detail.includes("60"));
