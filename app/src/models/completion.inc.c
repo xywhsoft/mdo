@@ -477,16 +477,22 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE);
         bool Resource=Error.eCode==XLLM_ERROR_OUT_OF_MEMORY;
         bool WaitAccount = Account && !strcmp(Kind, "profile_login_required");
+        /* The old gateway reports request-count windows as quota_exceeded.
+         * They expire independently of the account's token allowance. */
+        bool RequestWindow = Error.iHttpStatus == 429 && !strcmp(Kind, "quota_exceeded") &&
+            !Error.tDiagnostics.bModelDataDelivered &&
+            !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE);
         bool WaitAllowance = Account && (!strcmp(Kind,"insufficient_balance") ||
-            !strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"quota_exceeded") ||
+            !strcmp(Kind,"daily_token_limit") ||
+            (!strcmp(Kind,"quota_exceeded") && Error.iHttpStatus != 429) ||
             !strcmp(Kind,"membership_required"));
         bool UpstreamQuota = !strcmp(Kind,"service_quota_exceeded") &&
             !Error.tDiagnostics.bModelDataDelivered &&
             !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE);
-        bool WaitReset = (UpstreamQuota && (Error.iHttpStatus == 429 ||
+        bool WaitReset = RequestWindow || (UpstreamQuota && (Error.iHttpStatus == 429 ||
             Error.tDiagnostics.uRetryAfterMs)) || (Error.tDiagnostics.uRetryAfterMs &&
             (!strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"daily_spending_limit") ||
-             !strcmp(Kind,"quota_exceeded")));
+             (!strcmp(Kind,"quota_exceeded") && Error.iHttpStatus != 429)));
         MaxAttempts=MdoRecoveryRetryLimit()+1u;
         bool Exhausted=Attempt>=MaxAttempts;
         /* A provider or relay can briefly return 403 on a valid route. Once
@@ -563,8 +569,10 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         uint32 Delay = MdoModelsRetryDelay(Attempt,
             Error.tDiagnostics.uRetryAfterMs, PreviousDelay, &Jitter);
         if(Resource)Delay=MdoRecoveryResourceDelay(Attempt);
-        /* A typed upstream quota rejection can clear even when the provider
-         * has no reset time to advertise. Probe at the recovery cadence. */
+        /* Request quotas can clear without a token reset. Honor each new
+         * window instead of carrying a previous window's backoff forward. */
+        if (Waiting && RequestWindow && Error.tDiagnostics.uRetryAfterMs)
+            Delay = Error.tDiagnostics.uRetryAfterMs;
         if (Waiting && (!WaitReset || !Error.tDiagnostics.uRetryAfterMs) &&
             Delay < MDO_RECOVERY_WAIT_MS) Delay = MDO_RECOVERY_WAIT_MS;
         /* Low-frequency waiting is not active retry backoff. After a real

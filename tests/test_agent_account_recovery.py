@@ -20,14 +20,17 @@ class RecoveryService(Service):
     legacy_revocation=False
     profile_unavailable=False
     relogin=False
+    request_quota=False
+    request_times=[]
 
     def handle(self):
         try:super().handle()
         except (ConnectionResetError,BrokenPipeError):pass
 
-    def raw(self,status,value,stream=False):
+    def raw(self,status,value,stream=False,retry_after=None):
         payload=("data: "+json.dumps(value)+"\n\ndata: [DONE]\n\n").encode() if stream else json.dumps(value).encode()
         self.send_response(status)
+        if retry_after is not None:self.send_header("Retry-After",str(retry_after))
         self.send_header("Content-Type","text/event-stream" if stream else "application/json")
         self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload)
 
@@ -53,13 +56,18 @@ class RecoveryService(Service):
             return self.reply({"id":1,"access_token":"fresh-fixture-token","refresh_token":"b"*64,
                                "token_type":"Bearer","expires_in":900})
         cls.calls+=1
+        if cls.request_quota:
+            cls.request_times.append(time.monotonic())
+            if cls.calls in (2,3):
+                return self.raw(429,{"error":{"code":"quota_exceeded","message":"Request quota reached"}},
+                                retry_after=1 if cls.calls==3 else None)
         tool=cls.calls==1
         if tool:
             cls.first.set();assert cls.advance.wait(15)
             delta={"role":"assistant","tool_calls":[{"index":0,"id":"fixture-ls","type":"function",
                    "function":{"name":"ls","arguments":'{"path":"."}'}}]}
         else:
-            if self.headers.get("Authorization")!="Bearer fresh-fixture-token":
+            if not cls.request_quota and self.headers.get("Authorization")!="Bearer fresh-fixture-token":
                 return self.raw(401,{"error":{"code":"invalid_token","message":"Fixture bearer expired"}})
             count=sum(m.get("role")=="tool" for m in body["messages"])
             assert count==1,"A completed tool must not be replayed during authentication recovery"
@@ -79,6 +87,7 @@ def main():
     parser.add_argument("--relogin",action="store_true")
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
+    parser.add_argument("--request-quota",action="store_true")
     parser.add_argument("--retries",type=int,default=10)
     args=parser.parse_args()
     if args.storage_cancel:args.storage_fault=True
@@ -87,6 +96,8 @@ def main():
     RecoveryService.legacy_revocation=args.relogin and args.refresh_status==401
     RecoveryService.profile_unavailable=args.relogin
     RecoveryService.relogin=args.relogin
+    RecoveryService.request_quota=args.request_quota
+    RecoveryService.request_times=[]
     Service.login.set();Service.catalog.set()
     for e in (RecoveryService.first,RecoveryService.advance,RecoveryService.renewing,RecoveryService.renew):e.clear()
     RecoveryService.calls=RecoveryService.refreshes=RecoveryService.tool_results=0
@@ -114,7 +125,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             settings=json.loads(defaults.read_text(encoding='utf-8'));settings['settings']['agent']['recovery_retries']=args.retries
             defaults.write_text(json.dumps(settings),encoding='utf-8')
             unity=site/'generated/mdo_unity.c'
-            unity.write_text(f'#define MDO_ACCOUNT_SERVICE_ORIGIN "http://127.0.0.1:{server.server_port}"\n'
+            recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota else ''
+            unity.write_text(recovery_wait+f'#define MDO_ACCOUNT_SERVICE_ORIGIN "http://127.0.0.1:{server.server_port}"\n'
                 '#define MDO_MODEL_RETRY_BASE_MS 10u\n#define MDO_MODEL_RETRY_MAX_MS 80u\n'
                 '#define MDO_ACCOUNT_REFRESH_RETRY_BASE_MS 10u\n'+unity.read_text(encoding='utf-8'),encoding='utf-8')
             port=free_port();config=site/'xs.json'
@@ -155,6 +167,19 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 print('startup_state',json.dumps(call('GET','/runs/'+run['id'])))
                 print(log.read_text(encoding='utf-8',errors='replace')[-7000:])
                 raise AssertionError('initial model request did not start')
+            if args.request_quota:
+                RecoveryService.advance.set()
+                done=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['terminal'] else None))
+                events=session_events(port,'/api/v1'+path)
+                waits=[e for e in events if e.get('model_wait_kind')=='waiting_quota_reset'
+                       and e.get('model_retry_after_ms')]
+                times=RecoveryService.request_times
+                assert done['state']=='succeeded' and len(times)==4 and RecoveryService.tool_results==1
+                assert [e['model_retry_after_ms'] for e in waits]==[150,1000],waits
+                assert times[2]-times[1]>=.14 and times[3]-times[2]>=.99,times
+                assert sum(e['kind']=='tool_done' for e in events)==1
+                print('PASS request limits recover without token changes, honor Retry-After and retain tool result')
+                return
             call('POST','/account/refresh',{})
             assert RecoveryService.renewing.wait(5)
             if args.relogin:
