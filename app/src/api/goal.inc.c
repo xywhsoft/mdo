@@ -313,7 +313,7 @@ static bool MdoGoalQueueAllows(const MdoGoalRun* Run)
     if (!MdoQueueRunPath(Path, Run->Project, Run->Session)) return false;
     MdoQueue Queue;
     bool Ok = MdoQueueRead(Path, Run->Project, Run->Session, &Queue) &&
-        ((!Queue.Count && !Queue.Paused) ||
+        (MdoQueueIdleForGoal(&Queue) ||
          ((Run->Recover || Run->ManualResume) && Run->QueueWaitRun && Queue.Managed && Queue.Count &&
           Queue.Items[0].State == MDO_QUEUE_PENDING && Queue.Paused &&
           !Queue.CancelRunId[0] && (!strcmp(Queue.Error, "queue_previous_run_unknown") ||

@@ -441,6 +441,22 @@ static bool MdoQueueRead(const char* Path, const char* ProjectId,
     return true;
 }
 
+/* MdoQueueRead places retained cancelled drafts last. They still own their
+ * attachments and storage, but never take a dispatch slot. Staged input
+ * and pending edits must continue to fence admission. */
+static bool MdoQueueHasWorkItems(const MdoQueue* Queue)
+{
+    return Queue->Count && Queue->Items[0].State != MDO_QUEUE_CANCELLED;
+}
+
+static bool MdoQueueIdleForGoal(const MdoQueue* Queue)
+{
+    /* Cancelling a not-yet-sent draft pauses the queue, not the goal.
+     * Explicit goal stops are persisted separately in the goal record. */
+    return !MdoQueueHasWorkItems(Queue) && !Queue->CancelRunId[0] &&
+        (!Queue->Paused || !strcmp(Queue->Error, "queue_stopped"));
+}
+
 bool MdoApiQueueAttachmentReferenced(const char* ProjectId,
     const char* SessionId, const char* Id, bool* Referenced)
 {
@@ -1025,7 +1041,7 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
             if ( Ok && !Consumed ) Ok = MdoQueueWithdrawn(ProjectId, SessionId, Id, &Consumed);
             if ( Ok && !Consumed ) {
                 Full = Queue.Count >= MDO_QUEUE_MAX_ITEMS;
-                if ( Managed && (!Queue.Count ||
+                if ( Managed && (!Queue.Count || (MdoQueueIdleForGoal(&Queue) && !Queue.Paused) ||
                     (ResumeStopped && Queue.Paused && !strcmp(Queue.Error, "queue_stopped"))) ) {
                     Queue.Paused = false; Queue.Error[0] = '\0';
                     /* Preserve the current predecessor even when it finishes

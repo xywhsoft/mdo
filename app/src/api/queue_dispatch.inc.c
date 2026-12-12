@@ -101,14 +101,15 @@ static bool MdoQueuePauseForRestart(const MdoSessionInfo* Session, const char* P
 
 static bool MdoQueueAdoptSaved(const MdoSessionInfo* Session, const char* Path, MdoQueue* Queue)
 {
-    if (Queue->Managed || Queue->Paused || !Queue->Count) return true;
+    if (Queue->Managed || Queue->Paused || !MdoQueueHasWorkItems(Queue)) return true;
     MdoQueue Current;
     xrtMutexLock(g_MdoQueueLock);
     bool Ready = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Current) &&
         Current.Revision == Queue->Revision;
-    bool Adopt = Ready && !Current.Managed && !Current.Paused && Current.Count;
+    bool Adopt = Ready && !Current.Managed && !Current.Paused && MdoQueueHasWorkItems(&Current);
     for (size_t i = 0u; Adopt && i < Current.Count; ++i) {
         MdoQueueItem* Item = &Current.Items[i];
+        if (Item->State == MDO_QUEUE_CANCELLED) continue;
         Adopt = Item->State == MDO_QUEUE_PENDING && !Item->StartClaimed && !Item->RunId[0];
     }
     if (Adopt) {
@@ -203,17 +204,17 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             *RetryRestart = true;
         else if (UpdateRestart) {
             if (GoalExists && MdoGoalOwnsQueueRecovery(Session, Saved))
-                MdoGoalDispatch(Session, !Queue.Count && !Queue.Paused, "", NULL, Saved, RetryRestart);
+                MdoGoalDispatch(Session, MdoQueueIdleForGoal(&Queue), "", NULL, Saved, RetryRestart);
             else *RetryRestart = MdoQueueTryRecovery(Session, NULL);
             MdoQueueRelease(&Queue);
             goto done;
         }
     }
     if (GoalExists && !Active.Id[0]) {
-        const char* Stopped = Queue.Paused && Queue.Count && Queue.LastRunId[0] &&
+        const char* Stopped = Queue.Paused && MdoQueueHasWorkItems(&Queue) && Queue.LastRunId[0] &&
             !strcmp(Queue.Error, "queue_stopped") ? Queue.LastRunId : NULL;
         cstr RestartRun = RestartAttempt && !ExplicitStop && Saved[0] ? Saved : NULL;
-        MdoGoalDispatch(Session, (!Queue.Count && !Queue.Paused) || Stopped, Queue.CancelRunId, Stopped,
+        MdoGoalDispatch(Session, MdoQueueIdleForGoal(&Queue) || Stopped, Queue.CancelRunId, Stopped,
             RestartRun, RetryRestart);
     }
     if (!Queue.Managed || !Queue.Count || Queue.Paused ||
@@ -225,7 +226,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     MdoQueueRelease(&Queue);
     xrtMutexLock(g_MdoQueueLock);
     Ok = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Queue);
-    if ( !Ok || !Queue.Managed || !Queue.Count || Queue.Paused ) {
+    if ( !Ok || !Queue.Managed || !MdoQueueHasWorkItems(&Queue) || Queue.Paused ) {
         RetryQueue = !Ok;
         xrtMutexUnlock(g_MdoQueueLock); MdoQueueRelease(&Queue); goto done;
     }
@@ -290,7 +291,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             }
         }
     }
-    RetryQueue = !Queue.Paused && Queue.Count != 0u;
+    RetryQueue = !Queue.Paused && MdoQueueHasWorkItems(&Queue);
     xrtMutexUnlock(g_MdoQueueLock);
     if ( Outcome != MDO_SESSION_OUTCOME_KEEP )
         (void)MdoSessionRecordActivity(Session->ProjectId, Session->Id, false, Outcome);

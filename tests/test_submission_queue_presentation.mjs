@@ -82,6 +82,9 @@ test("a stopped message already in chat does not leave a paused pending-message 
   f.queue.render();
   assert.equal(f.conversation.children.length,2);
   assert.equal(f.pending.hidden,true);
+  assert.equal(f.queue.peek("default","one"),null);
+  assert.equal(f.queue.hasUnsettled("default","one"),false);
+  assert.equal(f.queue.find("default","one",first.id).state,"cancelled");
   assert.deepEqual(f.writes,[]);
 });
 

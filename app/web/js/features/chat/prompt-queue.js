@@ -60,7 +60,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   const reorder = createQueueReorder({ container,
     snapshot: () => { const key = selectedKey(); return { key,
       origin: transport.stamp(),
-      ids: visibleItems(key).filter(item => canChange(item) && !isMessagePresented(item.id)).map(item => item.id) }; },
+      ids: visibleItems(key).filter(item => item.state === "pending" && canChange(item) && !isMessagePresented(item.id)).map(item => item.id) }; },
     onMove: (id, before, owner) => editQueue(owner.key, "move", id, before, owner.origin),
     onEnd: () => render(),
   });
@@ -265,6 +265,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     // every item for dispatch/receipts, but never repeat a conversation row.
     const visible = visibleItems(key);
     const entries = [...visible, ...staged].filter(item => !isMessagePresented(item.id));
+    const pendingCount = entries.filter(item => item.state !== "cancelled").length;
     const meta = metadata.get(key) ?? {};
     const head = visible.find(item => item.state !== "cancelled");
     const uncertain = head?.state === "sending";
@@ -322,7 +323,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const toggle = element(reviewOnly ? "span" : "button", {
       className: reviewOnly ? "prompt-queue-waiting" : "prompt-queue-toggle",
       text: reviewOnly ? uiMessage(meta.paused ? "queue.paused" : "queue.reviewRun") :
-        uiMessage("queue.count", { count: entries.length }),
+        pendingCount ? uiMessage("queue.count", { count: pendingCount }) : uiMessage("timeline.stopped"),
       attrs: reviewOnly ? { tabindex: "-1", "data-queue-focus": "toggle" } : {
         type: "button", "aria-expanded": String(open),
         "aria-controls": "prompt-queue-list", "data-queue-focus": "toggle" },
@@ -331,7 +332,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const waitingForRun = !meta.paused && !uncertain && !stagedHead && active;
     const storageWait = active ? storageWaitKey() : "";
     const waitingForProfile = !waitingForRun && isProfileBusy();
-    const retry = !writable || waitingForRun || waitingForProfile || !saved.length || reviewPending ||
+    const retry = !writable || waitingForRun || waitingForProfile || !head || reviewPending ||
       sendingLocally ||
       acceptedRun || claimedRun || saved[0]?.hold_for_edit || (meta.managed && !meta.paused) || saved[0]?.state === "editing" ? null : element("button", {
       text: uiMessage(uncertain ? "queue.retryUncertain" : stagedHead
@@ -351,7 +352,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     }
     const header = element("div", { className: "prompt-queue-header" }, [
       toggle, retry ?? element("span", { className: "prompt-queue-waiting",
-        text: meta.paused ? uiMessage("queue.paused", {}, "队列已暂停") : uiMessage(!writable ? "queue.restoreToSend" :
+        text: !head && !pendingCount ? "" : meta.paused ? uiMessage("queue.paused", {}, "队列已暂停") : uiMessage(!writable ? "queue.restoreToSend" :
           storageWait ? storageWait :
           saved[0]?.priority && !stagedHead ? "submission.steering" :
           entries.length && !reviewHead && saved[0] && isMessagePresented(saved[0].id) ? "queue.waitForRun" : sendingLocally ? "queue.sending" :
@@ -371,7 +372,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       header.append(reviewRemove);
     }
     container.insertBefore(header, previousList);
-    if (meta.paused && meta.error) container.insertBefore(element("p", {
+    if (head && meta.paused && meta.error) container.insertBefore(element("p", {
       className: "prompt-queue-warning", text: errorMessage({ code: meta.error }),
     }), previousList);
     if (uncertain && !sendingLocally) container.insertBefore(element("p", {
@@ -429,6 +430,8 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
           text: promptContextSummary(entry.text) || uiMessage("queue.imageMessage"), attrs: {
             title: [promptContextText(entry.text) || t("queue.imageMessage"), profileLabel(entry.profile)].filter(Boolean).join("\n\n") } }),
       ]);
+      if (entry.state === "cancelled") body.append(element("span", {
+        className: "prompt-queue-state", text: uiMessage("timeline.stopped") }));
       if (entry.attachments?.length) {
         body.append(element("span", { className: "prompt-queue-attachments",
           text: `▧ ${entry.attachments.length}`,
@@ -612,7 +615,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     hasUnsettled(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
       return Boolean(key && (loads.has(key) || busy.has(key) || edits.has(key) ||
-        queues.get(key)?.length));
+        queues.get(key)?.some(item => item.state !== "cancelled")));
     },
     async promote(projectId, sessionId, id) {
       const key = sessionKey(projectId, sessionId);
@@ -621,7 +624,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     },
     peek(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
-      return loads.has(key) ? null : (queues.get(key)?.[0] ?? null);
+      return loads.has(key) ? null : (queues.get(key)?.find(item => item.state !== "cancelled") ?? null);
     },
     async markSending(projectId, sessionId, id) {
       const key = sessionKey(projectId, sessionId);
