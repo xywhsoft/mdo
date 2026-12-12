@@ -2,6 +2,7 @@ import { t } from "../i18n.js";
 
 const kinds = new Set([
   "daily_token_limit", "daily_spending_limit", "insufficient_balance", "quota_exceeded",
+  "minute_request_limit", "daily_request_limit", "global_daily_request_limit",
   "membership_required", "login_required", "authentication_failed",
   "permission_denied", "account_restricted", "request_pending", "model_changed",
   "model_unavailable", "context_limit", "request_too_large", "rate_limited",
@@ -24,6 +25,7 @@ export function modelErrorMessage(kind, fallback) {
 
 const titles = {
   daily_token_limit: "allowance", quota_exceeded: "allowance",
+  minute_request_limit: "requestQuota", daily_request_limit: "requestQuota", global_daily_request_limit: "requestQuota",
   service_quota_exceeded: "allowance", insufficient_balance: "balance",
   daily_spending_limit: "spendingLimit",
   login_required: "signIn", authentication_failed: "access",

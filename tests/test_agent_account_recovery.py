@@ -22,6 +22,8 @@ class RecoveryService(Service):
     relogin=False
     request_quota=False
     request_times=[]
+    windows=[("quota_exceeded",None),("quota_exceeded",1),("minute_request_limit",1),
+             ("daily_request_limit",1),("global_daily_request_limit",1)]
 
     def handle(self):
         try:super().handle()
@@ -58,9 +60,9 @@ class RecoveryService(Service):
         cls.calls+=1
         if cls.request_quota:
             cls.request_times.append(time.monotonic())
-            if cls.calls in (2,3):
-                return self.raw(429,{"error":{"code":"quota_exceeded","message":"Request quota reached"}},
-                                retry_after=1 if cls.calls==3 else None)
+            if 2<=cls.calls<=len(cls.windows)+1:
+                code,hint=cls.windows[cls.calls-2]
+                return self.raw(429,{"error":{"code":code,"message":"Request quota reached"}},retry_after=hint)
         tool=cls.calls==1
         if tool:
             cls.first.set();assert cls.advance.wait(15)
@@ -174,9 +176,12 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 waits=[e for e in events if e.get('model_wait_kind')=='waiting_quota_reset'
                        and e.get('model_retry_after_ms')]
                 times=RecoveryService.request_times
-                assert done['state']=='succeeded' and len(times)==4 and RecoveryService.tool_results==1
-                assert [e['model_retry_after_ms'] for e in waits]==[150,1000],waits
-                assert times[2]-times[1]>=.14 and times[3]-times[2]>=.99,times
+                assert done['state']=='succeeded' and len(times)==len(RecoveryService.windows)+2 and RecoveryService.tool_results==1
+                assert [e['model_error_kind'] for e in waits]==[code for code,_ in RecoveryService.windows],waits
+                for i,(_,hint) in enumerate(RecoveryService.windows,1):
+                    ms=hint*1000 if hint else 150
+                    assert waits[i-1]['model_retry_after_ms']==ms,waits
+                    assert times[i+1]-times[i]>=ms/1000-.01,times
                 assert sum(e['kind']=='tool_done' for e in events)==1
                 print('PASS request limits recover without token changes, honor Retry-After and retain tool result')
                 return

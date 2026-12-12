@@ -82,6 +82,9 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (MdoModelsCode(Error, "rate_limit_exceeded")) return "upstream_rate_limited";
     if (MdoModelsCode(Error, "daily_token_limit")) return "daily_token_limit";
     if (MdoModelsCode(Error, "daily_spending_limit")) return "daily_spending_limit";
+    if (MdoModelsCode(Error, "minute_request_limit")) return "minute_request_limit";
+    if (MdoModelsCode(Error, "daily_request_limit")) return "daily_request_limit";
+    if (MdoModelsCode(Error, "global_daily_request_limit")) return "global_daily_request_limit";
     if (MdoModelsCode(Error, "insufficient_balance")) return "insufficient_balance";
     if (MdoModelsCode(Error, "insufficient_quota") ||
         MdoModelsCode(Error, "quota_exceeded")) return "quota_exceeded";
@@ -135,6 +138,9 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "Today's model token allowance is exhausted or reserved by unfinished requests. Check account usage; it resets at 00:00 Asia/Shanghai.";
     if (!strcmp(Kind, "insufficient_balance")) return
         "The account has insufficient available balance for this request. Check the account balance or choose another model.";
+    if (!strcmp(Kind, "minute_request_limit")) return "The account's per-minute request limit has been reached.";
+    if (!strcmp(Kind, "daily_request_limit")) return "The account's daily request limit has been reached.";
+    if (!strcmp(Kind, "global_daily_request_limit")) return "The service-wide daily request limit has been reached.";
     if (!strcmp(Kind, "quota_exceeded")) return
         "The model service's request or spending allowance has been reached. Check account usage or choose another model.";
     if (!strcmp(Kind, "daily_spending_limit")) return
@@ -479,7 +485,9 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         bool WaitAccount = Account && !strcmp(Kind, "profile_login_required");
         /* The old gateway reports request-count windows as quota_exceeded.
          * They expire independently of the account's token allowance. */
-        bool RequestWindow = Error.iHttpStatus == 429 && !strcmp(Kind, "quota_exceeded") &&
+        bool RequestWindow = Error.iHttpStatus == 429 &&
+            (!strcmp(Kind, "quota_exceeded") || !strcmp(Kind, "minute_request_limit") ||
+             !strcmp(Kind, "daily_request_limit") || !strcmp(Kind, "global_daily_request_limit")) &&
             !Error.tDiagnostics.bModelDataDelivered &&
             !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE);
         bool WaitAllowance = Account && (!strcmp(Kind,"insufficient_balance") ||

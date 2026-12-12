@@ -17,7 +17,8 @@ export function modelRetryCopy(item, now = Date.now()) {
   const status = Number(item.httpStatus || 0);
   const limited = item.errorKind === "rate_limited" || status === 429;
   const waitKind = item.waitKind || item.errorKind;
-  const waiting = waitTitles[waitKind];
+  const waiting = waitKind === "waiting_quota_reset" && item.errorKind?.endsWith("_request_limit")
+    ? "requestLimit" : waitTitles[waitKind];
   const title = waiting ? t(`recovery.waiting.${waiting}`)
     : limited
     ? t("model.retry.rateLimited", {}, "模型服务暂时限流，正在重试…")

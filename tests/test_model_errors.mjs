@@ -4,6 +4,7 @@ import test from "node:test";
 import { loadLocale } from "../app/web/js/i18n.js";
 import { errorMessage } from "../app/web/js/utils/dom.js";
 import { eventsToTimeline } from "../app/web/js/features/chat/timeline.js";
+import { modelRetryCopy } from "../app/web/js/features/chat/model-retry.js";
 
 test("final model errors use the UI language and preserve unknown explanations", async () => {
   const original = globalThis.fetch;
@@ -53,6 +54,16 @@ test("final model errors use the UI language and preserve unknown explanations",
         locale === "ru-RU" ? /лимита вывода/ : /output limit/);
       assert.match(errorMessage({ code: "model_service_quota_exceeded", message: "raw" }),
         locale === "zh-CN" ? /提供方/ : locale === "ru-RU" ? /поставщика/ : /upstream/);
+      const messages = new Set();
+      for (const kind of ["minute_request_limit", "daily_request_limit", "global_daily_request_limit"]) {
+        const message = errorMessage({ code: `model_${kind}`, message: "raw" });
+        const copy = modelRetryCopy({ httpStatus: 429, waitKind: "waiting_quota_reset",
+          errorKind: kind, retryAt: 60000, retryWaiting: true, attempts: 1 }, 0);
+        assert.match(copy.title, locale === "zh-CN" ? /请求次数/ : locale === "ru-RU" ? /запросов/ : /request limit/);
+        assert.ok(copy.detail.includes(message) && copy.detail.includes("60"));
+        messages.add(message);
+      }
+      assert.equal(messages.size, 3);
       const spending = eventsToTimeline([{kind:"error",event_id:15,run_id:"spend",text:"raw",
         model_error_kind:"daily_spending_limit",model_http_status:429}])[0];
       assert.match(spending.text,locale === "zh-CN" ? /管理员/ : locale === "ru-RU" ? /администратору/ : /administrator/);
