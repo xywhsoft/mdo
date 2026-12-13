@@ -271,7 +271,7 @@ function snapshotData(current, page) {
       ? mergeConversationNotices(current.historyNotices, page.notices) : page.notices,
     cursor: page.next_cursor, latestEventId: page.latest_event_id, historyLost: page.history_lost,
     syncing: Boolean(page.delta && page.has_more), syncError: null,
-    ...(merged?.cleared ? { hasOlder: false, olderScanBefore: undefined,
+    ...(merged?.cleared ? { hasOlder: false, loadingHistory: false, historyError: null, olderScanBefore: undefined,
       indexHasMore: false, indexBefore: 0, firstLoadedTurn: turns[0]?.first_event_id ?? 0 } : {}),
     ...(page.delta ? {} : { firstLoadedTurn: page.next_before, hasOlder: page.has_more,
       olderScanBefore: page.next_scan_before,
@@ -295,8 +295,16 @@ async function refreshSnapshot(token) {
       const page = await readConversation(current, `after=${current.cursor}&epoch=${current.epoch}&limit=4`, controller.signal);
       if (!isCurrent()) return;
       if (page.delta && page.next_cursor < current.cursor) throw new Error(uiErrorText("error.detail.conversationCursorMovedBackwards", {}, "Conversation cursor moved backwards"));
-      if (!page.delta) resetHistoryReads();
-      timelineStore.setData(snapshotData(current, page));
+      if (!page.delta || page.items.some(event => historyRemovalRange(event)?.first === 1))
+        resetHistoryReads();
+      // Older pages and the navigation index can finish during this GET.
+      // A delta owns the live cursor, not the history window it started with.
+      const latest = timelineStore.get().data;
+      if (page.delta && page.next_cursor < latest.cursor) break;
+      if (!page.delta || page.items.length || page.notices.length || latest.syncing || latest.syncError ||
+          page.has_more || page.next_cursor !== latest.cursor || page.latest_event_id !== latest.latestEventId ||
+          page.history_lost !== latest.historyLost)
+        timelineStore.setData(snapshotData(latest, page));
       if (!page.delta || !page.has_more) break;
       if (page.next_cursor === current.cursor) throw new Error(uiErrorText("error.detail.conversationCursorDidNotAdvance", {}, "Conversation cursor did not advance"));
     }
@@ -572,12 +580,15 @@ export function applyLiveTimeline(replay) {
   const events = merged.events;
   cancelRefresh();
   stopTimer();
+  if (merged.cleared) resetHistoryReads();
   const turns = updateTurns(current, events);
   timelineStore.setData({ ...current, cursor: next, latestEventId: latest, historyLost, events, turns,
     syncing: next < latest, syncError: null,
-    ...(merged.cleared ? { hasOlder: false, indexHasMore: false, indexBefore: 0,
+    ...(merged.cleared ? { hasOlder: false, loadingHistory: false, historyError: null,
+      indexHasMore: false, indexBefore: 0,
       olderScanBefore: undefined, historyNotices: [],
       firstLoadedTurn: turns[0]?.first_event_id ?? 0 } : {}) });
+  if (next < latest) schedulePoll(generation);
 }
 
 liveConnection.subscribe((event) => {

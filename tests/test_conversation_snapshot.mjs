@@ -59,6 +59,29 @@ test("a complete reply can exceed the old byte and event preview limits", () => 
   const tooMany = page(Array.from({length: 4097}, (_, i) => i + 1));
   assert.throws(() => decodeConversationPage(tooMany, owner), {code: "conversation_invalid"});
 });
+test("a slow delta cannot undo a completed prepend or leave an older read stuck", async () => {
+  fetcher = async url => reply(url.includes("after=")
+    ? page([],{delta:true,next_cursor:8,latest_event_id:8})
+    : page([7,8],{has_more:true,next_scan_before:500}));
+  await selectTimeline("qa","a");
+  let finish;
+  fetcher = url => url.includes("after=") ? new Promise(resolve => { finish = resolve; })
+    : reply(page([5,6],{next_cursor:8,latest_event_id:8,next_scan_before:0}));
+  const refresh = refreshSelectedTimeline();
+  await flush();
+  await loadOlderTimeline();
+  finish(reply(page([9],{delta:true})));
+  await refresh;
+  const current = timelineStore.get().data;
+  assert.deepEqual(current.events.map(e => e.event_id), [5,6,7,8,9]);
+  assert.equal(current.hasOlder,false);
+  assert.equal(current.loadingHistory,false);
+  assert.equal(current.olderScanBefore,0);
+  fetcher = async () => reply(page([],{delta:true,next_cursor:9,latest_event_id:9}));
+  await refreshSelectedTimeline();
+  assert.equal(timelineStore.get().data,current,"empty polling does not rebuild the transcript");
+});
+
 test("cold history uses one compact snapshot and cursor-only revalidation", async () => {
   const calls=[];
   fetcher = async url => { calls.push(url); return reply(url.includes("after=")
