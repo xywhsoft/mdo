@@ -112,6 +112,27 @@ test("clear releases a hanging refresh and leaves no recovery work", async () =>
   assert.equal(timelineStore.get().data.sessionId, "");
 });
 
+test("a transport abort without a cancelled selection cannot strand initial or older history", async () => {
+  let cold = 0, older = 0;
+  fetcher = async url => {
+    if (url.includes("after=")) return delta(8);
+    if (url.includes("before=")) {
+      if (++older === 1) throw new DOMException("connection reset", "AbortError");
+      return reply(page([5, 6], { next_cursor: 8, latest_event_id: 8 }));
+    }
+    if (++cold === 1) throw new DOMException("connection reset", "AbortError");
+    return reply(page([7, 8], { has_more: true }));
+  };
+  const initial = selectTimeline("qa", "a"); await flush();
+  await step(); await initial;
+  assert.equal(timelineStore.get().data.initializing, false);
+  const previous = loadOlderTimeline(); await flush();
+  await step(); await previous;
+  assert.equal(timelineStore.get().data.loadingHistory, false);
+  assert.deepEqual(timelineStore.get().data.events.map(e => e.event_id), [5, 6, 7, 8]);
+  assert.deepEqual([cold, older], [2, 2]);
+});
+
 test("old history retry preserves a live push and releases its loading control", async () => {
   fetcher = async url => url.includes("after=") ? delta(8) : reply(page([7, 8], { has_more: true }));
   await selectTimeline("qa", "a"); let calls = 0;

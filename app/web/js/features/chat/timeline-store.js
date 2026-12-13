@@ -1,6 +1,6 @@
 import { t as uiErrorText, t } from "../../i18n.js";
 import { liveConnection } from "../../api/live.js";
-import { api, resourceId } from "../../api/client.js";
+import { api, ApiError, resourceId } from "../../api/client.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 import { createRequestRecovery } from "../../api/request-recovery.js";
 import { createResourceStore } from "../../state/store.js";
@@ -82,10 +82,17 @@ async function readTimeline(path, signal = selectionAbort?.signal) {
   const cancel = () => recovery.dispose();
   signal?.addEventListener("abort", cancel, { once: true });
   if (paused || signal?.aborted) cancel();
-  try { return await recovery.request(signal => {
+  try { return await recovery.request(async attempt => {
     // Cancellation may win before the operation's microtask starts.
     recovery.assertActive();
-    return api.get(path, { signal });
+    try { return await api.get(path, { signal: attempt }); }
+    catch (error) {
+      // A reset can abort a response body without the user leaving. Only
+      // owner/attempt cancellation should suppress the loading transition.
+      if (error?.name !== "AbortError" || signal?.aborted || attempt.aborted) throw error;
+      recovery.assertActive();
+      throw new ApiError(error.message, { code: "network_error" });
+    }
   }); }
   finally { signal?.removeEventListener("abort", cancel); recovery.dispose(); }
 }
