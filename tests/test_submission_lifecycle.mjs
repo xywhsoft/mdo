@@ -5,6 +5,14 @@ import { createSubmissionCoordinator } from "../app/web/js/features/chat/submiss
 
 const input = (id = "a") => ({ id, projectId: "p", sessionId: "s", text: "same text", attachments: [] });
 const snapshot = () => ({ projectId: "p", sessionId: "s", events: [], entries: [], active: false });
+test("only deliberate rapid sends can repeat identical pending text", () => {
+  const model = createSubmissionState(() => "device");
+  model.begin({ ...input(), rapid: true });
+  assert.equal(model.begin(input("b")), null);
+  assert.equal(model.begin({ ...input(), rapid: true }), null);
+  assert.equal(model.begin({ ...input("b"), rapid: true }).id, "b");
+  assert.deepEqual(model.values().map(v => v.id), ["a", "b"]);
+});
 test("pre-start cancellation has a terminal state and cannot be rolled back by stale queue reads", () => {
   const model = createSubmissionState(() => "device"), state = snapshot();
   model.begin(input()); state.entries = [{ ...input(), state: "sending" }]; model.reconcile(state);

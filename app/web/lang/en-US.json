@@ -817,6 +817,7 @@
   "composer.openRecovery": "View options",
   "composer.imageTask": "Image task",
   "composer.profileBusy": "Wait for the session profile update to finish",
+  "composer.notQueued": "The queue was interrupted. This message was not sent. Check the previous message before resending.",
   "composer.queueFull": "Drafts waiting to join the queue are at capacity. Wait for space before sending again.",
   "composer.hintGuide": "Enter interrupts and sends · Ctrl+Enter queues",
   "composer.hintQueue": "Enter queues · Ctrl+Enter interrupts and sends",

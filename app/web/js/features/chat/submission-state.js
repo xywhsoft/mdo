@@ -82,7 +82,10 @@ export function createSubmissionState(scope) {
         row.projectId === value.projectId && row.sessionId === value.sessionId && Boolean(row.edit) === Boolean(value.edit) &&
         row.editSourceEventId === value.editSourceEventId && row.text === value.text &&
         JSON.stringify(row.attachments) === JSON.stringify(value.attachments));
-      if (pending && !pending.error) return null;
+      if (pending && !pending.error) {
+        if (!value.rapid || !pending.rapid || pending.id === value.id) return null;
+        return put(value, value.projectId, value.sessionId);
+      }
       return put({ ...value, id: pending?.id || value.id, error: "", phase: value.phase || "" }, value.projectId, value.sessionId);
     },
     status(id, value) {

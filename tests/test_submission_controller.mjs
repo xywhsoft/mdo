@@ -4,6 +4,78 @@ import test from "node:test";
 import { createDraftStore } from "../app/web/js/features/chat/draft-store.js";
 import { createSubmissionController } from "../app/web/js/features/chat/submission-controller.js";
 
+function slowSession() {
+  const input = [], requests = [], confirmed = [], reviews = [], gates = [];
+  let target = "one";
+  const controller = createSubmissionController({
+    draftStore: { submissions: () => [] },
+    promptQueue: {
+      stamp: () => target,
+      admit(_project, _session, item) {
+        requests.push([item.id, item.profile.model_id]);
+        return new Promise((resolve, reject) => gates.push({ resolve, reject }));
+      },
+    },
+    onBuffered: (_key, item) => input.push(item.id),
+    onPersisted: (_key, item) => confirmed.push(item.id),
+    onPromoted() {},
+    onReview: (_key, item) => reviews.push(item.id),
+  });
+  const profile = { model_id: "original" };
+  return { input, requests, confirmed, gates, reviews, controller, profile,
+    switchTarget: () => { target = "two"; },
+    send: id => controller.submit("p/s", "next", [], false, profile, id, true) };
+}
+
+test("rapid text sends release immediately and preserve order and frozen profiles across slow receipts", async () => {
+  const f = slowSession();
+  const sends = ["a", "b", "c"].map(f.send);
+  f.profile.model_id = "changed";
+  assert.deepEqual(f.input, ["a", "b", "c"]);
+  assert.deepEqual(f.controller.buffered("p/s").map(item => item.id), f.input);
+  for (const [i, id] of f.input.entries()) {
+    assert.equal(f.requests.length, i + 1);
+    assert.deepEqual(f.requests[i], [id, "original"]);
+    f.gates[i].resolve();
+    assert.equal(await sends[i], true);
+  }
+  assert.deepEqual(f.confirmed, f.input);
+  assert.equal(f.controller.hasInFlight(), false);
+});
+
+test("lost admission holds later sends and review keeps the original id", async () => {
+  const f = slowSession();
+  const first = f.send("a"), second = f.send("b");
+  f.gates[0].reject(Object.assign(new Error("lost"), { queueAdmissionUncertain: true }));
+  assert.equal(await first, false);
+  await assert.rejects(second, { notQueued: true });
+  assert.deepEqual(f.reviews, ["a"]);
+  assert.equal(f.controller.needsReview("p/s"), true);
+  const review = f.controller.review("p/s");
+  assert.deepEqual(f.requests.map(row => row[0]), ["a", "a"]);
+  f.gates[1].resolve();
+  assert.equal(await review, true);
+  assert.deepEqual(f.confirmed, ["a"]);
+});
+
+test("pending text cannot be sent to a replacement device or overtake a rejected message", async () => {
+  for (const changed of [true, false]) {
+    const f = slowSession();
+    const result = Promise.allSettled([f.send("a"), f.send("b")]);
+    if (changed) {
+      f.switchTarget();
+      assert.deepEqual(f.controller.buffered("p/s"), []);
+      f.gates[0].resolve();
+    } else f.gates[0].reject(Object.assign(new Error("full"), { status: 422 }));
+    const [a, b] = await result;
+    assert.equal(a.status, "rejected");
+    assert.equal(b.reason.notQueued, true);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.confirmed.length, 0);
+    assert.equal(f.controller.hasInFlight(), false);
+  }
+});
+
 test("a fresh send goes straight to the queue with its original priority and profile", async () => {
   let finish;
   const calls = [];

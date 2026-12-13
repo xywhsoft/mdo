@@ -22,11 +22,12 @@ function matches(item, submission) {
 // Resume any saved draft intents in order. New sends go straight to the
 // queue when there is no older intent to recover.
 export function createSubmissionController({ draftStore, promptQueue,
-  onPersisted, onPromoted, onConsumed, onReview, onRestored, onChange,
+  onPersisted, onPromoted, onConsumed, onReview, onRestored, onChange, onBuffered, onBufferChange,
   isWritePaused = () => false }) {
   const pumping = new Set();
   const releasing = new Set();
   const submitting = new Set();
+  const buffers = new Map();
   const unacknowledged = new Map();
   const reviewed = new Map();
   const capacityWaits = new Map();
@@ -270,16 +271,63 @@ export function createSubmissionController({ draftStore, promptQueue,
     return true;
   }
 
-  async function submit(key, text, attachments, interrupt, profile = null, submissionId) {
-    if (isWritePaused()) return false;
-    if (!key || releasing.has(key) || submitting.has(key) ||
+  function buffered(key) {
+    const buffer = buffers.get(key);
+    return buffer && buffer.origin === promptQueue.stamp?.() ? [...buffer.items] : [];
+  }
+
+  // Release the text editor synchronously but keep exactly one outstanding
+  // admission per session. A lost receipt must never let a later send pass it.
+  async function bufferSend(key, submission) {
+    const origin = promptQueue.stamp?.();
+    const buffer = buffers.get(key) ?? { origin, items: [], tail: null };
+    if (buffer.origin !== origin || buffer.items.length >= 32 || buffer.blocked)
+      throw new Error(t("composer.submissionBusy"));
+    const previous = buffer.tail;
+    submitting.add(key);
+    buffers.set(key, buffer);
+    buffer.items.push(submission);
+    let release;
+    buffer.tail = new Promise(resolve => { release = resolve; });
+    let accepted = false;
+    try {
+      onBuffered(key, submission);
+      onBufferChange?.(key);
+      if (previous) await previous;
+      if (buffer.blocked || promptQueue.stamp?.() !== origin || isWritePaused())
+        throw Object.assign(new Error(t("composer.notQueued")), { notQueued: true });
+      accepted = await admit(key, submission);
+      if (!accepted && !unacknowledged.has(key))
+        throw Object.assign(new Error(t("composer.submissionUncertain")), { deliveryUnknown: true });
+      return accepted;
+    } finally {
+      if (!accepted) buffer.blocked = true;
+      buffer.items.splice(buffer.items.indexOf(submission), 1);
+      if (!buffer.items.length) {
+        buffers.delete(key);
+        submitting.delete(key);
+      }
+      release();
+      onBufferChange?.(key);
+    }
+  }
+
+  async function submit(key, text, attachments, interrupt, profile = null, submissionId, rapid = false) {
+    if (isWritePaused()) {
+      if (rapid) throw new Error(t("composer.submissionBusy"));
+      return false;
+    }
+    const quick = rapid && onBuffered && !interrupt && !attachments.length &&
+      key && !draftStore.submissions(key).length;
+    if (!key || releasing.has(key) || (submitting.has(key) && !(quick && buffers.has(key))) ||
         unacknowledged.has(key))
       throw new Error(t("composer.submissionBusy"));
+    const submission = { id: submissionId || promptQueue.newId(), text,
+      attachments: [...attachments], interrupt, state: "prepared",
+      ...(profile ? { profile: { ...profile } } : {}) };
+    if (quick) return bufferSend(key, { ...submission, rapid: true });
     submitting.add(key);
     try {
-      const submission = { id: submissionId || promptQueue.newId(), text,
-        attachments: [...attachments], interrupt, state: "prepared",
-        ...(profile ? { profile: { ...profile } } : {}) };
       if (draftStore.submissions(key).length) {
         await pump(key);
         if (draftStore.submissions(key).length) throw new Error(t("composer.submissionBusy"));
@@ -381,10 +429,11 @@ export function createSubmissionController({ draftStore, promptQueue,
   }
 
   return Object.freeze({
-    submit, pump, reconcile, review, refreshCapacityWaits,
+    submit, buffered, pump, reconcile, review, refreshCapacityWaits,
+    needsReview: key => unacknowledged.has(key),
     hasCapacityWaits: () => capacityKeys().length > 0,
     hasInFlight: () => Boolean(pumping.size || releasing.size || submitting.size),
-    isBusy(key) { return pumping.has(key); },
+    isBusy(key) { return pumping.has(key) || buffers.has(key); },
     isSettling(key) { return submitting.has(key) || pumping.has(key) || releasing.has(key); },
     isReleasing(key) { return releasing.has(key); },
   });

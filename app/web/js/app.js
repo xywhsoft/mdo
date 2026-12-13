@@ -924,7 +924,8 @@ export async function boot() {
     isRunReviewPending: (key) => draftStore?.isRunUncertain(key) ?? false,
     stagedEntries: () => {
       const current = navigation.get();
-      return (draftStore?.submissions(current.sessionId ? selectedKey : "") ?? [])
+      const key = current.sessionId ? selectedKey : "";
+      return [...(draftStore?.submissions(key) ?? []), ...(submissionController?.buffered(key) ?? [])]
         .map((item, index) => ({ ...item, staged: true, waitingPredecessor: index > 0 }))
         .filter(item => !current.sessionId ||
           !promptQueue.find(current.projectId, current.sessionId, item.id));
@@ -1256,9 +1257,12 @@ export async function boot() {
       (isRemoteTarget() && (!targetState().connected || targetState().runtimeChanged ||
         targetState().selected.mode !== "control")),
     draftStore, promptQueue,
+    onBuffered(key, submission) { releaseSubmittedInput(key, submission); },
+    onBufferChange(key) { if (selectedOwnsDraft(key)) promptQueue.render(); },
     onPersisted(key, submission) {
       submissionTimeline?.accepted(submission.id);
-      clearSubmittedComposer(key, submission);
+      if (submission.rapid) void promptHistory.record(key.split("/")[0], submission);
+      else clearSubmittedComposer(key, submission);
       if (selectedOwnsDraft(key)) setRun(activeRun);
     },
     onPromoted(key, submission) {
@@ -1297,7 +1301,7 @@ export async function boot() {
       if (selectedOwnsDraft(key)) {
         if (["submission_unconfirmed", "submission_rejected"].includes(
               composerError.dataset.code) &&
-            !draftStore.submissions(key).some((item) =>
+            !submissionController.needsReview(key) && !draftStore.submissions(key).some((item) =>
               ["posting", "rejected"].includes(item.state))) hideComposerError();
         setRun(activeRun);
       }
@@ -2771,6 +2775,10 @@ export async function boot() {
 
   function clearSubmittedComposer(key, submission) {
     if (key) void promptHistory.record(key.split("/")[0], submission);
+    releaseSubmittedInput(key, submission);
+  }
+
+  function releaseSubmittedInput(key, submission) {
     draftStore.clearIfMatches(key, submission.text,
       submission.attachments);
     if (!selectedOwnsDraft(key) || composerText() !== submission.text ||
@@ -2785,16 +2793,22 @@ export async function boot() {
   }
 
   async function submitExistingSession(origin, rawInput, attachments, interrupt,
-    profile, submissionId) {
+    profile, submissionId, rapid) {
     const key = `${origin.projectId}/${origin.sessionId}`;
     hideComposerError();
     try {
       await submissionController.submit(key, rawInput, attachments, interrupt,
-        profile, submissionId);
+        profile, submissionId, rapid);
     } catch (error) {
-      if (selectedOwnsDraft(key)) showSendError(error, "", submissionId);
-      else toast(t("composer.backgroundQueueFailed",
-        { title: key, error: errorMessage(error) }), "error");
+      if (error.notQueued || !selectedOwnsDraft(key)) submissionTimeline.fail(submissionId, error);
+      else {
+        if (rapid && !error.deliveryUnknown && !composerText() && !composerAttachments.length &&
+            !composerImages.isUploading() && !composerFileImports.isBusy()) {
+          restoreComposerText(rawInput);
+          prompt.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        showSendError(error, "", submissionId);
+      }
     }
   }
 
@@ -2831,8 +2845,14 @@ export async function boot() {
     const profile = composerProfile.selection();
     const unsupportedAttachments = fromComposer && attachments.length &&
       !composerImages.supportsCurrentModel();
+    const rapid = Boolean(fromComposer && origin.sessionId && !interrupt && !attachments.length &&
+      !draftStore.submissions(selectedKey).length);
+    if (origin.sessionId && submissionController.needsReview(selectedKey)) {
+      showComposerError(submissionUncertainError());
+      return;
+    }
     const submissionId = submissionTimeline.begin({ id: promptQueue.newId(), projectId: origin.projectId || "default",
-      sessionId: origin.sessionId || "", text: rawInput, attachments: [...attachments], profile, interrupt });
+      sessionId: origin.sessionId || "", text: rawInput, attachments: [...attachments], profile, interrupt, rapid });
     if (!submissionId) return;
     hideComposerError();
     const showFailure = error => {
@@ -2856,7 +2876,7 @@ export async function boot() {
       const owner = origin.sessionId ? origin :
         await ensureSession(rawInput, profile, { stageDraft: fromComposer });
       if (!origin.sessionId) submissionTimeline.bindProject(owner.projectId, owner.sessionId);
-      await submitExistingSession(owner, rawInput, attachments, interrupt, profile, submissionId);
+      await submitExistingSession(owner, rawInput, attachments, interrupt, profile, submissionId, rapid);
     } catch (error) { showFailure(error); }
   }
 

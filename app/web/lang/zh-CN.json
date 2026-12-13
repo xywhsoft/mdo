@@ -817,6 +817,7 @@
   "composer.openRecovery": "查看处理选项",
   "composer.imageTask": "图片任务",
   "composer.profileBusy": "请等待会话配置更新完成",
+  "composer.notQueued": "队列写入中断，这条消息未发送。请核对前一条消息后重新发送。",
   "composer.queueFull": "待入队草稿已达容量上限。请等已有消息入队后再发送。",
   "composer.hintGuide": "Enter 中断并发送 · Ctrl Enter 排队",
   "composer.hintQueue": "Enter 排队 · Ctrl Enter 中断并发送",
