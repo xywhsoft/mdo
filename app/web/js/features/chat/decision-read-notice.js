@@ -26,19 +26,20 @@ export function decisionReadSummary(failures) {
   return [...messages].join("\n");
 }
 
-// One persistent surface for exhausted reads, separate from acknowledged
-// answers/decisions. Routine retries never create toast errors or move focus.
+// Exhausted reads are inline status, not a decision that takes over the editor.
 export function createDecisionReadNotice() {
   let failures = [];
-  const message = element("p", { className: "todo-dock-error", attrs: { "aria-live": "polite" } });
+  const message = element("p", { attrs: { role: "status" } });
   const retry = element("button", { attrs: { type: "button", "data-dock-focus": "reads/retry" } });
   retry.addEventListener("click", () => void Promise.allSettled(failures.map(item => item.retry())));
-  const node = element("section", { className: "conversation-dock decision-read-notice" }, [
-    message, element("div", { className: "conversation-dock-actions" }, [retry]),
-  ]);
+  const node = element("div", { className: "decision-read-notice" }, [message, retry]);
+  node.hidden = true;
   return { node, sync(next) {
     failures = next;
-    writeUiText(message, decisionReadSummary(next));
+    node.hidden = !next.length;
+    const transient = next.length && next.every(item => isTransientReadError(item.error));
+    writeUiText(message, transient ? uiMessage("dock.read.sync", {}, "会话状态同步延迟，显示的内容可能已过时。将自动重试。")
+      : decisionReadSummary(next));
     writeUiText(retry, uiMessage("task.detail.retry", {}, "重试读取"));
   } };
 }

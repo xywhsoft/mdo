@@ -929,6 +929,12 @@ select:focus-visible,
   .prompt-queue-actions { opacity: 1; pointer-events: auto; }
   .prompt-queue .prompt-queue-actions button { min-width: 28px; min-height: 32px; }
 }
+.conversation-feedback { width: min(760px, calc(100% - 40px)); margin: 0 auto; color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.conversation.has-history-navigation .conversation-feedback { width: min(760px, calc(100% - 88px)); }
+.conversation-feedback p, .decision-read-notice p { margin: 0; white-space: pre-wrap; }
+.decision-read-notice:not([hidden]) { display: flex; align-items: baseline; gap: 8px; }
+.decision-read-notice button { flex: none; padding: 3px 5px; font: inherit; background: transparent; border: 0; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.conversation-feedback > :not([hidden]) { padding-bottom: 12px; }
 .timeline-sentinel { height: calc(1px + var(--conversation-dock-overlap, 0px)); }
 
 .composer-region {

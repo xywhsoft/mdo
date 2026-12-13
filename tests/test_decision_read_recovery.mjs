@@ -3,7 +3,8 @@ import test from "node:test";
 import { asksStore, clearAsks, selectAsks, refreshSelectedAsks, answerAsk } from "../app/web/js/state/asks.js";
 import { approvalsStore, approvalDecisionStatus, loadApprovals, decideApproval } from "../app/web/js/state/approvals.js";
 import { runsStore, loadRuns } from "../app/web/js/state/runs.js";
-import { decisionReadError, decisionReadSummary } from "../app/web/js/features/chat/decision-read-notice.js";
+import { decisionReadError, decisionReadSummary, createDecisionReadNotice } from "../app/web/js/features/chat/decision-read-notice.js";
+import { testDocument } from "./helpers/extension-dom.mjs";
 import { loadLocale } from "../app/web/js/i18n.js";
 import { readFile } from "node:fs/promises";
 
@@ -116,6 +117,28 @@ test("a temporary run-list failure retains the active run and coalesces polling"
     await loadRuns(); assert.equal(reads, 1);
     await waitRecovery(); assert.equal(reads, 2); assert.equal(runsStore.get().status, "ready");
   } finally { runsStore.reset(); globalThis.fetch = original; }
+});
+
+test("temporary read failures share an inline hint, keep retry accessible and clear on recovery", async () => {
+  const previous = globalThis.document;
+  globalThis.document = testDocument();
+  try {
+    const notice = createDecisionReadNotice();
+    const fields = ["runs", "asks", "approvals"], retried = [];
+    const failures = fields.map(kind => ({ kind, error: { status: 503 }, retry: () => retried.push(kind) }));
+    notice.sync(failures);
+    const message = notice.node.querySelector("p");
+    assert.equal(message.getAttribute("role"), "status");
+    assert.equal(message.textContent, decisionReadSummary(failures));
+    assert.equal(notice.node.classList.contains("conversation-dock"), false);
+    assert.equal(notice.node.hidden, false);
+    notice.node.querySelector("button").click();
+    assert.deepEqual(retried, fields);
+    notice.sync(failures.slice(0, 1));
+    assert.equal(message.textContent, decisionReadSummary(failures));
+    notice.sync([]);
+    assert.equal(notice.node.hidden, true);
+  } finally { globalThis.document = previous; }
 });
 
 test("final read errors describe reading, not submitting, in every interface language", async () => {

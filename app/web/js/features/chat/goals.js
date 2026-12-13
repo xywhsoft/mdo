@@ -1,6 +1,6 @@
 import { api, resourceId } from "../../api/client.js";
 import { setUiText, subscribeLocale, t } from "../../i18n.js";
-import { errorMessage, toast } from "../../utils/dom.js";
+import { errorMessage } from "../../utils/dom.js";
 import { modelWaitKey } from "./model-retry.js";
 
 const activityKeys = {
@@ -18,7 +18,7 @@ export function goalStateKey(goal) {
     goal.resume_pending ? "recovery.continuing" : "goal.state.active");
 }
 
-export function createGoals({ ensureSession, canWrite, onChanged }) {
+export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = () => {} }) {
   const find = id => document.getElementById(id);
   const bar = find("goal-bar"), dialog = find("goal-dialog"), form = find("goal-form");
   const summary = find("goal-summary"), status = find("goal-status"), toggle = find("goal-toggle");
@@ -139,13 +139,20 @@ export function createGoals({ ensureSession, canWrite, onChanged }) {
     render();
   }
 
-  find("goal-open").addEventListener("click", () => void open().catch(error => toast(errorMessage(error), "error")));
+  async function runAction(action) {
+    const current = version;
+    onFeedback(null);
+    try { await action(); }
+    catch (error) {
+      if (version === current && error.name !== "AbortError") onFeedback(error);
+    }
+  }
+  find("goal-open").addEventListener("click", () => void runAction(open));
   find("goal-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => { editSnapshot = null; });
   toggle.addEventListener("click", () => {
     const baseline = snapshot;
-    void apply({ action: baseline.data.status === "active" ? "pause" : "resume" }, baseline)
-      .catch(error => toast(errorMessage(error), "error"));
+    void runAction(() => apply({ action: baseline.data.status === "active" ? "pause" : "resume" }, baseline));
   });
   clear.addEventListener("click", async () => {
     try { await apply({ action: "clear" }, editSnapshot); dialog.close(); }

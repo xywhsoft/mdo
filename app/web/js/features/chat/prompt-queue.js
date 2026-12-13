@@ -3,7 +3,8 @@ import { setUiAttribute as writeUiAttribute, setUiText as writeUiText, uiMessage
 import { api, resourceId } from "../../api/client.js";
 import { createPromptQueueTransport, MAX_QUEUE_ITEMS, queueDelta, queueResponse } from "./prompt-queue-transport.js";
 
-import { clear, element, errorMessage, toast } from "../../utils/dom.js";
+import { clear, element, errorMessage } from "../../utils/dom.js";
+import { isTransientReadError } from "../../api/read-recovery.js";
 import { createUnusedImageCleanup } from "./unused-image-cleanup.js";
 import { findModel } from "../../utils/models.js";
 import { createQueueReorder } from "./queue-reorder.js";
@@ -44,7 +45,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   isProfileBusy = () => false,
   isRunReviewPending = () => false, isSessionWritable = () => true,
   isSessionRunActive = () => false, modelsStore,
-  onRetry, onRemoved, onWithdraw, onChanged = () => {} }) {
+  onRetry, onRemoved, onWithdraw, onChanged = () => {}, onFeedback = () => {} }) {
   const queues = new Map();
   const loads = new Map();
   const versions = new Map();
@@ -57,6 +58,11 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   let cards = new WeakMap();
   const metadata = new Map();
   const transport = createPromptQueueTransport({ createRecovery, stamp });
+  function feedback(key, origin, error, refresh = false) {
+    if (key !== selectedKey() || origin !== transport.stamp() || error?.name === "AbortError" ||
+        (refresh && isTransientReadError(error))) return;
+    onFeedback(error);
+  }
   const unusedImages = createUnusedImageCleanup({
     deleteImage: api.deleteImage, isRunActive: isSessionRunActive,
   });
@@ -91,6 +97,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       edits.set(key, pending);
     }
     const edit = { id: newId(), kind, item, before, draft_revision: 0 };
+    feedback(key, origin, null);
     pending.operations.push(edit);
     render();
     const meta = metadata.get(key);
@@ -128,12 +135,12 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
         else update(key, reply);
         if (removed) {
           unusedImages.remember(key, removed.attachments);
-          void Promise.resolve(onRemoved?.(key, removed)).catch(error => toast(errorMessage(error), "error"));
+          void Promise.resolve(onRemoved?.(key, removed)).catch(error => feedback(key, pending.origin, error, true));
         }
       } catch (error) {
         if (pending.operations[0] === edit) pending.operations.shift();
         if (error?.name !== "AbortError" && transport.stamp() === pending.origin) {
-          toast(errorMessage(error), "error");
+          feedback(key, pending.origin, error);
           await resyncQueue(key);
         }
       }
@@ -169,16 +176,19 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   async function performAction(key, kind, item = "", before = "", draftRevision = 0,
     revision = metadata.get(key)?.revision ?? 0) {
     const body = { id: newId(), kind, item, before, revision, draft_revision: draftRevision };
+    const origin = transport.stamp();
     update(key, await transport.action(key, body));
-    void Promise.resolve(onChanged(key)).catch(error => toast(errorMessage(error), "error"));
+    void Promise.resolve(onChanged(key)).catch(error => feedback(key, origin, error, true));
   }
 
   async function runAction(key, operation, origin = transport.stamp()) {
     if (transport.stamp() !== origin || !isSessionWritable() || actionBusy.has(key) || busy.has(key)) return;
+    feedback(key, origin, null);
     actionBusy.add(key); render();
     try { await operation(); }
     catch (error) {
-      toast(errorMessage(error), "error");
+      if (transport.stamp() !== origin) return;
+      feedback(key, origin, error);
       try { await load(key, true); } catch { /* Retain the original error and saved messages. */ }
     } finally { actionBusy.delete(key); render(); }
   }
@@ -345,13 +355,15 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       attrs: { type: "button", "data-queue-focus": "retry" },
     });
     if (retry) {
+      const origin = transport.stamp();
       retry.disabled = busy.has(key) || actionBusy.has(key);
       retry.addEventListener("click", async () => {
-        if (!isSessionWritable() || busy.has(key) || actionBusy.has(key)) return;
+        if (!isSessionWritable() || busy.has(key) || actionBusy.has(key) || origin !== transport.stamp()) return;
+        feedback(key, origin, null);
         actionBusy.add(key);
         render();
         try { await onRetry(); }
-        catch (error) { toast(errorMessage(error), "error"); }
+        catch (error) { feedback(key, origin, error); }
         finally { actionBusy.delete(key); render(); }
       });
     }

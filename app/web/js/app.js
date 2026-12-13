@@ -867,7 +867,17 @@ export async function boot() {
       [activeRun, ...(runsStore.get().data?.items ?? [])], projectId, sessionId);
   }
   let applicationUi;
+  function actionFeedback(error) {
+    if (error?.name === "AbortError") return;
+    const status = $("#conversation-action-status");
+    const host = $(".conversation");
+    const follow = host.scrollHeight - host.scrollTop - host.clientHeight < 96;
+    status.hidden = !error;
+    status.textContent = error ? errorMessage(error) : "";
+    if (follow && error) host.scrollTop = host.scrollHeight;
+  }
   const conversationDocks = createConversationDocks({
+    feedback: $("#conversation-feedback"),
     container: $("#conversation-docks"), navigation, tasksStore, approvalsStore,
     asksStore, recoveryStore,
     todoStore,
@@ -903,6 +913,7 @@ export async function boot() {
   let queueEditKey = "";
   promptQueue = createPromptQueue({
     container: $("#prompt-queue"), navigation, modelsStore,
+    onFeedback: actionFeedback,
     isMessagePresented: (id, route) => submissionTimeline?.isPresented(id, route) ?? false,
     isRunFinishing: () => runAwaitingRelease(activeRun, timelineStore.get().data),
     storageWaitKey: () => runStorageWaitKey(activeRun),
@@ -1013,6 +1024,7 @@ export async function boot() {
     },
   });
   const goals = createGoals({
+    onFeedback: actionFeedback,
     ensureSession: async text => {
       const owner = await ensureSession(text, composerProfile.selection(), { stageDraft: false });
       const current = navigation.get();
@@ -1585,7 +1597,7 @@ export async function boot() {
     onPresentationChange: () => promptQueue.render(),
     onProjectionChange: () => { timelineView.refresh(); submissionCoordinator?.schedule(); syncSendDisabled(); renderRunStatus(); },
     onEdit: (row, opener) => { void editStoppedMessage(row, opener).catch(error => {
-      if (error?.name !== "AbortError") toast(errorMessage(error), "error");
+      if (selectedKey === `${row.projectId}/${row.sessionId}`) actionFeedback(error);
     }); },
     snapshot() {
       const route = navigation.get(), projectId = route.projectId || "default";
@@ -1635,7 +1647,11 @@ export async function boot() {
       if (value.executed && selectedOwnsDraft(`${row.projectId}/${row.sessionId}`)) void refreshSelectedTimeline();
       void loadRuns();
     },
-    failure(row, error) { if (error.code !== "session_runtime_busy") toast(errorMessage(error), "error"); },
+    failure(row, error) {
+      // The row already shows an unconfirmed stop and continues polling.
+      if (!isTransientReadError(error) && selectedKey === `${row.projectId}/${row.sessionId}`)
+        actionFeedback(error);
+    },
   });
   timelineStore.subscribe(() => submissionTimeline.render());
   navigation.subscribe(() => submissionTimeline.render());
@@ -2349,6 +2365,7 @@ export async function boot() {
   }
 
   navigation.subscribe(async ({ view, projectId, sessionId, settingsSection }) => {
+    actionFeedback(null);
     goals.select(projectId, view === "workspace" ? sessionId : "");
     shell.toggleAttribute("data-settings-open", view === "settings");
     $("#sidebar").inert = view === "settings" || shell.dataset.sidebar !== "open";
@@ -2854,6 +2871,7 @@ export async function boot() {
     const submissionId = submissionTimeline.begin({ id: promptQueue.newId(), projectId: origin.projectId || "default",
       sessionId: origin.sessionId || "", text: rawInput, attachments: [...attachments], profile, interrupt, rapid });
     if (!submissionId) return;
+    actionFeedback(null);
     hideComposerError();
     const showFailure = error => {
       const current = navigation.get();
@@ -3587,7 +3605,8 @@ export async function boot() {
   let initialLoadWarned = false;
   function reportInitialLoad(results) {
     if (initialLoadWarned ||
-        !results.some((result) => result.status === "rejected")) return;
+        !results.some(result => result.status === "rejected" &&
+          result.reason?.name !== "AbortError" && !isTransientReadError(result.reason))) return;
     initialLoadWarned = true;
     toast(t("resource.partialLoad", {}, "部分资源暂时无法载入，可继续重试。"), "error");
   }

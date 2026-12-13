@@ -197,7 +197,7 @@ function askCard(item, projectId, sessionId, deciding, answered, drafts,
   });
 }
 
-export function createConversationDocks({ container, navigation, tasksStore, approvalsStore,
+export function createConversationDocks({ container, feedback, navigation, tasksStore, approvalsStore,
   asksStore, recoveryStore, todoStore, runsStore, onOpenTasks, onChanged, onDecisionArrived,
   isContinuing = () => false }) {
   const composition = createCompositionTracker(container);
@@ -209,6 +209,7 @@ export function createConversationDocks({ container, navigation, tasksStore, app
   let todoView = null;
   let taskView = null;
   const readNotice = createDecisionReadNotice();
+  feedback?.append(readNotice.node);
   const drafts = new Map();
   const askNodes = new Map();
   const approvalRoot = element("div", { className: "conversation-dock-stack" });
@@ -439,8 +440,8 @@ export function createConversationDocks({ container, navigation, tasksStore, app
       ...(todoScope.projectId === selected.projectId && todoScope.sessionId === sessionId ?
         [{ kind: "todo", state: todoStore.get(), retry: () => refreshSelectedTodo({ retry: true }) }] : []),
     ].filter(item => item.state.status === "error").map(item => ({ ...item, error: item.state.error })) : [];
-    readNotice.sync(readFailures);
-    const otherNodes = readFailures.length ? [readNotice.node] : [];
+    readNotice.sync(searching ? [] : readFailures);
+    const otherNodes = !feedback && readFailures.length ? [readNotice.node] : [];
     let newApproval = null;
     const nextDecisions = new Set();
     let newRecovery = null;
@@ -530,7 +531,7 @@ export function createConversationDocks({ container, navigation, tasksStore, app
     if (focusedAsk && !askRoot.contains(document.activeElement))
       document.querySelector("#prompt")?.focus({ preventScroll: true });
     container.hidden = searching || (!todoItems.length && !tasks.length &&
-      !approvals.length && !asks.length && !needsRecovery && !readFailures.length);
+      !approvals.length && !asks.length && !needsRecovery && (Boolean(feedback) || !readFailures.length));
     composerRegion?.toggleAttribute("data-decision-pending",
       Boolean(approvals.length || asks.length || needsRecovery));
     setDecisionExpanded(Boolean(approvals.length || asks.length || needsRecovery) &&
