@@ -6,10 +6,14 @@ until Enter is received, for inspecting the real chat renderer.
 """
 from __future__ import annotations
 import argparse
+import base64
+import gzip
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
+import random
 import tempfile
 from test_packed_home_lease import site, start, stop, request, wait_bootstrap
 from test_conversation_groups_runtime import prepare_history_home
@@ -38,7 +42,34 @@ def fixture(session, name):
     if name == 'oversized-record':
         return (add(1, 0, 'question') + add(2, 2, 'healthy before') + add(3, 2, 'x'*200000) +
             add(4, 2, 'healthy after') + add(5, 10))
+    if name == 'large-process':
+        # A single tool-heavy reply can exceed the synchronous stream write
+        # limit even with gzip. Use deterministic, poorly compressible text.
+        rng = random.Random(47)
+        return add(1, 0, 'large question') + b''.join(
+            add(i, 6, base64.b64encode(rng.randbytes(2900)).decode())
+            for i in range(2, 462)) + add(462, 2, 'final reply') + add(463, 10)
     raise AssertionError(name)
+
+
+def check_large_reply(port, endpoint):
+    for encoding in ['identity', 'gzip']:
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
+        try:
+            connection.request('GET', endpoint + '?limit=1', headers={'Accept-Encoding': encoding})
+            response = connection.getresponse()
+            assert response.status == 200
+            assert response.getheader('Content-Encoding', 'identity') == encoding
+            body = response.read()
+            assert len(body) == int(response.getheader('Content-Length')) > 1024 * 1024
+            page = json.loads(gzip.decompress(body) if encoding == 'gzip' else body)['data']
+            assert hashlib.sha256(page['items_json'].encode()).hexdigest() == page['items_hash']
+            rows = json.loads(page['items_json'])
+            assert [row['event_id'] for row in rows] == list(range(1, 464))
+            assert rows[-2]['text'] == 'final reply'
+            print(f'PASS large {encoding} conversation: {len(body)} bytes', flush=True)
+        finally:
+            connection.close()
 
 
 def main():
@@ -58,7 +89,7 @@ def main():
         try:
             _, boot = wait_bootstrap(process, port, path/'packed.log')
             assert boot['data']['ready'], boot
-            for name in ['bad-middle','all-bad','bad-suffix','long-text','bad-attachment','oversized-record']:
+            for name in ['large-process','bad-middle','all-bad','bad-suffix','long-text','bad-attachment','oversized-record']:
                 status, doc = request(port, 'POST', '/api/v1/sessions', dict(project_id='default',
                     title=name, agent_id='mdo.default', model_id='history-fixture',
                     protocol='openai-responses', reasoning_effort='medium', max_output_tokens=1024))
@@ -79,6 +110,9 @@ def main():
             pages = {}
             for name, session in sessions.items():
                 endpoint = f'/api/v1/projects/default/sessions/{session}/conversation'
+                if name == 'large-process':
+                    check_large_reply(port, endpoint)
+                    continue
                 query = '?limit=1'; seen = []; notices = []; previous = None
                 for number in range(8):
                     status, doc = request(port, 'GET', endpoint+query)

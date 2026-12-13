@@ -127,7 +127,7 @@ static xtaskoutcome MdoLargeJsonRun(xcancel* Cancel, ptr Value, xtaskvalue* Outp
     return Reply->Sent ? XTASK_SUCCESS : XTASK_FAILED;
 }
 
-bool MdoApiReplyLargeJsonTake(MdoApiContext* Context, uint16 Status, char* Json, size_t Size)
+bool MdoApiReplyLargeJsonTake(MdoApiContext* Context, uint16 Status, char* Json, size_t Size, bool HistoryGzip)
 {
     MdoLargeJsonReply* Reply = xrtCalloc(1u, sizeof(*Reply));
     xfuture* Future = NULL;
@@ -136,6 +136,7 @@ bool MdoApiReplyLargeJsonTake(MdoApiContext* Context, uint16 Status, char* Json,
         Reply->Request.head = &Reply->Head;
         Reply->Context.Request = &Reply->Request;
         Reply->Context.CloseResponse = true;
+        Reply->Context.HistoryGzip = HistoryGzip;
         Reply->Context.UntrustedOrigin = Context->UntrustedOrigin;
         Reply->Context.SendDeadline = MdoDeadlineAfterUs(MDO_DOWNLOAD_TIMEOUT_US);
         memcpy(Reply->Context.RequestId, Context->RequestId, sizeof(Reply->Context.RequestId));

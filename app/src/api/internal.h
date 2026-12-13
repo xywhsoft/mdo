@@ -33,6 +33,7 @@ typedef struct MdoApiContext {
     uint64 SendDeadline;
     xcancel* SendCancel;
     bool CloseResponse;
+    bool HistoryGzip;
     bool Takeover;
     bool UntrustedOrigin;
     /* Native SDK calls reuse route business handlers without a socket. */
@@ -106,7 +107,7 @@ bool MdoApiReplySuccessTake(MdoApiContext* pContext, uint16 Status,
 bool MdoApiReplySuccessTakeBounded(MdoApiContext* pContext, uint16 Status,
     xvalue* pData, cstr Allow, size_t MaxBytes);
 bool MdoApiReplyJsonBytes(MdoApiContext* Context, uint16 Status, const char* Json, size_t Size);
-bool MdoApiReplyLargeJsonTake(MdoApiContext* Context, uint16 Status, char* Json, size_t Size);
+bool MdoApiReplyLargeJsonTake(MdoApiContext* Context, uint16 Status, char* Json, size_t Size, bool HistoryGzip);
 bool MdoApiReplySuccessTakeEntityTag(MdoApiContext* pContext, uint16 Status,
     xvalue* pData, cstr EntityTag);
 bool MdoApiReplySuccessTakeRevision(MdoApiContext* pContext, uint16 Status,

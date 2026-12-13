@@ -87,7 +87,7 @@ static bool MdoApiReplyRaw(MdoApiContext* pContext, uint16 Status,
         if(BodySize)memcpy(R->Body,pBody,BodySize);
         R->Body[BodySize]=0;R->Bytes=BodySize;R->Status=Status;return true;
     }
-    if (MdoApiHistoryGzip(pContext, Status, BodySize)) {
+    if (pContext->HistoryGzip || MdoApiHistoryGzip(pContext, Status, BodySize)) {
         xdeflateconfig Config; size_t Size = 0u; xrtDeflateConfigInit(&Config);
         Config.Format = XDEFLATE_GZIP; Config.Level = 1; Config.OutputLimit = BodySize * 9u / 10u;
         Compressed = xrtDeflateAll((xbytesview){(const uint8*)pBody, BodySize}, &Config, &Size);
@@ -211,9 +211,14 @@ static bool MdoApiReplyValue(MdoApiContext* pContext, uint16 Status,
         xrtFree(Json);
         return MdoApiReplySerializationFailure(pContext, 500u);
     }
-    if ( MaxBytes && JsonSize > MDO_API_RESPONSE_MAX_BYTES && !Allow && !EntityTag &&
+    /* The synchronous stream can reject a single large write after the 200
+     * header is already queued. Hand off before sending any headers. Negotiate
+     * gzip here because the executor must not borrow the request's fields. */
+    if ( (MaxBytes || MdoApiConversationPath(pContext->Target.Path)) &&
+         JsonSize > MDO_API_RESPONSE_MAX_BYTES && !Allow && !EntityTag &&
          !pContext->ApplicationResponse && !pContext->SendDeadline )
-        return MdoApiReplyLargeJsonTake(pContext, Status, Json, JsonSize);
+        return MdoApiReplyLargeJsonTake(pContext, Status, Json, JsonSize,
+            MdoApiHistoryGzip(pContext, Status, JsonSize));
     Result = MdoApiReplyRaw(pContext, Status, Json, JsonSize, Allow,
         EntityTag, NULL, NULL);
     xrtFree(Json);
