@@ -55,6 +55,19 @@ def check(host, temp_root=None):
         base = Path(raw)
         port = free_port()
         config = write_site(base, port)
+        # Lose the last available slot after the dispatcher's capacity check,
+        # then encounter a transient session read error. Exercise real claim
+        # release, re-admission and ordering without starting extra jobs.
+        runs = base / "src/api/runs.c"
+        source = runs.read_text(encoding="utf-8")
+        marker = "Valid = MdoRunStartWithOutcome(&Options, &Info, &Error,"
+        assert source.count(marker) == 1
+        runs.write_text(source.replace(marker, """static unsigned AdmissionFailures;
+    if (Context->ApplicationResponse && QueueItemId[0] && AdmissionFailures < 2u) {
+        Error.eCode = AdmissionFailures++ ? XWORK_ERROR_IO : XWORK_ERROR_LIMIT;
+        Valid = false;
+        MayHaveExecuted = false;
+    } else """ + marker), encoding="utf-8")
         home = Path(home_raw) / "home"
         environment = {**os.environ, "USERPROFILE": str(base), "HOME": str(base),
                        "USE_WEBVIEW": "0", "MDO_QUEUE_FIXTURE_KEY": "fixture-only"}

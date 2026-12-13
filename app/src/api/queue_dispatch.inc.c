@@ -125,8 +125,28 @@ static bool MdoQueueAdoptSaved(const MdoSessionInfo* Session, const char* Path, 
     return Ready;
 }
 
+/* Retry only explicit pre-start failures after confirming that no durable
+ * claim or run belongs to this input. Unknown execution requires review. */
+static bool MdoQueueDeferStart(MdoDispatchRetry* Retry, const MdoQueueItem* Item, xstrview Code)
+{
+    if (Item->StartClaimed || Item->RunId[0]) return false;
+    bool Busy = xrtStrEqual(Code, XRT_STR_LITERAL("run_limit_reached")) ||
+        xrtStrEqual(Code, XRT_STR_LITERAL("session_busy")) ||
+        xrtStrEqual(Code, XRT_STR_LITERAL("session_runtime_busy"));
+    if (!Busy && !xrtStrEqual(Code, XRT_STR_LITERAL("session_read_failed")) &&
+        !xrtStrEqual(Code, XRT_STR_LITERAL("model_profile_login_pending")) &&
+        !xrtStrEqual(Code, XRT_STR_LITERAL("model_profile_login_unavailable"))) return false;
+    if (strcmp(Retry->Item, Item->Id)) {
+        snprintf(Retry->Item, sizeof(Retry->Item), "%s", Item->Id);
+        Retry->Failures = 0u;
+    }
+    if (!Busy && ++Retry->Failures > 5u) return false;
+    Retry->After = MdoDeadlineAfterUs(Busy ? 250000u : 250000u << Retry->Failures);
+    return true;
+}
+
 static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned RestartAttempt,
-    bool* RetryRestart)
+    bool* RetryRestart, MdoDispatchRetry* Retry)
 {
     char Path[MDO_SESSION_PATH_CAPACITY];
     char Saved[MDO_RUN_ID_CAPACITY] = {0};
@@ -274,17 +294,19 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
                 if ( !MdoQueueWrite(Path, &Queue) ) Cancel[0] = '\0';
                 else if ( Queue.Paused ) Outcome = MDO_SESSION_OUTCOME_FAILED;
             }
-        } else {
+        } else if (strcmp(Retry->Item, Head->Id) || MdoDeadlineExpired(Retry->After)) {
             Last.Size = sizeof(Last);
             bool Found = Queue.LastRunId[0] && MdoRunGetInfo(Queue.LastRunId, &Last);
-            if ( Queue.LastRunId[0] && (!Found || !Last.Terminal ||
-                 ((Last.State == XWORK_RUN_CANCELLED || Last.CancelRequested) && !Head->Priority)) ) {
+            MdoRunManagerStatus Status = {.Size = sizeof(Status)};
+            if ( Queue.LastRunId[0] && (!Found ||
+                 (Last.Terminal && (Last.State == XWORK_RUN_CANCELLED || Last.CancelRequested) && !Head->Priority)) ) {
                 Queue.Paused = true;
-                snprintf(Queue.Error, sizeof(Queue.Error), "%s", !Found ? "queue_previous_run_unknown" :
-                    Last.State == XWORK_RUN_CANCELLED || Last.CancelRequested ? "queue_stopped" : "queue_previous_run_failed");
+                snprintf(Queue.Error, sizeof(Queue.Error), "%s", Found ? "queue_stopped" : "queue_previous_run_unknown");
                 if ( MdoQueueWrite(Path, &Queue) ) Outcome = !strcmp(Queue.Error, "queue_stopped") ?
                     MDO_SESSION_OUTCOME_CANCELLED : MDO_SESSION_OUTCOME_FAILED;
-            } else {
+            } else if ((!Found || Last.Terminal) && (!MdoRunManagerGetStatus(&Status) ||
+                Status.ActiveRuns + Status.StartingRuns < Status.MaxActive)) {
+                /* Leave the head pending and editable while workers drain. */
                 Head->State = MDO_QUEUE_SENDING;
                 Queue.LastRunId[0] = '\0';
                 Start = MdoQueueWrite(Path, &Queue);
@@ -332,7 +354,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
                     uint64 Input = 0u;
                     if (MdoQueueInputAnchor(Session->ProjectId, Session->Id, Sent->Id, &Input) && Input)
                         MdoQueueRemove(&After, Index);
-                } else if ( Code.Size == 12u && !memcmp(Code.Data, "session_busy", 12u) && !Sent->StartClaimed )
+                } else if ( MdoQueueDeferStart(Retry, Sent, Code) )
                     Sent->State = MDO_QUEUE_PENDING;
                 else {
                     After.Paused = true;
@@ -387,7 +409,7 @@ static bool MdoQueueDiscover(bool Startup)
         MdoSessionInfo Session = {0}; Session.Size = sizeof(Session);
         if (MdoSessionCatalogAt(Catalog, i, &Session)) {
             bool Restart = Startup || MdoRunUpdateRestartPending(Session.ProjectId, Session.Id);
-            MdoQueueScheduleWork(Session.ProjectId, Session.Id, false, Restart ? 1u : 0u, 0u);
+            MdoQueueScheduleWork(Session.ProjectId, Session.Id, false, Restart ? 1u : 0u, 0u, NULL);
         }
     }
     MdoSessionCatalogRelease(Catalog);
@@ -451,7 +473,7 @@ static int32 MdoQueueThread(ptr User)
                 if (Work->RestartAttempt && Work->RestartAfter &&
                     !MdoDeadlineExpired(Work->RestartAfter)) {
                     MdoQueueScheduleWork(Work->Project, Work->Session, false,
-                        Work->RestartAttempt, Work->RestartAfter);
+                        Work->RestartAttempt, Work->RestartAfter, &Work->Retry);
                     xrtFree(Work); Work = Next; continue;
                 }
                 xwork_error Error;
@@ -463,8 +485,8 @@ static int32 MdoQueueThread(ptr User)
                     RetryLoad = MdoQueueHasWork(Work->Project, Work->Session);
                 MdoSessionRelease(Stored);
                 bool RetryRestart = RetryLoad;
-                if (RetryLoad || (Active && MdoQueueDispatchSession(&Session, Work->RestartAttempt, &RetryRestart)))
-                    MdoApiQueueSchedule(Work->Project, Work->Session, false);
+                if (RetryLoad || (Active && MdoQueueDispatchSession(&Session, Work->RestartAttempt, &RetryRestart, &Work->Retry)))
+                    MdoQueueScheduleWork(Work->Project, Work->Session, false, 0u, 0u, &Work->Retry);
                 if (RetryRestart && Work->RestartAttempt) {
                     MdoRunManagerStatus Status = {.Size = sizeof(Status)};
                     bool AtCapacity = MdoRunManagerGetStatus(&Status) &&
@@ -474,7 +496,7 @@ static int32 MdoQueueThread(ptr User)
                         MdoRunGetActive(Work->Project, Work->Session, &Live);
                     if (AtCapacity || Draining || Work->RestartAttempt < 6u)
                         MdoQueueScheduleWork(Work->Project, Work->Session, false,
-                            Work->RestartAttempt + (AtCapacity || Draining ? 0u : 1u), MdoDeadlineAfterUs(3000000u));
+                            Work->RestartAttempt + (AtCapacity || Draining ? 0u : 1u), MdoDeadlineAfterUs(3000000u), &Work->Retry);
                 }
                 xrtFree(Work);
                 Work = Next;

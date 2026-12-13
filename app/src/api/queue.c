@@ -26,11 +26,18 @@ typedef struct MdoQueueScan {
 static MdoQueueScan g_MdoQueueScans[MDO_QUEUE_MAX_ITEMS];
 static size_t g_MdoQueueNextScan;
 
+typedef struct MdoDispatchRetry {
+    char Item[33];
+    unsigned Failures;
+    uint64 After;
+} MdoDispatchRetry;
+
 typedef struct MdoQueueWork {
     char Project[MDO_PROJECT_ID_CAPACITY];
     char Session[MDO_SESSION_ID_CAPACITY];
     unsigned RestartAttempt;
     uint64 RestartAfter;
+    MdoDispatchRetry Retry;
     struct MdoQueueWork* Next;
 } MdoQueueWork;
 static MdoQueueWork* g_MdoQueueWork;
@@ -46,7 +53,7 @@ void MdoApiQueueWake(void)
 }
 
 static void MdoQueueScheduleWork(const char* Project, const char* Session, bool Wake,
-    unsigned RestartAttempt, uint64 RestartAfter)
+    unsigned RestartAttempt, uint64 RestartAfter, const MdoDispatchRetry* Retry)
 {
     xrtMutexLock(g_MdoQueueWakeLock);
     MdoQueueWork** Next = &g_MdoQueueWork;
@@ -60,6 +67,7 @@ static void MdoQueueScheduleWork(const char* Project, const char* Session, bool 
             *Next = Work;
         } else g_MdoQueueRescan = true;
     }
+    if (*Next && Retry) (*Next)->Retry = *Retry;
     if (*Next && RestartAttempt) {
         (*Next)->RestartAttempt = RestartAttempt;
         (*Next)->RestartAfter = RestartAfter;
@@ -73,7 +81,7 @@ static void MdoQueueScheduleWork(const char* Project, const char* Session, bool 
 
 void MdoApiQueueSchedule(cstr Project, cstr Session, bool Wake)
 {
-    MdoQueueScheduleWork(Project, Session, Wake, 0u, 0u);
+    MdoQueueScheduleWork(Project, Session, Wake, 0u, 0u, NULL);
 }
 
 static void MdoQueueSchedulePath(const char* Path)
