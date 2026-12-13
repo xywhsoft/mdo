@@ -3,7 +3,7 @@ import test from "node:test";
 import { asksStore, clearAsks, selectAsks, refreshSelectedAsks, answerAsk } from "../app/web/js/state/asks.js";
 import { approvalsStore, approvalDecisionStatus, loadApprovals, decideApproval } from "../app/web/js/state/approvals.js";
 import { runsStore, loadRuns } from "../app/web/js/state/runs.js";
-import { decisionReadError } from "../app/web/js/features/chat/decision-read-notice.js";
+import { decisionReadError, decisionReadSummary } from "../app/web/js/features/chat/decision-read-notice.js";
 import { loadLocale } from "../app/web/js/i18n.js";
 import { readFile } from "node:fs/promises";
 
@@ -133,6 +133,13 @@ test("final read errors describe reading, not submitting, in every interface lan
         assert.notEqual(copy, messages["error.approvalsUnavailable"]);
       }
       assert.equal(decisionReadError({ code: "permission_denied", status: 403 }, "asks"), messages["error.permissionDenied"]);
+      const failures = [{ kind: "runs", error: { code: "network_error" } },
+        { kind: "approvals", error: { status: 503 } }, { kind: "asks", error: { status: 504 } }];
+      assert.equal(decisionReadSummary(failures), messages["dock.read.sync"]);
+      failures[2].error = { code: "permission_denied", status: 403 };
+      assert.equal(decisionReadSummary(failures), messages["dock.read.sync"] + "\n" + messages["error.permissionDenied"]);
+      assert.equal(decisionReadSummary(failures.slice(0, 1)), messages["dock.read.runs"]);
+      assert.equal(decisionReadSummary([]), "");
     }
   } finally { globalThis.fetch = original; }
 });

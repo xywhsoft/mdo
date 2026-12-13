@@ -15,6 +15,17 @@ export function decisionReadError(error, kind) {
     ? t(`dock.read.${kind}`, {}, FALLBACKS[kind]) : errorMessage(error);
 }
 
+export function decisionReadSummary(failures) {
+  const combine = failures.filter(item => isTransientReadError(item.error)).length > 1;
+  const messages = new Set();
+  for (const { error, kind } of failures) {
+    messages.add(combine && isTransientReadError(error)
+      ? t("dock.read.sync", {}, "会话状态同步延迟，显示的内容可能已过时。将自动重试。")
+      : decisionReadError(error, kind));
+  }
+  return [...messages].join("\n");
+}
+
 // One persistent surface for exhausted reads, separate from acknowledged
 // answers/decisions. Routine retries never create toast errors or move focus.
 export function createDecisionReadNotice() {
@@ -27,7 +38,7 @@ export function createDecisionReadNotice() {
   ]);
   return { node, sync(next) {
     failures = next;
-    writeUiText(message, [...new Set(next.map(item => decisionReadError(item.error, item.kind)))].join("\n"));
+    writeUiText(message, decisionReadSummary(next));
     writeUiText(retry, uiMessage("task.detail.retry", {}, "重试读取"));
   } };
 }
