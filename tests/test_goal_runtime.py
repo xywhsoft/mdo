@@ -129,6 +129,16 @@ def check(host):
             folder = Path(raw)
             port = free_port()
             config = write_site(folder, port)
+            # First completed round: a failed read, then a lagging snapshot.
+            # Completion, usage and model request counts below must not change.
+            goal_source = folder / "src/api/goal.inc.c"
+            source = goal_source.read_text(encoding="utf-8")
+            marker = "uint64 Cursor = Goal->EventAnchor;"
+            assert source.count(marker) == 1
+            goal_source.write_text(source.replace(marker, """static unsigned reads;
+    if (++reads == 1u) return false;
+    if (reads == 2u) { *Done = *Success = false; *Tokens = 0u; return true; }
+    """ + marker), encoding="utf-8")
             unity = folder / "generated/mdo_unity.c"
             unity.write_text("#define MDO_MODEL_RETRY_BASE_MS 5u\n#define MDO_MODEL_RETRY_MAX_MS 50u\n"
                              "#define MDO_RECOVERY_WAIT_MS 150u\n" + unity.read_text(encoding="utf-8"),

@@ -30,6 +30,9 @@ typedef struct MdoDispatchRetry {
     char Item[33];
     unsigned Failures;
     uint64 After;
+    char Settling[MDO_RUN_ID_CAPACITY];
+    unsigned SettlementReads;
+    uint64 ReadAfter;
 } MdoDispatchRetry;
 
 typedef struct MdoQueueWork {

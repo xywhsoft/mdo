@@ -249,23 +249,39 @@ static bool MdoGoalRoundEvents(const char* Project, const char* Session,
         uint64 Next = MdoSessionEventSnapshotNextCursor(Events);
         MdoSessionEventSnapshotRelease(Events);
         if (!Valid) return false;
-        if (*Done || Next <= Cursor) return true;
+        if (*Done || Next <= Cursor) return Start;
         Cursor = Next;
     }
 }
 
-static void MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goal,
-    bool Interrupted, bool Steered, bool Failed)
+static bool MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goal,
+    bool Interrupted, bool Steered, bool Failed, MdoDispatchRetry* Retry)
 {
     if (!Goal->AgentRun) {
         if (Interrupted && Goal->Status == MDO_GOAL_ACTIVE && !MdoGoalResumeRequested(Goal))
             MdoGoalStatusSet(Goal, MDO_GOAL_WAITING, "review_run");
         MdoGoalReleaseRound(Goal);
-        return;
+        return true;
     }
+    if (strcmp(Retry->Settling, Goal->Run)) {
+        snprintf(Retry->Settling, sizeof(Retry->Settling), "%s", Goal->Run);
+        Retry->SettlementReads = 0u;
+    } else if (Retry->SettlementReads && !MdoDeadlineExpired(Retry->ReadAfter)) return false;
     bool Done, Success = false;
     uint64 Tokens;
-    if (!MdoGoalRoundEvents(Project, Session, Goal, &Done, &Success, &Tokens)) {
+    bool Read = MdoGoalRoundEvents(Project, Session, Goal, &Done, &Success, &Tokens);
+    /* A terminal run may be visible before its final event. Leave the
+     * original binding intact while re-reading; never start another model
+     * turn or charge the round twice to repair a missing snapshot. */
+    /* An empty, lagging snapshot after restart must not erase usage from
+     * the interrupted round. A genuine interruption can lack a done event. */
+    bool Incomplete = Read && !Done && ((!Interrupted && !Failed) ||
+        (!Tokens && Retry->SettlementReads < 2u));
+    if ((!Read || Incomplete) && Retry->SettlementReads < 5u) {
+        Retry->ReadAfter = MdoDeadlineAfterUs(250000u << Retry->SettlementReads++);
+        return false;
+    }
+    if (!Read) {
         Done = false;
         Tokens = 0u;
     }
@@ -291,7 +307,7 @@ static void MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
     if (Done) ++Goal->Rounds;
     Goal->Tokens = MdoGoalTokenSum(Goal->Tokens, Tokens);
     if (Done && Success) Goal->RecoveryChecked = false;
-    bool Recover = Goal->Status == MDO_GOAL_WAITING && Interrupted && !Done;
+    bool Recover = Read && Goal->Status == MDO_GOAL_WAITING && Interrupted && !Done;
     if (Goal->Status == MDO_GOAL_WAITING && Interrupted && Done && !Success) {
         char Saved[MDO_RUN_ID_CAPACITY];
         bool Stopped, Shutdown;
@@ -304,6 +320,7 @@ static void MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
     if (Goal->Status == MDO_GOAL_ACTIVE && Goal->Budget && Goal->Tokens >= Goal->Budget)
         MdoGoalStatusSet(Goal, MDO_GOAL_BUDGET, "budget");
     MdoGoalReleaseRound(Goal);
+    return true;
 }
 
 static cstr MdoGoalQueueBlock(const MdoGoalRun* Run)
@@ -440,7 +457,8 @@ static bool MdoGoalOwnsQueueRecovery(const MdoSessionInfo* Session, const char* 
 }
 
 static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
-    const char* SteeringRun, const char* QueueWaitRun, cstr RestartRun, bool* RetryRestart)
+    const char* SteeringRun, const char* QueueWaitRun, cstr RestartRun, bool* RetryRestart,
+    MdoDispatchRetry* Retry)
 {
     MdoGoal Goal;
     MdoGoalRun Run = {0};
@@ -457,9 +475,9 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
             if (!Found || Info.Terminal) {
                 uint64 Revision = Goal.Revision;
                 xrtMutexUnlock(g_MdoQueueLock);
-                MdoGoalSettle(Run.Project, Run.Session, &Goal, !Found || Info.CancelRequested,
+                if (!MdoGoalSettle(Run.Project, Run.Session, &Goal, !Found || Info.CancelRequested,
                     SteeringRun[0] && !strcmp(SteeringRun, Goal.Run),
-                    Found && Info.State != XWORK_RUN_SUCCEEDED);
+                    Found && Info.State != XWORK_RUN_SUCCEEDED, Retry)) return;
                 xrtMutexLock(g_MdoQueueLock);
                 MdoGoal Current;
                 Changed = MdoGoalRead(Run.Project, Run.Session, &Current) &&
