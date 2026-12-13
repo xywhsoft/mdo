@@ -3,18 +3,20 @@
 const BUFFER_SCREENS = 2.5;
 const PREFETCH_SCREENS = 1;
 const MAX_PAGES_PER_BATCH = 64;
+const MAX_INVISIBLE_ADVANCES = 2;
 
 export function createHistoryWindow({ read, measure, load, afterPaint }) {
   let pending = null;
   let disposed = false;
   let blockedCursor = "";
   const owner = data => `${data?.projectId}/${data?.sessionId}:${data?.epoch ?? ""}`;
-  const cursor = data => `${owner(data)}:${data?.firstLoadedTurn}`;
+  const cursor = data => `${owner(data)}:${data?.firstLoadedTurn}:${data?.olderScanBefore ?? ""}`;
 
   async function fill(mode) {
     const initial = read();
     const identity = owner(initial.data);
     const start = measure();
+    let invisible = 0;
     const target = mode === "fill" ? start.viewport * BUFFER_SCREENS
       : start.height + start.viewport * BUFFER_SCREENS;
     for (let page = 0; page < MAX_PAGES_PER_BATCH && !disposed; ++page) {
@@ -25,13 +27,19 @@ export function createHistoryWindow({ read, measure, load, afterPaint }) {
       if (before.viewport <= 0 || before.height >= target) return;
       const beforeHeight = before.height;
       const previous = cursor(data);
+      const scan = data.olderScanBefore;
       await load();
       await afterPaint();
       if (disposed || owner(read().data) !== identity || !read().enabled) return;
       const current = read().data;
-      if (current.historyError || cursor(current) === previous || measure().height <= beforeHeight) {
-        // No automatic retry loop on unreadable or invisible history. A click
-        // can retry, while the timeline store retains its bounded recovery.
+      const grew = measure().height > beforeHeight;
+      // Older tool events can merge into a collapsed group without moving
+      // the first visible input. Only a decreasing byte offset proves progress.
+      const advanced = Number.isSafeInteger(scan) && Number.isSafeInteger(current.olderScanBefore) &&
+        current.olderScanBefore >= 0 && current.olderScanBefore < scan;
+      if (grew) invisible = 0;
+      if (current.historyError || cursor(current) === previous ||
+          (!grew && (!advanced || ++invisible > MAX_INVISIBLE_ADVANCES))) {
         blockedCursor = cursor(current);
         return;
       }

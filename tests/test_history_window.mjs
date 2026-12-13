@@ -62,6 +62,22 @@ test("non-advancing or invisible pages do not cause a fetch loop", async () => {
   f.window.consider(); await f.window.load(); f.window.consider(); await flush();
   assert.equal(f.calls(), 1); f.window.destroy();
 });
+test("a folded process can advance the byte cursor twice to reach visible history, but cannot scan forever", async () => {
+  for (const reveal of [true, false]) {
+    const data = { projectId: "qa", sessionId: "one", firstLoadedTurn: 42, olderScanBefore: 100, hasOlder: true };
+    const geometry = { viewport: 400, height: 100, top: 0 };
+    let calls = 0;
+    const view = createHistoryWindow({ read: () => ({ enabled: true, followTail: true, data }), measure: () => geometry,
+      async load() {
+        data.olderScanBefore -= 1;
+        if (++calls === 3 && reveal) geometry.height = 1300;
+      }, afterPaint: flush });
+    view.consider(); await view.load(); view.consider(); await flush();
+    assert.equal(calls, 3);
+    assert.equal(geometry.height, reveal ? 1300 : 100);
+    view.destroy();
+  }
+});
 test("a taller viewport gets additional buffer without loading all history", async () => {
   const f = fixture(); f.window.consider(); await f.window.load();
   f.geometry.viewport = 650; f.window.resize(); await f.window.load();
