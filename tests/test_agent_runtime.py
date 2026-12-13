@@ -335,6 +335,21 @@ void ServiceInit(XS_HostInfo *host) {{
         !MdoConfigInit() || !MdoModelManagerInit() || !MdoSkillManagerInit() || !MdoApprovalManagerInit()) {{
         printf("init_error=pre-runtime\n"); goto done;
     }}
+    /* Policy passes use a single catalog, with no decisions reused across workspaces. */
+    xvalue* providers = xrtJsonParse(xrtStrView("{{\"reader\":\"tool:read\",\"alias\":\"tool:read\",\"other\":\"tool:missing-probe\"}}"));
+    const char* roots[] = {{"scope-off", "scope-on", "scope-bad", "scope-on"}};
+    bool scopes = providers != NULL;
+    for (unsigned i=0; i<4 && scopes; ++i) {{
+        xvalue* decisions=MdoExtensionsProjectDecisions(providers,roots[i],ExtError);
+        bool reader=false, unknown=true;
+        scopes = decisions && xrtValueCount(decisions)==2 &&
+            xrtValueGetBool(xrtValueObjectGet(decisions,XRT_STR_LITERAL("tool:read")),&reader) &&
+            xrtValueGetBool(xrtValueObjectGet(decisions,XRT_STR_LITERAL("tool:missing-probe")),&unknown) &&
+            !unknown && reader==(i%2==1) && reader==MdoExtensionsProjectAllows("tool:read",roots[i],ExtError);
+        xrtValueRelease(decisions);
+    }}
+    xrtValueRelease(providers);
+    printf("tool_scope_batch=%d\n",(int)scopes);
     xworkRuntimeConfigInit(&runtime_config);
     runtime = xworkRuntimeCreate(&runtime_config, &error);
     if (runtime == NULL || !MdoMemoryManagerInit(runtime) ||
@@ -579,6 +594,11 @@ void ServiceUnit(XS_HostInfo *host) {{ (void)host; }}
 
 def write_site(site: Path, memory_enabled: bool = True) -> None:
     shutil.copytree(ROOT / "app", site, dirs_exist_ok=True)
+    for name, flags in (("scope-off", {"tool:read": False}), ("scope-on", {"tool:read": True}),
+                        ("scope-bad", {"tool:read": "bad"})):
+        scope = site / name / ".mdo"
+        scope.mkdir(parents=True)
+        (scope / "tools.json").write_text(json.dumps(flags), encoding="utf-8")
     for relative in (
         "web",
         "default-home/config",
@@ -733,6 +753,7 @@ def main() -> int:
         write_site(site)
         output = run_probe(host, site, base / "home")
         assert "init_error=" not in output, output
+        assert "tool_scope_batch=1" in output, output
         assert "session_error=" not in output, output
         assert "reload_error=" not in output, output
         assert "run_create_error=" not in output, output

@@ -28,6 +28,9 @@ char* MdoExtensionsBinding(cstr Id,cstr Dependency,cstr Scope,char Error[512]);
 bool MdoExtensionsBind(cstr Id,cstr Dependency,cstr Scope,cstr Connection,cstr Expected,xvalue** Result,char Error[512]);
 bool MdoExtensionsRuntimeCheck(cstr Id,cstr Workspace,cstr Scope,xwork_agent* Agent,bool ForModel,char Error[512]);
 bool MdoExtensionsProjectAllows(cstr Id,cstr Workspace,char Error[512]);
+/* Evaluate a tool -> provider map against one installation snapshot. The
+ * caller owns the result and must discard it after this policy pass. */
+xvalue* MdoExtensionsProjectDecisions(const xvalue* Providers,cstr Workspace,char Error[512]);
 /* Host reconciliation after a committed edit: retain user intent even when
  * providers or runtime configuration are temporarily unavailable. */
 bool MdoExtensionsRememberDesired(cstr Kind,cstr Directory,bool Enabled,char Error[512]);

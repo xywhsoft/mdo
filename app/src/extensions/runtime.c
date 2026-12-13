@@ -1,5 +1,6 @@
 #include "../../include/mdo/extensions.h"
 #include "../../include/mdo/extension_manifest.h"
+#include "../../include/mdo/extension_graph.h"
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/mcp.h"
 #include "../../include/mdo/modules.h"
@@ -33,6 +34,30 @@ static bool MdoDependencyToolAvailable(cstr Ref,xwork_agent* Agent)
 bool MdoExtensionsProjectAllows(cstr Id,cstr Workspace,char Error[512])
 {
     xvalue* Row=MdoExtensionsResolve(Id,Error);bool Ok=Row&&MdoDependencyProjectAllows(Workspace,Row,Error);xrtValueRelease(Row);return Ok;
+}
+xvalue* MdoExtensionsProjectDecisions(const xvalue* Providers,cstr Workspace,char Error[512])
+{
+    xvalue* Decisions = xrtValueObject();
+    if (!Decisions || !xrtValueCount(Providers)) return Decisions;
+    xvalue* Rows = MdoExtensionsSnapshot(Error);
+    MdoExtensionGraph Graph;
+    bool Ok = Rows && MdoGraphInit(&Graph, Rows, Error);
+    xrtValueRelease(Rows);
+    if (!Ok) { xrtValueRelease(Decisions); return NULL; }
+    for (size_t i = 0; Ok && i < xrtValueCount(Providers); ++i) {
+        xstrview Id, Key;
+        if (!xrtValueGetString(xrtValueObjectAt(Providers, i, &Key), &Id)) { Ok = false; break; }
+        if (xrtValueObjectHas(Decisions, Id)) continue;
+        /* Preserve MdoExtensionsResolve's duplicate handling. Never retain
+         * project selections across runs or across MCP catalog changes. */
+        size_t Index = MdoExtensionRefValid(Id.Data) ? MdoGraphFind(&Graph, Id.Data) : SIZE_MAX;
+        bool Allowed = Index != SIZE_MAX && !Graph.Nodes[Index].Duplicate &&
+            MdoDependencyProjectAllows(Workspace, Graph.Nodes[Index].Row, NULL);
+        Ok = xrtValueObjectSetNew(Decisions, Id, xrtValueBool(Allowed));
+    }
+    MdoGraphUnit(&Graph);
+    if (!Ok) { xrtValueRelease(Decisions); return NULL; }
+    return Decisions;
 }
 bool MdoExtensionsRuntimeCheck(cstr Id,cstr Workspace,cstr Scope,xwork_agent* Agent,bool ForModel,char Error[512])
 {

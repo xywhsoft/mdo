@@ -1111,9 +1111,15 @@ static bool MdoAgentsApplyToolPolicy(xwork_agent* Agent,
             "cannot snapshot the Agent tool catalog");
         return false;
     }
-    MdoModuleCatalog* Modules=MdoModuleCatalogSnapshot();xvalue* Providers=xrtValueObject(),*Decisions=xrtValueObject();
-    if(!Providers||!Decisions){xrtValueRelease(Providers);xrtValueRelease(Decisions);MdoModuleCatalogRelease(Modules);xworkToolCatalogRelease(Catalog);return false;}
+    MdoModuleCatalog* Modules=MdoModuleCatalogSnapshot();xvalue* Providers=xrtValueObject();
+    Ok = Providers && Modules;
     for(size_t J=0;Ok&&J<MdoModuleCatalogToolCount(Modules);J++){MdoModuleToolInfo T={0};T.Size=sizeof(T);if(MdoModuleCatalogToolAt(Modules,J,&T)&&T.ExtensionId)Ok=xrtValueObjectSetNew(Providers,xrtStrView(T.Id),xrtValueString(xrtStrView(T.ExtensionId)));}
+    char Why[512] = {0};
+    xvalue* Decisions = Ok ? MdoExtensionsProjectDecisions(Providers, Workspace, Why) : NULL;
+    if (!Decisions) {
+        MdoAgentsError(Error, XWORK_ERROR_IO, Why[0] ? Why : "cannot load project tool selections");
+        Ok = false;
+    }
     for ( i = 0u; Ok&&i < xworkToolCatalogCount(Catalog); ++i ) {
         memset(&Info, 0, sizeof(Info));
         if ( !xworkToolCatalogToolAt(Catalog, i, &Info) ) {
@@ -1123,8 +1129,7 @@ static bool MdoAgentsApplyToolPolicy(xwork_agent* Agent,
             break;
         }
         bool InScope=true;xstrview Provider;if(xrtValueGetString(xrtValueObjectGet(Providers,xrtStrView(Info.sName)),&Provider)){
-            const xvalue* Decision=xrtValueObjectGet(Decisions,Provider);if(Decision)xrtValueGetBool(Decision,&InScope);
-            else{char Why[512];InScope=MdoExtensionsProjectAllows(Provider.Data,Workspace,Why);if(!xrtValueObjectSetNew(Decisions,Provider,xrtValueBool(InScope))){Ok=false;break;}}
+            if (!xrtValueGetBool(xrtValueObjectGet(Decisions, Provider), &InScope)) InScope = false;
         }
         /* The host supplies execution, not an unmanageable fallback. Each
          * native tool must have an enabled extension in this pinned catalog. */
