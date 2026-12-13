@@ -903,7 +903,7 @@ export async function boot() {
   let queueEditKey = "";
   promptQueue = createPromptQueue({
     container: $("#prompt-queue"), navigation, modelsStore,
-    isMessagePresented: id => submissionTimeline?.isPresented(id) ?? false,
+    isMessagePresented: (id, route) => submissionTimeline?.isPresented(id, route) ?? false,
     isRunFinishing: () => runAwaitingRelease(activeRun, timelineStore.get().data),
     storageWaitKey: () => runStorageWaitKey(activeRun),
     onUpdated: () => {

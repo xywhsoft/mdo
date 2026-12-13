@@ -166,8 +166,8 @@ export function createSubmissionTimeline({ container, host, snapshot, scope,
       errorBinding = { node, id, parent: node.parentElement, next: node.nextSibling };
       render();
     },
-    isPresented(id) {
-      const state = snapshot();
+    isPresented(id, route) {
+      const state = route?.sessionId ? route : snapshot();
       return owner === scope() && presentedProject === state.projectId &&
         presentedSession === state.sessionId && presented.has(id);
     },

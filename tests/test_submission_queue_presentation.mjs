@@ -8,17 +8,16 @@ const id = char => char.repeat(32);
 const message = (char, text = char) => ({ id: id(char), text, state: "pending", attachments: [], priority: false });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 class QueueElement extends TestElement {
+  matches(selector) {
+    return selector.startsWith("#") ? this.id === selector.slice(1) : super.matches(selector);
+  }
+  get lastElementChild() { return this.children.at(-1); }
   insertBefore(node, before) {
     if (before == null) this.append(node);
     else {
       assert(this.children.includes(before), "insertBefore must target a connected child");
       super.insertBefore(node, before);
     }
-  }
-  // The queue reuses equal DOM cards; the small base fake has no outerHTML.
-  get outerHTML() {
-    return JSON.stringify([this.tagName, this.attributes, this.className, this.disabled,
-      this.hidden, this.text, this.children.map(node => typeof node === "object" ? node.outerHTML : node)]);
   }
 }
 function fixture(context) {
@@ -62,6 +61,27 @@ function fixture(context) {
     async load() { await queue.select(route.projectId, route.sessionId); },
     shown() { return pending.querySelectorAll("li").map(node => node.dataset.queueItemId); } };
 }
+
+test("refresh and removing the head reuse and renumber the surviving controls", async context => {
+  const f = fixture(context);
+  f.active(true);
+  f.data.items = [message("a"), message("b"), message("c")];
+  await f.load();
+  const before = f.pending.querySelectorAll("li");
+  assert.equal(before.length, 3);
+  const create = document.createElement;
+  let rebuilt = 0;
+  document.createElement = tag => { if (tag === "li") rebuilt++; return create(tag); };
+  f.queue.render();
+  f.data.items.shift();
+  f.data.revision++;
+  await f.load();
+  const after = f.pending.querySelectorAll("li");
+  assert.equal(after[0], before[1]);
+  assert.equal(after[1], before[2]);
+  assert.equal(after[0].querySelectorAll("button").at(-1).dataset.queueIndex, "0");
+  assert.equal(rebuilt, 0);
+});
 
 test("the first message leaves the pending view before and after queue admission", async context => {
   const f = fixture(context), first = message("a", "first prompt");

@@ -52,6 +52,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   const busy = new Set();
   const actionBusy = new Set();
   const edits = new Map();
+  // Cache only mounted rows. A receipt or delete should not parse every
+  // remaining prompt and rebuild its controls to compare serialized HTML.
+  let cards = new WeakMap();
   const metadata = new Map();
   const transport = createPromptQueueTransport({ createRecovery, stamp });
   const unusedImages = createUnusedImageCleanup({
@@ -264,7 +267,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     // Display ownership is independent of durable queue ownership. Retain
     // every item for dispatch/receipts, but never repeat a conversation row.
     const visible = visibleItems(key);
-    const entries = [...visible, ...staged].filter(item => !isMessagePresented(item.id));
+    const route = navigation.get();
+    const presented = id => isMessagePresented(id, route);
+    const entries = [...visible, ...staged].filter(item => !presented(item.id));
     const pendingCount = entries.filter(item => item.state !== "cancelled").length;
     const meta = metadata.get(key) ?? {};
     const head = visible.find(item => item.state !== "cancelled");
@@ -275,7 +280,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const acceptedRun = uncertain && Boolean(head?.run_id);
     const claimedRun = uncertain && head?.start_claimed === true;
     const stagedHead = head?.state === "staged";
-    const reviewHead = head && isMessagePresented(head.id) &&
+    const reviewHead = head && presented(head.id) &&
       (meta.paused || uncertain && !sendingLocally || stagedHead && !meta.managed);
     const reviewOnly = reviewHead && !entries.length;
     const focused = container.dataset.queueKey === key &&
@@ -384,6 +389,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const list = previousList ?? element("ol", { className: "prompt-queue-list",
       attrs: { id: "prompt-queue-list" } });
     const nextCards = [];
+    const oldCards = new Map([...list.children]
+      .filter(card => card.dataset.queueItemId)
+      .map(card => [card.dataset.queueItemId, card]));
     list.hidden = !open || !entries.length;
     if (!reviewOnly) toggle.addEventListener("click", () => {
       open = !open;
@@ -410,6 +418,27 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
         continue;
       }
       const locked = !canChange(entry) || !writable || busy.has(key) || actionBusy.has(key);
+      const disableRemove = (!canChange(entry) && !(meta.paused && entry.state === "sending")) ||
+        busy.has(key) || actionBusy.has(key);
+      const previous = oldCards.get(entry.id);
+      const cached = cards.get(previous);
+      if (cached && cached.origin === origin && cached.locked === locked &&
+          cached.disableRemove === disableRemove && (cached.entry === entry ||
+          (cached.entry.text === entry.text && cached.entry.state === entry.state &&
+           cached.entry.priority === entry.priority && cached.entry.run_id === entry.run_id &&
+           cached.entry.start_claimed === entry.start_claimed &&
+           JSON.stringify(cached.entry.profile) === JSON.stringify(entry.profile) &&
+           JSON.stringify(cached.entry.attachments) === JSON.stringify(entry.attachments)))) {
+        if (cached.index !== index) {
+          const button = cached.remove;
+          writeUiText(previous.querySelector(".prompt-queue-index"), String(index + 1));
+          writeUiAttribute(button, "aria-label", uiMessage("queue.removeNumber", { number: index + 1 }));
+          button.setAttribute("data-queue-index", String(index));
+          cached.index = index;
+        }
+        nextCards.push(previous);
+        continue;
+      }
       const handle = element("button", { className: "prompt-queue-drag", text: "⠿",
         attrs: { type: "button", "data-queue-drag": "", "data-queue-focus": `${entry.id}:drag`,
           "aria-label": uiMessage("queue.drag", {}, "拖动排序，或按上下方向键调整顺序"),
@@ -422,8 +451,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
           title: uiMessage("queue.remove"),
           "data-queue-focus": entry.id, "data-queue-index": String(index) },
       });
-      remove.disabled = (!canChange(entry) && !(meta.paused && entry.state === "sending")) ||
-        busy.has(key) || actionBusy.has(key);
+      remove.disabled = disableRemove;
       remove.addEventListener("click", () => editQueue(key, "remove", entry.id, "", origin));
       const body = element("div", { className: "prompt-queue-item-body" }, [
         element("span", { className: "prompt-queue-text",
@@ -460,38 +488,17 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
         body,
         actions,
       ]));
+      cards.set(nextCards.at(-1), { origin, entry, index, locked, disableRemove, remove });
     }
     // Keep an unchanged card connected while queue polls or siblings change.
     // Replacing it discards the user's text selection, even when scroll is restored.
-    const oldCards = new Map([...list.children]
-      .filter((card) => card.dataset.queueItemId)
-      .map((card) => [card.dataset.queueItemId, card]));
-    const nextIds = new Set(nextCards.map((card) =>
-      card.dataset.queueItemId).filter(Boolean));
+    const retained = new Set(nextCards);
     for (const old of [...list.children]) {
-      if (!old.dataset.queueItemId || !nextIds.has(old.dataset.queueItemId))
-        old.remove();
+      if (!retained.has(old)) old.remove();
     }
     for (const [index, card] of nextCards.entries()) {
-      const previous = card.dataset.queueItemId &&
-        oldCards.get(card.dataset.queueItemId);
-      if (previous) {
-        const oldIndex = previous.querySelector(".prompt-queue-index");
-        const newIndex = card.querySelector(".prompt-queue-index");
-        if (oldIndex.textContent !== newIndex.textContent)
-          writeUiText(oldIndex, newIndex.textContent);
-        const oldRemove = previous.querySelector("button[data-queue-index]");
-        const newRemove = card.querySelector("button[data-queue-index]");
-        if (oldRemove && newRemove) {
-          for (const name of ["aria-label", "data-queue-index"]) {
-            if (oldRemove.getAttribute(name) !== newRemove.getAttribute(name))
-              oldRemove.setAttribute(name, newRemove.getAttribute(name));
-          }
-        }
-      }
-      const current = previous?.outerHTML === card.outerHTML ? previous : card;
-      if (list.children[index] !== current)
-        list.insertBefore(current, list.children[index] ?? null);
+      if (list.children[index] !== card)
+        list.insertBefore(card, list.children[index] ?? null);
     }
     while (list.children.length > nextCards.length) list.lastElementChild.remove();
     if (list.parentElement !== container) container.append(list);
@@ -536,8 +543,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   }
 
   navigation.subscribe(render);
-  modelsStore?.subscribe(render);
-  subscribeLocale(render);
+  function invalidateCards() { cards = new WeakMap(); render(); }
+  modelsStore?.subscribe(invalidateCards);
+  subscribeLocale(invalidateCards);
   return Object.freeze({
     newId,
     stamp: () => transport.stamp(),
