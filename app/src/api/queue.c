@@ -4,6 +4,7 @@
 #include "internal.h"
 #include "profile.h"
 #include "write_admission.h"
+#include "../sessions/internal.h"
 #include "../sessions/sidecars/queue.h"
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/runs.h"
@@ -15,6 +16,15 @@ static xmutex* g_MdoQueueLock;
 static xmutex* g_MdoQueueWakeLock;
 static xcond* g_MdoQueueChanged;
 static bool g_MdoQueuePending;
+
+/* All receipt resolution is serialized by g_MdoQueueLock. Keep only bounded
+ * progress in memory. Eviction simply causes one fresh lookup. */
+typedef struct MdoQueueScan {
+    char Project[MDO_PROJECT_ID_CAPACITY], Session[MDO_SESSION_ID_CAPACITY], Item[33];
+    MdoQueueEventCursor Cursor;
+} MdoQueueScan;
+static MdoQueueScan g_MdoQueueScans[MDO_QUEUE_MAX_ITEMS];
+static size_t g_MdoQueueNextScan;
 
 typedef struct MdoQueueWork {
     char Project[MDO_PROJECT_ID_CAPACITY];
@@ -139,6 +149,8 @@ bool MdoApiQueueInit(void)
 
 void MdoApiQueueUnit(void)
 {
+    memset(g_MdoQueueScans, 0, sizeof(g_MdoQueueScans));
+    g_MdoQueueNextScan = 0u;
     while (g_MdoQueueWork) {
         MdoQueueWork* Entry = g_MdoQueueWork;
         g_MdoQueueWork = Entry->Next;
@@ -243,6 +255,26 @@ static bool MdoQueueReceiptWrite(const char* ProjectId,
         MdoHomeAtomicWrite(Path, Bytes, (size_t)Written, false);
 }
 
+static bool MdoQueueLookupInput(cstr Project, cstr Session, cstr Id, uint64* EventId, uint64* AgentRun)
+{
+    MdoQueueScan* Scan = NULL;
+    for (size_t i = 0; i < MDO_QUEUE_MAX_ITEMS; ++i) {
+        MdoQueueScan* Entry = &g_MdoQueueScans[i];
+        if (!strcmp(Entry->Item, Id) && !strcmp(Entry->Session, Session) && !strcmp(Entry->Project, Project)) {
+            Scan = Entry;
+            break;
+        }
+    }
+    if (!Scan) {
+        Scan = &g_MdoQueueScans[g_MdoQueueNextScan++ % MDO_QUEUE_MAX_ITEMS];
+        Scan->Cursor.Offset = 0u;
+        snprintf(Scan->Item, sizeof(Scan->Item), "%s", Id);
+        snprintf(Scan->Session, sizeof(Scan->Session), "%s", Session);
+        snprintf(Scan->Project, sizeof(Scan->Project), "%s", Project);
+    }
+    return MdoSessionsInternalQueueInput(Project, Session, Id, EventId, AgentRun, &Scan->Cursor);
+}
+
 static bool MdoQueueInputAnchor(const char* Project, const char* Session, const char* Id, uint64* EventId)
 {
     bool Exists; MdoQueueReceipt Receipt;
@@ -251,7 +283,7 @@ static bool MdoQueueInputAnchor(const char* Project, const char* Session, const 
     if (!Exists || Receipt.Schema == 2u || Receipt.Schema == 4u) return true;
     if (Receipt.Schema == 5u) { *EventId = Receipt.InputEventId; return true; }
     uint64 AgentRun;
-    if (!MdoSessionEventQueueInput(Project, Session, Id, EventId, &AgentRun)) return false;
+    if (!MdoQueueLookupInput(Project, Session, Id, EventId, &AgentRun)) return false;
     if (*EventId && Receipt.Schema == 1u) {
         char Path[MDO_SESSION_PATH_CAPACITY], Json[MDO_QUEUE_RECEIPT_FILE_MAX];
         int n = snprintf(Json, sizeof(Json),
@@ -271,13 +303,12 @@ static bool MdoQueueReceiptResolve(const char* ProjectId,
 {
     char PreparedRunId[MDO_RUN_ID_CAPACITY];
     uint64 AgentRunId;
-    bool Seen = false;
+    uint64 EventId, FoundRun;
     if ( !MdoQueueReceiptReadEx(ProjectId, SessionId, Id, Exists,
             RunId, PreparedRunId, &AgentRunId) ) return false;
     if ( !*Exists || PreparedRunId[0] == '\0' || !AgentRunId ) return true;
-    if ( !MdoSessionEventQueueStartSeen(ProjectId, SessionId, Id,
-            AgentRunId, &Seen) ) return false;
-    if ( !Seen ) return true;
+    if (!MdoQueueLookupInput(ProjectId, SessionId, Id, &EventId, &FoundRun)) return false;
+    if (!EventId || FoundRun != AgentRunId) return true;
     if ( !MdoQueueReceiptWrite(ProjectId, SessionId, Id,
             PreparedRunId) ) return false;
     memcpy(RunId, PreparedRunId, MDO_RUN_ID_CAPACITY);

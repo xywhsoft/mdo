@@ -63,6 +63,15 @@ bool MdoSessionsRestoreRelease(MdoSessionRestoreReservation** Reservation,
 typedef bool (*MdoSessionEventVisitor)(const MdoSessionEventInfo* Event, void* Data);
 bool MdoSessionsInternalEventVisit(const char* ProjectId, const char* SessionId,
     xstrview Json, MdoSessionEventVisitor Visitor, void* Data);
+/* A caller-owned scan prefix, scoped to one project, session and queue ID.
+ * Absence is never persisted as evidence of cancellation or execution. */
+typedef struct MdoQueueEventCursor {
+    char Epoch[65];
+    uint64 Offset, Size;
+    int64 Modified;
+} MdoQueueEventCursor;
+bool MdoSessionsInternalQueueInput(cstr Project, cstr Session, cstr Item,
+    uint64* EventId, uint64* AgentRunId, MdoQueueEventCursor* Cursor);
 bool MdoSessionsInternalEventNext(cstr Project,cstr Session,uint64 Latest,uint64* Next);
 void MdoSessionsInternalEventIssued(cstr Project,cstr Session,uint64 Issued,bool Committed);
 void MdoSessionsInternalEventDetach(cstr Project,cstr Session);

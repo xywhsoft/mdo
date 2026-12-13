@@ -21,6 +21,8 @@ static unsigned long long ProbeBytes;
 #undef ServiceInit
 #define SESSION "00000000000000000000000000000000"
 #define ITEM "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+#define SECOND "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+#define EVENTS "sessions/default/" SESSION "/ui-events.jsonl"
 #define REQUIRE(expr) do { if (!(expr)) { printf("failed line %d\n",__LINE__); return false; } } while(0)
 
 static bool Probe(void)
@@ -38,6 +40,53 @@ static bool Probe(void)
         printf("scan%d=%llu us=%llu\n",i,ProbeBytes,(unsigned long long)(MdoMonotonicUs()-Start));
         REQUIRE(Ok && !Consumed && Item.State == MDO_QUEUE_CANCELLED);
     }
+    /* A write can be observed before the terminating newline. The cursor
+     * must revisit that partial record and promote only the completed one. */
+    MdoSessionEventBridge Bridge = {0};
+    strcpy(Bridge.ProjectId, "default");
+    strcpy(Bridge.SessionId, SESSION);
+    strcpy(Bridge.PendingQueueItemId, ITEM);
+    Bridge.PendingRunId = 7;
+    xwork_event Event = {0};
+    Event.eKind = XWORK_EVENT_AGENT_START;
+    Event.uRunId = 7;
+    Event.uUserMessageSequence = 1;
+    size_t Bytes = 0;
+    char* Json = MdoEventsRecord(&Bridge, 500000, &Event, "fixture", 1000, NULL, &Bytes);
+    REQUIRE(Json && strstr(Json, ITEM));
+    xfile File = MdoHomeOpenWrite(EVENTS, XFILE_APPEND);
+    REQUIRE(File && xrtWriteFull(File, Json, Bytes, NULL) && xrtClose(File));
+    ProbeBytes = 0;
+    REQUIRE(MdoQueueResolveItem("default", SESSION, &Item, &Consumed) && !Consumed);
+    REQUIRE(ProbeBytes <= 2u * 65536u);
+    REQUIRE(MdoEventsAppendBytes(EVENTS, "", 0u));
+    ProbeBytes = 0;
+    REQUIRE(MdoQueueResolveItem("default", SESSION, &Item, &Consumed) && Consumed);
+    REQUIRE(ProbeBytes <= 2u * 65536u);
+    uint64 Input = 0, Run = 0;
+    ProbeBytes = 0;
+    REQUIRE(MdoQueueInputAnchor("default", SESSION, ITEM, &Input) && Input == 500000 && !ProbeBytes);
+    xrtFree(Json);
+
+    /* Replace with the same first record and the same byte length. Only
+     * the file identity changes. A previous miss must not hide the start. */
+    REQUIRE(MdoHomeAtomicWrite(EVENTS, "{}\n", 3u, false));
+    strcpy(Bridge.PendingQueueItemId, SECOND);
+    Json = MdoEventsRecord(&Bridge, 2, &Event, "fixture", 1000, NULL, &Bytes);
+    REQUIRE(Json && strstr(Json, SECOND));
+    size_t Total = Bytes + 4u;
+    char* Data = xrtMalloc(Total);
+    REQUIRE(Data);
+    memcpy(Data, "{}\n", 3u);
+    memset(Data + 3u, 'x', Bytes);
+    Data[Total - 1u] = '\n';
+    REQUIRE(MdoHomeAtomicWrite(EVENTS, Data, Total, false));
+    REQUIRE(MdoQueueLookupInput("default", SESSION, SECOND, &Input, &Run) && !Input);
+    memcpy(Data + 3u, Json, Bytes);
+    REQUIRE(MdoHomeAtomicWrite(EVENTS, Data, Total, false));
+    REQUIRE(MdoQueueLookupInput("default", SESSION, SECOND, &Input, &Run) && Input == 2 && Run == 7);
+    xrtFree(Data);
+    xrtFree(Json);
     xrtMutexUnlock(g_MdoQueueLock);
     MdoApiQueueUnit();
     MdoHomeUnit();
@@ -102,6 +151,7 @@ def run(host, mib):
         scans = [int(n) for n in re.findall(r"scan\d+=(\d+)", text)]
         print([line for line in text.splitlines() if "scan" in line])
         assert len(scans) == 2 and scans[0] == mib * len(block), scans
+        assert scans[1] <= 65536, scans
 
 
 if __name__ == "__main__":

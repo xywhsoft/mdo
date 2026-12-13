@@ -1817,9 +1817,9 @@ void MdoSessionEventBridgeCaptureUnlock(MdoSessionEventBridge* Bridge)
     if ( Bridge != NULL ) xrtMutexUnlock(Bridge->Lock);
 }
 
-bool MdoSessionEventQueueInput(const char* ProjectId,
+bool MdoSessionsInternalQueueInput(const char* ProjectId,
     const char* SessionId, const char* QueueItemId, uint64* EventId,
-    uint64* AgentRunId)
+    uint64* AgentRunId, MdoQueueEventCursor* Cursor)
 {
     char Path[MDO_SESSION_PATH_CAPACITY];
     if(!EventId||!AgentRunId||!QueueItemId||
@@ -1830,6 +1830,17 @@ bool MdoSessionEventQueueInput(const char* ProjectId,
     for(size_t I=0;I<32u;++I)
         if(!((QueueItemId[I]>='0'&&QueueItemId[I]<='9')||(QueueItemId[I]>='a'&&QueueItemId[I]<='f')))return false;
     MdoEventReader* Reader=MdoEventReaderOpen(Path);if(!Reader)return false;
+    /* The journal appends complete lines. Clear, trim and restore replace it.
+     * Never advance across a torn tail or cache a failed record decode. */
+    char Epoch[65];
+    bool Cacheable = Cursor && (Reader->Info.Available & XFILE_INFO_IDENTITY) &&
+        Reader->Size && MdoViewEpoch(Reader, Epoch);
+    Reader->Position = 0u;
+    if (Cacheable && Cursor->Offset && Cursor->Size <= Reader->Size &&
+        (Cursor->Size < Reader->Size || Cursor->Modified == Reader->Info.Modified) &&
+        !strcmp(Cursor->Epoch, Epoch))
+        Reader->Position = Cursor->Offset;
+    if (Cursor) Cursor->Offset = 0u;
     xstrview Record;
     while(MdoEventReaderNext(Reader,&Record)){
         if(!MdoEventRecordContains(Record,QueueItemId,32u))continue;
@@ -1840,9 +1851,23 @@ bool MdoSessionEventQueueInput(const char* ProjectId,
                 *EventId=Event.Info.EventId;*AgentRunId=Event.Info.RunId;
             }
             MdoEventsOwnedUnit(&Event);if(*EventId)break;
-        }else xrtClearError();
+        }else { Cacheable = false; xrtClearError(); }
     }
-    bool Ok=!Reader->Failed;MdoEventReaderClose(Reader);return Ok;
+    bool Ok = !Reader->Failed && (!Cursor || MdoViewCurrent(Path, Reader));
+    if (Ok && Cacheable && !*EventId) {
+        memcpy(Cursor->Epoch, Epoch, sizeof(Epoch));
+        Cursor->Offset = Reader->Position;
+        Cursor->Size = Reader->Size;
+        Cursor->Modified = Reader->Info.Modified;
+    }
+    MdoEventReaderClose(Reader);
+    return Ok;
+}
+
+bool MdoSessionEventQueueInput(const char* ProjectId, const char* SessionId,
+    const char* QueueItemId, uint64* EventId, uint64* AgentRunId)
+{
+    return MdoSessionsInternalQueueInput(ProjectId, SessionId, QueueItemId, EventId, AgentRunId, NULL);
 }
 
 bool MdoSessionEventQueueStartSeen(const char* ProjectId,
