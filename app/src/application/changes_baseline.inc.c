@@ -72,16 +72,35 @@ static char* SdkGitSnapshotLink(const mdo_sdk_context_v1* C,cstr Root,cstr Path,
 static char* SdkGitSnapshot(const mdo_sdk_context_v1* C,cstr Root,cstr Repo,cstr Ref,mdo_error_v1* E){
     xprocessresult Names={0},AfterNames={0},Result={0};SdkGitBuffer Blobs={0},Files={0};xvalue* Seen=xrtValueObject(),*Links=xrtValueObject();xroot Anchor=NULL;
     xfileinfo* Identities=NULL;char** Paths=NULL;size_t Count=0;uint64 ContentBytes=0;char* Tree=NULL;bool Ok=false;
-    if(!SdkGitSnapshotPaths(C,Root,&Names,E)||!SdkGitSnapshotStore(C,Repo,E))goto done;
+    if(!SdkGitSnapshotPaths(C,Root,&Names,E))goto done;
     Anchor=xrtRootOpen(Root);Identities=xrtCalloc(GIT_FILE_LIMIT,sizeof(*Identities));Paths=xrtCalloc(GIT_FILE_LIMIT,sizeof(*Paths));
     if(!Anchor||!Identities||!Paths||!Seen||!Links)goto native;
+    /* A large project can exceed the capture budget near the end of the
+     * listing. Check sizes before opening any content or preparing a private
+     * Git store. Reuse these identities for read and final stability checks. */
+    uint64 RegularBytes=0;
     size_t At=0;while(At<Names.StdoutSize){
         cstr Input=SdkGitToken(Names.Stdout,Names.StdoutSize,&At);if(!Input||!SdkGitPath(Input))goto unsupported;
         char* Path=xrtStrDup(Input);if(!Path)goto native;size_t Length=strlen(Path);if(Length&&Path[Length-1]=='/')Path[Length-1]=0;
         if(SdkGet(Seen,Path)){xrtFree(Path);continue;}if(Count>=GIT_FILE_LIMIT){xrtFree(Path);goto limit;}
         Paths[Count]=Path;xfileinfo* Before=&Identities[Count++];if(!xrtValueObjectSetNew(Seen,xrtStrView(Path),xrtValueBool(true)))goto native;
         if(SdkCancelled(C))goto cancelled;
-        if(!xrtRootStat(Anchor,Path,false,Before)){if(xrtGetError()&&xrtErrorKind(xrtGetError())==XERR_NOT_FOUND){xrtClearError();continue;}goto native;}
+        if(!xrtRootStat(Anchor,Path,false,Before)){
+            if(xrtGetError()&&xrtErrorKind(xrtGetError())==XERR_NOT_FOUND){
+                xrtClearError();memset(Before,0,sizeof(*Before));Before->Type=XFILE_TYPE_NONE;continue;
+            }
+            goto native;
+        }
+        if(Before->Type==XFILE_TYPE_FILE){
+            if(Before->Size>GIT_SNAPSHOT_FILE_BYTES||Before->Size>GIT_SNAPSHOT_BYTES-RegularBytes)goto limit;
+            RegularBytes+=Before->Size;
+        }else if(Before->Type!=XFILE_TYPE_LINK&&Before->Type!=XFILE_TYPE_DIRECTORY)goto unsupported;
+    }
+    if(!SdkGitSnapshotStore(C,Repo,E))goto done;
+    for(size_t i=0;i<Count;i++){
+        if(SdkCancelled(C))goto cancelled;
+        cstr Path=Paths[i];const xfileinfo* Before=&Identities[i];
+        if(Before->Type==XFILE_TYPE_NONE)continue;
         unsigned Mode=100644;char Header[256];unsigned char* Data=NULL;size_t Bytes=0;xfile File=NULL;xfileinfo After={0};char* Link=NULL,*Commit=NULL;
         if(Before->Type==XFILE_TYPE_FILE){
             if(Before->Size>GIT_SNAPSHOT_FILE_BYTES||Before->Size>GIT_SNAPSHOT_BYTES-ContentBytes)goto limit;
@@ -100,9 +119,9 @@ static char* SdkGitSnapshot(const mdo_sdk_context_v1* C,cstr Root,cstr Repo,cstr
         }else goto unsupported;
         bool Fits=true;
         if(!Commit){
-            snprintf(Header,sizeof(Header),"blob\nmark :%u\ndata %zu\n",(unsigned)Count,Bytes);
+            snprintf(Header,sizeof(Header),"blob\nmark :%u\ndata %zu\n",(unsigned)(i+1u),Bytes);
             Fits=Bytes<=GIT_SNAPSHOT_BYTES-ContentBytes&&SdkGitAppendText(&Blobs,Header)&&SdkGitAppend(&Blobs,Data,Bytes)&&SdkGitAppendText(&Blobs,"\n");
-            ContentBytes+=Bytes;snprintf(Header,sizeof(Header),"M %u :%u ",Mode,(unsigned)Count);
+            ContentBytes+=Bytes;snprintf(Header,sizeof(Header),"M %u :%u ",Mode,(unsigned)(i+1u));
         }else snprintf(Header,sizeof(Header),"M %u %s ",Mode,Commit);
         xrtFree(Data);xrtFree(Commit);
         if(!Fits||!SdkGitAppendText(&Files,Header)||!SdkGitQuoted(&Files,Path)||!SdkGitAppendText(&Files,"\n"))goto limit;
