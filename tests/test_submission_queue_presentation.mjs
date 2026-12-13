@@ -182,6 +182,20 @@ test("later messages stay editable in the queue and move into chat on their own 
   assert.deepEqual(f.writes, []);
 });
 
+test("an orphaned claim shows one review notice and only permits removal", async context => {
+  const f = fixture(context);
+  f.data.items = [{ ...message("a"), state: "sending", start_claimed: true }];
+  f.data.paused = true; f.data.error = "queue_confirmation_pending";
+  await f.load();
+  assert.equal(f.pending.hidden, false);
+  assert.equal(f.pending.querySelectorAll(".prompt-queue-warning").length, 1);
+  assert.equal(f.pending.querySelector('[data-queue-focus="retry"]'), null);
+  assert.equal(f.conversation.children[1].dataset.state, "error");
+  f.pending.querySelector('[data-queue-focus="review-remove"]').click(); await tick(); await tick();
+  assert.deepEqual(f.writes, ["DELETE"]);
+  assert.equal(f.pending.hidden, true);
+});
+
 test("restored paused delivery retains retry and removal without repeating the prompt", async context => {
   const f = fixture(context); f.data.items = [message("a", "recoverable input")];
   f.data.paused = true; f.data.error = "profile_model_missing";

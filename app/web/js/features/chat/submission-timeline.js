@@ -67,8 +67,11 @@ export function createSubmissionTimeline({ container, host, snapshot, scope,
           uiMessage("submission.images", { count: row.attachments.length }, "附加图片：{count}") }));
         row.painted = paint;
       }
-      const error = row.error || (row.id === head && state.paused && state.error && state.error !== "queue_stopped"
-        ? errorMessage({ code: state.error }) : "");
+      let error = row.error || "";
+      if (!error && row.id === head && state.paused && state.error && state.error !== "queue_stopped") {
+        error = state.error === "queue_confirmation_pending" ? uiMessage("queue.paused", {}, "队列已暂停")
+          : errorMessage({ code: state.error });
+      }
       const editPhase = row.edit && !row.durable && !row.error ? row.phase : "";
       const explicit = !error && { stopping: "stopping", cancelled: "cancelled", failed: "failed",
         unconfirmed: "confirming", edit_saved: "editSaved", accepted: "syncing", running: "syncing", completed: "syncing" }[row.displayPhase];

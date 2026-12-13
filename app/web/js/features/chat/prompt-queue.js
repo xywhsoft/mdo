@@ -369,7 +369,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     }
     const header = element("div", { className: "prompt-queue-header" }, [
       toggle, retry ?? element("span", { className: "prompt-queue-waiting",
-        text: !head && !pendingCount ? "" : meta.paused ? uiMessage("queue.paused", {}, "队列已暂停") : uiMessage(!writable ? "queue.restoreToSend" :
+        text: !head && !pendingCount || reviewOnly && meta.paused ? "" : meta.paused ? uiMessage("queue.paused", {}, "队列已暂停") : uiMessage(!writable ? "queue.restoreToSend" :
           storageWait ? storageWait :
           saved[0]?.priority && !stagedHead ? "submission.steering" :
           entries.length && !reviewHead && saved[0] && isMessagePresented(saved[0].id) ? "queue.waitForRun" : sendingLocally ? "queue.sending" :
@@ -389,7 +389,10 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       header.append(reviewRemove);
     }
     container.insertBefore(header, previousList);
-    if (head && meta.paused && meta.error) container.insertBefore(element("p", {
+    // A paused admission needs the specific review instructions below.
+    // The transport's temporary "refresh later" advice no longer applies.
+    const reviewing = uncertain && !sendingLocally && meta.error === "queue_confirmation_pending";
+    if (head && meta.paused && meta.error && !reviewing) container.insertBefore(element("p", {
       className: "prompt-queue-warning", text: errorMessage({ code: meta.error }),
     }), previousList);
     if (uncertain && !sendingLocally) container.insertBefore(element("p", {
