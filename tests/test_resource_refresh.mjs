@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { createResourceRefresh } from "../app/web/js/features/shell/resource-refresh.js";
+import { isTransientReadError } from "../app/web/js/api/read-recovery.js";
 import { runAwaitingRelease } from "../app/web/js/features/chat/run-finishing.js";
 import { goalStateKey } from "../app/web/js/features/chat/goals.js";
 
@@ -66,6 +67,35 @@ test("disabled refreshes send no reads until explicitly resumed", async () => {
 });
 
 const app=await readFile(new URL("../app/web/js/app.js",import.meta.url),"utf8");
+test("a quiet live channel probes only exhausted transient dock reads, then stops", () => {
+  const begin = app.indexOf("  window.setInterval(", app.indexOf("  recoveryStore.subscribe(scheduleApprovalRefresh);"));
+  const end = app.indexOf('  document.addEventListener("visibilitychange"', begin);
+  assert(begin > 0 && end > begin);
+  const requests = [], document = { hidden: false };
+  const state = { runs: "ready", approvals: 403, asks: 503, todo: "ready" };
+  const store = name => ({ get: () => typeof state[name] === "string" ?
+    { status: state[name] } : { status: "error", error: { status: state[name] } } });
+  let tick, paused = false;
+  vm.runInNewContext(app.slice(begin, end), {
+    window: { setInterval(fn, ms) { assert.equal(ms, 30000); tick = fn; } },
+    document, refreshRelativeTimes() {}, isTransientReadError,
+    purgeRecovery: { isPaused: () => paused },
+    runsStore: store("runs"), approvalsStore: store("approvals"), asksStore: store("asks"), todoStore: store("todo"),
+    resourceRefresh: { request: names => requests.push([...names]) },
+    refreshSelectedTodo: () => requests.push(["todo"]),
+  });
+  tick();
+  document.hidden = true; tick();
+  document.hidden = false; paused = true; tick();
+  assert.deepEqual(requests, [["asks"]]);
+  paused = false;
+  Object.assign(state, { runs: 504, approvals: 503, asks: "refreshing", todo: 502 });
+  tick();
+  Object.assign(state, { runs: "ready", approvals: "ready", asks: "ready", todo: "ready" });
+  tick();
+  assert.deepEqual(requests, [["asks"], ["runs", "approvals"], ["todo"]]);
+});
+
 test("actual live-change wiring refreshes runs and queue while a task request hangs",async()=>{
   const c=clock(),reads=[];let completed=false;
   const begin=app.indexOf("  resourceRefresh = createResourceRefresh({");

@@ -46,7 +46,7 @@ import { createProjectDialog } from "./features/sessions/project-dialog.js";
 import { createDirectoryPicker } from "./features/sessions/directory-picker.js";
 import { timelineStore, selectTimeline, clearTimeline, refreshSelectedTimeline, reloadSelectedTimeline,
   loadOlderTimeline, loadOlderConversationIndex, revealConversationTurn } from "./features/chat/timeline-store.js";
-import { todoStore, selectTodo, clearTodo } from "./state/todo.js";
+import { todoStore, selectTodo, clearTodo, refreshSelectedTodo } from "./state/todo.js";
 import { createTimelineView } from "./features/chat/timeline.js";
 import { createQueueGate } from "./features/chat/queue-gate.js";
 import { runAwaitingRelease, runStorageWaitKey } from "./features/chat/run-finishing.js";
@@ -3508,7 +3508,19 @@ export async function boot() {
   asksStore.subscribe(scheduleApprovalRefresh);
   recoveryStore.subscribe(scheduleApprovalRefresh);
   window.setInterval(() => {
-    if (!document.hidden) refreshRelativeTimes();
+    if (document.hidden) return;
+    refreshRelativeTimes();
+    if (purgeRecovery.isPaused()) return;
+    // A connected live channel may stay silent after the last change. Give
+    // exhausted reads another chance using each store's normal probe cooldown.
+    const failed = store => {
+      const state = store.get();
+      return state.status === "error" && isTransientReadError(state.error);
+    };
+    const reads = { runs: runsStore, approvals: approvalsStore, asks: asksStore };
+    const names = Object.keys(reads).filter(name => failed(reads[name]));
+    if (names.length) resourceRefresh.request(names);
+    if (failed(todoStore)) void refreshSelectedTodo();
   }, 30_000);
   document.addEventListener("visibilitychange", () => {
     liveConnection.pause(document.hidden);
