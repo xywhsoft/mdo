@@ -837,8 +837,14 @@ bool MdoSessionsInternalEventVisit(const char* ProjectId, const char* SessionId,
 static bool MdoEventRecordContains(xstrview Record,const char* Text,size_t Length)
 {
     if(!Length||Length>Record.Size)return false;
-    for(size_t I=0;I<=Record.Size-Length;++I)
-        if(Record.Data[I]==Text[0]&&!memcmp(Record.Data+I,Text,Length))return true;
+    const char* At = Record.Data;
+    const char* End = Record.Data + Record.Size - Length + 1u;
+    while (At < End) {
+        At = (const char*)memchr(At, Text[0], (size_t)(End - At));
+        if (!At) return false;
+        if (!memcmp(At, Text, Length)) return true;
+        ++At;
+    }
     return false;
 }
 

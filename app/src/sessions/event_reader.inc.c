@@ -98,6 +98,11 @@ static bool MdoEventReaderNext(MdoEventReader* Reader, xstrview* Record)
     while ( Reader->Position < Reader->Size ) {
         uint64 Left = Reader->Size - Reader->Position;
         size_t Size = Left < sizeof(Reader->Block) ? (size_t)Left : sizeof(Reader->Block);
+        /* Stop lookahead at the current cache boundary. Reading through it
+         * would evict this block even when the very next newline is here,
+         * forcing every short record near the boundary to reload both. */
+        size_t InCache = sizeof(Reader->Cache) - Reader->Position % sizeof(Reader->Cache);
+        if (Size > InCache) Size = InCache;
         const char* End;
         size_t Length;
         if ( !MdoEventReaderRead(Reader, Reader->Position, Reader->Block, Size) ) return false;
