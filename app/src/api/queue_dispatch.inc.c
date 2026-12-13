@@ -145,6 +145,19 @@ static bool MdoQueueDeferStart(MdoDispatchRetry* Retry, const MdoQueueItem* Item
     return true;
 }
 
+/* A missing predecessor, prepared receipt or input event can lag a finished
+ * run. Re-read evidence only. Never clear an execution claim to make progress. */
+static bool MdoQueueWaitForEvidence(MdoDispatchRetry* Retry, const MdoQueueItem* Head)
+{
+    if (strcmp(Retry->Confirming, Head->Id)) {
+        snprintf(Retry->Confirming, sizeof(Retry->Confirming), "%s", Head->Id);
+        Retry->ConfirmationReads = 0u;
+    } else if (Retry->ConfirmationReads && !MdoDeadlineExpired(Retry->ConfirmAfter)) return true;
+    if (Retry->ConfirmationReads >= 4u) return false;
+    Retry->ConfirmAfter = MdoDeadlineAfterUs(250000u << Retry->ConfirmationReads++);
+    return true;
+}
+
 static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned RestartAttempt,
     bool* RetryRestart, MdoDispatchRetry* Retry)
 {
@@ -261,7 +274,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             snprintf(Queue.LastRunId, sizeof(Queue.LastRunId), "%s", Head->RunId);
             Queue.CancelRunId[0] = '\0';
             MdoQueueRemove(&Queue, 0u); (void)MdoQueueWrite(Path, &Queue);
-        } else if (!Active.Id[0]) {
+        } else if (!Active.Id[0] && !MdoQueueWaitForEvidence(Retry, Head)) {
             Queue.Paused = true; snprintf(Queue.Error, sizeof(Queue.Error), "queue_confirmation_pending");
             (void)MdoQueueWrite(Path, &Queue);
         }
@@ -269,9 +282,9 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         bool Exists = false; char Run[MDO_RUN_ID_CAPACITY], Reserved[MDO_RUN_ID_CAPACITY];
         MdoRunInfo Preparing = {0}; Preparing.Size = sizeof(Preparing);
         bool Read = MdoQueueReceiptReadEx(Session->ProjectId, Session->Id, Head->Id, &Exists, Run, Reserved, NULL);
-        bool Owned = Read && Exists && (!Reserved[0] ||
-            (MdoRunGetInfo(Reserved, &Preparing) && !Preparing.Terminal));
-        if (!Owned && !Active.Id[0]) {
+        bool Owned = Read && Exists && Reserved[0] &&
+            MdoRunGetInfo(Reserved, &Preparing) && !Preparing.Terminal;
+        if (!Owned && !Active.Id[0] && !MdoQueueWaitForEvidence(Retry, Head)) {
             Queue.Paused = true;
             snprintf(Queue.Error, sizeof(Queue.Error), "queue_confirmation_pending");
             (void)MdoQueueWrite(Path, &Queue);
@@ -298,7 +311,9 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             Last.Size = sizeof(Last);
             bool Found = Queue.LastRunId[0] && MdoRunGetInfo(Queue.LastRunId, &Last);
             MdoRunManagerStatus Status = {.Size = sizeof(Status)};
-            if ( Queue.LastRunId[0] && (!Found ||
+            if (Queue.LastRunId[0] && !Found && MdoQueueWaitForEvidence(Retry, Head)) {
+                /* Keep both the predecessor and the pending input intact. */
+            } else if ( Queue.LastRunId[0] && (!Found ||
                  (Last.Terminal && (Last.State == XWORK_RUN_CANCELLED || Last.CancelRequested) && !Head->Priority)) ) {
                 Queue.Paused = true;
                 snprintf(Queue.Error, sizeof(Queue.Error), "%s", Found ? "queue_stopped" : "queue_previous_run_unknown");
@@ -307,6 +322,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             } else if ((!Found || Last.Terminal) && (!MdoRunManagerGetStatus(&Status) ||
                 Status.ActiveRuns + Status.StartingRuns < Status.MaxActive)) {
                 /* Leave the head pending and editable while workers drain. */
+                Retry->Confirming[0] = '\0';
                 Head->State = MDO_QUEUE_SENDING;
                 Queue.LastRunId[0] = '\0';
                 Start = MdoQueueWrite(Path, &Queue);

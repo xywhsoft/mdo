@@ -68,6 +68,14 @@ def check(host, temp_root=None):
         Valid = false;
         MayHaveExecuted = false;
     } else """ + marker), encoding="utf-8")
+        dispatch = base / "src/api/queue_dispatch.inc.c"
+        source = dispatch.read_text(encoding="utf-8")
+        marker = "bool Found = Queue.LastRunId[0] && MdoRunGetInfo(Queue.LastRunId, &Last);"
+        assert source.count(marker) == 1
+        dispatch.write_text(source.replace(marker, marker + """
+            static bool MissedLast;
+            if (Found && Last.Terminal && !MissedLast) { MissedLast = true; Found = false; }
+        """), encoding="utf-8")
         home = Path(home_raw) / "home"
         environment = {**os.environ, "USERPROFILE": str(base), "HOME": str(base),
                        "USE_WEBVIEW": "0", "MDO_QUEUE_FIXTURE_KEY": "fixture-only"}
@@ -293,6 +301,25 @@ def check(host, temp_root=None):
             assert len(Model.calls) == before_held, "a crash between edit phases cannot execute an unconfirmed replacement"
             call("POST", q + "/" + held + "/cancel")
             assert not call("GET", q)["items"][0].get("hold_for_edit")
+
+            # A power loss can leave an admission claim without a reserved
+            # run. Never replay it and never report perpetual preparation.
+            orphan = "e" * 32
+            session_home = home / "sessions/default" / session["id"]
+            saved = disk_queue()
+            stop()
+            saved.update(schema_version=8, managed=True, paused=False, error="", actions=[],
+                         last_run_id="", cancel_run_id="", items=[
+                {"id": orphan, "text": "unresolved claim", "attachments": [],
+                 "priority": False, "state": "sending"}])
+            (session_home / "queue.json").write_text(json.dumps(saved), encoding="utf-8")
+            receipt = session_home / "queue-receipts" / (orphan + ".json")
+            receipt.write_text(json.dumps({"schema_version": 2, "id": orphan, "state": "starting"}), encoding="utf-8")
+            start()
+            uncertain = wait(lambda: (state if (state := call("GET", q))["paused"] else None))
+            assert uncertain["error"] == "queue_confirmation_pending", (uncertain["error"], uncertain["items"][0])
+            assert uncertain["items"][0]["id"] == orphan and receipt.exists()
+            assert len(Model.calls) == before_held
 
             capacity_session = call("POST", "/api/v1/sessions", {
                 "project_id": "default", "title": "Queue capacity QA", "agent_id": "mdo.default",
