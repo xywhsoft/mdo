@@ -653,6 +653,19 @@ static bool MdoExtPublish(cstr Kind,cstr Id,cstr Task,bool Remove,const xvalue* 
     if(!Ok&&Error&&!Error[0])MdoExtError(Error,"Extension directory transaction failed; previous installation was recovered when possible");
     xrtFree(Root);xrtFree(Base);xrtFree(Prior);xrtFree(Incoming);xrtFree(Journal);xrtFree(Key);xrtValueRelease(State);xrtValueRelease(J);xrtValueRelease(Previous);return Ok;
 }
+/* The only store-to-product transfer. Keep the original directory identity
+ * and enabled flag, and require a known release plus an unchanged tree. */
+#define MDO_BROWSER_USE_REF "plugin:mdo.browser-use"
+#define MDO_BROWSER_USE_WORK "V--u8CXEjv1sryVTk0pp23Sl_GfnR-30"
+static bool MdoExtBrowserRelease(cstr Directory,const xvalue* Record)
+{
+    cstr Work=MdoExtensionText(Record,"xid",32),Hash=MdoExtensionText(Record,"sha256",64);
+    cstr Logical=MdoExtensionText(Record,"logical_id",MDO_EXTENSION_REF_BYTES);
+    return Directory&&!strcmp(Directory,MDO_BROWSER_USE_WORK)&&Work&&!strcmp(Work,Directory)&&
+        (!Logical||!strcmp(Logical,MDO_BROWSER_USE_REF))&&Hash&&
+        (!strcmp(Hash,"54a681967a9a6648626ddae9e3991715a048e94a24f5debdccb4ec542ccfabe4")||
+         !strcmp(Hash,"f0ddb46897afd70a7b9366644dd4d1d749108b709d34cffc8e559e4d7faf2202"));
+}
 static bool MdoExtInstallArchive(cstr Kind,cstr Id,cstr Archive,xfile Packaged,const xvalue* Credits,bool Trust,xcancel* Cancel,xvalue** Result,char Error[512])
 {
     *Result=NULL;if(Error)Error[0]=0;
@@ -686,7 +699,11 @@ static bool MdoExtInstallArchive(cstr Kind,cstr Id,cstr Archive,xfile Packaged,c
         xvalue* State=MdoExtReadJson(MDO_EXT_STATE,MDO_EXT_STATE_LIMIT,true);char* Key=MdoExtKey(Kind,Id);const xvalue* Old=State&&Key?xrtValueObjectGet(State,xrtStrView(Key)):NULL;
         bool Pending=false;xrtValueGetBool(xrtValueObjectGet(Old,XRT_STR_LITERAL("pending_remove")),&Pending);if(Pending){Ok=false;MdoExtError(Error,"Cancel the pending uninstall before installing a replacement");}
         bool Enabled=strcmp(Kind,"plugins")!=0;const xvalue* Flag=xrtValueObjectGet(Old,XRT_STR_LITERAL("enabled"));if(Flag&&!xrtValueGetBool(Flag,&Enabled))Ok=false;
-        cstr OldSource=MdoExtensionText(Old,"source",16);if(OldSource&&!strcmp(OldSource,"store")&&strcmp(Source,"store"))Ok=false;
+        cstr OldSource=MdoExtensionText(Old,"source",16);if(OldSource&&!strcmp(OldSource,"store")&&strcmp(Source,"store")){
+            cstr Logical=MdoExtensionText(Meta,"id",MDO_EXTENSION_REF_BYTES),Prior=MdoExtensionText(Old,"directory_digest",64);
+            Ok=Ok&&Packaged&&!strcmp(Source,"builtin")&&!strcmp(Kind,"plugins")&&Logical&&!strcmp(Logical,MDO_BROWSER_USE_REF)&&
+                MdoExtBrowserRelease(Id,Old)&&Prior&&ExpectedRevision&&strlen(ExpectedRevision)==64&&!strcmp(Prior,ExpectedRevision);
+        }
         Record=xrtValueObject();Ok=Ok&&State&&xrtValueType(State)==XVALUE_OBJECT&&Record&&MdoExtPut(Record,"source",Source)&&MdoExtPut(Record,"logical_id",MdoExtensionText(Meta,"id",MDO_EXTENSION_REF_BYTES))&&MdoExtPut(Record,"sha256",Digest)&&MdoExtPut(Record,"directory_digest",DirectoryDigest)&&MdoExtPut(Record,"kind",Kind)&&MdoExtPut(Record,"id",Id)&&
             xrtValueObjectSetNew(Record,XRT_STR_LITERAL("enabled"),xrtValueBool(Enabled));xrtValueRelease(State);xrtFree(Key);
         const char* const Names[]={"owner","submitter","author","copyright","license","xid","version_id","version","serial","sort_order","tags"};

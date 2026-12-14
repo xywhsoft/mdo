@@ -6,6 +6,7 @@
 /* Physical installation identity is (kind,id); aliases are runtime names.
  * Returned objects/strings are owned. Reads never execute extension code. */
 bool MdoExtensionsInit(void);
+bool MdoExtensionsSeedBuiltinPlugins(char Error[512]);
 bool MdoExtensionsSeedBuiltins(char Error[512]);
 bool MdoExtensionsMigrateBuiltins(char Error[512]);
 bool MdoExtensionsEditableSource(cstr Kind,cstr Source);

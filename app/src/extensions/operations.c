@@ -76,6 +76,7 @@ bool MdoExtensionsManage(const xvalue* Input,const xvalue* Credits,xcancel* Canc
   if(Ok)Ok=MdoExtensionsBind(Ref,Dependency,Scope,Connection,Revision,Result,Error);
   xrtFree(Workspace);goto done;
  }
+ if((Remove||Import||Install)&&Source&&!strcmp(Source,"builtin")&&!strcmp(Kind,"plugins")){MdoExtOpFailure(Error,"Built-in plugins are updated with mdo. Disable the plugin instead.");goto done;}
  if(Install&&Before&&Source&&strcmp(Source,"store")&&MdoExtensionText(Credits,"source",16)&&!strcmp(MdoExtensionText(Credits,"source",16),"store")){MdoExtOpFailure(Error,"A local extension already owns this directory identity; store installation will not overwrite it");goto done;}
  if((Edit||(Save&&Before))&&(!Before||!MdoExtensionsEditableSource(Kind,Source))){MdoExtOpFailure(Error,"Only locally authored extensions and builtin roles can be edited");goto done;}
  if((Import||Install)&&Source&&!strcmp(Source,"store")){cstr NewSource=MdoExtensionText(Credits,"source",16);if(!NewSource||strcmp(NewSource,"store")){MdoExtOpFailure(Error,"Managed store installations can only be replaced with a verified store update");goto done;}}

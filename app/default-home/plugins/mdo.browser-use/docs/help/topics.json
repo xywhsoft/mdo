@@ -1,0 +1,57 @@
+[
+  {
+    "topic": "index",
+    "title": "Browser Use documentation",
+    "file": "index.md"
+  },
+  {
+    "topic": "quickstart",
+    "title": "Start and inspect a browser",
+    "file": "quickstart.md"
+  },
+  {
+    "topic": "frames",
+    "title": "Frames and document identity",
+    "file": "frames.md"
+  },
+  {
+    "topic": "elements",
+    "title": "DOM input, selection and drag",
+    "file": "elements.md"
+  },
+  {
+    "topic": "javascript",
+    "title": "JavaScript execution and iframe routing",
+    "file": "javascript.md"
+  },
+  {
+    "topic": "visual",
+    "title": "Screenshots and native visual gestures",
+    "file": "visual.md"
+  },
+  {
+    "topic": "uploads",
+    "title": "File and directory uploads",
+    "file": "uploads.md"
+  },
+  {
+    "topic": "choosers",
+    "title": "File chooser interception",
+    "file": "choosers.md"
+  },
+  {
+    "topic": "dialogs",
+    "title": "Dialogs, popups and page closure",
+    "file": "dialogs.md"
+  },
+  {
+    "topic": "downloads",
+    "title": "Download, save and retained responses",
+    "file": "downloads.md"
+  },
+  {
+    "topic": "recovery",
+    "title": "Authorization, takeover and recovery",
+    "file": "recovery.md"
+  }
+]

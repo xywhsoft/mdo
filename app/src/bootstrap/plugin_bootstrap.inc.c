@@ -27,6 +27,10 @@ static bool MdoPluginBootstrapTry(XS_HostInfo* Host){
     if(MdoPluginBoot.Tried)return MdoPluginBoot.Tcc!=NULL;
     /* A reload candidate waits for the previous exclusive Home owner first. */
     char DirectoryError[512];if(!MdoHomeInit()||!MdoExtensionsInit()||!MdoExtensionsRecover(DirectoryError))return false;
+    /* Seed the packaged plugins before taking the first catalogue snapshot
+     * or pinning active store directories. The regular bootstrap also runs
+     * this idempotent check for core candidates and recovery starts. */
+    if(!MdoExtensionsSeedBuiltinPlugins(DirectoryError))return false;
     MdoPluginBoot.Tried=true;
     if(!MdoApplicationPluginsInit()||!MdoApplicationPluginCoreRequired())return false;
     xs_tcc_config Config;xsTccConfigInit(&Config);

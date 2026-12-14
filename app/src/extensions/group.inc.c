@@ -133,6 +133,12 @@ bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Resul
     if(!MdoExtensionRefValid(Ref)||(!Install&&!Enable&&!Disable&&!Remove)||(Install&&xrtValueType(Packages)!=XVALUE_ARRAY))return MdoExtError(Error,"Choose an extension ID and dependency plan action");
     xrtMutexLock(MdoExtLock);xvalue *State=MdoExtReadJson(MDO_EXT_STATE,MDO_EXT_STATE_LIMIT,true),*Rows=State?MdoExtSnapshotLocked(State,Error):NULL,*Plan=xrtValueObject(),*Items=xrtValueArray(),*Affected=xrtValueArray(),*Issues=xrtValueArray();MdoExtensionGraph G={0};bool Ok=!MdoExtGroupActive&&MdoExtPlansPrune(Error)&&Rows&&Plan&&Items&&Affected&&Issues&&MdoGraphInit(&G,Rows,Error);
     size_t Root=Ok?MdoGraphFind(&G,Ref):SIZE_MAX;bool* Selected=Ok?xrtCalloc(G.Count?G.Count:1,sizeof(bool)):NULL;Ok=Ok&&Selected&&(Install||Root!=SIZE_MAX);char StateHash[65];if(Ok)Ok=MdoExtValueHash(State,StateHash);
+    if(Ok&&Remove&&Root!=SIZE_MAX){
+        const xvalue* Row=G.Nodes[Root].Row;
+        cstr Kind=MdoExtensionText(Row,"kind",32),Source=MdoExtensionText(Row,"source",16);
+        if(Kind&&!strcmp(Kind,"plugins")&&Source&&!strcmp(Source,"builtin"))
+            Ok=MdoExtError(Error,"Built-in plugins are updated with mdo. Disable the plugin instead.");
+    }
     if(Ok&&Install){
         Ok=xrtValueCount(Packages)&&xrtValueCount(Packages)<=MDO_EXT_PLAN_LIMIT;
         bool RootWanted=Root!=SIZE_MAX?G.Nodes[Root].Wanted:true,RootFound=false;
