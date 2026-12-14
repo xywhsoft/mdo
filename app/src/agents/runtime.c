@@ -1386,6 +1386,7 @@ done:
     return Ok;
 }
 
+#include "../../include/mdo/tool_history.h"
 #include "history.inc.c"
 #include "program.inc.c"
 
@@ -2432,8 +2433,32 @@ bool MdoAgentSessionTruncateAfter(MdoAgentSession* Session,
     return Ok;
 }
 
+/* Only export projections whose exact call AND response occur in the
+ * retained branch prefix. Missing cache entries never prevent a fork. */
+static void MdoHistoryFork(MdoAgentOwner* Owner,xllm_session* Fork,cstr ForkId)
+{
+    const xllm_message* Batch=NULL;
+    for(size_t I=0,N=xllmSessionEntryCount(Fork);I<N;I++){
+        xllm_session_entry_view Entry={0};Entry.iSize=sizeof(Entry);
+        if(!xllmSessionEntryAt(Fork,I,&Entry))break;
+        const xllm_message* M=Entry.pMessage;
+        if(!M)continue;
+        if(M->eRole!=XLLM_ROLE_TOOL){Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;continue;}
+        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
+        cstr Source=NULL;char Key[65];
+        if(!Call || !MdoModuleToolPolicy(Owner->Modules,Call->sName,&Source) ||
+           !MdoToolHistoryKey(Source,Call->sName,Call->sId,Call->sArgumentsJson,
+                MdoHistoryPayload(M->sContent,Call->sName),Key))continue;
+        char* From=MdoToolHistoryPath(Owner->ProductProject,Owner->ProductSession,Key);
+        char* To=MdoToolHistoryPath(Owner->ProductProject,ForkId,Key);
+        char* Json=From && To?MdoExtensionRead(From,true,32768,NULL):NULL;
+        if(Json)(void)MdoHomeAtomicWrite(To,Json,strlen(Json),false);
+        xrtFree(Json);xrtFree(From);xrtFree(To);xrtClearError();
+    }
+}
+
 bool MdoAgentSessionSaveFork(MdoAgentSession* Session,
-    uint64 ThroughSequence, const char* SnapshotPath, uint64* SavedThrough,
+    uint64 ThroughSequence, const char* SnapshotPath, const char* ForkId, uint64* SavedThrough,
     xwork_error* Error)
 {
     xllm_session* Fork = NULL;
@@ -2452,6 +2477,7 @@ bool MdoAgentSessionSaveFork(MdoAgentSession* Session,
     Fork = xllmSessionForkAt(Session->Owner->LlmSession,
         ThroughSequence, &ModelError);
     if ( Fork != NULL ) Ok = xllmSessionSave(Fork, SnapshotPath, &ModelError);
+    if ( Ok && ForkId ) MdoHistoryFork(Session->Owner,Fork,ForkId);
     if ( Ok && SavedThrough != NULL ) *SavedThrough = ThroughSequence;
     xllmSessionDestroy(Fork);
     xworkAgentRunEnd(Session->Agent);

@@ -1764,31 +1764,7 @@ static bool MdoModulesPermissionAdd(void* pContext,
         (xwork_resource_kind)Kind, (xwork_resource_access)Access, Resource);
 }
 
-static bool MdoModulesResultWrite(void* pContext, const char* Text,
-    size_t Length)
-{
-    return xworkToolResultWriterWrite((xwork_tool_result_writer*)pContext,
-        Text, Length);
-}
-
-static bool MdoModulesResultWriteText(void* pContext, const char* Text)
-{
-    return xworkToolResultWriterWriteText(
-        (xwork_tool_result_writer*)pContext, Text);
-}
-
-static bool MdoModulesResultSetImage(void* pContext,
-    const unsigned char* Data, size_t Size, const char* Mime)
-{
-    return xworkToolResultWriterSetImage(
-        (xwork_tool_result_writer*)pContext, Data, Size, Mime);
-}
-
-static bool MdoModulesResultSetSuccess(void* pContext, bool Success)
-{
-    return xworkToolResultWriterSetSuccess(
-        (xwork_tool_result_writer*)pContext, Success);
-}
+#include "tool_context.inc.c"
 
 static bool MdoModulesStaticPermission(MdoModuleToolBinding* pTool,
     xwork_permission_resource_writer* pWriter)
@@ -1896,7 +1872,12 @@ static xwork_result MdoModulesExecute(void* pUserData,
     memset(&Writer, 0, sizeof(Writer));
     Writer.Size = sizeof(Writer);
     Writer.AbiVersion = MDO_MODULE_ABI_VERSION;
-    Writer.Context = pWriter;
+    MdoCapture Capture={0};
+    Capture.Target=pWriter;
+    if(pTool->History.Size)Capture.Fields=xrtValueObject();
+    mdo_context_writer_v1 History=MdoCaptureWriter(&Capture);
+    Writer.History=Capture.Fields?&History:NULL;
+    Writer.Context = &Capture;
     Writer.Write = MdoModulesResultWrite;
     Writer.WriteText = MdoModulesResultWriteText;
     Writer.SetImage = MdoModulesResultSetImage;
@@ -1904,6 +1885,8 @@ static xwork_result MdoModulesExecute(void* pUserData,
     memset(sError, 0, sizeof(sError));
     Result = pTool->Execute(pTool->UserData, &Context, ArgumentsJson,
         &Writer, sError, sizeof(sError));
+    if(Result==MDO_RESULT_OK && Capture.Fields)MdoCaptureFinish(&Capture,pTool,&Context,ArgumentsJson);
+    xrtValueRelease(Capture.Fields);xrtFree(Capture.Text);
     if ( Result != MDO_RESULT_OK )
         MdoModulesXworkError(pError,
             Result == MDO_RESULT_LIMIT ? XWORK_ERROR_LIMIT :

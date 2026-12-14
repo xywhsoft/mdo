@@ -70,10 +70,15 @@ static inline size_t MdoSessionFileLimit(const char* Path, bool Directory)
              strcmp(Path, "attachments/runs") == 0 ||
              strcmp(Path, "queue-receipts") == 0 || strcmp(Path, "queue-withdrawn") == 0 ||
              strcmp(Path, "queue-cancellations") == 0 ||
-             strcmp(Path, "artifacts") == 0 || strcmp(Path, "uploads") == 0 )
+             strcmp(Path, "tool-context") == 0 || strcmp(Path, "artifacts") == 0 || strcmp(Path, "uploads") == 0 )
             return 1u;
         return strncmp(Path, "artifacts/run-", 14u) == 0 && strlen(Path) == 34u &&
             MdoSessionFileDecimal(Path + 14u, 20u) ? 1u : 0u;
+    }
+    if (!strncmp(Path,"tool-context/",13u)) {
+        Name=Path+13u;
+        return strlen(Name)==69u && MdoSessionFileDigits(Name,64u,true) &&
+            !strcmp(Name+64u,".json") ? 32768u : 0u;
     }
     if ( strcmp(Path, "meta.json") == 0 ) return 64u * 1024u;
     /* Private rollback must retain the declaration. Portable capture/decoding

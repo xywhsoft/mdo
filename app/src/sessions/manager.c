@@ -1548,7 +1548,7 @@ MdoSession* MdoSessionFork(MdoSession* Source,
     xrtMutexUnlock(g_MdoSessions.Lock);
     ManagerLocked = false;
     if ( !MdoAgentSessionSaveFork(Source->Agent, Options->ThroughSequence,
-            SnapshotPath, &SavedThrough, Error) ) goto done;
+            SnapshotPath, SessionId, &SavedThrough, Error) ) goto done;
     if ( !MdoSessionEventBridgeClonePrefix(Bridge, ProjectId,
             SourceInfo.Id, SavedThrough, Error) ) goto done;
     if(!MdoSessionUploadsClone(ProjectId,SourceInfo.Id,SessionId)){
