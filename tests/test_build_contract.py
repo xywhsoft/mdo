@@ -76,7 +76,7 @@ class BuildContractTests(unittest.TestCase):
             def verify(sdk, _lock):
                 self.assertEqual((sdk / "target.txt").read_text(encoding="utf-8"), "after\n")
             with patch.object(BUILD, "ROOT", project), \
-                 patch.dict(os.environ, {"MDO_SDK_OVERLAY_CACHE": str(project / ".build/sdk-overlays")}), \
+                 patch.object(os, "environ", {**os.environ, "MDO_SDK_OVERLAY_CACHE": str(project / ".build/sdk-overlays")}), \
                  patch.object(BUILD, "verify_dependencies", side_effect=verify) as verified:
                 sdk = BUILD.prepare_sdk_overlay(source, lock)
                 verified.assert_called_once()
@@ -93,8 +93,8 @@ class BuildContractTests(unittest.TestCase):
             (sdk / ".mdo-sdk-overlay.json").write_text(json.dumps(record), encoding="utf-8")
             self.stage_native_sources(root, sdk)
             lock = {**self.lock, "sdk_overlay": record}
-            with patch.object(BUILD, "ROOT", root), patch.dict(os.environ,
-                    {"MDO_SDK_OVERLAY_CACHE": str(root / "different-cache")}), \
+            with patch.object(BUILD, "ROOT", root), patch.object(os, "environ",
+                    {**os.environ, "MDO_SDK_OVERLAY_CACHE": str(root / "different-cache")}), \
                     patch.object(BUILD.subprocess, "run", side_effect=AssertionError("must not export patched SDK from Git")):
                 self.assertEqual(BUILD.find_xserver(sdk, lock), sdk)
                 self.assertFalse((root / "different-cache").exists())
@@ -138,7 +138,7 @@ class BuildContractTests(unittest.TestCase):
             self.stage_native_sources(root, sdk)
             lock = {**self.lock, "sdk_overlay": record}
             with patch.object(BUILD, "ROOT", root), \
-                 patch.dict(os.environ, {"MDO_SDK_OVERLAY_CACHE": str(root / ".build/sdk-overlays")}), \
+                 patch.object(os, "environ", {**os.environ, "MDO_SDK_OVERLAY_CACHE": str(root / ".build/sdk-overlays")}), \
                  patch.object(BUILD, "verify_dependencies") as verify, \
                  patch.object(BUILD, "git_head", side_effect=AssertionError("must reuse the SDK export")), \
                  patch.object(BUILD, "restore_bundled_xserver", side_effect=AssertionError("must not create a checkout")):
