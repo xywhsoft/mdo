@@ -1,3 +1,71 @@
+/* Keep the full durable ledger for replay. Age only reproducible tool
+ * output in the already-owned request. Advancing in whole blocks avoids
+ * changing the prefix on every appended tool call. */
+static const xllm_tool_call* MdoHistoryCall(const xllm_message* Batch,const xllm_message* Result)
+{
+    if(!Batch || !Result->sToolCallId)return NULL;
+    for(size_t I=0;I<Batch->iToolCallCount;I++){
+        const xllm_tool_call* Call=&Batch->pToolCalls[I];
+        if(Call->sId && Call->sName && !strcmp(Call->sId,Result->sToolCallId))return Call;
+    }
+    return NULL;
+}
+
+static bool MdoHistoryExcerpt(xllm_message* Message,size_t Limit)
+{
+    const char* Text=Message->sContent;
+    size_t N=strlen(Text);
+    if(N<=Limit+160u || strstr(Text,"[... older tool output pruned"))return false;
+    size_t Head=Limit*3/4, Tail=N-(Limit-Head);
+    while(Head && ((unsigned char)Text[Head]&0xc0)==0x80)--Head;
+    while(Tail<N && ((unsigned char)Text[Tail]&0xc0)==0x80)++Tail;
+    char* Start=xrtStrDupN(Text,Head);
+    char* Short=Start?xrtFormat("%s\n[... older tool output pruned; full result in session history ...]\n%s",Start,Text+Tail):NULL;
+    bool Changed=Short && xllmMessageSetContent(Message,Short);
+    xrtFree(Start);xrtFree(Short);
+    return Changed;
+}
+
+static bool MdoHistoryReducible(const xllm_message* Batch,const xllm_message* M)
+{
+    if(M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || !M->sContent || M->sNative)return false;
+    const xllm_tool_call* C=MdoHistoryCall(Batch,M);
+    return C && (!strcmp(C->sName,"read") || !strcmp(C->sName,"grep") ||
+        !strcmp(C->sName,"glob") || !strcmp(C->sName,"exec") ||
+        !strcmp(C->sName,"list") || !strcmp(C->sName,"search"));
+}
+
+static void MdoHistoryWorkingSet(xllm_request* Request,uint64 Budget)
+{
+    /* Preserve at least the last four assistant exchanges, including all
+     * parallel results in each. Never remove a tool ID or a message. */
+    size_t End=Request->iMessageCount,Turns=0;
+    while(End){
+        if(Request->pMessages[--End].eRole==XLLM_ROLE_ASSISTANT && ++Turns==4u)break;
+    }
+    if(!End || !Budget)return;
+    uint64 Block=Budget/12u,Total=0;
+    if(Block<2048u)Block=2048u;
+    if(Block>32768u)Block=32768u;
+    const xllm_message* Batch=NULL;
+    for(size_t I=0;I<End;I++){
+        const xllm_message* M=&Request->pMessages[I];
+        if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
+        if(MdoHistoryReducible(Batch,M))Total+=xllmEstimateMessageTokens(M);
+    }
+    if(Total<Block*3u)return;
+    uint64 Age=(Total/Block-2u)*Block;
+    Batch=NULL;
+    for(size_t I=0;I<End && Age;I++){
+        xllm_message* M=&Request->pMessages[I];
+        if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
+        if(!MdoHistoryReducible(Batch,M))continue;
+        uint64 Count=xllmEstimateMessageTokens(M);
+        Age=Age>Count?Age-Count:0;
+        MdoHistoryExcerpt(M,768u);
+    }
+}
+
 static xllm_render_action MdoAgentsHistoryMessage(xllm_session* Session,uint64 Sequence,
     uint64 Turn,uint32 Flags,xllm_message* Message,void* Data)
 {

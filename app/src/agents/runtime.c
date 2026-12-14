@@ -405,6 +405,9 @@ static bool MdoAgentsSessionConfig(const xllm_model_profile* Profile,
     Config->uMaxOutputTokens = MaxOutputTokens;
     /* Search snippets and normal file reads must fit before compaction. These
      * are result bounds, not tool schemas added to every request. */
+    /* The library's 64 KiB prune threshold would exceed the largest
+     * inline result. Keep the ledger intact and trim only the rendered view. */
+    Config->uToolPruneBytes = 4096u;
     Config->uToolResultCapBytes = 16u * 1024u;
     Config->uToolResultTotalCapBytes = 64u * 1024u;
     /* A narrower Agent window needs reserves derived from that same window;

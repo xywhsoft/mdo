@@ -368,6 +368,10 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
         }
         xllmRequestUnit(Native->pRequest);*Native->pRequest=Copy;
+        xllm_session_budget WorkingBudget;
+        xllmSessionBudgetInit(&WorkingBudget);
+        if(xllmSessionGetBudget(Native->pSession,&WorkingBudget))
+            MdoHistoryWorkingSet(Native->pRequest,WorkingBudget.uInputBudgetTokens);
         PrepareAttempt=0;xworkErrorInit(Error);
         while(!MdoAgentsRequestContext(Instance,Native->pRequest,Error)){
             /* This helper is transactional and has not called a C hook. */

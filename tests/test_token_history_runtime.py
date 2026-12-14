@@ -1,0 +1,66 @@
+"""Exercise the real render-time history policy through the locked xs runtime."""
+import argparse
+import tempfile
+from pathlib import Path
+from test_session_runtime import ROOT, PROBE_SOURCE, run_probe, write_site
+
+PROBE = PROBE_SOURCE.split('typedef struct Probe')[0] + r"""
+static bool AddBatch(xllm_request* Q,unsigned Index,const char* Name,const char* Text)
+{
+    char Id[32];snprintf(Id,sizeof(Id),"call-%u",Index);
+    xllm_message M;xllmMessageInit(&M,XLLM_ROLE_ASSISTANT);
+    bool Ok=xllmMessageAddToolCall(&M,Id,Name,"{}") && xllmRequestAddMessage(Q,&M) &&
+        xllmRequestAddToolResult(Q,Id,Text);
+    xllmMessageUnit(&M);return Ok;
+}
+void ServiceInit(XS_HostInfo* Host)
+{
+    (void)Host;
+    xllm_request Ledger,View;
+    xllmRequestInit(&Ledger);
+    char Text[3008]="HEAD-";
+    for(unsigned I=0;I<990;I++)strcat(Text,"中");
+    strcat(Text,"-TAIL");
+    bool Ok=xllmRequestAddTextMessage(&Ledger,XLLM_ROLE_USER,"KEEP TASK") &&
+        AddBatch(&Ledger,0,"goal",Text);
+    for(unsigned I=1;I<42;I++)Ok=Ok&&AddBatch(&Ledger,I,"read",Text);
+    Ok=Ok&&MdoAgentsRequestCopy(&Ledger,&View);
+    if(!Ok){printf("setup_failed\nprobe_done=1\n");return;}
+    MdoHistoryWorkingSet(&View,838928u);
+    Ok=!strcmp(View.pMessages[4].sContent,Text);
+    MdoHistoryWorkingSet(&View,24576u);
+    unsigned Reduced=0;
+    for(unsigned I=0;I<42;I++){
+        size_t Index=2u+2u*I;
+        xllm_message* M=&View.pMessages[Index];
+        Ok=Ok&&!strcmp(Ledger.pMessages[Index].sContent,Text)&&
+            !strcmp(M->sToolCallId,View.pMessages[Index-1].pToolCalls[0].sId);
+        if(!I||I>=38)Ok=Ok&&!strcmp(M->sContent,Text);
+        if(strstr(M->sContent,"older tool output pruned")){
+            ++Reduced;
+            Ok=Ok&&strstr(M->sContent,"HEAD-")&&strstr(M->sContent,"-TAIL")&&strlen(M->sContent)<960;
+        }
+    }
+    Ok=Ok&&Reduced>0&&!strcmp(View.pMessages[0].sContent,"KEEP TASK")&&View.iMessageCount==Ledger.iMessageCount;
+    printf("history=%d reduced=%u\n",Ok,Reduced);
+    xllmRequestUnit(&View);xllmRequestUnit(&Ledger);
+    printf("probe_done=1\n");
+}
+"""
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host",type=Path,default=ROOT/".build/host/xs.exe")
+    host=parser.parse_args().host.resolve()
+    (ROOT/".build").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT/".build",prefix="token-history-") as raw:
+        base=Path(raw)
+        site=base/"site"
+        write_site(site)
+        (site/"probe.c").write_text(PROBE,encoding="utf-8")
+        text=run_probe(host,site,base/"home")
+        assert "history=1" in text and "probe_done=1" in text,text
+        print("Token history: PASS")
+
+if __name__=="__main__":
+    main()
