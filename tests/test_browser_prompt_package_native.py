@@ -23,6 +23,9 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  C=Ready?MdoModuleCatalogSnapshot():NULL;
  if(!Ready)SdkPut(R,"activation_error",Error);
  QaFlag(R,"browser_tools_and_three_contributions",C&&C->ToolCount==18&&xrtValueCount(MdoModuleCatalogPromptContributions(C))==3);
+ const xvalue* View=MdoModuleToolHistoryDefaults(C,"browser_observe");
+ QaFlag(R,"browser_context_observation_only",View&&SdkField(View,"strategy")&&!strcmp(SdkField(View,"strategy"),"structured")&&
+   !MdoModuleToolHistoryDefaults(C,"browser_act")&&!MdoModuleToolHistoryDefaults(C,"browser_screenshot"));
  if(!C||C->ToolCount!=18||xrtValueCount(MdoModuleCatalogPromptContributions(C))!=3){
   SdkPutUInt(R,"tool_count",C?C->ToolCount:0);SdkPutUInt(R,"prompt_count",xrtValueCount(MdoModuleCatalogPromptContributions(C)));
   for(size_t J=0;J<32;J++)if(SdkPlugins.Plugins[J].Error[0])SdkPut(R,"plugin_error",SdkPlugins.Plugins[J].Error);

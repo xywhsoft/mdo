@@ -1,10 +1,13 @@
 """Install the example in a disposable packed Home, run a local model and read the original."""
 import argparse
+import json
+from test_api_runtime import request as raw_request
 import os
 from pathlib import Path
 import re
 import shutil
 import tempfile
+import time
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -51,6 +54,40 @@ def exercise(packed, base, peer):
         assert all("Case 080: PASS" in r for r in earlier[1:5]), [v[:120] for v in earlier]
         assert all("Case 080: PASS" in r for r in rows[2:5])
         assert "Case 001: PASS" in rows[-1] and "Case 080: PASS" in rows[-1], rows[-1][:200]
+        assert len(list((home/"sessions/tester"/sid/"tool-context").glob("*.json"))) == 5
+        api = f"/api/v1/projects/tester/sessions/{sid}"
+        status, _, raw = raw_request(port, "GET", api+"/backup")
+        assert status == 200, (status,raw[:300])
+        files = [v["path"] for v in json.loads(raw)["files"]]
+        assert sum(p.startswith("tool-context/") for p in files) == 5
+        assert sum("-history-" in p for p in files) == 1
+        _, headers, _ = raw_request(port, "GET", api)
+        fork = dict(title="Earlier reports", through_sequence=6, client_session_id="c"*32)
+        status, _, raw = raw_request(port, "POST", api+"/fork", body=json.dumps(fork).encode(),
+            headers={"Content-Type":"application/json","If-Match":headers["etag"]})
+        assert status == 201, (status,raw[:300])
+        branch = home/"sessions/tester"/json.loads(raw)["data"]["id"]
+        copied = list((branch/"tool-context").glob("*.json"))
+        assert len(copied) == 2, len(copied)
+        # Reopen the actual packed Home and let the next request rebuild its cache.
+        stop(process)
+        replay.response = respond
+        peer.before_response = None
+        peer.calls, peer.batches = [], []
+        process = start(path, packed, home, env)
+        assert wait_bootstrap(process, port, path/"packed.log")[1]["data"]["ready"]
+        status, run = request(port,"POST",api+"/runs",dict(prompt="Report the outcome",timeout_ms=30000))
+        assert status == 202, status
+        until = time.monotonic()+30
+        while time.monotonic() < until:
+            _, state = request(port,"GET","/api/v1/runs/"+run["data"]["id"])
+            if state["data"]["terminal"]:
+                break
+            time.sleep(.1)
+        assert state["data"]["state"] == "succeeded"
+        assert len(peer.calls) == 1
+        first = next(x["output"] for x in peer.calls[0]["input"] if x["type"]=="function_call_output")
+        assert "Full result: read @results/" in first and "Case 080" not in first
         assert len(list((home/"sessions/tester"/sid/"tool-context").glob("*.json"))) == 5
         print("Packed Tool Context: PASS", len(earlier[1]), "->", len(rows[0]), "chars, read-back verified")
     finally:
