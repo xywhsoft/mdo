@@ -45,7 +45,7 @@ import { createSessionBackupImport } from "./features/sessions/session-backup-im
 import { createProjectDialog } from "./features/sessions/project-dialog.js";
 import { createDirectoryPicker } from "./features/sessions/directory-picker.js";
 import { timelineStore, selectTimeline, clearTimeline, refreshSelectedTimeline, reloadSelectedTimeline,
-  loadOlderTimeline, loadOlderConversationIndex, revealConversationTurn } from "./features/chat/timeline-store.js";
+  loadOlderTimeline, loadOlderConversationIndex, revealConversationTurn, readConversation } from "./features/chat/timeline-store.js";
 import { todoStore, selectTodo, clearTodo, refreshSelectedTodo } from "./state/todo.js";
 import { createTimelineView } from "./features/chat/timeline.js";
 import { createQueueGate } from "./features/chat/queue-gate.js";
@@ -58,6 +58,7 @@ import { createSubmissionCoordinator } from "./features/chat/submission-coordina
 import { submissionHistoryIds } from "./features/chat/submission-state.js";
 import { createMessageEditDialog } from "./features/chat/message-edit-dialog.js";
 import { runMessageReplacement } from "./features/chat/message-replacement.js";
+import { createHistorySearch } from "./features/chat/history-search.js";
 import { createConversationSearch } from "./features/chat/conversation-search.js";
 import { createConversationDocks } from "./features/chat/conversation-docks.js";
 import { createPromptQueue } from "./features/chat/prompt-queue.js";
@@ -852,6 +853,8 @@ export async function boot() {
     status: $("#image-preview-status"), retryButton: $("#retry-image-preview"),
     closeButton: $("#close-image-preview"), navigation,
   });
+  createHistorySearch({ read: readConversation, navigation, sessionsStore, projectsStore, conversationSearch,
+    sessionSearch, targetState, subscribeTarget, closeDrawers });
   const taskDialog = createTaskDialog({
     dialog: $("#tasks-dialog"), closeButton: $("#close-tasks"), navigation,
     fallbackFocus: () => prompt,

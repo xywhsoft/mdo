@@ -182,6 +182,7 @@
           <label class="sr-only" for="conversation-find-input" data-i18n="search.label">搜索已加载的会话记录</label>
           <input id="conversation-find-input" type="search" autocomplete="off" placeholder="搜索已加载的记录" data-i18n-placeholder="search.placeholder">
           <span id="conversation-find-count" role="status"></span>
+          <button id="history-current" type="button" class="text-button" data-i18n="history.more">搜历史</button>
           <button class="icon-button" id="close-find" type="button" aria-label="关闭会话搜索" data-i18n-aria-label="search.close">×</button>
         </div>
         <div class="welcome" id="welcome">
@@ -943,10 +944,31 @@
     </div>
   </dialog>
 
+  <dialog class="app-dialog session-search-dialog" id="history-dialog" aria-labelledby="history-title">
+    <div class="session-search-card">
+      <header class="session-search-heading">
+        <h2 id="history-title" data-i18n="history.title">搜索消息内容</h2>
+        <button class="icon-button" id="history-close" type="button" aria-label="关闭搜索" data-i18n-aria-label="sessionSearch.close"><span class="icon" data-icon="close" aria-hidden="true"></span></button>
+      </header>
+      <form id="history-form" class="session-search-field">
+        <select id="history-scope" aria-label="范围" data-i18n-aria-label="history.scope">
+          <option value="current" data-i18n="history.current">当前会话</option>
+          <option value="project" data-i18n="history.project">当前项目</option>
+          <option value="all" data-i18n="history.all">所有活跃会话</option>
+        </select>
+        <input type="search" id="history-query" autocomplete="off" maxlength="200" required aria-label="关键词" data-i18n-aria-label="history.keyword" placeholder="关键词" data-i18n-placeholder="history.keyword">
+        <button type="submit" class="text-button" data-i18n="history.search">搜索</button>
+        <button type="button" class="text-button" id="history-cancel" hidden data-i18n="task.stop">停止</button>
+      </form>
+      <div id="history-status" class="session-search-feedback" role="status"></div>
+      <div id="history-results" class="session-search-results"></div>
+    </div>
+  </dialog>
   <dialog class="app-dialog session-search-dialog" id="session-search-dialog" aria-labelledby="session-search-title">
     <div class="session-search-card">
       <header class="session-search-heading">
         <h2 id="session-search-title" data-i18n="shell.searchSessions">搜索会话</h2>
+        <button class="text-button" id="history-all" type="button" data-i18n="history.title">搜索消息内容</button>
         <button class="icon-button" id="close-session-search" type="button" aria-label="关闭搜索" data-i18n-aria-label="sessionSearch.close" title="关闭搜索" data-i18n-title="sessionSearch.close"><span class="icon" data-icon="close" aria-hidden="true"></span></button>
       </header>
       <div class="session-search-field">

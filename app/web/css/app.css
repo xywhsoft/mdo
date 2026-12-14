@@ -2314,3 +2314,15 @@ select:focus-visible,
 .center-row .center-stop:hover { color: var(--danger); }
 .center-row .center-stop:disabled { opacity: .55; cursor: default; }
 .center-row[data-kind="waiting"] small { color: var(--warning); }
+
+#history-all { margin-inline-start: auto; }
+#history-form select { max-width: 42%; min-width: 0; color: var(--muted); background: var(--bg); border: 0; font: inherit; }
+#history-form button, #history-current { white-space: nowrap; font-size: 12px; flex: none; }
+#history-results details { padding: 9px 12px; border-radius: 8px; font-size: 13px; }
+#history-results details:is(:hover, [open]) { background: var(--surface-active); }
+#history-results summary { cursor: pointer; }
+#history-results summary small { color: var(--muted); overflow-wrap: anywhere; }
+#history-results summary span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#history-results details[open] summary span { display: none; }
+#history-results details div { padding-block: 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#history-results mark { color: var(--ink); background: color-mix(in srgb, #f3b533 34%, transparent); }

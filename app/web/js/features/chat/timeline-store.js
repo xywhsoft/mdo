@@ -258,7 +258,7 @@ async function refreshTimeline(token = generation) {
   }
 }
 
-async function readConversation(data, query, signal = selectionAbort?.signal) {
+export async function readConversation(data, query, signal = selectionAbort?.signal) {
   const raw = (await readTimeline(`${endpoint(data)}/conversation?${query}`, signal)).data;
   return decodeConversationPage(raw, data);
 }
