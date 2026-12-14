@@ -1815,8 +1815,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         Approval != XWORK_APPROVAL_READ_ONLY ? XWORK_APPROVAL_CALLBACK : Approval;
     DefinitionConfig.uCommandTimeoutMs = AgentInfo.TimeoutMilliseconds;
     DefinitionConfig.uMaxAgentTurns = MdoAgentEffectiveTurnLimit(Settings.MaxTurns, AgentInfo.MaxTurns);
-    DefinitionConfig.uConsecutiveFailureLimit = MdoRecoveryRetryLimit()?MdoRecoveryRetryLimit():1u;
-    DefinitionConfig.uRepeatedToolBatchLimit = DefinitionConfig.uConsecutiveFailureLimit;
+    DefinitionConfig.uConsecutiveFailureLimit = MDO_TOOL_FAILURE_BACKOFF_START;
     DefinitionConfig.uCompletionVerificationRetries = MdoRecoveryRetryLimit();
     DefinitionConfig.uCompactionQualityRetries = MdoRecoveryRetryLimit();
     DefinitionConfig.uMaxParallelTools = Settings.MaxParallelTools;

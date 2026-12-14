@@ -163,3 +163,11 @@ test("waiting preserves the original diagnosis and the exact recovery stage", ()
     waitKind: "waiting_rate_limit", httpStatus: 429, retryAt: 4000 }, 2000);
   assert.match(cooldown.detail, /2/);
 });
+
+test("tool failures count down to model continuation without configuration changes", () => {
+  const item = { retryWaiting: true, errorKind: "waiting_tools", retryAt: 8500, attempts: 10 };
+  const copy = modelRetryCopy(item, 2000);
+  assert.match(copy.detail, /7/);
+  assert.doesNotMatch(copy.detail, /10|配置|condition/);
+  assert.notEqual(modelRetryCopy(item, 9000).detail, copy.detail);
+});

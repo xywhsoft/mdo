@@ -6,6 +6,10 @@
  * failure streak; only successful completion of the failed step does. */
 uint32 MdoRecoveryRetryLimit(void);
 
+/* A tool failure is a result for the next model turn, not a failed attempt
+ * to reach the provider. Do not inherit the transport retry setting. */
+#define MDO_TOOL_FAILURE_BACKOFF_START 10u
+
 #ifndef MDO_RECOVERY_WAIT_MS
 #define MDO_RECOVERY_WAIT_MS 300000u
 #endif

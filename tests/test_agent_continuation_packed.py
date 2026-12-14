@@ -26,9 +26,6 @@ class Model(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         user = next(x['content'] for x in reversed(payload['input']) if x.get('role') == 'user')
         label = user if isinstance(user, str) else user[0]['text']
-        if label.startswith('The same file tools returned the same data repeatedly.'):
-            label = next(k for k in ('successful-repeated-read', 'repeat-then-change')
-                         if k in str(payload['input']))
         step = self.counts.get(label, 0)
         self.counts[label] = step + 1
         self.requests.setdefault(label, []).append(payload)
@@ -41,8 +38,12 @@ class Model(BaseHTTPRequestHandler):
             {'type': 'output_text', 'text': 'Continuation completed'}]}]
         if label == 'nine-identical-failures' and step < 9:
             output = [call()]
-        elif label == 'ten-identical-failures':
+        elif label == 'ten-identical-failures' and step < 10:
             output = [call()]
+        elif label == 'invalid-task-then-correct' and step < 2:
+            output = [call('wait', {'task_id': 32}) if not step else call(args={'path': 'utf8.txt'})]
+        elif label == 'repeat-exec' and step < 10:
+            output = [call('exec', {'argv': ['cmd.exe', '/c', 'echo ok'] if os.name == 'nt' else ['echo', 'ok']})]
         elif label == 'varying-failures' and step < 9:
             output = [call(args={'path': f'missing-{step}.txt'})]
         elif label == 'failure-reset' and step < 29:
@@ -53,7 +54,7 @@ class Model(BaseHTTPRequestHandler):
             output = [call(args={'path': 'utf8.txt' if step < 6 else 'same-length.txt'})]
         elif label == 'mixed-tool-batches' and step < 12:
             output = [call(suffix='-failure'), call(args={'path': 'utf8.txt'}, suffix='-success')]
-        elif label == 'boundary-batch':
+        elif label == 'boundary-batch' and step < 10:
             output = [call()] if step < 9 else [call(suffix='-failure'), call('write', {
                 'path': 'boundary-marker.txt', 'content': 'EXECUTED_ONCE', 'mode': 'append'}, '-write')]
         elif label == 'utf8-midcursor' and step == 0:
@@ -125,7 +126,9 @@ def run(packed, session_copy=None):
                          'ten-identical-failures': (10, 'succeeded'),
                          'varying-failures': (9, 'succeeded'),
                          'failure-reset': (27, 'succeeded'),
-                         'successful-repeated-read': (0, 'failed'),
+                         'successful-repeated-read': (0, 'succeeded'),
+                         'invalid-task-then-correct': (1, 'succeeded'),
+                         'repeat-exec': (0, 'succeeded'),
                          'repeat-then-change': (0, 'succeeded'),
                          'mixed-tool-batches': (12, 'succeeded'),
                          'boundary-batch': (10, 'succeeded'),
@@ -134,6 +137,12 @@ def run(packed, session_copy=None):
                          'tool-error-then-empty': (1, 'succeeded'),
                          'write-then-empty': (0, 'succeeded')}
                 for label, (failure_count, state) in cases.items():
+                    if label in ('nine-identical-failures', 'empty-then-recovery'):
+                        _, headers = api(port, 'GET', '/api/v1/settings')
+                        api(port, 'PATCH', '/api/v1/settings/settings', {
+                            'schema_version': 1, 'patch': {'agent': {
+                                'recovery_retries': 0 if label == 'nine-identical-failures' else 10}}},
+                            headers['etag'])
                     session, _ = api(port, 'POST', '/api/v1/sessions', {
                         'project_id': 'default', 'agent_id': 'mdo.default',
                         'model_id': 'fixture-followup', 'protocol': 'openai-responses',
@@ -154,10 +163,14 @@ def run(packed, session_copy=None):
                         calls = {c['id'] for e in assistants for c in e.get('tool_calls',[])}
                         results = {e['tool_call_id'] for e in snap['entries'] if e.get('role') == 3}
                         assert calls == results, (label, calls-results)
-                    if state == 'succeeded': assert not errors, (label, errors)
-                    else:
-                        assert len(tool_done) == 8 and len(errors) == 1 and 'unchanged results' in errors[0], (label, errors)
-                        assert Model.counts[label] == 8
+                    assert not errors, (label, errors)
+                    waits = [e['model_retry_after_ms'] for e in events
+                             if e.get('model_error_kind') == 'waiting_tools']
+                    assert waits == ([1000, 0] if label == 'ten-identical-failures' else []), (label, waits)
+                    expected = {'successful-repeated-read': 24, 'repeat-exec': 10,
+                                'invalid-task-then-correct': 2, 'ten-identical-failures': 10}
+                    if label in expected:
+                        assert len(tool_done) == expected[label] and Model.counts[label] == expected[label] + 1, label
                     for e in events:
                         if e.get('kind') == 4:
                             assert e['model_attempts'] >= 1 and e['model_http_status'] == 200, (label, e)

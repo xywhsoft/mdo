@@ -11,7 +11,7 @@ const waitTitles = {
   waiting_verification: "verification", waiting_tools: "tools",
 };
 const conditionWaits = new Set(["waiting_model", "waiting_allowance", "waiting_context",
-  "waiting_compaction", "waiting_verification", "waiting_tools"]);
+  "waiting_compaction", "waiting_verification"]);
 
 export function modelWaitKey(state) {
   if (state === "retrying") return "model.retry.temporary";
@@ -32,6 +32,9 @@ export function modelRetryCopy(item, now = Date.now()) {
         ? t("model.retry.network", {}, "模型连接暂时中断，正在重试…")
         : t("model.retry.temporary", {}, "模型请求暂时失败，正在重试…");
   const seconds = Math.max(0, Math.ceil((item.retryAt - now) / 1000));
+  if (waiting && waitKind === "waiting_tools") {
+    return { title, detail: seconds > 0 ? t("recovery.tools.delay", { seconds }) : t("recovery.tools.continue") };
+  }
   const attempts = Math.max(0, Number(item.attempts) || 0);
   const reason = item.retryWaiting && waitKind !== "waiting_forbidden" &&
       (item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited")

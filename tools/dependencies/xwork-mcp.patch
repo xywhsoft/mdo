@@ -2789,29 +2789,33 @@ diff --git a/lib/xrt.h b/lib/xrt.h
  
  Exported by tools/export_agent_libraries.py. Implementations retain the
 diff --git a/lib/xwork/src/xwork_agent.c b/lib/xwork/src/xwork_agent.c
-index c1cc54f4..4e9389ae 100644
+index c1cc54f4..33948ced 100644
 --- a/lib/xwork/src/xwork_agent.c
 +++ b/lib/xwork/src/xwork_agent.c
-@@ -45,6 +45,18 @@ static uint64_t xwork__tool_batch_hash(const xllm_response *pResponse)
+@@ -29,22 +29,6 @@ static uint64_t xwork__hash_bytes(uint64_t uHash, const char *sText)
      return uHash;
  }
  
-+static bool xwork__is_file_observation(const xwork_tool_entry *pTool,
-+                                      const xwork_tool_batch_output *pOutput)
-+{
-+    if (!pTool || !pOutput->bSuccess || pOutput->iImageSize ||
-+        pTool->uEffects != XWORK_TOOL_EFFECT_READ)
-+        return false;
-+    /* Process polling and tools with effects can repeat legitimately. Restrict
-+     * the guard to the built-in file observations with stable text results. */
-+    return strcmp(pTool->sName, "read") == 0 || strcmp(pTool->sName, "ls") == 0 ||
-+           strcmp(pTool->sName, "glob") == 0 || strcmp(pTool->sName, "grep") == 0;
-+}
-+
+-static uint64_t xwork__tool_batch_hash(const xllm_response *pResponse)
+-{
+-    uint64_t uHash = UINT64_C(1469598103934665603);
+-    size_t i;
+-    for (i = 0u; i < pResponse->iToolCallCount; ++i)
+-    {
+-        uHash = xwork__hash_bytes(uHash, pResponse->pToolCalls[i].sName);
+-        uHash ^= UINT64_C(0xff);
+-        uHash *= UINT64_C(1099511628211);
+-        uHash = xwork__hash_bytes(uHash, pResponse->pToolCalls[i].sArgumentsJson);
+-        uHash ^= UINT64_C(0xfe);
+-        uHash *= UINT64_C(1099511628211);
+-    }
+-    return uHash;
+-}
+-
  static uint64_t xwork__request_fingerprint(const xllm_request *pRequest)
  {
      uint64_t uHash = UINT64_C(1469598103934665603);
-@@ -539,6 +551,7 @@ xwork_result xwork__execute_tool_prepared(
+@@ -539,6 +523,7 @@ xwork_result xwork__execute_tool_prepared(
      xwork_result eResult = XWORK_RESULT_ERROR;
      size_t iResultLimit = 0u;
      uint64_t uAgentDeadline;
@@ -2819,7 +2823,7 @@ index c1cc54f4..4e9389ae 100644
      xwork_error tPermissionError;
      if (ppSessionContent)
          *ppSessionContent = NULL;
-@@ -739,11 +752,14 @@ xwork_result xwork__execute_tool_prepared(
+@@ -739,11 +724,14 @@ xwork_result xwork__execute_tool_prepared(
              /* Ordinary execution/argument/IO failures belong in the tool
               * result so the model can recover. Scope termination, loss of
               * durable context, OOM and uncertain receipts remain fatal. */
@@ -2835,7 +2839,7 @@ index c1cc54f4..4e9389ae 100644
                    pError->eCode == XWORK_ERROR_RECOVERY_REQUIRED)))
                  goto cleanup;
              {
-@@ -938,6 +954,17 @@ tool_ready:
+@@ -938,6 +926,17 @@ tool_ready:
      goto cleanup;
  oom:
      xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to prepare tool result");
@@ -2853,7 +2857,7 @@ index c1cc54f4..4e9389ae 100644
  cleanup:
      if (eResult != XWORK_RESULT_OK)
      {
-@@ -965,6 +992,35 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
+@@ -965,6 +964,35 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                          ppImageBytes, piImageSize, psImageMime, pError);
  }
  
@@ -2889,7 +2893,7 @@ index c1cc54f4..4e9389ae 100644
  static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn,
                                               xwork_run_result *pRun, bool bForce,
                                               xwork_error *pError)
-@@ -983,24 +1039,56 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -983,24 +1011,56 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
      uint32_t uAttempt;
      uint32_t uMaxAttempts;
      char *sRejectedSummary = NULL;
@@ -2948,7 +2952,7 @@ index c1cc54f4..4e9389ae 100644
          return XWORK_RESULT_ERROR;
      }
      memset(&tEvent, 0, sizeof(tEvent));
-@@ -1016,26 +1104,24 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1016,26 +1076,24 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
      }
      memset(&tQuality, 0, sizeof(tQuality));
      uMaxAttempts = pAgent->uCompactionQualityRetries + 1u;
@@ -2979,7 +2983,7 @@ index c1cc54f4..4e9389ae 100644
              goto cleanup;
          }
          if (sRejectedSummary)
-@@ -1045,18 +1131,23 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1045,18 +1103,23 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
                  sPolicy, sizeof(sPolicy),
                  "The previous candidate was rejected (missing_sections=0x%08x, tokens=%llu, "
                  "required_min=%u, allowed_max=%u). Produce a complete replacement, not "
@@ -3006,7 +3010,7 @@ index c1cc54f4..4e9389ae 100644
                  goto cleanup;
              }
          }
-@@ -1066,7 +1157,14 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1066,7 +1129,14 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
              tRequest.uMaxOutputTokens = tConfig.uSummaryMaxTokens;
          }
          tRequest.eToolChoice = XLLM_TOOL_CHOICE_NONE;
@@ -3021,7 +3025,7 @@ index c1cc54f4..4e9389ae 100644
          eModelResult = xwork__model_complete(pAgent, &tRequest, NULL, &pResponse, &tModelError);
          xllmRequestUnit(&tRequest);
          ++pRun->uModelCalls;
-@@ -1095,6 +1193,16 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1095,6 +1165,16 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
          if (eModelResult != XLLM_RESULT_OK || !pResponse)
          {
              xwork__copy_model_error(pError, &tModelError);
@@ -3038,7 +3042,7 @@ index c1cc54f4..4e9389ae 100644
              goto cleanup;
          }
          if (!xllmCompactionEvaluateSummary(pCompaction,
-@@ -1108,6 +1216,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1108,6 +1188,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
          }
          if (pResponse->iToolCallCount == 0u && tQuality.bAccepted)
              break;
@@ -3052,7 +3056,7 @@ index c1cc54f4..4e9389ae 100644
          ++pRun->uRejectedCompactionSummaries;
          memset(&tEvent, 0, sizeof(tEvent));
          tEvent.eKind = XWORK_EVENT_COMPACTION_REJECTED;
-@@ -1121,16 +1236,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1121,16 +1208,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
              eResult = XWORK_RESULT_CANCELLED;
              goto cleanup;
          }
@@ -3073,7 +3077,7 @@ index c1cc54f4..4e9389ae 100644
      }
      if (!pResponse || pResponse->iToolCallCount != 0u || !tQuality.bAccepted)
      {
-@@ -1140,20 +1252,29 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1140,20 +1224,29 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
              "compaction summary failed quality policy after %u attempt(s); missing_sections=0x%08x",
              (unsigned)uMaxAttempts, (unsigned)tQuality.uMissingSections);
          xwork__set_error(pError, XWORK_ERROR_CONTEXT, sMessage);
@@ -3104,7 +3108,7 @@ index c1cc54f4..4e9389ae 100644
      (void)xllmSessionGetStats(pAgent->pSession, &tStats);
      memset(&tEvent, 0, sizeof(tEvent));
      tEvent.eKind = XWORK_EVENT_COMPACTION_DONE;
-@@ -1170,6 +1291,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1170,6 +1263,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
          goto cleanup;
      }
      eResult = XWORK_RESULT_OK;
@@ -3118,7 +3122,7 @@ index c1cc54f4..4e9389ae 100644
  cleanup:
      free(sRejectedSummary);
      xllmResponseDestroy(pResponse);
-@@ -1177,6 +1305,23 @@ cleanup:
+@@ -1177,6 +1277,23 @@ cleanup:
      return eResult;
  }
  
@@ -3142,16 +3146,16 @@ index c1cc54f4..4e9389ae 100644
  static void xwork__emit_error(xwork_agent *pAgent, uint64_t uTurn, const xwork_error *pError)
  {
      xwork_event tEvent;
-@@ -1284,6 +1429,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1282,8 +1399,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+ {
+     uint64_t uTurn = 0u;
      uint64_t uUserMessageSequence = 0u;
-     uint64_t uPreviousBatchHash = 0u;
-     uint32_t uRepeatedBatches = 0u;
-+    uint64_t uPreviousObservation = 0u;
-+    uint32_t uUnchangedObservations = 0u;
+-    uint64_t uPreviousBatchHash = 0u;
+-    uint32_t uRepeatedBatches = 0u;
      uint32_t uConsecutiveToolFailures = 0u;
      uint32_t uExtensionCompactions = 0u;
      uint32_t uVerificationPrompts = 0u;
-@@ -1296,6 +1443,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1296,6 +1411,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
      xwork_result eResult = XWORK_RESULT_ERROR;
      xwork_run_result tRun;
      xwork_event tEvent;
@@ -3160,7 +3164,7 @@ index c1cc54f4..4e9389ae 100644
      if (pResult)
          memset(pResult, 0, sizeof(*pResult));
      memset(&tRun, 0, sizeof(tRun));
-@@ -1363,18 +1512,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1363,18 +1480,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                               "another prompt");
              goto cleanup;
          }
@@ -3186,7 +3190,7 @@ index c1cc54f4..4e9389ae 100644
          }
          uUserMessageSequence = xllmSessionLastSequence(pAgent->pSession);
          if (!uUserMessageSequence)
-@@ -1383,9 +1531,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1383,9 +1499,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                               "user prompt has no durable ledger sequence");
              goto cleanup;
          }
@@ -3199,7 +3203,15 @@ index c1cc54f4..4e9389ae 100644
      memset(&tEvent, 0, sizeof(tEvent));
      tEvent.eKind = XWORK_EVENT_AGENT_START;
      tEvent.uAgentTurn = uTurn;
-@@ -1598,15 +1747,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1408,7 +1525,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+         xllm_stream_callbacks tCallbacks;
+         xwork_stream_bridge tBridge;
+         xllm_result eModelResult;
+-        uint64_t uBatchHash;
+         size_t i;
+         if (xwork__operation_status(pAgent) == XWORK_OPERATION_TIMED_OUT)
+         {
+@@ -1598,15 +1714,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              goto cleanup;
          if (bNeedNewTurn)
          {
@@ -3219,7 +3231,7 @@ index c1cc54f4..4e9389ae 100644
          xllmRequestInit(&tRequest);
          xllmErrorInit(&tModelError);
          if (!xllmSessionBuildRequest(pAgent->pSession, &tRequest, &tModelError))
-@@ -1616,6 +1767,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1616,6 +1734,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                                   ? tModelError.sMessage
                                   : "failed to build model request from session");
              xllmRequestUnit(&tRequest);
@@ -3227,7 +3239,7 @@ index c1cc54f4..4e9389ae 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1628,6 +1780,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1628,6 +1747,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                               "failed to apply model request profile");
              xllmRequestUnit(&tRequest);
@@ -3235,7 +3247,7 @@ index c1cc54f4..4e9389ae 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1640,6 +1793,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1640,6 +1760,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                  xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                                   "failed to add tool definitions to model request");
                  xllmRequestUnit(&tRequest);
@@ -3243,7 +3255,7 @@ index c1cc54f4..4e9389ae 100644
                  eResult = XWORK_RESULT_ERROR;
                  goto cleanup;
              }
-@@ -1736,8 +1890,21 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1736,8 +1857,21 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
          }
          if (eModelResult != XLLM_RESULT_OK || !pResponse)
          {
@@ -3266,7 +3278,7 @@ index c1cc54f4..4e9389ae 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1768,14 +1935,27 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1768,14 +1902,27 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              goto cleanup;
          }
          uExtensionCompactions = 0u;
@@ -3300,7 +3312,7 @@ index c1cc54f4..4e9389ae 100644
          }
          if (!xwork__save(pAgent, pError))
          {
-@@ -1822,11 +2002,14 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1822,11 +1969,14 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                      xwork__set_error(
                          pError, XWORK_ERROR_LOOP_GUARD,
                          "agent repeatedly attempted to finish without verifying workspace changes");
@@ -3316,13 +3328,22 @@ index c1cc54f4..4e9389ae 100644
                  if (!uTurn ||
                      !xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,
                                          sVerificationPrompt, XLLM_SESSION_ENTRY_SYNTHETIC))
-@@ -1866,14 +2049,19 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1855,25 +2005,18 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+             eResult = XWORK_RESULT_OK;
+             break;
+         }
+-        uBatchHash = xwork__tool_batch_hash(pResponse);
+-        if (uBatchHash == uPreviousBatchHash)
+-            ++uRepeatedBatches;
+-        else
+-        {
+-            uPreviousBatchHash = uBatchHash;
+-            uRepeatedBatches = 1u;
+-        }
          {
-             bool bBatchHadSuccess = false;
-             bool bFailureLimitReached = false;
+-            bool bBatchHadSuccess = false;
+-            bool bFailureLimitReached = false;
 -            xwork_tool_batch_output *pOutputs =
-+            bool bObservation = true;
-+            uint64_t uObservation = uBatchHash;
 +            uint32_t BatchRecoveries=0;
 +retry_batch_allocation:
 +            ;xwork_tool_batch_output *pOutputs =
@@ -3338,7 +3359,7 @@ index c1cc54f4..4e9389ae 100644
                  eResult = XWORK_RESULT_ERROR;
                  goto cleanup;
              }
-@@ -1908,6 +2096,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1908,6 +2051,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                      xllmResponseDestroy(pResponse);
                      goto cleanup;
                  }
@@ -3347,7 +3368,7 @@ index c1cc54f4..4e9389ae 100644
                  if (pOutputs[i].pImageBytes && pOutputs[i].iImageSize && pOutputs[i].sImageMime[0])
                  {
                      bRecorded = xllmSessionAddToolResultWithImage(
-@@ -1923,12 +2113,22 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1923,6 +2068,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                  {
                      xwork__set_error(pError, XWORK_ERROR_CONTEXT,
                                       "failed to append an ordered tool result to session");
@@ -3358,79 +3379,77 @@ index c1cc54f4..4e9389ae 100644
                      eResult = XWORK_RESULT_ERROR;
                      xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
                      free(pOutputs);
-                     xllmResponseDestroy(pResponse);
-                     goto cleanup;
+@@ -1938,7 +2087,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                  }
-+                if (bObservation)
-+                {
-+                    bObservation = xwork__is_file_observation(pExecutedTool, &pOutputs[i]);
-+                    uObservation = xwork__hash_bytes(uObservation, pOutputs[i].sContent);
-+                    uObservation = (uObservation ^ UINT64_C(0xff)) * UINT64_C(1099511628211);
-+                }
-                 ++tRun.uToolCalls;
-                 if (pOutputs[i].bEffectApplied && pExecutedTool &&
-                     (pExecutedTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE) != 0u)
-@@ -1949,6 +2149,9 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+                 if (pOutputs[i].bSuccess)
+                 {
+-                    bBatchHadSuccess = true;
+                     uConsecutiveToolFailures = 0u;
+                     if (bWorkspaceChanged && pExecutedTool &&
+                         strcmp(pExecutedTool->sName, "exec") == 0)
+@@ -1948,37 +2096,38 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+                 }
                  else
                  {
-                     ++uConsecutiveToolFailures;
-+                    /* Main thread, after all worker callbacks joined. Never
-+                     * mutate dispatch policy concurrently from an OOM hook. */
-+                    pAgent->uMaxParallelTools=1;
+-                    ++uConsecutiveToolFailures;
+-                }
+-                if (uConsecutiveToolFailures >= pAgent->uConsecutiveFailureLimit)
+-                {
+-                    bFailureLimitReached = true;
++                    if (uConsecutiveToolFailures != UINT32_MAX)
++                        ++uConsecutiveToolFailures;
                  }
-                 if (uConsecutiveToolFailures >= pAgent->uConsecutiveFailureLimit)
-                 {
-@@ -1970,12 +2173,49 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
-                 uRepeatedBatches = 0u;
-                 uPreviousBatchHash = 0u;
              }
-+            if (!bObservation || !uUnchangedObservations || uObservation != uPreviousObservation)
-+                uUnchangedObservations = bObservation ? 1u : 0u;
-+            else
-+                ++uUnchangedObservations;
-+            uPreviousObservation = uObservation;
-+            if (uUnchangedObservations == 6u)
-+            {
-+                uint64_t uHintTurn = xwork__begin_turn_retained(pAgent, pError);
-+                if (!uHintTurn || !xllmSessionAddText(pAgent->pSession, uHintTurn, XLLM_ROLE_USER,
-+                     "The same file tools returned the same data repeatedly. Use the existing "
-+                     "results, inspect a different location or report what is missing. Do not "
-+                     "repeat the same unchanged reads.", XLLM_SESSION_ENTRY_SYNTHETIC) ||
-+                    !xwork__save(pAgent, pError))
+             xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
+             free(pOutputs);
+-            /* Record every result from the already executed batch before
+-             * stopping. Otherwise completed calls remain pending on resume. */
+-            if (!xwork__save(pAgent, pError))
+-            {
+-                xllmResponseDestroy(pResponse);
+-                eResult = XWORK_RESULT_ERROR;
+-                goto cleanup;
+-            }
+-            if (bBatchHadSuccess)
+-            {
+-                uRepeatedBatches = 0u;
+-                uPreviousBatchHash = 0u;
+-            }
+-            if (bFailureLimitReached ||
+-                (!bBatchHadSuccess && uRepeatedBatches >= pAgent->uRepeatedToolBatchLimit &&
+-                 uRepeatedBatches >= pAgent->uConsecutiveFailureLimit))
++            /* Only the unfinished failure streak matters. Each requested call
++             * has its own result, including identical reads and commands. */
++            if (uConsecutiveToolFailures >= pAgent->uConsecutiveFailureLimit)
+             {
++                if (!xwork__save(pAgent, pError))
 +                {
-+                    if (!pError || pError->eCode == XWORK_ERROR_NONE)
-+                        xwork__set_error(pError, XWORK_ERROR_CONTEXT, "cannot save the observation-loop hint");
-+                    eResult = XWORK_RESULT_ERROR;
 +                    xllmResponseDestroy(pResponse);
++                    eResult = XWORK_RESULT_ERROR;
 +                    goto cleanup;
 +                }
-+            }
-+            if (uUnchangedObservations >= 8u)
-+            {
-+                xwork__set_error(pError, XWORK_ERROR_LOOP_GUARD,
-+                    "Task paused after repeated file reads returned unchanged results. "
-+                    "Continue with a different approach or explain what should be checked.");
-+                eResult = XWORK_RESULT_LIMIT;
-+                xllmResponseDestroy(pResponse);
-+                goto cleanup;
-+            }
-             if (bFailureLimitReached ||
-                 (!bBatchHadSuccess && uRepeatedBatches >= pAgent->uRepeatedToolBatchLimit &&
-                  uRepeatedBatches >= pAgent->uConsecutiveFailureLimit))
-             {
                  xwork__set_error(pError, XWORK_ERROR_LOOP_GUARD,
                                   "consecutive tool failure limit reached");
-+                if(xwork__recover(pAgent,"loop_guard",pError,uConsecutiveToolFailures,true)){
-+                    uint64_t RecoveryTurn=xwork__begin_turn_retained(pAgent,pError);
-+                    if(RecoveryTurn&&xllmSessionAddText(pAgent->pSession,RecoveryTurn,XLLM_ROLE_USER,
-+                        "The current method repeatedly failed. Choose a different available tool or approach. Do not blindly repeat commands with possible effects; inspect existing results and receipts first.",XLLM_SESSION_ENTRY_SYNTHETIC)&&xwork__save(pAgent,pError)){
-+                        xllmResponseDestroy(pResponse);bNeedNewTurn=true;continue;
-+                    }
-+                }
-                 eResult = XWORK_RESULT_LIMIT;
+-                eResult = XWORK_RESULT_LIMIT;
++                bool bContinue = xwork__recover(pAgent, "loop_guard", pError,
++                                                uConsecutiveToolFailures, true);
                  xllmResponseDestroy(pResponse);
-                 goto cleanup;
-@@ -1990,6 +2230,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+-                goto cleanup;
++                if (!bContinue)
++                {
++                    eResult = pError && pError->eCode == XWORK_ERROR_CANCELLED
++                                  ? XWORK_RESULT_CANCELLED : XWORK_RESULT_LIMIT;
++                    goto cleanup;
++                }
++                /* Send the recorded results to the model, without inventing
++                 * user instructions or replaying an earlier tool request. */
++                xworkErrorInit(pError);
++                bNeedNewTurn = true;
++                continue;
+             }
+         }
+         xllmResponseDestroy(pResponse);
+@@ -1990,6 +2139,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
          bNeedNewTurn = true;
      }
  
@@ -3441,7 +3460,7 @@ index c1cc54f4..4e9389ae 100644
      (void)xllmSessionGetStats(pAgent->pSession, &tRun.tFinalSessionStats);
      memset(&tEvent, 0, sizeof(tEvent));
      tEvent.eKind = XWORK_EVENT_AGENT_DONE;
-@@ -2009,6 +2253,10 @@ cleanup:
+@@ -2009,6 +2162,10 @@ cleanup:
                           "available for recovery");
          xwork__atomic_store(&pAgent->iCancelled, 0);
      }
@@ -3452,7 +3471,7 @@ index c1cc54f4..4e9389ae 100644
      if (eResult != XWORK_RESULT_OK)
      {
          (void)xllmSessionGetStats(pAgent->pSession, &tRun.tFinalSessionStats);
-@@ -2048,7 +2296,7 @@ xwork_result xwork__agent_run_claimed(xwork_agent *Agent, const char *Prompt,
+@@ -2048,7 +2205,7 @@ xwork_result xwork__agent_run_claimed(xwork_agent *Agent, const char *Prompt,
          xwork_result Status = xwork__agent_extension(Agent, &Context, Error);
          if (Status != XWORK_RESULT_OK || Context.bHandled)
          {
