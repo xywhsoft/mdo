@@ -33,6 +33,7 @@ import { recoveryStore, selectRecovery, loadRecovery, readRecovery } from "./sta
 import { navigation } from "./state/navigation.js";
 import { createSessionList } from "./features/sessions/session-list.js";
 import { createSessionSearch } from "./features/sessions/session-search.js";
+import { prepareHandoff } from "./features/sessions/handoff.js";
 import { createSessionActionMenu } from "./features/sessions/session-action-menu.js";
 import { createSessionHistoryRead } from "./features/sessions/session-history-read.js";
 import { rememberSessionActionFocus } from "./features/sessions/session-action-focus.js";
@@ -3206,7 +3207,22 @@ export async function boot() {
     return updated;
   }
 
+  let handoffRead;
   async function handleSessionAction(action, session) {
+    if (action === "handoff") {
+      handoffRead?.abort();
+      const reader = handoffRead = new AbortController();
+      const device = targetState().selected;
+      const cancel = subscribeTarget(state => { if (state.selected !== device) reader.abort(); });
+      try {
+        const content = await prepareHandoff(session, { read: readConversation, api, signal: reader.signal });
+        if (!content || reader.signal.aborted) return;
+        const project = projectsStore.get().data?.items?.find(row => row.id === session.project_id) ||
+          { id: session.project_id, name: session.project_id === "default" ? t("nav.defaultProject") : session.project_id };
+        openMemoryPanel(project, { draft: { id: "handoff-" + Date.now(), content } });
+      } finally { cancel(); if (reader === handoffRead) handoffRead = null; }
+      return;
+    }
     if (action === "send_device") { deviceTransfers.openSession(session); return; }
     if (action === "tasks") { taskDialog.open(); return; }
     if (action === "import_json") { backupImport.open(); return; }

@@ -111,7 +111,7 @@ function renderList() {
     .find((button) => button.dataset.memoryId === focusedId)?.focus();
 }
 
-async function refresh({ discardDraft = false, selectId = selectedId } = {}) {
+async function refresh({ discardDraft = false, selectId = selectedId, draft = null } = {}) {
   if (busy || (!discardDraft && dirty())) {
     setLocalizedStatus("memory.dirtyRefresh", {},
       uiText("memory.dirtyRefresh", {}, "有未保存的修改。保存后再刷新，或点击“刷新”放弃当前修改。"), "error");
@@ -132,6 +132,13 @@ async function refresh({ discardDraft = false, selectId = selectedId } = {}) {
       collection.etag = entry.etag;
       fill(entry.data);
     } else fill();
+    if (draft) {
+      form.elements.id.value = next.data.items.some(item => item.id === draft.id) ? "" : draft.id;
+      form.elements.content.value = draft.content;
+      updateDirty();
+      setLocalizedStatus("handoff.review");
+      return;
+    }
     setLocalizedStatus("memory.count", { count: next.data.items.length,
       revision: next.data.revision },
       uiText("ui.memoryPanel.value1MemoriesRevisionValue2", { value1: next.data.items.length, value2: next.data.revision }, "{value1} 条记忆 · revision {value2}"));
@@ -225,6 +232,11 @@ form.addEventListener("submit", async (event) => {
   if (busy || !collection?.etag) return;
   const input = fields();
   if (!validate(input)) return;
+  if (!selectedId && collection.data.items.some(entry => entry.id === input.id)) {
+    setLocalizedStatus("memory.idExists", {}, t("memory.idExists"), "error");
+    form.elements.id.focus();
+    return;
+  }
   setBusy(true);
   try {
     await api.put(collectionPath, input, { ifMatch: collection.etag });
@@ -275,7 +287,7 @@ dialog.querySelector("#memory-delete-apply").addEventListener("click", async () 
   } finally { setBusy(false); }
 });
 
-export function openMemoryPanel(project = null, { selectId = "", onClose = null } = {}) {
+export function openMemoryPanel(project = null, { selectId = "", onClose = null, draft = null } = {}) {
   if (dialog.open) return;
   activeProject = project;
   collectionPath = project ? `/memory/projects/${resourceId(project.id, "project")}`
@@ -292,7 +304,7 @@ export function openMemoryPanel(project = null, { selectId = "", onClose = null 
   clear(list);
   dialog.showModal();
   dialog.querySelector("#memory-close").focus();
-  void refresh({ discardDraft: true, selectId });
+  void refresh({ discardDraft: true, selectId, draft });
 }
 
 subscribeLocale(() => {

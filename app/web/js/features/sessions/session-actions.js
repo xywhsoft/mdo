@@ -19,6 +19,7 @@ export function sessionActionItems(session) {
       item("fork", "action.fork", uiText("action.fork", {}, "创建分支")),
       item("truncate", "action.truncate", uiText("action.truncate", {}, "截断历史"), "danger"),
       item("clear", "action.clear", uiText("action.clear", {}, "清空历史"), "danger"),
+      item("handoff", "handoff.title"),
       item("export", "action.export", uiText("action.export", {}, "导出 Markdown")),
       item("export_json", "action.exportJson", uiText("action.exportJson", {}, "导出 JSON 备份")),
     );
