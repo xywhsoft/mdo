@@ -1254,7 +1254,11 @@ static bool MdoMcpParseServer(const MdoMcpSource* pSource,
     pEntry->AutoReconnect = Flag;
     if ( !MdoMcpCopyRequiredString(pRoot, "protocol_version", 32u,
             &pEntry->ProtocolVersion, Error) ||
-         (strcmp(pEntry->ProtocolVersion, "2026-07-28") != 0 &&
+         (strcmp(pEntry->ProtocolVersion, "auto") != 0 &&
+          strcmp(pEntry->ProtocolVersion, "2024-11-05") != 0 &&
+          strcmp(pEntry->ProtocolVersion, "2025-03-26") != 0 &&
+          strcmp(pEntry->ProtocolVersion, "2025-06-18") != 0 &&
+          strcmp(pEntry->ProtocolVersion, "2026-07-28") != 0 &&
           strcmp(pEntry->ProtocolVersion, "2025-11-25") != 0) ) {
         MdoMcpFormatError(Error, MDO_MCP_ERROR_LIMIT,
             "protocol_version is unsupported");

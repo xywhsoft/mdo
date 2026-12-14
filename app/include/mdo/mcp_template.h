@@ -100,7 +100,7 @@ static bool MdoMcpTemplateValidate(const xvalue* T,cstr Id,char* Error,size_t Ca
         }
         if(xrtValueObjectHas(V,XRT_STR_LITERAL("requirements"))&&!MdoExtensionText(V,"requirements",4000))goto bad;
         if(!MdoMcpTemplateKeys(C,"|schema_version||name||description||transport||protocol_version||startup_timeout_ms||request_timeout_ms||limits||tools||security||auto_reconnect||oauth|")||!MdoExtensionNumber(C,"schema_version",&N)||N!=1||!MdoExtensionText(C,"name",256)||!MdoExtensionText(C,"description",2048))goto bad;
-        cstr Protocol=MdoExtensionText(C,"protocol_version",32);if(!Protocol||(strcmp(Protocol,"2025-11-25")&&strcmp(Protocol,"2026-07-28")))goto bad;
+        cstr Protocol=MdoExtensionText(C,"protocol_version",32);if(!Protocol||(strcmp(Protocol,"auto")&&strcmp(Protocol,"2025-11-25")&&strcmp(Protocol,"2026-07-28")&&strcmp(Protocol,"2025-06-18")&&strcmp(Protocol,"2025-03-26")&&strcmp(Protocol,"2024-11-05")))goto bad;
         if(!MdoExtensionNumber(C,"startup_timeout_ms",&N)||N<100||N>300000||!MdoExtensionNumber(C,"request_timeout_ms",&N)||N<100||N>300000)goto bad;
         if(!strcmp(Type,"streamable-http")){
             if(!MdoMcpTemplateKeys(Tr,"|type||endpoint||headers|")||!MdoMcpTemplateLeaf(T,xrtValueObjectGet(Tr,XRT_STR_LITERAL("endpoint")),false,true,false))goto bad;
