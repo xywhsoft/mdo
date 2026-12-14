@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import queue
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from test_interrupt_runtime import stop_host
 class Peer(BaseHTTPRequestHandler):
     routes = {}
     expired = []
+    revisions = ("2025-11-25","2025-06-18","2025-03-26","2024-11-05","2026-07-28")
     closed = threading.Event()
 
     def log_message(self, *_):
@@ -61,7 +63,22 @@ class Peer(BaseHTTPRequestHandler):
                           capabilities={"tools": {}})
         elif method == "tools/list":
             result = {"tools": [dict(name="echo", description="Hello", inputSchema=dict(type="object"))]}
-        payload = json.dumps(dict(jsonrpc="2.0", id=req.get("id"), result=result)).encode()
+        if name in self.revisions:
+            if name == "2026-07-28":
+                assert method != "initialize" and self.headers.get("Mcp-Method") == method
+                if method == "server/discover":
+                    result = dict(supportedVersions=[name], capabilities={"tools": {}},
+                                  serverInfo=dict(name="modern", version="1"))
+                result.update(resultType="complete", cacheScope="private", ttlMs=5000)
+            elif method == "initialize":
+                result["protocolVersion"] = name
+            elif method == "tools/list":
+                assert self.headers.get("MCP-Protocol-Version") == name
+        out = dict(jsonrpc="2.0", id=req.get("id"), result=result)
+        if name in self.revisions[:-1] and method == "server/discover":
+            del out["result"]
+            out["error"] = dict(code=-32601, message="method not found")
+        payload = json.dumps(out).encode()
         if name in self.routes:
             assert self.path.endswith("/post?session=1")
             if "id" in req:
@@ -78,8 +95,50 @@ class Peer(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
-def run(host):
+def sdk_matrix(add, base, sdk):
+    """Real Python SDK, isolated from mdo and its dependencies. No pip work in the test."""
+    fixture = base / "official peer.py"
+    fixture.write_text("""import sys
+import site
+sys.path.insert(0, sys.argv[1])
+site.addsitedir(sys.argv[1])
+from mcp.server.fastmcp import FastMCP
+server = FastMCP("local", host="127.0.0.1", port=int(sys.argv[3]))
+@server.tool()
+def echo(text: str) -> str:
+    return text
+server.run(transport=sys.argv[2])
+""", encoding="utf-8")
+    for mode in ("stdio","streamable-http","sse"):
+        port = free_port()
+        args = [str(fixture), str(sdk), mode, str(port)]
+        if mode == "stdio":
+            row = add("sdk-"+mode, {"command":sys.executable,"args":args}, "ready", 35)
+        else:
+            with (base / (mode + ".log")).open("wb") as log:
+                peer = subprocess.Popen([sys.executable,*args],cwd=base,stdout=log,stderr=log,
+                                        creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                try:
+                    until = time.monotonic() + 25
+                    while True:
+                        try:
+                            with socket.create_connection(("127.0.0.1",port),.2): break
+                        except OSError:
+                            assert peer.poll() is None and time.monotonic() < until, mode
+                            time.sleep(.1)
+                    path = "sse" if mode == "sse" else "mcp"
+                    row = add("sdk-"+mode, {"url":f"http://127.0.0.1:{port}/{path}"}, "ready", 25)
+                finally:
+                    peer.terminate()
+                    peer.wait(10)
+        assert row["tool_count"] == 1, mode
+
+
+def run(host, sdk=None):
     port = free_port()
+    Peer.routes.clear()
+    Peer.expired.clear()
+    Peer.closed.clear()
     with tempfile.TemporaryDirectory(prefix="mcp-matrix-") as raw, product_http_config(port) as config:
         base = Path(raw)
         home = base / "home"
@@ -139,6 +198,9 @@ def run(host):
 
         try:
             wait_ready(port, process)
+            if sdk:
+                sdk_matrix(add, base, sdk.resolve())
+                return
             url = f"http://127.0.0.1:{peer.server_port}/"
             script = base / "stdio fixture.py"
             script.write_text("""import json, os, sys
@@ -178,6 +240,10 @@ for line in sys.stdin.buffer:
                 path = name + "/sse" if name == "events" else name
                 assert add("qa-" + name, {"url": url + path}, "ready")["tool_count"] == 1
             add("qa-foreign", {"type": "sse", "url": url + "foreign/events"}, "failed")
+            for version in Peer.revisions:
+                row = add("rev-"+version, {"url": url + version}, "ready")
+                assert row["negotiated_protocol"] == version and row["tool_count"] == 1
+
         finally:
             Peer.closed.set()
             stop_host(process)
@@ -188,4 +254,6 @@ for line in sys.stdin.buffer:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", type=Path, required=True)
-    run(parser.parse_args().host.resolve())
+    parser.add_argument("--python-sdk", type=Path, help="Run the SDK cases only, using this Python package directory")
+    args = parser.parse_args()
+    run(args.host.resolve(), args.python_sdk)

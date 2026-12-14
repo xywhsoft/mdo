@@ -37,7 +37,7 @@ are actionable states rather than installation failures.
       {"name": "EXAMPLE_TOKEN", "secret_ref": "env:EXAMPLE_TOKEN"}
     ]
   },
-  "protocol_version": "2026-07-28",
+  "protocol_version": "auto",
   "startup_timeout_ms": 10000,
   "request_timeout_ms": 30000,
   "limits": {"message_bytes": 4194304, "tools": 256},
@@ -51,8 +51,8 @@ are actionable states rather than installation failures.
 }
 ```
 
-Unknown keys, duplicate entries, embedded NUL bytes, invalid UTF-8, unsafe
-sizes, and protocol revisions other than `2026-07-28` or `2025-11-25` are
+Unknown keys, duplicate filter entries, embedded NUL bytes, invalid UTF-8, unsafe
+sizes, and unknown protocol revisions are
 rejected. `allow` is evaluated before `deny`; an empty `allow` list permits all
 remote names that are not denied. Effects are selected from `read`,
 `workspace-write`, `process`, `network`, `external-service`, `secrets`,
@@ -64,10 +64,16 @@ values and credential references. Default variants use a platform-specific
 marked `default: false` requires an explicit advanced choice. The public recipe
 is never copied into private connection JSON.
 
-Schema v1 implements `stdio` and `streamable-http`; `streamable-http` is never silently treated as stdio,
+Schema v1 supports `stdio`, `streamable-http`, `sse` and `lan-http`.
+A `streamable-http` connection is never silently treated as stdio,
 and stdio is never treated as HTTP. The HTTP shape is
 `{"type":"streamable-http","endpoint":"https://...","headers":[{"name":"Authorization","secret_ref":"env:API_TOKEN"}]}`.
-Endpoints must use HTTPS. Header names use the HTTP token grammar, are unique
+Use HTTPS or an HTTP loopback endpoint. Classic `sse` reads the message
+endpoint from the event stream and restricts it to the original origin.
+The opt-in `lan-http` transport accepts only literal private IPv4 addresses
+with no query, configured HTTP headers or OAuth. The endpoint is a private
+input. Only enable this on a trusted network as the traffic is unencrypted.
+Header names use the HTTP token grammar, are unique
 without regard to ASCII case, and header values are secret references only;
 transport-owned headers (`Host`, framing headers, `Accept`, `Content-Type`, and
 the `Mcp-*` namespace) are rejected. Header values containing control bytes are
@@ -130,18 +136,69 @@ The parser accepts at most 128 server files. Each document is at most 256 KiB;
 arguments, environment entries, HTTP headers, allow entries, and deny entries
 are each limited to 256. General strings are at most 4096 bytes and descriptions
 are single-line text of at most 2048 bytes. A server can advertise at most 4096
-tools, messages are limited to 16 MiB, and startup/request timeouts are 100 to
-300000 milliseconds. Diagnostics are bounded to 256 entries.
+tools. Messages are limited to 16 MiB. Startup and call timeouts range from
+100 ms to 300000 ms and 600000 ms respectively. Diagnostics are bounded to 256
+entries. Quick setup defaults to 1024 tools, 16 MiB, 60 s startup and 120 s
+per call. Existing templates retain their own limits. A template supports
+292 inputs including up to 256 arguments and 32 headers or environment pairs.
+The configured tool cap applies after filtering. Additional pages are skipped
+when the cap is reached. The UI reports when a catalog reaches the cap.
 
 `MdoMcpManagerInit` and `MdoMcpManagerUnit` run in the serialized process
 lifecycle. Reload and operational calls may run concurrently after init.
 Catalog and diagnostic snapshots are immutable, reference counted, and remain
 valid until released even when a reload publishes a later generation.
 
-MDO accepts `2026-07-28` and `2025-11-25` as separate wire codecs. It does not
-silently downgrade one to the other. The modern codec uses server-provided
-cache metadata; cache records are bounded runtime state and contain no secret
-material.
+## Negotiation and recovery
+
+New connections default to `auto`. The client probes `server/discover` for
+`2026-07-28` and uses `initialize` when an older peer rejects discovery.
+Supported initialization revisions are `2025-11-25`, `2025-06-18`,
+`2025-03-26` and `2024-11-05`. The server selects the supported revision.
+Explicit versions select the corresponding codec. An explicit codec does not
+silently downgrade to another codec on authentication failure. The modern
+codec takes cache metadata from the server. The actual transport and negotiated
+revision appear in connection status. Reconnection reuses the last successful
+negotiation for that client and refreshes its tools.
+
+In automatic mode a stdio server that ignores discovery can start once more
+with `initialize`. The first probe waits up to three seconds within the startup
+budget. The reader accepts a leading UTF-8 BOM and up to eight startup lines
+or 4096 bytes of simple banners. Send application logs to stderr.
+When automatic reconnect is enabled, a lost session or broken pipe during
+read-only discovery permits one immediate reconnect within the deadline.
+An ambiguous tool execution is never retried by this recovery path.
+
+An invalid tool does not invalidate siblings. The model sees normalized
+object schemas. HTTP parameter routing and required-name checks retain
+the original schema. The server remains responsible for full JSON Schema
+validation. A structured-only reply is accepted. Inline text is clipped at
+a UTF-8 boundary after 128 KiB. Raw result persistence remains subject to
+the existing artifact policy.
+
+## Local compatibility checks
+
+Use the xs host built with the MCP overlay pinned in `deps.lock`.
+Run the tests sequentially from the project root. The default matrix uses
+loopback peers for all five revisions, stdio startup cases, large catalogs,
+a lost HTTP session and classic SSE routing. The optional SDK run starts
+three local FastMCP servers. Pass a trusted Python package directory
+containing `mcp` and its dependencies. The harness does not install packages.
+
+```powershell
+python tests/test_mcp_compat_runtime.py --host $hostPath
+python tests/test_mcp_compat_runtime.py --host $hostPath --python-sdk $sdkDir
+python tests/test_mcp_quick_runtime.py --host $hostPath --browser $chromePath
+python tests/test_mcp_reliability_runtime.py --host $hostPath
+python tests/test_mcp_oauth_runtime.py --host $hostPath
+python tests/test_mcp_runtime.py --host $hostPath
+python tests/test_mcp_contract.py
+node --test tests/test_mcp*.mjs tests/test_frontend_i18n.mjs
+```
+
+Regenerate the pinned SDK patch with `python tools/native/update_mcp_overlay.py`
+after editing the canonical xwork MCP implementation. Rebuilding the native
+host is required when that patch changes.
 
 ## Browser authorization
 
