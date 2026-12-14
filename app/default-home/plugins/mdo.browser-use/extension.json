@@ -9,6 +9,17 @@
   "license": "MIT",
   "entry": "plugin.json",
   "native": "runtime/plugin.c",
+  "tool_context": {
+    "browser_observe": {
+      "strategy": "structured",
+      "fields": ["ok", "document", "title", "url", "ready", "viewport", "truncated", "visited", "semantics"],
+      "revision_field": "document",
+      "keep_recent": 4,
+      "compact_after_tokens": 2048
+    },
+    "browser_tabs": {"strategy": "dedup", "keep_recent": 4, "compact_after_tokens": 1536},
+    "browser_help": {"strategy": "dedup", "keep_recent": 4, "compact_after_tokens": 1536}
+  },
   "platforms": ["windows-x86_64"],
   "readme": "docs/distribution.md",
   "dependencies": []
