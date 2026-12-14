@@ -61,6 +61,7 @@ static bool MdoMcpTemplateValidate(const xvalue* T,cstr Id,char* Error,size_t Ca
     if(xrtValueObjectHas(T,XRT_STR_LITERAL("operator"))&&!MdoExtensionText(T,"operator",256))goto bad;
     const xvalue* Inputs=xrtValueObjectGet(T,XRT_STR_LITERAL("inputs"));
     Why="Invalid MCP input declaration, sensitive default, or duplicate input ID";
+    size_t SecretCount=0;
     if(xrtValueType(Inputs)!=XVALUE_ARRAY||xrtValueCount(Inputs)>292)goto bad;
     for(size_t i=0;i<xrtValueCount(Inputs);i++){
         const xvalue* I=xrtValueArrayGet(Inputs,i);cstr Name=MdoExtensionText(I,"id",64),Type=MdoExtensionText(I,"type",16),Label=MdoExtensionText(I,"label",256);
@@ -70,7 +71,7 @@ static bool MdoMcpTemplateValidate(const xvalue* T,cstr Id,char* Error,size_t Ca
         if(!xrtValueGetBool(xrtValueObjectGet(I,XRT_STR_LITERAL("required")),&B)||!xrtValueGetBool(xrtValueObjectGet(I,XRT_STR_LITERAL("secret")),&B))goto bad;
         const xvalue* D=xrtValueObjectGet(I,XRT_STR_LITERAL("default"));
         if(D&&(Secret||!MdoExtensionText(I,"default",4096)||!MdoMcpTemplateString(MdoExtensionText(I,"default",4096))))goto bad;
-        if(Secret&&strcmp(Type,"text"))goto bad;
+        if(Secret&&(strcmp(Type,"text")||++SecretCount>32))goto bad;
         for(size_t j=0;j<i;j++)if(!strcmp(Name,MdoExtensionText(xrtValueArrayGet(Inputs,j),"id",64)))goto bad;
         const xvalue* Options=xrtValueObjectGet(I,XRT_STR_LITERAL("options"));
         if(!strcmp(Type,"select")&&(xrtValueType(Options)!=XVALUE_ARRAY||!xrtValueCount(Options)||xrtValueCount(Options)>64))goto bad;

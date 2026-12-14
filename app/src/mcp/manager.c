@@ -555,6 +555,67 @@ static bool McpLauncherPaths(MdoMcpServerEntry* Entry)
     return true;
 }
 
+#if defined(_WIN32) || defined(_WIN64)
+static bool McpIsLauncherFile(cstr Path)
+{
+    xfileinfo Info;
+    bool Ok=Path && xrtPathStat(Path,true,&Info) && Info.Type==XFILE_TYPE_FILE;
+    if(!Ok)xrtClearError();
+    return Ok;
+}
+
+/* Official Node installations ship npm/npx as command scripts. Execute the
+ * adjacent Node CLI directly, so argv never goes through cmd.exe expansion. */
+static bool McpBindNodeLauncher(MdoMcpServerEntry* Entry)
+{
+    cstr Program=Entry->Program, Name=Program;
+    for(cstr P=Program;*P;P++)if(*P=='/'||*P=='\\')Name=P+1;
+    xstrview Base=xrtStrView(Name);
+    bool IsCmd=Base.Size==7 && xrtStrCaseEqual(xrtStrView(Name+3),XRT_STR_LITERAL(".cmd"));
+    if(IsCmd)Base.Size=3;
+    if(!xrtStrCaseEqual(Base,XRT_STR_LITERAL("npx"))&&!xrtStrCaseEqual(Base,XRT_STR_LITERAL("npm")))return true;
+    bool Absolute=Name!=Program;
+    cstr Paths=NULL;
+    if(!Absolute)for(size_t I=0;I<Entry->EnvironmentCount;I++){
+        if(xrtStrCaseEqual(xrtStrView(Entry->Environment[I].Name),XRT_STR_LITERAL("PATH"))){
+            Paths=Entry->Environment[I].Value;break;
+        }
+    }
+    if(Absolute)Paths=Program;
+    while(Paths&&*Paths){
+        cstr End=Absolute?Name-1:strchr(Paths,';');
+        if(!End)End=Paths+strlen(Paths);
+        cstr Start=Paths;
+        Paths=Absolute||!*End?NULL:End+1;
+        if(End-Start>=2&&*Start=='"'&&End[-1]=='"'){Start++;End--;}
+        if(End<=Start||End-Start>4096)continue;
+        char* Dir=xrtStrDupN(Start,(size_t)(End-Start));
+        if(!Dir)return false;
+        if(!xrtPathIsRooted(Dir)){xrtFree(Dir);continue;}
+        char* Exe=xrtFormat("%s/%.3s.exe",Dir,Name);
+        char* Shim=xrtFormat("%s/%.3s.cmd",Dir,Name);
+        bool Native=!IsCmd&&McpIsLauncherFile(Exe),Found=McpIsLauncherFile(Shim);
+        xrtFree(Exe);xrtFree(Shim);
+        if(Native){xrtFree(Dir);return true;}
+        if(!Found){xrtFree(Dir);continue;}
+        char* Node=xrtFormat("%s/node.exe",Dir);
+        char* Cli=xrtFormat("%s/node_modules/npm/bin/%.3s-cli.js",Dir,Name);
+        xrtFree(Dir);
+        if(!McpIsLauncherFile(Node)||!McpIsLauncherFile(Cli)){
+            xrtFree(Node);xrtFree(Cli);return true;
+        }
+        if(Entry->ArgumentCount>=MDO_MCP_ARGUMENT_LIMIT){xrtFree(Node);xrtFree(Cli);return false;}
+        char** Args=xrtRealloc(Entry->Arguments,(Entry->ArgumentCount+1)*sizeof(*Args));
+        if(!Args){xrtFree(Node);xrtFree(Cli);return false;}
+        memmove(Args+1,Args,Entry->ArgumentCount*sizeof(*Args));
+        Args[0]=Cli;Entry->Arguments=Args;Entry->ArgumentCount++;
+        xrtFree(Entry->Program);Entry->Program=Node;
+        return true;
+    }
+    return true;
+}
+#endif
+
 static bool McpDirectoryBindRuntime(MdoMcpServerEntry* Entry,const MdoMcpSource* Source)
 {
     if(Entry->Transport!=MDO_MCP_TRANSPORT_STDIO)return true;
@@ -577,6 +638,9 @@ static bool McpDirectoryBindRuntime(MdoMcpServerEntry* Entry,const MdoMcpSource*
             E->Value=xrtStrDup(Value.Data);Bound=E->Name&&E->Value;
         }
         xrtValueRelease(Env);xrtValueRelease(Settings);if(!Bound || !McpLauncherPaths(Entry))return false;
+#if defined(_WIN32) || defined(_WIN64)
+        if(!McpBindNodeLauncher(Entry))return false;
+#endif
     }
     cstr Id=MdoExtensionText(Source->Directory,"directory_id",96),Root=MdoExtensionText(Source->Directory,"root",MDO_EXTENSION_PATH_BYTES);
     char* Native=Root?MdoHomeExternalPath(Root):NULL;
@@ -722,6 +786,9 @@ static bool MdoMcpParseStringArray(const xvalue* pValue, size_t Limit,
                 return false;
             }
         }
+        /* argv is ordered and may repeat flags or include empty strings.
+         * Only tool filters have set semantics. */
+        if (EmptyStrings) continue;
         for ( j = 0u; j < i; ++j ) {
             if ( strcmp(Items[i], Items[j]) == 0 ) {
                 MdoMcpFormatError(Error, MDO_MCP_ERROR_LIMIT,

@@ -114,6 +114,16 @@ def run(host, cc, browser=None):
                 raise AssertionError("Static Authorization did not recover a connection that first returned HTTP 401")
             local = add("quick-stdio", {"command": str(program), "args": ["word with spaces"]}, "ready")
             assert local["tool_count"] >= 1
+            if os.name == "nt":
+                node = base / "node fixture"
+                cli = node / "node_modules/npm/bin/npx-cli.js"
+                cli.parent.mkdir(parents=True)
+                cli.write_text("// stand-in entry point")
+                (node / "npx.cmd").write_text("exit /b 1")
+                (node / "node.exe").write_bytes(program.read_bytes())
+                launch = {"command": str(node / "npx.cmd"),
+                          "args":["--include","word with spaces","--include","","a&b"]}
+                assert add("qa-launcher", launch, "ready")["tool_count"] >= 1
             missing = add("quick-missing", {"command": str(base / "missing.exe")}, "failed")
             assert missing["error_code"] == "mcp_program_unavailable", missing
             scopes = {row["id"]: row for row in call("GET", "/mcp/availability/mdo.default?project=default")}

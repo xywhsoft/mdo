@@ -50,6 +50,8 @@ export function mcpConnectionDraft(name, source, id, variables = {}, envFile, al
   const values = {};
   const secrets = {};
   function input(id, value, label, secret = false) {
+    if (secret && Object.keys(secrets).length >= 32)
+      throw Error(t("mcpQuick.pairLimit", {}, "最多 32 个请求头或环境变量，请求头名称不能重复。"));
     if (!validText(value) || (secret && !value) || template.inputs.length >= 292)
       throw Error(t("mcpQuick.inputInvalid", { field: label }, "参数 {field} 无效，单值最多 4 KiB，每项连接最多 292 个输入。"));
     // Device values never become template defaults or appear in a distributable ZIP.
@@ -135,7 +137,7 @@ export function mcpConnectionDraft(name, source, id, variables = {}, envFile, al
     if (list === undefined) continue;
     if (!Array.isArray(list) || list.length > 256 || list.some(v => !validText(v) || !v || textSize(v) > 256) || (to === "allow" && !list.length))
       throw Error(t("mcpQuick.toolsInvalid", {}, "请检查工具列表，允许列表不能为空。"));
-    config.tools[to] = list;
+    config.tools[to] = [...new Set(list)];
   }
   return { name, template, values, secrets, transport: config.transport.type };
 }

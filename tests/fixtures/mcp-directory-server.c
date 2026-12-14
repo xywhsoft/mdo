@@ -24,7 +24,10 @@ int main(int argc,char** argv)
 #endif
     char path[4096];
 #if defined(QA_STANDALONE)
-    if(argc!=2||strcmp(argv[1],"word with spaces"))return 4;
+    if(argc==7 && strstr(argv[1],"npx-cli.js")){
+        if(strcmp(argv[2],"--include")||strcmp(argv[3],"word with spaces")||
+           strcmp(argv[4],"--include")||strcmp(argv[5],"")||strcmp(argv[6],"a&b"))return 4;
+    }else if(argc!=2||strcmp(argv[1],"word with spaces"))return 4;
 #else
     if(!root||snprintf(path,sizeof(path),"%s/support/banner.txt",root)>=(int)sizeof(path))return 4;
     int require_token=argc==3&&!strcmp(argv[2],"require-token");
