@@ -1,4 +1,5 @@
 {
+  "goal.idle": "Без новых результатов {count}/3",
   "history.more": "История",
   "history.title": "Поиск по сообщениям",
   "history.scope": "Область",

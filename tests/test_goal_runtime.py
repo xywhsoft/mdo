@@ -63,6 +63,10 @@ def check(host):
                     case = invalid_creates.get(content.removeprefix(natural_prompt))
                     if case:
                         arguments.update(case[0])
+                elif "same proof fixture" in content and goal_tool:
+                    n = sum("same proof fixture" in text for text, _ in calls)
+                    arguments = dict(action="update", generation=1, result="progress",
+                                     evidence="Checked " + " " * n + "one item.\n")
                 elif "finish fixture" in content and goal_tool:
                     arguments = dict(action="update", generation=1,
                                      evidence="Fixture test exited with code 0.", result="complete")
@@ -262,6 +266,13 @@ def check(host):
                     result = wait_for(lambda: state(capped, "budget_limited"),
                                       "Goal did not stop before the next model call")
                     assert result["tokens"] == 15 and len(calls) == before + 1, result
+
+                    stalled = session("Repeated evidence")
+                    create(stalled, "same proof fixture")
+                    state_stalled = wait_for(lambda: state(stalled, "blocked"), "Reformatted proof refreshed progress")
+                    assert state_stalled["idle_rounds"] == 3 and state_stalled["rounds"] == 4, state_stalled
+                    assert any("last round before automatic pause" in text and "same proof fixture" in text
+                               for text, _ in calls)
 
                     natural = session("Natural language")
                     # A retained cancelled draft (even after queue resume)

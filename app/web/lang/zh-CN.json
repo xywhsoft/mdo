@@ -1,4 +1,5 @@
 {
+  "goal.idle": "未记录新进展 {count}/3",
   "history.more": "搜历史",
   "history.title": "搜索消息内容",
   "history.scope": "范围",

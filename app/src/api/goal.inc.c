@@ -37,6 +37,7 @@ static xvalue* MdoGoalValue(const MdoGoal* Goal, const char* Activity)
         MdoApiValueSetUInt(Value, "generation", Goal->Generation) &&
         MdoApiValueSetUInt(Value, "revision", Goal->Revision) &&
         MdoApiValueSetUInt(Value, "rounds", Goal->Rounds) &&
+        MdoApiValueSetUInt(Value, "idle_rounds", Goal->IdleRounds) &&
         MdoApiValueSetUInt(Value, "tokens", Goal->Tokens) &&
         MdoApiValueSetUInt(Value, "token_budget", Goal->Budget) &&
         MdoApiValueSetBool(Value, "running", Storage ? Goal->Run[0] != 0 : Running) &&
@@ -50,7 +51,6 @@ static xvalue* MdoGoalValue(const MdoGoal* Goal, const char* Activity)
         MdoApiValueSetUInt(Value, "anchor", Goal->EventAnchor) &&
         MdoApiValueSetUInt(Value, "agent_run", Goal->AgentRun) &&
         MdoApiValueSetUInt(Value, "member", Goal->Member) &&
-        MdoApiValueSetUInt(Value, "idle_rounds", Goal->IdleRounds) &&
         MdoApiValueSetBool(Value, "new_evidence", Goal->NewEvidence) &&
         MdoApiValueSetBool(Value, "finish_requested", Goal->FinishRequested) &&
         MdoApiValueSetBool(Value, "block_requested", Goal->BlockRequested) &&
@@ -136,6 +136,23 @@ static void MdoGoalBind(MdoGoal* Goal, const MdoGoalRun* Run, uint64 AgentRun)
     snprintf(Goal->Epoch, sizeof(Goal->Epoch), "%s", Run->Epoch);
     Goal->AgentRun = AgentRun;
     Goal->EventAnchor = Run->Anchor;
+}
+
+/* Formatting-only edits cannot prove progress. Keep punctuation, case
+ * and the distinction between a word boundary and no boundary. */
+static bool MdoGoalEvidenceChanged(cstr Previous, cstr Current)
+{
+    bool First = true;
+    for (;;) {
+        size_t A = strspn(Previous, " \t\r\n"), B = strspn(Current, " \t\r\n");
+        Previous += A;
+        Current += B;
+        if (*Previous != *Current) return true;
+        if (!*Previous) return false;
+        if (!First && (!!A != !!B)) return true;
+        First = false;
+        ++Previous; ++Current;
+    }
 }
 
 static uint64 MdoGoalTokenSum(uint64 Left, uint64 Right)
@@ -437,13 +454,19 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     if (Changed) MdoGoalChanged();
     if (!Start) return;
 
-    char Prompt[MDO_GOAL_TEXT + 3u * MDO_GOAL_NOTE + 640u];
+    char Prompt[MDO_GOAL_TEXT + 3u * MDO_GOAL_NOTE + 1280u];
+    cstr Reminder = Goal.IdleRounds >= 2u ?
+        "Two rounds recorded no new evidence. This is the last round before automatic pause. "
+        "Try a different concrete step or report the verified blocker with goal(update). " :
+        Goal.IdleRounds ?
+        "The previous round recorded no new evidence. Check what changed and adjust the approach. " : "";
     snprintf(Prompt, sizeof(Prompt),
         "Continue the active goal in this conversation. Use goal(get) for the current record. "
         "Make concrete progress and record evidence with goal(update). Request completion only after "
-        "checking the acceptance criteria. Acknowledge verified external blockers.\n\n"
+        "checking each acceptance criterion. Record what you verified and how. A plan alone is not "
+        "evidence. Include a specific next_step for unfinished work. %s\n\n"
         "Objective:\n%s\n\nAcceptance criteria:\n%s\n\nEvidence so far:\n%s\n\nSuggested next step:\n%s",
-        Goal.Objective, Goal.Criteria, Goal.Evidence, Goal.Next);
+        Reminder, Goal.Objective, Goal.Criteria, Goal.Evidence, Goal.Next);
     MdoRunStartOptions Options;
     MdoRunStartOptionsInit(&Options);
     Options.ProjectId = Run.Project;
@@ -788,7 +811,7 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
             Failure = "goal.update result must be omitted or set to progress, complete, or blocked";
         else {
             if (!Goal.Run[0]) MdoGoalBind(&Goal, Run, Context->uRunId);
-            if (strcmp(Goal.Evidence, Evidence)) Goal.NewEvidence = true;
+            if (MdoGoalEvidenceChanged(Goal.Evidence, Evidence)) Goal.NewEvidence = true;
             snprintf(Goal.Evidence, sizeof(Goal.Evidence), "%s", Evidence);
             snprintf(Goal.Next, sizeof(Goal.Next), "%s", Next);
             Goal.FinishRequested = !strcmp(Result, "complete");

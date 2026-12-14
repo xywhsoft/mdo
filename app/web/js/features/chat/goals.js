@@ -28,7 +28,9 @@ export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = (
   let editSnapshot = null;
 
   function stateText(goal) {
-    return t(goalStateKey(goal));
+    const label = t(goalStateKey(goal));
+    if (goal.status !== "active" || !goal.idle_rounds) return label;
+    return label + " · " + t("goal.idle", { count: goal.idle_rounds });
   }
 
   function detail(node, text) {

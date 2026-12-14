@@ -1,4 +1,5 @@
 {
+  "goal.idle": "No new evidence {count}/3",
   "history.more": "History",
   "history.title": "Search messages",
   "history.scope": "Scope",
