@@ -194,7 +194,14 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
       if (["none", "complete"].includes(latest.data.status)) throw new Error(t("goal.changed"));
       if (baseline && baseline.data.status !== "active" &&
           baseline.data.generation !== latest.data.generation) throw new Error(t("goal.changed"));
-      await apply({ action: "resume" }, latest);
+      try { await apply({ action: "resume" }, latest); }
+      catch (error) {
+        if (error.code !== "goal_state_conflict") throw error;
+        const goal = latest.data;
+        if (goal.token_budget && goal.tokens >= goal.token_budget) throw new Error(t("goal.reason.budget"));
+        if (goal.reason === "account_changed") throw new Error(t("goal.reason.account_changed"));
+        throw error;
+      }
     },
     active: () => snapshot?.data.status === "active",
     refresh: () => load().catch(() => {}),

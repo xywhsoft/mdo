@@ -272,7 +272,7 @@ const API_ERROR_COPY = Object.freeze({
   recovery_result_unavailable: ["error.recoveryResultUnavailable",
     "暂时无法显示恢复结果，请刷新后核对会话状态。"],
   recovery_resume_invalid: ["error.recoveryResumeInvalid",
-    "恢复决定无效或已过期，请刷新待决调用后重新选择。"],
+    "上次运行状态已变化，请刷新后继续。"],
   recovery_service_unavailable: ["error.recoveryServiceUnavailable",
     "中断恢复暂不可用；输入仍会保留，请稍后重试。"],
   recovery_view_too_large: ["error.recoveryViewTooLarge",

@@ -2,12 +2,12 @@ import { setUiText as writeUiText, uiMessage, subscribeLocale } from "../../i18n
 
 import { loadRecovery } from "../../state/recovery.js";
 import { runRecoveryAction } from "./recovery-action.js";
-import { clear, element, errorMessage, toast } from "../../utils/dom.js";
+import { clear, element, errorMessage } from "../../utils/dom.js";
 
 import { createRecoveryDecisions } from "../approvals/recovery-decisions.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 
-export function createRecoveryDock({ container, summary, store, onResume, onStateChange,
+export function createRecoveryDock({ container, summary, store, onResume, onStateChange, onError,
   isContinuing = () => false }) {
   let state = store.get();
   const decisions = createRecoveryDecisions();
@@ -36,7 +36,7 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     } catch (error) {
       accepted ||= error?.recoveryActionUncertain === true;
       if (error?.name !== "AbortError" && decisions.isCurrent(data)) {
-        toast(errorMessage(error), "error");
+        onError?.(error);
         if (["recovery_state_conflict", "session_runtime_busy"].includes(error?.code))
           await loadRecovery({ retry: true });
       }
@@ -51,7 +51,7 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     decisions.select(state.data ?? {});
     clear(summary);
     clear(container);
-    if (state.status === "error" && !isTransientReadError(state.error) && !isContinuing(state.data)) {
+    if (state.status === "error" && !isTransientReadError(state.error)) {
       writeUiText(summary, uiMessage("recovery.unavailable", {}, "恢复状态不可用"));
       container.append(element("div", { className: "resource-error", text: errorMessage(state.error) }));
       const retry = element("button", { className: "secondary-button",

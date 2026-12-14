@@ -1534,6 +1534,7 @@ export async function boot() {
     ...conversationDocks.recovery,
     store: recoveryStore,
     onStateChange: syncRecoveryAction,
+    onError: showResumeError,
     isContinuing: data => {
       if (!data?.session_id || activeRun) return true;
       const { managed, paused, items } = promptQueue.snapshot(data.project_id, data.session_id);
@@ -2766,17 +2767,17 @@ export async function boot() {
     const selected = navigation.get();
     if (error?.code === "recovery_required" && needsRecoveryCard(recoveryStore.get(),
         selected.projectId, selected.sessionId, sessionContinuing(selected.projectId, selected.sessionId))) {
-      const openDecisions = element("button", {
+      const openRecovery = element("button", {
         className: "composer-error-action",
-        text: uiMessage("composer.openRecovery", {}, "查看处理选项"),
+        text: uiMessage("composer.openRecovery", {}, "查看恢复状态"),
         attrs: { type: "button" },
       });
-      openDecisions.addEventListener("click", () => {
+      openRecovery.addEventListener("click", () => {
         conversationSearch.close();
         closeDrawers();
         conversationDocks.revealRecovery();
       });
-      composerError.append(openDecisions);
+      composerError.append(openRecovery);
     }
     composerError.hidden = false;
   }
@@ -3016,10 +3017,16 @@ export async function boot() {
     } : composerProfile.selection();
   }
 
+  function showResumeError(error) {
+    showComposerError(error);
+    if (composerErrorState?.error === error) composerErrorState.resumeFailure = true;
+  }
+
   async function resumeWithSelectedModel() {
     if (modelHandoff || navigation.get().view !== "workspace") return;
     const action = composerRecovery();
     if (!action?.ready) return;
+    if (composerErrorState?.resumeFailure) hideComposerError();
     if (action.goal || action.queue) {
       const { projectId, sessionId } = navigation.get();
       const owner = { project_id: projectId, session_id: sessionId };
@@ -3032,7 +3039,7 @@ export async function boot() {
         if (origin === promptQueue.stamp()) queueBlocked.unblock(projectId + "/" + sessionId);
       } catch (error) {
         if (origin === promptQueue.stamp() && recoveryMatchesWorkspace(owner, navigation.get()) &&
-            error?.name !== "AbortError") showComposerError(error);
+            error?.name !== "AbortError") showResumeError(error);
       } finally {
         if (continuationRequest === owner) continuationRequest = null;
         syncRecoveryAction();
@@ -3056,7 +3063,7 @@ export async function boot() {
             continue_revision: updated.continue_revision };
         }
       } catch (error) {
-        if (ownsView()) showComposerError(error);
+        if (ownsView()) showResumeError(error);
       } finally {
         if (continuationRequest === owner) continuationRequest = null;
         syncRecoveryAction();
@@ -3077,7 +3084,7 @@ export async function boot() {
         if (!stillStopped()) return;
         recoveryStore.setData(data);
       } catch (error) {
-        if (stillStopped() && error?.name !== "AbortError") showComposerError(error);
+        if (stillStopped() && error?.name !== "AbortError") showResumeError(error);
         return;
       } finally {
         if (stoppedRecoveryRequest === owner) stoppedRecoveryRequest = null;
@@ -3092,7 +3099,7 @@ export async function boot() {
     const session = sessionDetailStore.get().data;
     const loginBlock = modelLoginBlock(modelsStore.get().data, expected.model_id);
     if (loginBlock) {
-      showComposerError(localComposerError("", modelErrorMessage(loginBlock), "model_" + loginBlock));
+      showResumeError(localComposerError("", modelErrorMessage(loginBlock), "model_" + loginBlock));
       return;
     }
     await recoveryDock.resume(session.execution?.target ? undefined : expected);
