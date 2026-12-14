@@ -38,3 +38,20 @@ test("rejects ambiguous fields, duplicate headers and oversized imports", () => 
   for (const text of ['{"bad":}',"[mcp_servers.a]\nurl=1\nurl=2","[mcp_servers.__proto__]\ncommand='a'","x".repeat(131073)]) assert.throws(() => parse(text));
   assert.equal(draft("", {command:"foo",args:Array(256).fill("arg")}, "local").template.inputs.length,257);
 });
+
+test("private IPv4 requires UI opt-in and never adds credentials", () => {
+  const make = source => draft("test",source,"test",{},undefined,true);
+  for (const host of ["10.0.0.1","172.16.1.2","172.31.255.1","192.168.2.1"]) {
+    const url = "http://"+host+":8080/mcp";
+    assert.throws(() => draft("", {url},"test"));
+    const config = make({url}).template.variants[0].config;
+    assert.equal(config.transport.type,"lan-http");
+    assert.deepEqual(config.transport.headers,[]);
+    assert.equal(config.oauth,undefined);
+    assert.throws(() => make({url,headers:{Authorization:"x"}}));
+    assert.throws(() => make({url,oauth:true}));
+  }
+  for (const host of ["10.0.1","010.0.0.1","172.32.0.1","169.254.1.1","localhost","external.invalid","10.1.2.3/?secret=1"])
+    assert.throws(() => make({url:"http://"+host}));
+  assert.throws(() => draft("",{url:"http://10.0.0.1",allowLan:true},"test"));
+});

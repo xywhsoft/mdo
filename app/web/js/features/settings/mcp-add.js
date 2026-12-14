@@ -113,6 +113,7 @@ export function createMcpAdd({ onChange, onStore }) {
       const advanced = element("details", {}, [element("summary", { text: label("advanced", "高级设置") })]);
       const args = http ? null : field(form, label("arguments", "参数（每行一个，路径中的空格保留）"), { rows: 3 }, "textarea");
       const cwd = http ? null : field(advanced, label("workingDirectory", "工作目录"), { maxlength: 4096 });
+      const lan = http ? field(advanced, label("lanOptIn", "允许内网明文 HTTP（仅私有 IPv4，不发送凭据，请确保网络可信）"), { type: "checkbox" }) : null;
       const token = http ? field(advanced, label("bearerToken", "API Key（Bearer）"), { type: "password", maxlength: 4096 }) : null;
       const vars = field(advanced, http ? label("headers", "请求头（JSON 对象）") : label("environment", "环境变量（JSON 对象）"), { rows: 3, maxlength: 65536 }, "textarea");
       form.append(advanced);
@@ -130,7 +131,7 @@ export function createMcpAdd({ onChange, onStore }) {
           command: address.value, args: args.value.replaceAll("\r\n", "\n").split("\n").filter(line => line !== ""),
           cwd: cwd.value || undefined, env: pairs
         };
-        return [{ name: name.value, source }];
+        return [{ name: name.value, source, allowLan: lan?.checked }];
       };
     }
 
@@ -178,11 +179,11 @@ export function createMcpAdd({ onChange, onStore }) {
       assertCurrent();
       for (const connection of connections)
         if (connection.values?.endpoint && !connection.project_id) endpoints.add(connection.values.endpoint);
-      entries = inputs.map(({ name, source, variables, envFile }) => {
+      entries = inputs.map(({ name, source, variables, envFile, allowLan }) => {
         const seed = directoryManifest("mcp", "mcp");
         const id = seed.id.replace("mcp:local.", "connection-");
         try {
-          const draft = mcpConnectionDraft(name, source, id, variables, envFile);
+          const draft = mcpConnectionDraft(name, source, id, variables, envFile, allowLan);
           const key = canonicalName(draft.name);
           const duplicate = names.has(key) || (draft.values.endpoint && endpoints.has(draft.values.endpoint));
           names.add(key);

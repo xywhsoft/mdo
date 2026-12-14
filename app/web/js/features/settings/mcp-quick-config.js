@@ -7,13 +7,20 @@ const textSize = value => new TextEncoder().encode(value).length;
 const validText = value => typeof value === "string" && !/[\x00-\x1f]/.test(value) && textSize(value) <= 4096;
 const reservedHeader = /^(host|content-type|accept|content-length|transfer-encoding|connection|mcp-.*)$/i;
 
-export function mcpEndpoint(address) {
+export function mcpEndpoint(address, allowLan = false) {
   const message = () => t("mcpQuick.addressInvalid", {}, "请使用 HTTPS 地址（本机回环可用 HTTP），并去除用户名、密码及片段。");
   let url;
   try {
     url = new URL(address.trim());
   } catch {
     throw Error(message());
+  }
+  if (allowLan) {
+    const raw = /^http:\/\/([0-9.]+)(?::[0-9]+)?(?:\/|$)/i.exec(address.trim());
+    if (!raw || raw[1] !== url.hostname || !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url.hostname) ||
+        /[?#\\]/.test(address) || textSize(url.href) > 4096)
+      throw Error(t("mcpQuick.lanInvalid", {}, "内网 HTTP 仅支持私有 IPv4 地址，不允许查询参数、凭据或自定义请求头。"));
+    return url;
   }
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
@@ -22,7 +29,7 @@ export function mcpEndpoint(address) {
   return url;
 }
 
-export function mcpConnectionDraft(name, source, id, variables = {}, envFile) {
+export function mcpConnectionDraft(name, source, id, variables = {}, envFile, allowLan = false) {
   source = normalizeMcpSource(source, variables, envFile);
   if (!object(source)) throw Error(t("mcpQuick.objectRequired", {}, "服务配置必须是 JSON 对象。"));
   const unknown = Object.keys(source).find(key => !["name", "type", "url", "command", "args", "cwd", "headers", "env", "timeoutMs", "startupMs", "requestMs", "enabled_tools", "disabled_tools", "oauth", "auth"].includes(key));
@@ -32,7 +39,7 @@ export function mcpConnectionDraft(name, source, id, variables = {}, envFile) {
       (source.type != null && !(http ? ["http", "streamable-http", "sse"] : ["stdio"]).includes(source.type)))
     throw Error(t("mcpQuick.transportInvalid", {}, "请选择 Streamable HTTP、SSE 或本地程序，并检查对应的连接参数。"));
 
-  const endpoint = http ? mcpEndpoint(String(source.url ?? "")) : null;
+  const endpoint = http ? mcpEndpoint(String(source.url ?? ""), allowLan) : null;
   name = String(name || source.name || endpoint?.hostname || source.command || "").trim();
   if (!name || textSize(name) > 128 || /[\x00-\x1f]/.test(name))
     throw Error(t("mcpQuick.nameInvalid", {}, "请输入有效的服务名称（最多 128 字节）。"));
@@ -69,9 +76,11 @@ export function mcpConnectionDraft(name, source, id, variables = {}, envFile) {
     if (source.args !== undefined || source.cwd !== undefined || source.env !== undefined)
       throw Error(t("mcpQuick.mixedTransport", {}, "请将本地程序参数和 HTTP 服务分开配置。"));
     const headers = pairs(source.headers, "header", true);
+    if (allowLan && (headers.length || source.oauth || source.auth))
+      throw Error(t("mcpQuick.lanInvalid", {}, "内网 HTTP 仅支持私有 IPv4 地址，不允许查询参数、凭据或自定义请求头。"));
     const legacy = source.type === "sse" || (!source.type && /\/sse\/?$/.test(endpoint.pathname));
-    config.transport = { type: legacy ? "sse" : "streamable-http", endpoint: input("endpoint", endpoint.href, t("ui.mcpTemplate.serviceUrl", {}, "服务地址")), headers };
-    const oauth = source.oauth ?? source.auth;
+    config.transport = { type: allowLan ? "lan-http" : legacy ? "sse" : "streamable-http", endpoint: input("endpoint", endpoint.href, t("ui.mcpTemplate.serviceUrl", {}, "服务地址")), headers };
+    const oauth = allowLan ? false : source.oauth ?? source.auth;
     // OAuth discovery is deferred until a protected resource challenges the connection.
     const staticAuthorization = headers.some(header => header.name.toLowerCase() === "authorization");
     if (staticAuthorization && oauth !== undefined && oauth !== false)
@@ -89,7 +98,7 @@ export function mcpConnectionDraft(name, source, id, variables = {}, envFile) {
       if (secret) config.oauth.client_secret_ref = input("client-secret", secret, "OAuth Client Secret", true);
       if (fields.scope) config.oauth.scope = input("oauth-scope", fields.scope, "OAuth Scope");
     }
-    if (!staticAuthorization && (oauth === undefined || oauth === false) && template.inputs.length < 32) {
+    if (!allowLan && !staticAuthorization && (oauth === undefined || oauth === false) && template.inputs.length < 32) {
       // The same private connection can switch to an API key after an HTTP 401.
       template.inputs.push({ id: "authorization", type: "text", label: "Authorization",
         description: t("mcpQuick.authorizationHelp", {}, "选填，填写完整的请求头值，例如 Bearer <token>。"), required: false, secret: true });

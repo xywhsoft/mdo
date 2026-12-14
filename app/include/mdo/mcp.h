@@ -12,7 +12,8 @@ typedef struct MdoMcpDiagnostics MdoMcpDiagnostics;
 typedef enum MdoMcpTransport {
     MDO_MCP_TRANSPORT_STDIO = 1,
     MDO_MCP_TRANSPORT_STREAMABLE_HTTP,
-    MDO_MCP_TRANSPORT_SSE
+    MDO_MCP_TRANSPORT_SSE,
+    MDO_MCP_TRANSPORT_LAN_HTTP
 } MdoMcpTransport;
 
 typedef enum MdoMcpDiagnosticStage {

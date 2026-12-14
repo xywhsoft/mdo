@@ -830,7 +830,29 @@ static bool MdoMcpHeaderValueValid(cstr Value)
     return true;
 }
 
-static bool MdoMcpHttpEndpointValid(cstr Endpoint)
+static bool MdoMcpPrivateIpv4(xstrview Host)
+{
+    unsigned Parts[4] = {0};
+    size_t p = 0;
+    for (size_t i = 0; i < 4; ++i)
+    {
+        size_t start = p;
+        while (p < Host.Size && Host.Data[p] >= '0' && Host.Data[p] <= '9')
+        {
+            Parts[i] = Parts[i] * 10u + (unsigned)(Host.Data[p++] - '0');
+            if (Parts[i] > 255u || p - start > 3u)
+                return false;
+        }
+        if (p == start || (p - start > 1 && Host.Data[start] == '0') ||
+            (i < 3 && (p == Host.Size || Host.Data[p++] != '.')))
+            return false;
+    }
+    return p == Host.Size && (Parts[0] == 10 ||
+        (Parts[0] == 172 && Parts[1] >= 16 && Parts[1] <= 31) ||
+        (Parts[0] == 192 && Parts[1] == 168));
+}
+
+static bool MdoMcpHttpEndpointValid(cstr Endpoint, bool Lan)
 {
     const unsigned char* p = (const unsigned char*)Endpoint;
     const unsigned char* Authority;
@@ -899,6 +921,8 @@ static bool MdoMcpHttpEndpointValid(cstr Endpoint)
         }
         if ( PortValue == 0u ) return false;
     }
+    if ( Lan ) return !Secure && !strchr(Endpoint, '?') &&
+        MdoMcpPrivateIpv4((xstrview){(cstr)Authority, (size_t)(HostEnd-Authority)});
     if ( Secure ) return true;
     /* Match xwork's loopback exception using the literal authority, avoiding
      * browser URL normalization of shorthand, encoded or integer IPv4 hosts. */
@@ -1140,7 +1164,7 @@ static bool MdoMcpParseStdio(const xvalue* pTransport,
     return true;
 }
 
-static bool MdoMcpParseHttp(const xvalue* pTransport,
+static bool MdoMcpParseHttp(const xvalue* pTransport, bool Lan,
     MdoMcpServerEntry* pEntry, char Error[MDO_MCP_ERROR_LIMIT])
 {
     static const char* const Keys[] = { "type", "endpoint", "headers" };
@@ -1152,7 +1176,7 @@ static bool MdoMcpParseHttp(const xvalue* pTransport,
             sizeof(Keys) / sizeof(Keys[0]), "transport", Error) ||
          !MdoMcpCopyRequiredString(pTransport, "endpoint",
             MDO_MCP_STRING_LIMIT, &pEntry->Endpoint, Error) ||
-         !MdoMcpHttpEndpointValid(pEntry->Endpoint) ||
+         !MdoMcpHttpEndpointValid(pEntry->Endpoint, Lan) || (Lan && xrtValueCount(pHeaders)) ||
          pHeaders == NULL || xrtValueType(pHeaders) != XVALUE_ARRAY ||
          xrtValueCount(pHeaders) > MDO_MCP_ENVIRONMENT_LIMIT ) {
         if ( Error[0] == '\0' ) MdoMcpFormatError(Error,
@@ -1375,12 +1399,19 @@ static bool MdoMcpParseServer(const MdoMcpSource* pSource,
                     MDO_MCP_DIAGNOSTIC_SECRET : MDO_MCP_DIAGNOSTIC_PARSE);
             goto done;
         }
-    } else if ( MdoMcpViewEqual(View, "streamable-http") || MdoMcpViewEqual(View, "sse") ) {
-        if ( !MdoMcpParseHttp(pTransport, pEntry, Error) ) {
+    } else if ( MdoMcpViewEqual(View, "streamable-http") || MdoMcpViewEqual(View, "sse") || MdoMcpViewEqual(View, "lan-http") ) {
+        if ( !MdoMcpParseHttp(pTransport, MdoMcpViewEqual(View, "lan-http"), pEntry, Error) ) {
             *pStage = MdoMcpMemoryError() ? MDO_MCP_DIAGNOSTIC_PARSE :
                 (strstr(Error, "secret") != NULL ?
                     MDO_MCP_DIAGNOSTIC_SECRET : MDO_MCP_DIAGNOSTIC_PARSE);
             goto done;
+        }
+        if (MdoMcpViewEqual(View, "lan-http")) {
+            if (MdoMcpObjectGet(pRoot, "oauth")) {
+                MdoMcpFormatError(Error,MDO_MCP_ERROR_LIMIT,"LAN HTTP cannot use OAuth");
+                goto done;
+            }
+            pEntry->Transport = MDO_MCP_TRANSPORT_LAN_HTTP;
         }
         if (MdoMcpViewEqual(View, "sse")) pEntry->Transport = MDO_MCP_TRANSPORT_SSE;
     } else {
@@ -1596,6 +1627,7 @@ static bool MdoMcpRegisterCatalog(MdoMcpCatalog* pCatalog,
         Configs[i].eTransport = pEntry->Transport ==
                 MDO_MCP_TRANSPORT_STREAMABLE_HTTP
             ? XWORK_MCP_TRANSPORT_STREAMABLE_HTTP
+            : pEntry->Transport == MDO_MCP_TRANSPORT_LAN_HTTP ? XWORK_MCP_TRANSPORT_LAN_HTTP
             : pEntry->Transport == MDO_MCP_TRANSPORT_SSE ? XWORK_MCP_TRANSPORT_SSE : XWORK_MCP_TRANSPORT_STDIO;
         Configs[i].sEndpoint = pEntry->Endpoint;
         Configs[i].pHttpHeaders = HttpHeaders[i];

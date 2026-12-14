@@ -63,7 +63,7 @@
     "xwork": {
       "version": "3.11.0",
       "source_commit": "e3c3ecb30f8570f138cf5a9d429ccf0e602215d0",
-      "production_tree_sha256": "6450a8aa13c96ffdd8bfe6fc97207f81d35e7f3e8c7c0588463f2fd9d4f10755",
+      "production_tree_sha256": "99daee2db562c55b5f387b1bae3d33d3e151ae44c944cc5c60410a5f9788ec77",
       "abi_version": 10,
       "event_schema_version": 3
     }
@@ -79,7 +79,7 @@
   },
   "sdk_overlay": {
     "path": "tools/dependencies/xwork-mcp.patch",
-    "sha256": "41a01fe2635836af78eb0a8dc034c48f7af024e18550d8d0803e7d9d17d64d7d",
+    "sha256": "547a00710dbc0b24444c67f339a55f79bcc4aa2796d00e0e5cad9d90e79fa2b2",
     "base_commit": "e9a3551a5a533de34e2ca4291a8def71612fbf35",
     "purpose": "Pinned XRT agent exports, native browser automation, lifecycle/transfer guards and model media compatibility",
     "xrt_single_header_sha256": "1dcba425a378d4e29504d1fbec721f90b544b687e39d44221a35937e7fc5834a",

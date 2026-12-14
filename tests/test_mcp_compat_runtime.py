@@ -18,6 +18,7 @@ from test_interrupt_runtime import stop_host
 
 class Peer(BaseHTTPRequestHandler):
     routes = {}
+    expired = []
     closed = threading.Event()
 
     def log_message(self, *_):
@@ -49,6 +50,12 @@ class Peer(BaseHTTPRequestHandler):
             return
         result = {}
         method = req["method"]
+        if name == "expired":
+            Peer.expired.append(method)
+            if method == "tools/list" and Peer.expired.count("tools/list") == 1:
+                assert self.headers.get("Mcp-Session-Id") == "fixture-session"
+                self.send_error(404)
+                return
         if method == "initialize":
             result = dict(protocolVersion="2024-11-05", serverInfo=dict(name="peer", version="1"),
                           capabilities={"tools": {}})
@@ -63,6 +70,8 @@ class Peer(BaseHTTPRequestHandler):
         if "id" not in req:
             payload = b""
         self.send_response(200 if payload else 202)
+        if name == "expired" and method == "initialize":
+            self.send_header("Mcp-Session-Id", "fixture-session")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -137,6 +146,7 @@ if case == "stderr": print("Example banner",file=sys.stderr)
 for line in sys.stdin.buffer:
     msg=json.loads(line)
     if 'id' not in msg: continue
+    if msg['method']=='server/discover' and case=='silent': continue
     if msg['method']=='initialize':
         result=dict(protocolVersion=msg['params']['protocolVersion'],capabilities={'tools':{}},serverInfo={'name':'study','version':'1'})
     elif msg['method']=='tools/list':
@@ -151,8 +161,12 @@ for line in sys.stdin.buffer:
             for variant in ("plain", "blank", "banner", "bom", "stderr", "broken", "noise"):
                 add("qa-"+variant, {"command":sys.executable,"args":[str(script),variant]},
                     "failed" if variant in ("noise","broken") else "ready")
+            add("qa-silent", {"command":sys.executable, "args":[str(script),"silent"]}, "ready", 10)
             assert add("qa-large", {"command":sys.executable,"args":[str(script),"large"]},
                        "ready", 15)["tool_count"] == 1024
+            add("qa-expired", {"url": url + "expired"}, "ready")
+            assert Peer.expired.count("initialize") == 2 and Peer.expired.count("server/discover") == 1, Peer.expired
+            assert Peer.expired.count("tools/list") == 2 and "tools/call" not in Peer.expired
             for name in ("events", "fallback"):
                 path = name + "/sse" if name == "events" else name
                 assert add("qa-" + name, {"url": url + path}, "ready")["tool_count"] == 1

@@ -128,7 +128,7 @@ static xtaskoutcome McpPrepareJobRun(xcancel* Cancel,ptr Data,xtaskvalue* Result
     McpPrepareJob* Job=Data;
     const MdoMcpServerEntry* Entry=Job->Entry;
     uint64 Ms=(uint64)Entry->StartupTimeoutMilliseconds+Entry->RequestTimeoutMilliseconds;
-    uint64 Deadline=MdoDeadlineAfterUs((Ms>60000?60000:Ms)*1000);
+    uint64 Deadline=MdoDeadlineAfterUs(Ms*1000);
     McpPrepareResult(Entry->Id,Job->Ticket,Job->Generation,"starting",NULL,Job->Attempt-1,0);
     xwork_error Error;xworkErrorInit(&Error);
     bool Ok=MdoMcpManagerRefresh(Entry->Id,Cancel,Deadline,&Error);
