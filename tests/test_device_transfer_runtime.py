@@ -196,6 +196,19 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
         a.api('PUT',prefix+'/draft',{'revision':0,'text':'Preserve unsent 草稿'})
         a.api('POST',prefix+'/queue',{'id':uuid.uuid4().hex,'text':'Do not automatically execute this queued prompt','first':False,'stage':True},201)
         a.api('DELETE',f'/projects/transfer-source/sessions/{sessions[1]}')
+        # An interrupted source goal must be portable without transferring its claim.
+        goal = dict(schema_version=1, revision=3, generation=2, status="paused",
+            objective="finish report", criteria="verified", evidence="step one", next_step="review",
+            reason="stopped", rounds=3, tokens=8, token_budget=1200, running=False,
+            run="", interrupted_run="a"*32, epoch="before", anchor=4, agent_run=1,
+            member=0, idle_rounds=1, new_evidence=True, finish_requested=False,
+            block_requested=False, recovery_checked=False)
+        (a.home/'sessions/transfer-source'/sid/'goal.json').write_text(json.dumps(goal),encoding='utf-8')
+        def check_goal(project_id, session_id):
+            item=json.loads((b.home/'sessions'/project_id/session_id/'goal.json').read_text(encoding='utf-8'))
+            assert item['status']=='paused' and not item['running'] and not item['interrupted_run']
+            for field in ('objective','evidence','criteria','next_step','rounds','tokens','token_budget'):
+                assert item[field]==goal[field], field
         memory=a.home/'memory/projects/transfer-source';memory.mkdir(parents=True,exist_ok=True)
         (memory/'MEMORY.md').write_text('# Project memory\n- keep.md\n',encoding='utf-8')
         (memory/'keep.md').write_text('Preserve project facts.',encoding='utf-8')
@@ -233,6 +246,7 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
         single_id,single=transfer('session')
         assert (b.home/'sessions/default'/single['destination_session_id']/'snapshot.json').is_file()
         copied=json.loads((b.home/'sessions/default'/single['destination_session_id']/'draft.json').read_text(encoding='utf-8'))
+        check_goal('default',single['destination_session_id'])
         assert copied['text']=='Preserve unsent 草稿'
         queue=b.api('GET',f"/projects/default/sessions/{single['destination_session_id']}/queue")
         assert 'Do not automatically execute' in json.dumps(queue),queue
@@ -251,6 +265,7 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
         assert hashlib.sha256((target/'large.bin').read_bytes()).digest()==hashlib.sha256((workspace/'large.bin').read_bytes()).digest()
         received=b.api('GET','/sessions')['items'];received=[s for s in received if s['project_id']==project['destination_project_id']]
         assert len(received)==2 and {s['status'] for s in received}=={'active','trash'},received
+        check_goal(project['destination_project_id'],next(s['id'] for s in received if s['status']=='active'))
         assert (b.home/'memory/projects'/project['destination_project_id']/'keep.md').read_bytes()==(memory/'keep.md').read_bytes()
         assert source_before=={p.relative_to(a.home/'sessions/transfer-source').as_posix():p.read_bytes()
             for p in (a.home/'sessions/transfer-source').rglob('*') if p.is_file() and p.name!='.runtime.lock'}
