@@ -91,6 +91,10 @@
         <span data-i18n="shell.newTask">新建任务</span>
         <kbd>Ctrl N</kbd>
       </button>
+      <button class="sidebar-link" id="open-task-center" type="button" aria-haspopup="dialog" aria-controls="task-center">
+        <span class="icon" data-icon="activity" aria-hidden="true"></span>
+        <span data-i18n="center.title">任务中心</span><span id="task-center-active" hidden></span>
+      </button>
       <button class="sidebar-link" id="open-schedules" type="button" aria-pressed="false" aria-controls="schedules-workspace">
         <span class="icon" data-icon="clock" aria-hidden="true"></span>
         <span data-i18n="shell.schedules">计划任务</span>
@@ -925,6 +929,18 @@
         <button class="primary-button" type="submit" data-i18n="messageEdit.resend">保存并重新发送</button>
       </footer>
     </form>
+  </dialog>
+
+  <dialog class="app-dialog session-search-dialog" id="task-center" aria-labelledby="center-title">
+    <div class="session-search-card">
+      <header class="session-search-heading">
+        <h2 id="center-title" data-i18n="center.title">任务中心</h2>
+        <small id="center-device"></small>
+        <button type="button" id="center-close" class="icon-button" aria-label="关闭面板" data-i18n-aria-label="shell.closePanel"><span class="icon" data-icon="close" aria-hidden="true"></span></button>
+      </header>
+      <div id="center-status" role="status" hidden></div>
+      <div id="center-items"></div>
+    </div>
   </dialog>
 
   <dialog class="app-dialog session-search-dialog" id="session-search-dialog" aria-labelledby="session-search-title">

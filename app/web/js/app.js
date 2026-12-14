@@ -94,6 +94,7 @@ import { createComposerProfile } from "./features/chat/composer-profile.js";
 import { createComposerAgent, agentLabel } from "./features/chat/composer-agent.js";
 import { createComposerControls, needsModelSetup } from "./features/chat/composer-controls.js";
 import { createTokenMeter } from "./features/chat/token-meter.js";
+import { createTaskCenter } from "./features/tasks/task-center.js";
 import { createTaskDialog } from "./features/tasks/task-dialog.js";
 import { createRecoveryDock } from "./features/chat/recovery-dock.js";
 import { createGoals } from "./features/chat/goals.js";
@@ -860,6 +861,13 @@ export async function boot() {
     detailStore: taskDetailStore,
     previewStore: artifactPreviewStore,
     onChanged: () => void loadRuns(),
+  });
+  createTaskCenter({ runsStore, sessionsStore, projectsStore, tasksStore, runStops,
+    targetState, subscribeTarget, navigation, closeDrawers, openTasks: () => taskDialog.open(),
+    refresh: () => Promise.allSettled([loadRuns(), loadTasks()]),
+    writable: () => !purgeRecovery.isPaused() && !localServiceReconnecting &&
+      (!isRemoteTarget() || (targetState().connected && !targetState().runtimeChanged &&
+        targetState().selected.mode === "control")),
   });
   let promptQueue;
   function sessionContinuing(projectId, sessionId) {

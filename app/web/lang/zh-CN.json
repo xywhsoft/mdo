@@ -1,4 +1,11 @@
 {
+  "center.title": "任务中心",
+  "center.wait": "等待与重试",
+  "center.recent": "最近结束",
+  "center.background": "后台任务",
+  "center.empty": "当前设备暂无任务",
+  "center.stale": "暂时无法同步，以下为上次读取的状态。",
+  "center.loading": "正在读取任务…",
   "mcpQuick.pasteCommand": "粘贴启动命令",
   "mcpQuick.importBindings": "导入变量和环境文件",
   "mcpQuick.importVars": "变量值（JSON 对象，按变量名称填写）",

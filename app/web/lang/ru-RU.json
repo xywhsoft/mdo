@@ -1,4 +1,11 @@
 {
+  "center.title": "Центр задач",
+  "center.wait": "Ожидание и повторы",
+  "center.recent": "Недавно завершены",
+  "center.background": "Фоновые задачи",
+  "center.empty": "На устройстве пока нет задач",
+  "center.stale": "Синхронизация недоступна. Показаны последние данные.",
+  "center.loading": "Загрузка задач…",
   "mcpQuick.pasteCommand": "Вставить команду запуска",
   "mcpQuick.importBindings": "Переменные и файл окружения",
   "mcpQuick.importVars": "Значения переменных (объект JSON с именами переменных)",

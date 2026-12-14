@@ -1,4 +1,11 @@
 {
+  "center.title": "Task center",
+  "center.wait": "Waiting and retrying",
+  "center.recent": "Recently finished",
+  "center.background": "Background tasks",
+  "center.empty": "No tasks on this device",
+  "center.stale": "Sync unavailable. Showing last known status.",
+  "center.loading": "Loading tasks…",
   "mcpQuick.pasteCommand": "Paste a launch command",
   "mcpQuick.importBindings": "Import variables and environment file",
   "mcpQuick.importVars": "Variable values (JSON object keyed by variable name)",

@@ -2301,3 +2301,16 @@ select:focus-visible,
   gap: .5rem;
   overflow-wrap: anywhere;
 }
+
+#task-center-active { margin-inline-start: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+#center-device { margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 45%; }
+#center-device, #center-items h3, #center-status { color: var(--muted); font-size: 12px; font-weight: 400; }
+#center-status { padding: 10px 20px; }
+#center-items { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 14px; }
+#center-items h3 { margin: 16px 10px 5px; }
+.center-row { display: flex; align-items: center; gap: 6px; }
+.center-row .session-search-result { min-width: 0; flex: 1; }
+.center-row .center-stop { color: var(--muted); border: 0; background: transparent; padding: 8px; cursor: pointer; }
+.center-row .center-stop:hover { color: var(--danger); }
+.center-row .center-stop:disabled { opacity: .55; cursor: default; }
+.center-row[data-kind="waiting"] small { color: var(--warning); }
