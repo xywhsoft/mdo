@@ -18,7 +18,7 @@ export function goalStateKey(goal) {
     goal.resume_pending ? "recovery.continuing" : "goal.state.active");
 }
 
-export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = () => {} }) {
+export function createGoals({ ensureSession, canWrite, onChanged, onStateChange, onFeedback = () => {} }) {
   const find = id => document.getElementById(id);
   const bar = find("goal-bar"), dialog = find("goal-dialog"), form = find("goal-form");
   const summary = find("goal-summary"), status = find("goal-status"), toggle = find("goal-toggle");
@@ -64,6 +64,7 @@ export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = (
       detail(evidence, "");
       detail(next, "");
     }
+    onStateChange?.();
   }
 
   function load() {
@@ -73,7 +74,7 @@ export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = (
     const owner = { controller, promise: null };
     const current = version;
     owner.promise = api.get(path, { signal: controller.signal }).then(result => {
-      if (version !== current) return null;
+      if (version !== current || reader !== owner) return null;
       snapshot = result;
       render();
       return snapshot;
@@ -82,8 +83,10 @@ export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = (
     return owner.promise;
   }
 
+  const goalPath = (project, session) => session ?
+    `/projects/${resourceId(project, "project")}/sessions/${resourceId(session, "session")}/goal` : "";
   function select(project, session, device = target) {
-    const selected = session ? `/projects/${resourceId(project, "project")}/sessions/${resourceId(session, "session")}/goal` : "";
+    const selected = goalPath(project, session);
     if (path === selected && target === device) { render(); return; }
     ++version;
     path = selected;
@@ -105,6 +108,7 @@ export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = (
       throw new Error(t("goal.changed"));
     const selected = path;
     reader?.controller.abort();
+    reader = null;
     saving = true;
     render();
     try {
@@ -175,6 +179,23 @@ export function createGoals({ ensureSession, canWrite, onChanged, onFeedback = (
 
   return {
     select,
+    current: (project, session) => path && path === goalPath(project, session) ?
+      { ...snapshot?.data, saving } : null,
+    async resume(project, session) {
+      if (!path || path !== goalPath(project, session)) throw new Error(t("goal.changed"));
+      const owner = version;
+      const baseline = snapshot;
+      // Stop can commit while an earlier read still reports an active goal.
+      reader?.controller.abort();
+      reader = null;
+      const latest = await load();
+      if (owner !== version || !latest) throw new Error(t("goal.changed"));
+      if (latest.data.status === "active") return;
+      if (["none", "complete"].includes(latest.data.status)) throw new Error(t("goal.changed"));
+      if (baseline && baseline.data.status !== "active" &&
+          baseline.data.generation !== latest.data.generation) throw new Error(t("goal.changed"));
+      await apply({ action: "resume" }, latest);
+    },
     active: () => snapshot?.data.status === "active",
     refresh: () => load().catch(() => {}),
     async command(raw, scope) {

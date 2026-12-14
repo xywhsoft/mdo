@@ -320,6 +320,8 @@ typedef struct MdoRecoveryView {
     uint64 LastSequence;
     bool Required;
     bool Interrupted;
+    bool UserStopped;
+    bool GoalContinuation;
     bool StableHistory;
     char Epoch[65];
     char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];

@@ -5,6 +5,7 @@
 #include "profile.h"
 #include "../../include/mdo/tool_catalog.h"
 #include "../../include/mdo/agents.h"
+#include "../../include/mdo/goals.h"
 #include "../../include/mdo/runs.h"
 #include "../../include/mdo/sessions.h"
 
@@ -154,6 +155,7 @@ static bool MdoApiRecoveryInspectHistory(MdoRecoveryView* View)
         if (!MdoSessionEventSnapshotAt(Events, Index, &Event) || Event.AgentDepth != 0u || Event.Source.Member[0]) continue;
         if (Event.Kind == XWORK_EVENT_AGENT_START) {
             Run = Event.RunId; Started = true; Done = Succeeded = Failed = PersistenceFailed = false;
+            View->GoalContinuation = Event.GoalContinuation;
             snprintf(View->GoalRun, sizeof(View->GoalRun), "%s", Event.GoalHostRunId);
         } else if (Started && Event.RunId == Run) {
             if (Event.Kind == XWORK_EVENT_AGENT_DONE) {
@@ -174,10 +176,12 @@ static bool MdoApiRecoveryInspectHistory(MdoRecoveryView* View)
     if (!Page.StableEpoch) return false;
     char Saved[MDO_RUN_ID_CAPACITY];
     bool Stopped, Shutdown;
-    if (!MdoRunRestartRead(Session->ProjectId, Session->Id, Saved, &Stopped, &Shutdown) || Stopped) {
+    if (!MdoRunRestartRead(Session->ProjectId, Session->Id, Saved, &Stopped, &Shutdown)) {
         xrtClearError();
         return false;
     }
+    View->UserStopped = Stopped;
+    if (Stopped) return false;
     /* A saved execution survives clean shutdown, whose cancellation also
      * writes AGENT_DONE. An explicit Stop persists a separate disposition. */
     if (Saved[0]) return (!Done || (Shutdown && !Succeeded)) && (!Failed || PersistenceFailed);
@@ -289,6 +293,9 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* V
         MdoApiValueSetBool(Data, "resume_required", View->Required) &&
         MdoApiValueSetBool(Data, "continue_pending", ContinuePending) &&
         MdoApiValueSetBool(Data, "service_interrupted", View->Interrupted) &&
+        MdoApiValueSetBool(Data, "user_stopped", View->UserStopped) &&
+        MdoApiValueSetBool(Data, "goal_owned", View->GoalContinuation ||
+            MdoGoalOwnsTurn(SessionInfo->ProjectId, SessionInfo->Id, View->GoalRun)) &&
         MdoApiValueSetBool(Data, "automatic_resume", AllRead && View->Interrupted) &&
         MdoApiValueSetString(Data, "history_epoch", View->Epoch) &&
         MdoApiValueSetUInt(Data, "total", Count) &&

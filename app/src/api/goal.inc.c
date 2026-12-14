@@ -541,6 +541,19 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     if (Changed) MdoGoalChanged();
 }
 
+/* A prompt can create or update a goal during an ordinary run. Merely
+ * having the goal tool available does not make that run a goal round. */
+bool MdoGoalOwnsTurn(const char* Project, const char* Session, const char* RunId)
+{
+    if (!g_MdoQueueLock || !RunId || !RunId[0]) return false;
+    MdoGoal Goal;
+    xrtMutexLock(g_MdoQueueLock);
+    bool Owns = MdoGoalRead(Project, Session, &Goal) &&
+        (!strcmp(Goal.Run, RunId) || !strcmp(Goal.InterruptedRun, RunId));
+    xrtMutexUnlock(g_MdoQueueLock);
+    return Owns;
+}
+
 bool MdoGoalPauseForStop(const char* Project, const char* Session, const char* RunId)
 {
     MdoGoal Goal;

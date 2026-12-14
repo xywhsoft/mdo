@@ -178,7 +178,7 @@ const API_ERROR_COPY = Object.freeze({
   revision_conflict: ["error.revisionConflict",
     "内容已在其他窗口更新，请刷新后重试。"],
   recovery_state_conflict: ["error.recoveryConflict",
-    "中断状态已经变化，请核对刷新后的调用再决定。"],
+    "任务状态已变化，请刷新后继续。"],
   recovery_resume_unconfirmed: ["error.recoveryResumeUnconfirmed",
     "暂时无法确认任务是否已继续。请恢复连接后查看运行状态，再决定是否重试；已有对话内容会保留。"],
   recovery_abandon_unconfirmed: ["error.recoveryAbandonUnconfirmed",

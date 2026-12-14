@@ -72,7 +72,7 @@ import { createNewTaskController, taskTitle } from "./features/chat/new-task-con
 import { createNewTaskComposerFocus } from "./features/chat/new-task-composer-focus.js";
 import { imageNames } from "./features/chat/image-names.js";
 import { createComposerImages, unsupportedModelError } from "./features/chat/composer-images.js";
-import { renderComposerAction } from "./features/chat/composer-action.js";
+import { composerContinuation, renderComposerAction } from "./features/chat/composer-action.js";
 import { createComposerProject } from "./features/chat/composer-project.js";
 import { createImagePreview } from "./features/chat/image-preview.js";
 import { createSlashCommands } from "./features/chat/slash-commands.js";
@@ -1048,6 +1048,7 @@ export async function boot() {
     canWrite: () => !purgeRecovery.isPaused() && !localServiceReconnecting &&
       (!isRemoteTarget() || (targetState().connected && targetState().selected.mode === "control")),
     onChanged: () => void loadRuns(),
+    onStateChange: () => { if (recoveryDock) syncRecoveryAction(); },
   });
   const executeApplicationActions = async (receipt, scope) => {
       const version = routeVersion;
@@ -1533,7 +1534,15 @@ export async function boot() {
     ...conversationDocks.recovery,
     store: recoveryStore,
     onStateChange: syncRecoveryAction,
-    isContinuing: data => sessionContinuing(data?.project_id, data?.session_id),
+    isContinuing: data => {
+      if (!data?.session_id || activeRun) return true;
+      const { managed, paused, items } = promptQueue.snapshot(data.project_id, data.session_id);
+      const head = items.find(item => item.state !== "cancelled");
+      // A queued follow-up is not itself a running turn. Only an actual
+      // dispatch or steering handoff should suppress a manual continuation.
+      return managed && !paused && (head?.state === "sending" ||
+        head?.priority && head.state === "pending" && !data.user_stopped);
+    },
     onResume: (run, owner) => {
       const ownsView = recoveryMatchesWorkspace(owner, navigation.get());
       if (ownsView) {
@@ -1676,28 +1685,20 @@ export async function boot() {
   window.addEventListener("pagehide", () => { submissionCoordinator.destroy(); submissionTimeline.destroy(); }, { once: true });
 
   function composerRecovery() {
-    if (!sessionWritable) return null;
-    if (activeRun) {
-      if (!activeRun.user_stopped || activeRun.goal_continuation) return null;
-      const pending = activeRun.continue_pending || continuationRequest?.id === activeRun.id;
-      return { schedule: true, ready: !pending, busy: pending };
-    }
-    const selected = navigation.get();
+    const route = navigation.get();
+    if (!sessionWritable || !route.sessionId || route.view !== "workspace" || !recoveryDock) return null;
+    const { projectId, sessionId } = route;
+    const matches = record => recoveryMatchesWorkspace(record, route);
     const data = recoveryStore.get().data;
-    if (recoveryMatchesWorkspace(data, selected) && data.continue_pending)
-      return { ready: false, busy: true };
-    if (recoveryMatchesWorkspace(stoppedRecoveryOwner, selected)) {
-      if (stoppedRecoveryOwner.continue_pending || continuationRequest?.id === stoppedRecoveryOwner.id)
-        return { ready: false, busy: true };
-      if (stoppedRecoveryRequest === stoppedRecoveryOwner)
-        return { checking: true, ready: false, busy: true };
-      if (data?.inspection_id > stoppedRecoveryOwner.inspection &&
-          recoveryMatchesWorkspace(data, selected) && recoveryDock?.action())
-        return recoveryDock.action();
-      if (!stoppedRecoveryOwner.resume) return null;
-      return { checking: recoveryStore.isPending(), ready: true, busy: false, inspect: true };
-    }
-    return recoveryMatchesWorkspace(data, selected) ? recoveryDock?.action() : null;
+    const released = matches(stoppedRecoveryOwner) ? stoppedRecoveryOwner : null;
+    return composerContinuation({
+      run: activeRun, released, data: matches(data) ? data : null,
+      turn: matches(data) ? recoveryDock.action() : null,
+      goal: goals.current(projectId, sessionId),
+      queue: promptQueue.snapshot(projectId, sessionId),
+      submitting: matches(continuationRequest),
+      inspecting: matches(stoppedRecoveryRequest),
+    });
   }
 
   function selectedModelHandoff() {
@@ -1758,7 +1759,7 @@ export async function boot() {
     const pending = !activeRun && !recovery && submissionTimeline?.pending().find(row =>
       !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error);
     const handoff = selectedModelHandoff();
-    const wait = runStorageWaitKey(activeRun) || modelWaitKey(activeRun?.execution_state);
+    const wait = !recovery && (runStorageWaitKey(activeRun) || modelWaitKey(activeRun?.execution_state));
     runStatus.dataset.state = handoff || pending || recovery?.busy || recovery?.checking || wait ? "preparing" : recovery ? "cancelled" : shown.state;
     writeUiText(runStatus.lastElementChild, handoff ? uiMessage("profile.switching") : pending
       ? uiMessage(pending.displayPhase === "stopping" ? "submission.stopping" :
@@ -1788,13 +1789,13 @@ export async function boot() {
       !run && observeRun.isRetired(previousRun));
     if (activeRun) stoppedRecoveryOwner = null;
     else if (released && recoveryMatchesWorkspace(previousRun, navigation.get())) {
-      const mayContinue = run?.resume_required ?? (run?.state !== "succeeded" &&
-        (previousRun.cancel_requested || run?.state === "cancelled"));
+      const mayContinue = run?.resume_required ?? (run?.state !== "succeeded");
       stoppedRecoveryOwner = { ...previousRun, ...run, resume: mayContinue,
         inspection: recoveryStore.get().data?.inspection_id ?? 0 };
       // Live resource reads can finish before the run releases the session.
       // Inspect again using the now-authoritative terminal run state.
       void loadRecovery({ retry: true });
+      void goals.refresh();
     }
     timelineView.refresh();
     if (wasActive !== Boolean(activeRun) || previousStorageWait !== runStorageWaitKey(activeRun)) promptQueue.render();
@@ -2938,7 +2939,7 @@ export async function boot() {
     // The stop is already acknowledged. Failed background refreshes must not
     // convert it back into a failed stop or replay the cancellation.
     void Promise.allSettled([loadTasks(), loadRuns(),
-      ...(stillSelected() ? [refreshSelectedTimeline(),
+      ...(stillSelected() ? [goals.refresh(), refreshSelectedTimeline(),
         ...(terminalState(run) ? [loadRecovery()] : [])] : [])])
       .then(() => { if (stillSelected() && terminalState(run)) void dispatchQueued(); });
   }
@@ -3017,7 +3018,29 @@ export async function boot() {
 
   async function resumeWithSelectedModel() {
     if (modelHandoff || navigation.get().view !== "workspace") return;
-    if (activeRun && composerRecovery()?.schedule) {
+    const action = composerRecovery();
+    if (!action?.ready) return;
+    if (action.goal || action.queue) {
+      const { projectId, sessionId } = navigation.get();
+      const owner = { project_id: projectId, session_id: sessionId };
+      const origin = promptQueue.stamp();
+      continuationRequest = owner;
+      syncRecoveryAction();
+      try {
+        if (action.goal) await goals.resume(projectId, sessionId);
+        else await promptQueue.resume(projectId, sessionId);
+        if (origin === promptQueue.stamp()) queueBlocked.unblock(projectId + "/" + sessionId);
+      } catch (error) {
+        if (origin === promptQueue.stamp() && recoveryMatchesWorkspace(owner, navigation.get()) &&
+            error?.name !== "AbortError") showComposerError(error);
+      } finally {
+        if (continuationRequest === owner) continuationRequest = null;
+        syncRecoveryAction();
+        void loadRuns();
+      }
+      return;
+    }
+    if (activeRun && action.schedule) {
       const owner = activeRun;
       const origin = promptQueue.stamp();
       const ownsView = () => origin === promptQueue.stamp() && recoveryMatchesWorkspace(owner, navigation.get()) &&
@@ -3041,9 +3064,11 @@ export async function boot() {
       }
       return;
     }
-    if (composerRecovery()?.inspect) {
-      const owner = stoppedRecoveryOwner;
-      const stillStopped = () => stoppedRecoveryOwner === owner && !activeRun &&
+    if (action.inspect) {
+      const released = stoppedRecoveryOwner;
+      const owner = released ?? recoveryStore.get().data;
+      const origin = promptQueue.stamp();
+      const stillStopped = () => origin === promptQueue.stamp() && stoppedRecoveryOwner === released && !activeRun &&
         recoveryMatchesWorkspace(owner, navigation.get());
       stoppedRecoveryRequest = owner;
       syncRecoveryAction();
@@ -3058,7 +3083,9 @@ export async function boot() {
         if (stoppedRecoveryRequest === owner) stoppedRecoveryRequest = null;
         syncRecoveryAction();
       }
-      if (!stillStopped() || composerRecovery()?.inspect) return;
+      const checked = composerRecovery();
+      if (!stillStopped() || !checked?.ready || checked.inspect) return;
+      if (checked.goal || checked.queue) return resumeWithSelectedModel();
     }
     const expected = continuationProfile();
     if (!expected) return;

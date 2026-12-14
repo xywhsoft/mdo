@@ -404,6 +404,8 @@ def check(host):
                              "Stop released the next queued message")
                     assert len(calls) == before + 1, calls[before:]
 
+                    info = call("GET", stopped + "/recovery")[0]["data"]
+                    assert info["user_stopped"] and info["goal_owned"] and info["resume_required"], info
                     resume(stopped)
                     wait_for(lambda: state(stopped, "budget_limited"), "Goal did not continue the stopped model request")
                     wait_for(lambda: any(text == pending_text for text, _ in calls[before:]),
@@ -424,6 +426,8 @@ def check(host):
                     call("DELETE", "/runs/" + run["id"])
                     paused = wait_for(lambda: state(stopped_forbidden, "paused"), "403 goal did not pause")
                     assert paused["tokens"] == 15, paused
+                    info = call("GET", stopped_forbidden + "/recovery")[0]["data"]
+                    assert info["user_stopped"] and info["goal_owned"] and info["resume_required"], info
                     _, headers = call("GET", stopped_forbidden + "/goal")
                     call("PUT", stopped_forbidden + "/goal",
                          {"action": "edit", "objective": paused["objective"], "token_budget": 30}, etag=headers["etag"])

@@ -58,6 +58,8 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
         MdoApiValueSetBool(Item, "terminal", Info->Terminal) &&
         MdoApiValueSetBool(Item, "finishing", Info->Finishing) &&
         MdoApiValueSetBool(Item, "user_stopped", Info->UserStopped) &&
+        (!Info->UserStopped || Info->Terminal || MdoApiValueSetBool(Item, "goal_owned",
+            Info->GoalContinuation || MdoGoalOwnsTurn(Info->ProjectId, Info->SessionId, Info->Id))) &&
         MdoApiValueSetBool(Item, "continue_pending", Info->ContinuePending) &&
         MdoApiValueSetBool(Item, "continue_blocked", Info->ContinueBlocked) &&
         MdoApiValueSetUInt(Item, "continue_revision", Info->ContinueRevision) &&

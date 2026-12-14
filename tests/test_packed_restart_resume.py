@@ -13,7 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from test_packed_home_lease import ROOT, release_packed_copies, request, site, start, stop, wait_bootstrap
-from test_packed_queue_start_recovery import configure_model
+from test_packed_queue_start_recovery import configure_model, raw_request
 
 
 def wait(predicate, description, seconds=15):
@@ -26,9 +26,10 @@ def wait(predicate, description, seconds=15):
     raise AssertionError(description)
 
 
-def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, start_new=False, stop_first=False,
+def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, start_new=False, stop_first=False, goal=False,
                         new_text="Start a new turn instead"):
     action = "stop-new-turn" if stop_first and start_new else "stop-resume" if stop_first else "new-turn" if start_new else "resume"
+    if goal: action = "goal-" + action
     script = base / f"{action}.js"
     script.write_text("""
       addEventListener("DOMContentLoaded", () => {
@@ -37,8 +38,10 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
         const originalFetch = window.fetch;
         window.fetch = async (url, options) => {
           const response = await originalFetch(url, options);
+          if (IS_GOAL && options?.method === "PUT" && String(url).endsWith("/goal") &&
+              JSON.parse(options.body).action === "resume" && response.ok) acknowledged = true;
           const route = START_NEW ? "/queue" : /\\/(resume|continue)$/.exec(String(url))?.[0];
-          if (options?.method === "POST" && route && String(url).endsWith(route) && response.ok)
+          if (!IS_GOAL && options?.method === "POST" && route && String(url).endsWith(route) && response.ok)
             acknowledged = true;
           return response;
         };
@@ -79,7 +82,7 @@ def continue_in_browser(browser: Path, base: Path, port: int, path: str, *, star
           }, 25);
         }, 50);
       });
-    """.replace("START_NEW", json.dumps(start_new)).replace("STOP_FIRST", json.dumps(stop_first))
+    """.replace("IS_GOAL", json.dumps(goal)).replace("START_NEW", json.dumps(start_new)).replace("STOP_FIRST", json.dumps(stop_first))
        .replace("NEW_TEXT", json.dumps(new_text)), encoding="utf-8")
     command = ["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser),
         str(base / f"chrome-{action}"), f"http://127.0.0.1:{port}/#{path}", "1400",
@@ -102,6 +105,8 @@ def check(packed: Path, browser: Path | None = None):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             messages = data["messages"]
             prompt = next(str(row.get("content")) for row in reversed(messages) if row["role"] == "user")
+            if "Composer stopped goal fixture" in prompt:
+                prompt = "Composer stopped goal fixture"
             with lock:
                 seen = history.setdefault(prompt, [])
                 seen.append(messages)
@@ -112,7 +117,8 @@ def check(packed: Path, browser: Path | None = None):
             if prompt == "queued original" and count == 1:
                 tool = ("saved-read", "read", {"path": "proof.txt"})
             if ((prompt in {"standalone original", "replace original", "legacy original", "explicit stop", "composer stop fixture",
-                            "scheduled continue", "persisted continue", "abandon with held queue"} and count == 1) or
+                            "scheduled continue", "persisted continue", "abandon with held queue",
+                            "Composer stopped goal fixture"} and count == 1) or
                     (prompt == "queued original" and count == 2)):
                 gate.wait(30)
             if prompt == "queued original" and count == 3:
@@ -186,6 +192,21 @@ def check(packed: Path, browser: Path | None = None):
                 wait(lambda: calls("composer stop fixture") == 1, "The live run did not start")
                 continue_in_browser(browser, base, port, live, stop_first=True)
                 wait(lambda: calls("composer stop fixture") == 2, "The triangle did not continue the stopped run")
+                goal = session("Continue a stopped goal before its queued messages")
+                endpoint = "/api/v1" + goal + "/goal"
+                status, headers, _ = raw_request(port, "GET", endpoint)
+                assert status == 200
+                objective = "Composer stopped goal fixture"
+                status, _, raw = raw_request(port, "PUT", endpoint, headers={
+                    "Content-Type": "application/json", "If-Match": headers["etag"]},
+                    body=json.dumps({"action": "create", "objective": objective, "token_budget": 60}).encode())
+                assert status == 200, raw
+                wait(lambda: calls(objective) == 1, "Goal did not start")
+                enqueue(goal, "8", "Follow the resumed goal")
+                continue_in_browser(browser, base, port, goal, goal=True, stop_first=True)
+                wait(lambda: calls("Follow the resumed goal") == 1, "Queue did not follow the goal")
+                assert calls(objective) == 2, calls(objective)
+                assert call("GET", goal + "/goal")["status"] == "budget_limited"
                 with_queue = session("Send new input ahead of held queue")
                 run(with_queue, "abandon with held queue")
                 wait(lambda: calls("abandon with held queue") == 1, "The replacement fixture did not start")
@@ -283,7 +304,9 @@ def check(packed: Path, browser: Path | None = None):
             assert not call("GET", queued + "/queue")["items"]
             recovery = call("GET", standalone + "/recovery")
             assert recovery["resume_required"] and not recovery["items"]
-            assert not call("GET", stopped + "/recovery")["service_interrupted"]
+            stop_info = call("GET", stopped + "/recovery")
+            assert not stop_info["service_interrupted"] and stop_info["user_stopped"]
+            assert stop_info["resume_required"] and not stop_info["goal_owned"]
             if browser:
                 continue_in_browser(browser, base, port, standalone)
                 wait(lambda: calls("standalone original") == 2, "The composer button did not resume the task")
