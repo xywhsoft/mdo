@@ -135,6 +135,7 @@ static xllm_response *Response(const char *text) {
     response->eFinish = XLLM_FINISH_STOP;
     response->uHttpStatus = 200u;
     response->tUsage.uInputTokens = 40u;
+    response->tUsage.uCachedInputTokens = 23u;
     response->tUsage.uOutputTokens = 8u;
     response->tUsage.uTotalTokens = 48u;
     if (response->sContent == NULL || response->sModel == NULL ||
@@ -1075,7 +1076,11 @@ def main() -> int:
         prefix_fork_calls = {event["source_event_id"]: event
                              for event in prefix_fork_events if event["kind"] == 4}
         assert full_fork_calls and prefix_fork_calls
-        assert all(event["schema_version"] == 12 and event["model_id"] and
+        for row in [*full_fork_calls.values(), *prefix_fork_calls.values()]:
+            assert row["model_usage"]["cached_input_tokens"] == 23
+            assert row["model_usage"]["user_estimate"] > 0
+            assert row["model_usage"]["tools_estimate"] > 0
+        assert all(event["schema_version"] == 13 and event["model_id"] and
                    event["context_window_tokens"] > 0
                    for event in full_fork_calls.values())
         assert all((event["model_id"], event["context_window_tokens"]) ==
@@ -1095,7 +1100,7 @@ def main() -> int:
         assert invalid_events == 0
         assert all(event["session_id"] == source_path.parent.name for event in events)
         model_events = [event for event in events if event.get("input_tokens")]
-        assert model_events and all(event["schema_version"] == 12 and
+        assert model_events and all(event["schema_version"] == 13 and
                                     event["model_id"] and
                                     event["context_window_tokens"] > 0
                                     for event in model_events)

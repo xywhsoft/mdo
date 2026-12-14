@@ -9,7 +9,7 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/models.h"
 
-#define MDO_SESSION_EVENT_SCHEMA 12u
+#define MDO_SESSION_EVENT_SCHEMA 13u
 #define MDO_SESSION_EVENT_RECORD_LIMIT (96u * 1024u)
 #define MDO_SESSION_EVENT_TEXT_LIMIT (64u * 1024u)
 #define MDO_SESSION_EVENT_METADATA_LIMIT 4096u
@@ -48,6 +48,7 @@ struct MdoSessionEventBridge {
     char ModelId[MDO_SESSION_IDENTITY_CAPACITY];
     uint64 ContextWindowTokens;
     MdoSessionEventSource Source;
+    MdoModelInputEstimate Estimate; /* only while writing under Bridge->Lock */
     char Path[MDO_SESSION_PATH_CAPACITY];
     uint64 NextEventId;
     xwork_event_fn UserEvent;
@@ -349,6 +350,20 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
         if (!MdoEventsObjectTake(Object, "context", Usage)) goto done;
     }
     if (Event->eKind == XWORK_EVENT_MODEL_DONE) {
+        const MdoModelInputEstimate* Parts = &Bridge->Estimate;
+        xvalue* Usage = xrtValueObject();
+        if (!Usage ||
+            !MdoEventsObjectTake(Usage, "cached_input_tokens", xrtValueUInt(Event->tUsage.uCachedInputTokens)) ||
+            !MdoEventsObjectTake(Usage, "cache_write_tokens", xrtValueUInt(Event->tUsage.uCacheWriteTokens)) ||
+            !MdoEventsObjectTake(Usage, "reasoning_tokens", xrtValueUInt(Event->tUsage.uReasoningTokens)) ||
+            !MdoEventsObjectTake(Usage, "system_estimate", xrtValueUInt(Parts->System)) ||
+            !MdoEventsObjectTake(Usage, "user_estimate", xrtValueUInt(Parts->User)) ||
+            !MdoEventsObjectTake(Usage, "assistant_estimate", xrtValueUInt(Parts->Assistant)) ||
+            !MdoEventsObjectTake(Usage, "results_estimate", xrtValueUInt(Parts->Results)) ||
+            !MdoEventsObjectTake(Usage, "tools_estimate", xrtValueUInt(Parts->Tools))) {
+            xrtValueRelease(Usage); goto done;
+        }
+        if (!MdoEventsObjectTake(Object, "model_usage", Usage)) goto done;
         xvalue* Timing = xrtValueObject();
         if (!Timing || !MdoEventsObjectTake(Timing, "first_byte_ms", xrtValueUInt(Event->tDiagnostics.uTimeToFirstByteMs)) ||
             !MdoEventsObjectTake(Timing, "first_token_ms", xrtValueUInt(Event->tDiagnostics.uFirstTokenMs)) ||
@@ -600,6 +615,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     if (Root && xrtValueObjectGet(Root, xrtStrView("goal_host_run_id"))) --FieldCount;
     const xvalue* RequestBytes = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_request_bytes"));
     if (RequestBytes) --FieldCount;
+    const xvalue* UsageDetails = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_usage"));
+    if (UsageDetails) --FieldCount;
     if ( Root == NULL || xrtValueType(Root) != XVALUE_OBJECT ||
          (FieldCount != 25u && FieldCount != 28u &&
           FieldCount != 29u && FieldCount != 31u &&
@@ -727,6 +744,20 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         Result->Info.ModelHttpStatus = (uint32)HttpStatus;
         Result->Info.ModelAttempts = (uint32)Attempts;
     } else if (FieldCount == 37u) goto done;
+    if ((UsageDetails != NULL) != (Schema >= 13u && Kind == (uint64)XWORK_EVENT_MODEL_DONE)) goto done;
+    if (UsageDetails) {
+        MdoModelInputEstimate* Parts = &Result->Info.InputEstimate;
+        if (xrtValueCount(UsageDetails) != 8u ||
+            !MdoEventsValueUInt(UsageDetails,"cached_input_tokens",&Result->Info.CachedInputTokens) ||
+            !MdoEventsValueUInt(UsageDetails,"cache_write_tokens",&Result->Info.CacheWriteTokens) ||
+            !MdoEventsValueUInt(UsageDetails,"reasoning_tokens",&Result->Info.ReasoningTokens) ||
+            !MdoEventsValueUInt(UsageDetails,"system_estimate",&Parts->System) ||
+            !MdoEventsValueUInt(UsageDetails,"user_estimate",&Parts->User) ||
+            !MdoEventsValueUInt(UsageDetails,"assistant_estimate",&Parts->Assistant) ||
+            !MdoEventsValueUInt(UsageDetails,"results_estimate",&Parts->Results) ||
+            !MdoEventsValueUInt(UsageDetails,"tools_estimate",&Parts->Tools)) goto done;
+        Result->Info.HasModelUsage = true;
+    }
     const xvalue* Timing = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_timing"));
     if (Timing && (Schema < 10u || Kind != (uint64)XWORK_EVENT_MODEL_DONE || xrtValueCount(Timing) != 3u ||
         !MdoEventsValueUInt(Timing,"first_byte_ms",&Result->Info.ModelFirstByteMs) ||
@@ -1106,6 +1137,9 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         Event.tUsage.uInputTokens = Entry.Info.InputTokens;
         Event.tUsage.uOutputTokens = Entry.Info.OutputTokens;
         Event.tUsage.uTotalTokens = Entry.Info.TotalTokens;
+        Event.tUsage.uCachedInputTokens = Entry.Info.CachedInputTokens;
+        Event.tUsage.uCacheWriteTokens = Entry.Info.CacheWriteTokens;
+        Event.tUsage.uReasoningTokens = Entry.Info.ReasoningTokens;
         Event.bSuccess = Entry.Info.Success;
         Event.bEffectApplied = Entry.Info.EffectApplied;
         Event.bTextTruncated = Entry.Info.TextTruncated;
@@ -1130,8 +1164,10 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
             Event.tDiagnostics.uRetryAfterMs = Entry.Info.ModelRetryAfterMs;
             Event.tDiagnostics.uRequestBytes = Entry.Info.ModelRequestBytes;
         }
+        Bridge->Estimate = Entry.Info.InputEstimate;
         Json = MdoEventsRecord(Bridge, Bridge->NextEventId, &Event,
             Entry.Info.ModelId, Entry.Info.ContextWindowTokens, &Entry.Info.Source, &JsonSize);
+        memset(&Bridge->Estimate,0,sizeof(Bridge->Estimate));
         MdoEventsOwnedUnit(&Entry);
         if ( Json == NULL ) {
             MdoEventsError(Error, XWORK_ERROR_OUT_OF_MEMORY,
@@ -1650,6 +1686,12 @@ void MdoSessionEventBridgePendingClear(MdoSessionEventBridge* Bridge,
 
 bool MdoSessionEventBridgeOnEvent(void* Value, const xwork_event* Event)
 {
+    return MdoSessionEventBridgeMeasured(Value, Event, NULL);
+}
+
+bool MdoSessionEventBridgeMeasured(void* Value, const xwork_event* Event,
+    const MdoModelInputEstimate* Estimate)
+{
     MdoSessionEventBridge* Bridge = (MdoSessionEventBridge*)Value;
     MdoSessionDataLease* DataLease;
     xwork_event UserEvent;
@@ -1678,7 +1720,9 @@ bool MdoSessionEventBridgeOnEvent(void* Value, const xwork_event* Event)
             Bridge->SessionId, Bridge->NextEventId, Event->uRunId,
             Bridge->PendingIds, Count);
     }
+    if (Estimate) Bridge->Estimate = *Estimate;
     if ( Ok ) Ok = MdoEventsStreamAppend(Bridge, &UserEvent);
+    if (Estimate) memset(&Bridge->Estimate,0,sizeof(Bridge->Estimate));
     if ( Ok && Event->eKind == XWORK_EVENT_AGENT_START && !Event->uAgentDepth )
         (void)MdoSessionRecordActivity(Bridge->ProjectId, Bridge->SessionId,
             Event->uUserMessageSequence != 0u &&

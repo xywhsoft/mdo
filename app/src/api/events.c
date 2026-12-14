@@ -230,6 +230,27 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetUInt(Item, "model_tool_call_count", Event->ModelToolCallCount) &&
             MdoApiValueSetUInt(Item, "model_http_status", Event->ModelHttpStatus) &&
             MdoApiValueSetUInt(Item, "model_attempts", Event->ModelAttempts);
+    if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE && Event->HasModelUsage) {
+        const MdoModelInputEstimate* Parts = &Event->InputEstimate;
+        xvalue* Usage = xrtValueObject();
+        /* The SDK folds absent counters into zero. Only positive cache
+         * reads establish a known split; never bill missing data as a miss. */
+        Ok = Usage &&
+            MdoApiValueSetUInt(Usage,"system_estimate",Parts->System) &&
+            MdoApiValueSetUInt(Usage,"user_estimate",Parts->User) &&
+            MdoApiValueSetUInt(Usage,"assistant_estimate",Parts->Assistant) &&
+            MdoApiValueSetUInt(Usage,"results_estimate",Parts->Results) &&
+            MdoApiValueSetUInt(Usage,"tools_estimate",Parts->Tools);
+        if (Ok && Event->CachedInputTokens && Event->CachedInputTokens <= Event->InputTokens)
+            Ok = MdoApiValueSetUInt(Usage,"cached_input_tokens",Event->CachedInputTokens) &&
+                 MdoApiValueSetUInt(Usage,"non_cached_input_tokens",Event->InputTokens - Event->CachedInputTokens);
+        if (Ok && Event->CacheWriteTokens)
+            Ok = MdoApiValueSetUInt(Usage,"cache_write_tokens",Event->CacheWriteTokens);
+        if (Ok && Event->ReasoningTokens)
+            Ok = MdoApiValueSetUInt(Usage,"reasoning_tokens",Event->ReasoningTokens);
+        if (Ok) Ok = MdoApiValueSetTake(Item,"model_usage",&Usage);
+        xrtValueRelease(Usage);
+    }
     if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE && Event->SchemaVersion >= 10u) {
         xvalue* Timing = xrtValueObject();
         Ok = Timing && MdoApiValueSetUInt(Timing,"first_byte_ms",Event->ModelFirstByteMs) &&

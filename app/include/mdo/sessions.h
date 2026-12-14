@@ -8,6 +8,13 @@
 /* True only for the managed, idempotent durable display sink. */
 bool MdoSessionEventSinkRetrySafe(xwork_event_fn Sink);
 
+/* Components of the same local preflight estimate, never billed usage. */
+typedef struct MdoModelInputEstimate {
+    uint64 System, User, Assistant, Results, Tools;
+} MdoModelInputEstimate;
+bool MdoSessionEventBridgeMeasured(void* Data, const xwork_event* Event,
+    const MdoModelInputEstimate* Estimate);
+
 #define MDO_SESSION_ID_CAPACITY 33u
 #define MDO_PROJECT_ID_CAPACITY 65u
 #define MDO_SESSION_TITLE_CAPACITY 257u
@@ -216,6 +223,9 @@ typedef struct MdoSessionEventInfo {
     uint64 StreamFirstId, StreamThroughId;
     bool StreamVolatile;
     uint64 ModelRequestBytes;
+    uint64 CachedInputTokens, CacheWriteTokens, ReasoningTokens;
+    MdoModelInputEstimate InputEstimate;
+    bool HasModelUsage;
 } MdoSessionEventInfo;
 
 /* Product bootstrap (or an embedder) initializes MdoProjectLifecycle before

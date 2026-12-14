@@ -125,6 +125,7 @@ void ServiceInit(XS_HostInfo* Host){
     printf("schema8=%u\n",MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed));
     MdoEventsOwnedUnit(&Parsed);xrtFree(Json);xrtValueRelease(Root);
     Plain.eKind=XWORK_EVENT_MODEL_DONE;Plain.sProviderRequestId="timing-request";Plain.sFinishReason="stop";
+    Plain.tUsage.uInputTokens=100u; Plain.tUsage.uCachedInputTokens=67u;
     Plain.tDiagnostics.uTimeToFirstByteMs=123;Plain.tDiagnostics.uFirstTokenMs=456;Plain.tDiagnostics.uTotalDurationMs=789;
     Json=MdoEventsRecord(&Bridge,2,&Plain,"fixture",1000,NULL,&Size);
     bool TimingOk=Json&&MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
@@ -132,8 +133,13 @@ void ServiceInit(XS_HostInfo* Host){
     TimingOk=TimingOk&&Parsed.Info.ModelFirstByteMs==123&&Parsed.Info.ModelFirstTokenMs==456&&Parsed.Info.ModelRequestDurationMs==789&&
         MdoApiSessionEventValueLimit(&Parsed.Info,Bridge.ProjectId,Bridge.SessionId,4096,&ApiTiming)&&
         xrtValueObjectGet(ApiTiming,XRT_STR_LITERAL("model_timing"));
-    xrtValueRelease(ApiTiming);MdoEventsOwnedUnit(&Parsed);
+    uint64 Read=0,NonCached=0;
+    const xvalue* Usage=xrtValueObjectGet(ApiTiming,XRT_STR_LITERAL("model_usage"));
+    TimingOk=TimingOk&&Usage&&MdoEventsValueUInt(Usage,"cached_input_tokens",&Read)&&Read==67u&&
+        MdoEventsValueUInt(Usage,"non_cached_input_tokens",&NonCached)&&NonCached==33u;
+    xrtValueRelease(ApiTiming); MdoEventsOwnedUnit(&Parsed);
     Root=xrtJsonParse(xrtStrViewN(Json,Size));xrtFree(Json);
+    xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_usage"));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_timing"));
     xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(9));
     Json=xrtJsonStringify(Root,false,&Size);

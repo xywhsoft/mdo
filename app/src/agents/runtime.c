@@ -60,6 +60,7 @@ typedef struct MdoAgentInstance {
     MdoModuleAgentInfo Definition;
     MdoAgentResolvedModel Model;
     const xllm_request* CurrentRequest;
+    MdoModelInputEstimate InputEstimate;
     xvalue* Configuration;
     xvalue* ExtensionSettings;
     xvalue* Plan;
@@ -204,9 +205,23 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
     if(Event->eKind==XWORK_EVENT_AGENT_START&&Event->uAgentId&&
         !MdoModuleAgentIdentityBegin(Owner,Event->uAgentId,Owner->ProductProject,Owner->ProductSession))xrtClearError();
     if(Event->eKind==XWORK_EVENT_AGENT_START&&Event->uAgentId)MdoModuleAgentSetMemberContext(NULL,Owner,Event->uAgentId,Owner->Namespace,Owner->MemberId);
+    MdoModelInputEstimate Estimate = {0};
+    bool Measure = Event->eKind == XWORK_EVENT_MODEL_DONE && MdoSessionEventSinkRetrySafe(Forward);
+    if (Measure) {
+        uint64 Thread = xrtThreadCurrentId();
+        xrtMutexLock(Owner->InstanceLock);
+        for (MdoAgentActiveFrame* Frame=Owner->ActiveFrames; Frame; Frame=Frame->Next) {
+            if (Frame->Thread != Thread) continue;
+            Estimate = Frame->Instance->InputEstimate;
+            break;
+        }
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
     bool Ok=!Forward;uint32 Attempt=0;
     while(!Ok){
-        xrtClearError();Ok=Forward(Data,Event);if(Ok)break;
+        xrtClearError();
+        Ok=Measure ? MdoSessionEventBridgeMeasured(Data,Event,&Estimate) : Forward(Data,Event);
+        if(Ok)break;
         /* Only the known, owned bridge promises idempotent display appends.
          * User callbacks may have effects and must not be replayed here. */
         if(!MdoSessionEventSinkRetrySafe(Forward)||xrtErrorKind(xrtGetError())!=XERR_IO)break;
@@ -483,7 +498,7 @@ static void MdoAgentsOwnerReleaseCallback(void* UserData)
 #include "request_media.inc.c"
 
 static bool MdoAgentsApplyPendingModel(MdoAgentOwner*, MdoAgentInstance*, xllm_session*, xwork_error*);
-static xvalue* MdoAgentsRequestPreview(const xllm_request*);
+static xvalue* MdoAgentsMeasuredPreview(const xllm_request*,MdoModelInputEstimate*);
 
 static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
     MdoAgentRoute* Match, const xllm_request* Request,
@@ -652,7 +667,8 @@ static xllm_result MdoAgentsComplete(void* UserData,
         xllm_session_budget Budget;
         xllmSessionBudgetInit(&Budget);
         uint64 Input = 0;
-        xvalue* Preview = MdoAgentsRequestPreview(&RetryRequest);
+        MdoModelInputEstimate Estimate = {0};
+        xvalue* Preview = MdoAgentsMeasuredPreview(&RetryRequest,&Estimate);
         bool Measured = Preview && xllmSessionGetBudget(Owner->LlmSession, &Budget) &&
             MdoAgentConfigNumber(Preview, "estimated_input_tokens", 0, UINT64_MAX, &Input);
         if (!Measured || Input > Budget.uInputBudgetTokens) {
@@ -671,6 +687,7 @@ static xllm_result MdoAgentsComplete(void* UserData,
             xrtMutexLock(Owner->InstanceLock);
             xvalue* Previous = Instance->RequestPreview;
             Instance->RequestPreview = Preview;
+            Instance->InputEstimate = Estimate;
             xrtMutexUnlock(Owner->InstanceLock);
             xrtValueRelease(Previous);
         } else xrtValueRelease(Preview);

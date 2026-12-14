@@ -111,12 +111,19 @@ void ServiceInit(XS_HostInfo* Host) {
     Event.sProviderRequestId="request-fixture"; Event.sFinishReason="stop";
     Event.uHttpStatus=200u; Event.iResponseToolCallCount=2u;
     Event.tDiagnostics.uAttemptCount=3u;
+    Event.tUsage.uInputTokens=200; Event.tUsage.uCachedInputTokens=143;
+    Event.tUsage.uCacheWriteTokens=11; Event.tUsage.uReasoningTokens=5;
+    Bridge.Estimate.System=20;Bridge.Estimate.User=15;Bridge.Estimate.Assistant=9;
+    Bridge.Estimate.Results=101;Bridge.Estimate.Tools=44;
     Json=MdoEventsRecord(&Bridge,8,&Event,"",0,NULL,&Size);
     Good=Json && MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
     printf("model_done_metadata=%u\n",Good && Parsed.Info.SchemaVersion==MDO_SESSION_EVENT_SCHEMA &&
         !strcmp(Parsed.Info.ModelRequestId,"request-fixture") &&
         !strcmp(Parsed.Info.ModelFinishReason,"stop") && Parsed.Info.ModelToolCallCount==2u &&
-        Parsed.Info.ModelHttpStatus==200u && Parsed.Info.ModelAttempts==3u);
+        Parsed.Info.ModelHttpStatus==200u && Parsed.Info.ModelAttempts==3u &&
+        Parsed.Info.HasModelUsage && Parsed.Info.CachedInputTokens==143 && Parsed.Info.CacheWriteTokens==11 &&
+        Parsed.Info.ReasoningTokens==5 && Parsed.Info.InputEstimate.System==20 && Parsed.Info.InputEstimate.User==15 &&
+        Parsed.Info.InputEstimate.Assistant==9 && Parsed.Info.InputEstimate.Results==101 && Parsed.Info.InputEstimate.Tools==44);
     MdoEventsOwnedUnit(&Parsed);
     Root=xrtJsonParse(xrtStrViewN(Json,Size)); xrtFree(Json);
     xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(6));
@@ -125,6 +132,7 @@ void ServiceInit(XS_HostInfo* Host) {
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_tool_call_count"));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_http_status"));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_attempts"));
+    xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_usage"));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_timing"));
     Json=xrtJsonStringify(Root,false,&Size);
     Good=MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
@@ -145,7 +153,7 @@ def main():
         write_site(site)
         (site / 'probe.c').write_text(PROBE, encoding='utf-8')
         output = run_probe(host, site, base / 'home')
-        for expected in ('current=1 schema=12 kind=daily_token_limit status=429 attempts=1',
+        for expected in ('current=1 schema=13 kind=daily_token_limit status=429 attempts=1',
                          'local_profile=1 kind=profile_credential_unavailable',
                          'image_profile=1 kind=profile_image_unsupported',
                          'upstream_profile_code=1 kind=authentication_failed',

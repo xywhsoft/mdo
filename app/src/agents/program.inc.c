@@ -230,14 +230,23 @@ static bool MdoAgentsRequestOptions(MdoAgentInstance* Instance,xllm_request* Req
     return true;
 invalid:MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"invalid model_options in role configuration");return false;
 }
-static xvalue* MdoAgentsRequestPreview(const xllm_request* Request)
+static xvalue* MdoAgentsMeasuredPreview(const xllm_request* Request,MdoModelInputEstimate* Estimate)
 {
+    memset(Estimate,0,sizeof(*Estimate));
     xvalue* Data=xrtValueObject(),*Messages=xrtValueArray(),*Tools=xrtValueArray();
     uint64 Tokens=0;size_t Budget=1024u*1024u;bool Truncated=false;
     bool Ok=Data && Messages && Tools && MdoAgentsPlanPut(Data,"model",Request->sModel) &&
         MdoAgentsPlanPut(Data,"reasoning_effort",Request->sReasoningEffort);
     for(size_t I=0;Ok && I<Request->iMessageCount;I++){
-        const xllm_message* Message=&Request->pMessages[I];Tokens+=xllmEstimateMessageTokens(Message);
+        const xllm_message* Message=&Request->pMessages[I];
+        uint64 Count=xllmEstimateMessageTokens(Message);
+        Tokens+=Count;
+        switch(Message->eRole){
+        case XLLM_ROLE_SYSTEM: Estimate->System+=Count; break;
+        case XLLM_ROLE_USER: Estimate->User+=Count; break;
+        case XLLM_ROLE_ASSISTANT: Estimate->Assistant+=Count; break;
+        case XLLM_ROLE_TOOL: Estimate->Results+=Count; break;
+        }
         xvalue* Item=xrtValueObject();cstr Text=Message->sContent?Message->sContent:"";size_t N=strlen(Text);
         if(N>Budget){N=Budget;while(N&&((unsigned char)Text[N]&0xc0)==0x80)--N;Truncated=true;}Budget-=N;
         Ok=Item && xrtValueObjectSetNew(Item,XRT_STR_LITERAL("role"),xrtValueInt(Message->eRole)) &&
@@ -247,7 +256,9 @@ static xvalue* MdoAgentsRequestPreview(const xllm_request* Request)
         xrtValueRelease(Item);
     }
     for(size_t I=0;Ok && I<Request->iToolCount;I++){
-        const xllm_tool* Tool=&Request->pTools[I];Tokens+=xllmEstimateTextTokens(Tool->sDescription)+xllmEstimateTextTokens(Tool->sParametersJson)+16u;
+        const xllm_tool* Tool=&Request->pTools[I];
+        uint64 Count=xllmEstimateTextTokens(Tool->sDescription)+xllmEstimateTextTokens(Tool->sParametersJson)+16u;
+        Tokens+=Count; Estimate->Tools+=Count;
         Ok=xrtValueArrayAppendNew(Tools,xrtValueString(xrtStrView(Tool->sName)));
     }
     if(Ok)Ok=xrtValueObjectSet(Data,XRT_STR_LITERAL("messages"),Messages) && xrtValueObjectSet(Data,XRT_STR_LITERAL("tools"),Tools) &&
@@ -255,6 +266,11 @@ static xvalue* MdoAgentsRequestPreview(const xllm_request* Request)
         xrtValueObjectSetNew(Data,XRT_STR_LITERAL("max_output_tokens"),xrtValueUInt(Request->uMaxOutputTokens)) &&
         xrtValueObjectSetNew(Data,XRT_STR_LITERAL("preview_truncated"),xrtValueBool(Truncated));
     xrtValueRelease(Messages);xrtValueRelease(Tools);if(!Ok){xrtValueRelease(Data);Data=NULL;}return Data;
+}
+static xvalue* MdoAgentsRequestPreview(const xllm_request* Request)
+{
+    MdoModelInputEstimate Estimate;
+    return MdoAgentsMeasuredPreview(Request,&Estimate);
 }
 #include "recovery.inc.c"
 static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
@@ -396,7 +412,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         }
         xworkToolCatalogRelease(Catalog);
         xvalue* Preview=NULL;PrepareAttempt=0;
-        while(!(Preview=MdoAgentsRequestPreview(Native->pRequest))){
+        MdoModelInputEstimate Estimate;
+        while(!(Preview=MdoAgentsMeasuredPreview(Native->pRequest,&Estimate))){
             MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot retain the prepared request preview");
             /* The completed BEFORE_REQUEST callback is never run again. */
             if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
@@ -412,7 +429,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(Input>Budget.uInputBudgetTokens){
             Native->bCompactAndRetry=true;xrtValueRelease(Preview);return XWORK_RESULT_OK;
         }
-        xrtMutexLock(Owner->InstanceLock);xvalue* Old=Instance->RequestPreview;Instance->RequestPreview=Preview;Instance->CurrentRequest=Native->pRequest;++Instance->ModelCalls;++Instance->RunModelCalls;xrtMutexUnlock(Owner->InstanceLock);xrtValueRelease(Old);
+        xrtMutexLock(Owner->InstanceLock);xvalue* Old=Instance->RequestPreview;Instance->RequestPreview=Preview;Instance->InputEstimate=Estimate;Instance->CurrentRequest=Native->pRequest;++Instance->ModelCalls;++Instance->RunModelCalls;xrtMutexUnlock(Owner->InstanceLock);xrtValueRelease(Old);
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RESPONSE)
