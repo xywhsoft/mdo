@@ -100,7 +100,7 @@ static void MdoCaptureFinish(MdoCapture* C,MdoModuleToolBinding* Tool,const mdo_
         if(Status!=MDO_RESULT_OK)return;
     }
     char Key[65];
-    if(C->Disabled || !xrtValueCount(C->Fields) ||
+    if(C->Disabled ||
        !MdoToolHistoryKey(Tool->Owner->SourceHash,Tool->Id,Context->ToolCallId,Args,C->Text,Key))return;
     char* Path=MdoToolHistoryPath(Context->Application->ProjectId,Context->Application->SessionId,Key);
     char* Json=Path && MdoCaptureText(C,"identity",Key,64,false)?xrtJsonStringify(C->Fields,false,NULL):NULL;

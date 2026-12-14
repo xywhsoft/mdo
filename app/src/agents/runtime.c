@@ -54,6 +54,8 @@ typedef struct MdoAgentResolvedModel {
     uint32 MaxOutputTokens;
 } MdoAgentResolvedModel;
 
+typedef struct MdoContextCache MdoContextCache;
+static void MdoContextCacheFree(MdoContextCache*);
 typedef struct MdoHistoryDigestCache MdoHistoryDigestCache;
 static void MdoHistoryDigestRelease(MdoHistoryDigestCache* Cache);
 
@@ -65,6 +67,7 @@ typedef struct MdoAgentInstance {
     const xllm_request* CurrentRequest;
     MdoModelInputEstimate InputEstimate;
     MdoHistoryDigestCache* HistoryDigests;
+    MdoContextCache* ContextCache;
     xvalue* Configuration;
     xvalue* ExtensionSettings;
     xvalue* Plan;
@@ -461,7 +464,7 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     if ( Previous == 0u ) abort();
     MdoModuleAgentIdentityEnd(Owner,0);
     MdoAgentsProgressUnit(Owner);
-    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtFree(I->LegacyPrompt);xrtFree(I);}
+    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);MdoContextCacheFree(I->ContextCache);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtFree(I->LegacyPrompt);xrtFree(I);}
     if(Owner->InstanceLock)xrtMutexDestroy(Owner->InstanceLock);
     if(Owner->LifecycleLock)xrtMutexDestroy(Owner->LifecycleLock);
     xrtFree(Owner->Workspace);xworkToolCatalogRelease(Owner->DelegationTools);
@@ -1388,6 +1391,7 @@ done:
 
 #include "../../include/mdo/tool_history.h"
 #include "history.inc.c"
+#include "tool_context.inc.c"
 #include "program.inc.c"
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options)

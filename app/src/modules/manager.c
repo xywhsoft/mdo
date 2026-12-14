@@ -17,6 +17,7 @@ static const mdo_application_v1* g_MdoModuleApplication;
 void MdoModuleManagerAttachApplication(const mdo_application_v1* Api){g_MdoModuleApplication=Api;}
 #include "../../include/mdo/agent_file.h"
 #include "../../include/mdo/tool_catalog.h"
+#include "../../include/mdo/tool_history.h"
 
 #define MDO_MODULE_SOURCE_LIMIT (1024u * 1024u)
 #define MDO_MODULE_HEADER_LIMIT (512u * 1024u)
@@ -1455,6 +1456,21 @@ static bool MdoModulesRegister(MdoModuleGeneration* pGeneration,
         &pGeneration->ModuleData, sError, sizeof(sError));
     pGeneration->UnregisterReady = Result == MDO_RESULT_OK ||
         pGeneration->ModuleData != NULL;
+    const xvalue* Defaults=MdoAgentConfigGet(pGeneration->Directory,"tool_context");
+    if(Result==MDO_RESULT_OK && !Context.Failed && Defaults){
+        bool Valid=MdoAgentToolOverridesValid(Defaults);
+        for(size_t I=0;Valid && I<xrtValueCount(Defaults);I++){
+            xstrview Key={0};xrtValueObjectAt(Defaults,I,&Key);
+            bool Own=false;
+            for(size_t J=0;J<pGeneration->ToolCount;J++)
+                if(!pGeneration->Tools[J].Builtin && !strcmp(pGeneration->Tools[J].Id,Key.Data))Own=true;
+            if(!Own)Valid=false;
+        }
+        if(!Valid){
+            Context.Failed=true;
+            MdoModulesCopyError(Context.Message,sizeof(Context.Message),"tool_context must name owned tools with valid context policies");
+        }
+    }
     if ( Result != MDO_RESULT_OK || Context.Failed ) {
         (void)MdoModulesDiagnosticAdd(pDiagnostics,
             MDO_MODULE_DIAGNOSTIC_REGISTER, pGeneration->SourcePath,
@@ -1561,6 +1577,14 @@ static MdoModuleToolBinding* MdoModulesFindTool(
             return pCatalog->Tools[i];
     }
     return NULL;
+}
+
+const xvalue* MdoModuleToolHistoryDefaults(const MdoModuleCatalog* Catalog,cstr Id)
+{
+    MdoModuleToolBinding* Tool=Catalog && Id?MdoModulesFindTool(Catalog,Id):NULL;
+    if(!Tool || Tool->Builtin)return NULL;
+    const xvalue* Policies=MdoAgentConfigGet(Tool->Owner->Directory,"tool_context");
+    return Policies?xrtValueObjectGet(Policies,xrtStrView(Id)):NULL;
 }
 
 const mdo_tool_context_policy_v1* MdoModuleToolPolicy(const MdoModuleCatalog* Catalog,cstr Id,cstr* Source)

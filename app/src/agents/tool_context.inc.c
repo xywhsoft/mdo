@@ -1,0 +1,404 @@
+/* Only called after the native request is deep copied. Never alter the
+ * ledger, authorization checks, tool execution or display receipts. */
+#define MDO_CONTEXT_CACHE_SIZE 256u
+typedef struct MdoContextSlot {
+    char Key[65],Pair[65];
+    xvalue* Fields;
+    char* Merge;
+} MdoContextSlot;
+struct MdoContextCache {
+    size_t Count,Next,Scanned;
+    xvalue* Pinned;
+    MdoContextSlot Slots[MDO_CONTEXT_CACHE_SIZE];
+};
+static void MdoContextCacheFree(MdoContextCache* C)
+{
+    if(!C)return;
+    for(size_t I=0;I<C->Count;I++){
+        xrtValueRelease(C->Slots[I].Fields);xrtFree(C->Slots[I].Merge);
+    }
+    xrtValueRelease(C->Pinned);xrtFree(C);
+}
+
+static bool MdoContextTrackPins(MdoAgentInstance* I)
+{
+    if(!I->Ledger)return true;
+    MdoContextCache* C=I->ContextCache;
+    size_t N=xllmSessionEntryCount(I->Ledger);
+    if(N<C->Scanned)C->Scanned=0;
+    for(;C->Scanned<N;C->Scanned++){
+        xllm_session_entry_view E={0};E.iSize=sizeof(E);
+        if(!xllmSessionEntryAt(I->Ledger,C->Scanned,&E))return false;
+        if(!E.pMessage || !(E.uFlags&XLLM_SESSION_ENTRY_PINNED))continue;
+        if(!C->Pinned)C->Pinned=xrtValueObject();
+        if(!C->Pinned)return false;
+        cstr Id=E.pMessage->sToolCallId;
+        if(Id && !xrtValueObjectSetNew(C->Pinned,xrtStrView(Id),xrtValueBool(true)))return false;
+        for(size_t J=0;J<E.pMessage->iToolCallCount;J++){
+            Id=E.pMessage->pToolCalls[J].sId;
+            if(Id && !xrtValueObjectSetNew(C->Pinned,xrtStrView(Id),xrtValueBool(true)))return false;
+        }
+    }
+    return true;
+}
+static bool MdoContextPinned(MdoAgentInstance* I,cstr Id)
+{
+    return I && I->ContextCache && I->ContextCache->Pinned && MdoAgentConfigGet(I->ContextCache->Pinned,Id);
+}
+static const xvalue* MdoContextOverride(const xvalue* History,cstr Name)
+{
+    const xvalue* Overrides=MdoAgentConfigGet(History,"tool_context_overrides");
+    const xvalue* Rule=MdoAgentConfigGet(Overrides,Name);
+    if(!Rule && !strncmp(Name,"mcp__",5))Rule=MdoAgentConfigGet(Overrides,"mcp__*");
+    return Rule;
+}
+static bool MdoContextLegacy(MdoAgentInstance* Instance,const xllm_tool_call* Call)
+{
+    if(!Instance)return true;
+    const xvalue* History=MdoAgentConfigGet(Instance->Configuration,"history");
+    return !MdoContextPinned(Instance,Call->sId) && !MdoContextOverride(History,Call->sName) &&
+        !MdoAgentConfigGet(History,"tool_context");
+}
+
+typedef struct MdoProjection {
+    const mdo_tool_context_policy_v1* Policy;
+    mdo_context_strategy Strategy;
+    const xvalue* Settings[3];
+    unsigned Keep,Threshold,Importance;
+    bool Summary,Reference,Arguments;
+    cstr Mode,Key,Revision,Body;
+    char Identity[65];
+    xvalue* Fields;
+    xvalue* Json;
+    xllm_message* Result;
+    xllm_tool_call* Call;
+    unsigned Age;
+} MdoProjection;
+
+static const xvalue* MdoProjectionOption(const MdoProjection* P,cstr Key)
+{
+    for(int I=2;I>=0;--I)if(MdoAgentConfigGet(P->Settings[I],Key))return P->Settings[I];
+    return NULL;
+}
+static uint64 MdoProjectionNumber(const xvalue* Fields,cstr Key,uint64 Default,uint64 Max)
+{
+    uint64 N;
+    return MdoAgentConfigNumber(Fields,Key,Default,Max,&N)?N:Default;
+}
+static void MdoProjectionApply(MdoProjection* P,const xvalue* Options)
+{
+    if(!Options)return;
+    cstr Mode=MdoAgentConfigText(Options,"mode");
+    if(Mode)P->Mode=Mode;
+    cstr Strategy=MdoAgentConfigText(Options,"strategy");
+    static const char* Names[]={"default","excerpt","structured","dedup","latest","delta","progress","custom"};
+    if(Strategy)for(unsigned I=0;I<sizeof(Names)/sizeof(*Names);I++)
+        if(!strcmp(Names[I],Strategy))P->Strategy=(mdo_context_strategy)I;
+    P->Keep=(unsigned)MdoProjectionNumber(Options,"keep_recent",P->Keep,256);
+    P->Threshold=(unsigned)MdoProjectionNumber(Options,"compact_after_tokens",P->Threshold,1000000);
+    P->Importance=(unsigned)MdoProjectionNumber(Options,"importance",P->Importance,100);
+    P->Summary=MdoAgentConfigBool(Options,"allow_summary",P->Summary);
+    P->Reference=MdoAgentConfigBool(Options,"allow_reference",P->Reference);
+    P->Arguments=MdoAgentConfigBool(Options,"allow_arguments",P->Arguments);
+}
+
+static MdoContextSlot* MdoContextLoad(MdoContextCache* C,MdoAgentOwner* Owner,cstr Key)
+{
+    for(size_t I=0;I<C->Count;I++)if(!strcmp(C->Slots[I].Key,Key))return &C->Slots[I];
+    MdoContextSlot* S=&C->Slots[C->Next++%MDO_CONTEXT_CACHE_SIZE];
+    if(C->Count<MDO_CONTEXT_CACHE_SIZE)++C->Count;
+    xrtFree(S->Merge);xrtValueRelease(S->Fields);memset(S,0,sizeof(*S));
+    char* Path=MdoToolHistoryPath(Owner->ProductProject,Owner->ProductSession,Key);
+    char* Text=Path?MdoExtensionRead(Path,true,32768,NULL):NULL;
+    xvalue* V=Text?xrtJsonParse(xrtStrView(Text)):NULL;
+    cstr Id=MdoAgentConfigText(V,"identity");
+    if(Id && !strcmp(Id,Key))S->Fields=V;
+    else xrtValueRelease(V);
+    memcpy(S->Key,Key,65);
+    xrtFree(Text);xrtFree(Path);xrtClearError();
+    return S;
+}
+
+static bool MdoProjectionInit(MdoProjection* P,MdoAgentOwner* Owner,MdoAgentInstance* Instance,
+    xllm_tool_call* Call,xllm_message* M,unsigned Age)
+{
+    cstr Name=Call->sName,Source=NULL,Args=Call->sArgumentsJson;
+    const xvalue* H=MdoAgentConfigGet(Instance->Configuration,"history");
+    P->Settings[2]=MdoContextOverride(H,Name);
+    P->Policy=MdoModuleToolPolicy(Owner->Modules,Name,&Source);
+    P->Settings[0]=MdoModuleToolHistoryDefaults(Owner->Modules,Name);
+    P->Strategy=P->Policy?P->Policy->Strategy:MdoContextBuiltin(Name);
+    if(!P->Settings[2] && !P->Policy && !P->Settings[0] && P->Strategy==MDO_CONTEXT_DEFAULT)return false;
+    P->Settings[1]=MdoAgentConfigGet(H,"tool_context");
+    if(!P->Policy && !P->Settings[0] && !P->Settings[1] && !P->Settings[2])return false;
+    P->Mode="adaptive";P->Summary=true;P->Reference=true;
+    P->Keep=P->Policy?P->Policy->KeepRecent:4;
+    P->Importance=P->Policy?P->Policy->Importance:0;
+    P->Threshold=P->Policy?P->Policy->CompactAfterTokens:0;
+    P->Age=Age;P->Call=Call;P->Result=M;
+    for(unsigned J=0;J<3;J++)MdoProjectionApply(P,P->Settings[J]);
+    if(!strcmp(P->Mode,"full") || !Args || !Call->sId || !*Call->sId ||
+       strspn(Call->sId,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")!=strlen(Call->sId) ||
+       strlen(Call->sId)>128 || MdoContextPinned(Instance,Call->sId))return false;
+    if(P->Keep<4)P->Keep=4;
+    P->Body=MdoHistoryPayload(M->sContent,Name);
+    if(!P->Body || P->Body==M->sContent || !*P->Body || strstr(P->Body,"@results/") ||
+       strstr(P->Body,"[Tool result shortened by this role"))return false;
+    if(P->Policy){
+        if(!MdoToolHistoryKey(Source,Name,Call->sId,Args,P->Body,P->Identity))return false;
+        MdoContextSlot* Slot=MdoContextLoad(Instance->ContextCache,Owner,P->Identity);
+        if(!Slot->Fields)return false;
+        P->Fields=xrtValueRetain(Slot->Fields);
+        uint64 Retention=MdoProjectionNumber(P->Fields,"retention",0,2);
+        if(Retention==MDO_CONTEXT_PIN)return false;
+        if(Retention==MDO_CONTEXT_NO_ARTIFACT)P->Reference=false;
+        if(!MdoProjectionOption(P,"importance"))P->Importance=(unsigned)MdoProjectionNumber(P->Fields,"importance",P->Importance,100);
+        P->Key=MdoAgentConfigText(P->Fields,"key");
+        P->Revision=MdoAgentConfigText(P->Fields,"revision");
+    }
+    if(P->Importance==100)return false;
+    cstr Resource=MdoAgentConfigText(MdoProjectionOption(P,"resource_field"),"resource_field");
+    cstr Revision=MdoAgentConfigText(MdoProjectionOption(P,"revision_field"),"revision_field");
+    if((Resource || Revision || P->Strategy==MDO_CONTEXT_STRUCTURED) && strlen(P->Body)<=65536){
+        P->Json=xrtJsonParse(xrtStrView(P->Body));
+        if(!P->Json){xrtClearError();return false;}
+        if(Resource)P->Key=MdoAgentConfigText(P->Json,Resource);
+        if(Revision)P->Revision=MdoAgentConfigText(P->Json,Revision);
+        if(MdoAgentConfigBool(P->Json,"isError",false) || MdoAgentConfigGet(P->Json,"error"))return false;
+    }
+    return true;
+}
+
+/* Use xwork's existing read-only artifact namespace and portable filename
+ * grammar. Never materialize an unscoped reference or execute a tool again. */
+static char* MdoContextReference(MdoAgentOwner* Owner,cstr Text)
+{
+    char Hash[65];
+    if(!Owner->ProductProject[0] || !Owner->ProductSession[0] || !Text ||
+       strlen(Text)>1024*1024 || !MdoExtensionHash(Text,Hash))return NULL;
+    char Relative[144];
+    snprintf(Relative,sizeof(Relative),"run-18446744073709551615/00000000000000000001-history-%s.txt",Hash);
+    char* Path=xrtFormat("sessions/%s/%s/artifacts/%s",Owner->ProductProject,Owner->ProductSession,Relative);
+    if(!Path)return NULL;
+    bool Missing=false;
+    char* Check=MdoExtensionRead(Path,true,strlen(Text),&Missing);
+    bool Ok=Check?!strcmp(Check,Text):Missing && MdoHomeAtomicWrite(Path,Text,strlen(Text),false);
+    xrtFree(Check);xrtFree(Path);
+    if(!Ok){xrtClearError();return NULL;}
+    return xrtFormat("@results/%s",Relative);
+}
+
+static char* MdoProjectionStructured(const MdoProjection* P)
+{
+    const xvalue* Fields=MdoAgentConfigGet(MdoProjectionOption(P,"fields"),"fields");
+    if(!P->Json || !xrtValueCount(Fields))return NULL;
+    xvalue* Selected=xrtValueObject();
+    if(!Selected)return NULL;
+    bool Ok=true;
+    for(size_t I=0;I<xrtValueCount(Fields);I++){
+        xstrview Key;
+        if(!xrtValueGetString(xrtValueArrayGet(Fields,I),&Key)){Ok=false;break;}
+        const xvalue* V=xrtValueObjectGet(P->Json,Key);
+        if(V && !xrtValueObjectSet(Selected,Key,V)){Ok=false;break;}
+    }
+    char* Text=Ok && xrtValueCount(Selected)?xrtJsonStringify(Selected,false,NULL):NULL;
+    xrtValueRelease(Selected);
+    return Text;
+}
+
+static bool MdoProjectionSame(const MdoProjection* P,const MdoProjection* New)
+{
+    if(strcmp(P->Call->sName,New->Call->sName))return false;
+    if(P->Key || New->Key)return P->Key && *P->Key && New->Key && !strcmp(P->Key,New->Key);
+    return !strcmp(P->Call->sArgumentsJson,New->Call->sArgumentsJson);
+}
+
+/* An older snapshot can be reconstructed from a still-visible, complete
+ * baseline. UTF-8 boundaries are counted in bytes. */
+static char* MdoProjectionDelta(const MdoProjection* P,const MdoProjection* New)
+{
+    cstr A=P->Body,B=New->Body;
+    size_t N=strlen(A),M=strlen(B),Head=0,Tail=0;
+    while(Head<N && Head<M && A[Head]==B[Head])++Head;
+    while(Head && ((unsigned char)A[Head]&0xc0)==0x80)--Head;
+    while(Tail<N-Head && Tail<M-Head && A[N-1-Tail]==B[M-1-Tail])++Tail;
+    while(Tail && ((unsigned char)A[N-Tail]&0xc0)==0x80)--Tail;
+    if(Head+Tail<256 || N-Head-Tail>4096)return NULL;
+    return xrtFormat("Earlier version of %s: retain first %u and last %u bytes of its payload; middle (%u bytes):\n%.*s",
+        New->Call->sId,(unsigned)Head,(unsigned)Tail,(unsigned)(N-Head-Tail),(int)(N-Head-Tail),A+Head);
+}
+
+static char* MdoProjectionPair(MdoAgentOwner* Owner,MdoContextCache* C,MdoProjection* P,MdoProjection* New)
+{
+    if(!New)return NULL;
+    if(P->Policy && (P->Policy->Compare || P->Policy->Merge) && P->Key && New->Fields){
+        MdoContextSlot* Slot=MdoContextLoad(C,Owner,P->Identity);
+        if(strcmp(Slot->Pair,New->Identity)){
+            xrtFree(Slot->Merge);
+            Slot->Merge=MdoToolHistoryMerge(P->Policy,P->Call->sId,P->Fields,New->Call->sId,New->Fields);
+            memcpy(Slot->Pair,New->Identity,65);
+        }
+        return Slot->Merge?xrtStrDup(Slot->Merge):NULL;
+    }
+    if(P->Strategy!=MDO_CONTEXT_DELTA && P->Strategy!=MDO_CONTEXT_DEDUP &&
+       P->Strategy!=MDO_CONTEXT_LATEST && P->Strategy!=MDO_CONTEXT_PROGRESS)return NULL;
+    if(!strcmp(P->Body,New->Body))
+        return xrtFormat("Same result as tool call %s",New->Call->sId);
+    if(P->Strategy==MDO_CONTEXT_DELTA)return MdoProjectionDelta(P,New);
+    if((P->Strategy==MDO_CONTEXT_LATEST || P->Strategy==MDO_CONTEXT_PROGRESS) && P->Key && P->Summary)
+        return xrtFormat("Earlier %s%s%s; latest snapshot in call %s",
+            P->Strategy==MDO_CONTEXT_PROGRESS?"progress":"state",
+            P->Revision?" revision ":"",P->Revision?P->Revision:"",New->Call->sId);
+    return NULL;
+}
+
+static const xllm_tool* MdoContextTool(const xllm_request* Q,cstr Name)
+{
+    for(size_t I=0;I<Q->iToolCount;I++)if(!strcmp(Q->pTools[I].sName,Name))return &Q->pTools[I];
+    return NULL;
+}
+
+/* Never synthesize tool calls. Restrict argument views to opt-in, plain
+ * chat-completions string fields with the same keys, no opaque constraints. */
+static bool MdoContextArguments(const xllm_tool* Tool,cstr Original,cstr Short)
+{
+    if(!Tool || !Tool->sParametersJson || !Short || !Original || strlen(Short)+240>=strlen(Original))return false;
+    xvalue* Schema=xrtJsonParse(xrtStrView(Tool->sParametersJson));
+    xvalue* A=xrtJsonParse(xrtStrView(Original)),*B=xrtJsonParse(xrtStrView(Short));
+    const xvalue* Props=MdoAgentConfigGet(Schema,"properties");
+    char Reason[256];
+    bool Ok=Schema && A && B && Props && xrtValueType(A)==XVALUE_OBJECT && xrtValueType(B)==XVALUE_OBJECT &&
+        xrtValueCount(A)==xrtValueCount(B) && MdoAgentConfigKeys(Schema,"|type||properties||required||additionalProperties||description||title||$schema|") &&
+        SdkSchemaCheck(B,Schema,0,"args",Reason);
+    for(size_t I=0;Ok && I<xrtValueCount(B);I++){
+        xstrview Key={0};const xvalue* Value=xrtValueObjectAt(B,I,&Key);
+        const xvalue* Old=xrtValueObjectGet(A,Key),*Rule=xrtValueObjectGet(Props,Key);
+        cstr Type=MdoAgentConfigText(Rule,"type");
+        char* Left=Old?xrtJsonStringify(Old,false,NULL):NULL,*Right=xrtJsonStringify(Value,false,NULL);
+        Ok=Left && Right && (!strcmp(Left,Right) || (Type && !strcmp(Type,"string") &&
+            MdoAgentConfigKeys(Rule,"|type||description||title|") && xrtValueType(Old)==XVALUE_STRING && strlen(Right)<strlen(Left)));
+        xrtFree(Left);xrtFree(Right);
+    }
+    xrtValueRelease(Schema);xrtValueRelease(A);xrtValueRelease(B);
+    return Ok;
+}
+
+static void MdoProjectionRender(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xllm_request* Q,
+    MdoProjection* P,MdoProjection* New,mdo_context_level Level,bool CanRead)
+{
+    bool CanReference=P->Reference && CanRead;
+    cstr Summary=P->Summary?MdoAgentConfigText(P->Fields,"summary"):NULL;
+    cstr Compact=MdoAgentConfigText(P->Fields,"compact");
+    char* Alternative=MdoProjectionPair(Owner,Instance->ContextCache,P,New);
+    if(!Alternative && !Compact && P->Strategy==MDO_CONTEXT_STRUCTURED)Alternative=MdoProjectionStructured(P);
+    if(Alternative)Compact=Alternative;
+    if(!Compact && P->Strategy==MDO_CONTEXT_EXCERPT){
+        char Extract[448]={0};MdoHistoryExtract(P->Body,Extract,sizeof(Extract));
+        if(Extract[0])Compact=Alternative=xrtStrDup(Extract);
+    }
+    cstr Candidate=Level>=MDO_CONTEXT_SUMMARY && Summary?Summary:Compact;
+    if(!Candidate)Candidate=Summary;
+    if(Level==MDO_CONTEXT_REFERENCE && CanReference)Candidate="Earlier tool result";
+    if(Candidate && strlen(Candidate)+64>=strlen(P->Body))Candidate=NULL;
+    cstr Args=P->Arguments && CanReference && Instance->Model.Protocol==MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS?
+        MdoAgentConfigText(P->Fields,"arguments"):NULL;
+    xllm_message Staged;xllmMessageInit(&Staged,XLLM_ROLE_ASSISTANT);
+    char *ArgPath=NULL,*BodyPath=NULL;
+    if(Args && MdoContextArguments(MdoContextTool(Q,P->Call->sName),P->Call->sArgumentsJson,Args) &&
+       xllmMessageAddToolCall(&Staged,P->Call->sId,P->Call->sName,Args))
+        ArgPath=MdoContextReference(Owner,P->Call->sArgumentsJson);
+    if(Candidate && CanReference && strlen(Candidate)+180<strlen(P->Body)){
+        BodyPath=MdoContextReference(Owner,P->Body);
+        if(!BodyPath)Candidate=NULL;
+    }
+    if(CanReference && !BodyPath)Candidate=NULL;
+    if(Level==MDO_CONTEXT_REFERENCE && !BodyPath)Candidate=NULL;
+    if(Candidate || ArgPath){
+        char* Text=xrtFormat("%.*s%s%s%s%s%s%s",(int)(P->Body-P->Result->sContent),P->Result->sContent,
+            Candidate?"[historical view]\n":"",Candidate?Candidate:P->Body,
+            BodyPath?"\nFull result: read ":"",BodyPath?BodyPath:"",
+            ArgPath?"\nOriginal arguments: read ":"",ArgPath?ArgPath:"");
+        if(Text && xllmEstimateTextTokens(Text)+(ArgPath?xllmEstimateTextTokens(Args):0) <
+           xllmEstimateTextTokens(P->Result->sContent)+(ArgPath?xllmEstimateTextTokens(P->Call->sArgumentsJson):0) &&
+           xllmMessageSetContent(P->Result,Text) && ArgPath){
+            char* Old=P->Call->sArgumentsJson;
+            P->Call->sArgumentsJson=Staged.pToolCalls[0].sArgumentsJson;
+            Staged.pToolCalls[0].sArgumentsJson=Old;
+        }
+        xrtFree(Text);
+    }
+    xrtFree(Alternative);xrtFree(ArgPath);xrtFree(BodyPath);xllmMessageUnit(&Staged);
+}
+
+static void MdoContextPrepare(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xllm_request* Q,uint64 Budget)
+{
+    if(!Instance->ContextCache)Instance->ContextCache=xrtCalloc(1,sizeof(MdoContextCache));
+    if(!Instance->ContextCache || !MdoContextTrackPins(Instance))return;
+    if(Budget)MdoHistoryWorkingSet(Instance,Q,Budget);
+    /* Preserve the existing lossless read delta when no SDK policy overrides it. */
+    MdoHistoryReadVersions(Instance,Q);
+    /* Bounded reverse walk: keep complete parallel batches, compare only
+     * against a full and newer record, never build chains of omissions. */
+    if(Q->iMessageCount<2)return;
+    MdoProjection* Items=xrtCalloc(MDO_CONTEXT_CACHE_SIZE,sizeof(*Items));
+    if(!Items)return;
+    size_t Count=0,End=Q->iMessageCount;
+    unsigned Age=0;
+    uint64 Pressure=0,Block=Budget/12;
+    if(Block<2048)Block=2048;
+    if(Block>32768)Block=32768;
+    bool CanRead=MdoContextTool(Q,"read")!=NULL;
+    while(End && Count<MDO_CONTEXT_CACHE_SIZE){
+        size_t Start=End;
+        while(Start && Q->pMessages[Start-1].eRole==XLLM_ROLE_TOOL)--Start;
+        if(!Start)break;
+        xllm_message* Batch=&Q->pMessages[Start-1];
+        if(Batch->eRole==XLLM_ROLE_ASSISTANT){
+            ++Age;
+            if(!Batch->sNative && !Batch->iPartCount && Batch->iToolCallCount==End-Start &&
+                !(Q->pbMessageBorrowed && Q->pbMessageBorrowed[Start-1])){
+                for(size_t J=Start;J<End && Count<MDO_CONTEXT_CACHE_SIZE;J++){
+                    xllm_message* M=&Q->pMessages[J];
+                    if((Q->pbMessageBorrowed && Q->pbMessageBorrowed[J]) || M->sNative || M->iPartCount || !M->sContent)continue;
+                    xllm_tool_call* Call=(xllm_tool_call*)MdoHistoryCall(Batch,M);
+                    if(!Call)continue;
+                    MdoProjection* P=Items+Count;
+                    if(!MdoProjectionInit(P,Owner,Instance,Call,M,Age)){
+                        xrtValueRelease(P->Json);xrtValueRelease(P->Fields);memset(P,0,sizeof(*P));continue;
+                    }
+                    if(Batch->sReasoningContent)P->Arguments=false;
+                    Count++;
+                    if(Age>P->Keep)Pressure+=xllmEstimateMessageTokens(M)+xllmEstimateTextTokens(Call->sArgumentsJson);
+                }
+            }
+        }
+        End=Start-1;
+    }
+    uint64 Stable=(Pressure/Block)*Block;
+    for(size_t I=Count;I;I--){
+        MdoProjection* P=Items+I-1;
+        if(P->Age<=P->Keep)continue;
+        uint64 Tokens=xllmEstimateMessageTokens(P->Result)+xllmEstimateTextTokens(P->Call->sArgumentsJson);
+        uint64 Boundary=P->Threshold?P->Threshold:Block*(2u+P->Importance/25u);
+        uint64 Load=P->Threshold?Pressure:Stable;
+        mdo_context_level Level=MDO_CONTEXT_FULL;
+        if(!strcmp(P->Mode,"compact"))Level=MDO_CONTEXT_COMPACT;
+        else if(!strcmp(P->Mode,"summary"))Level=MDO_CONTEXT_SUMMARY;
+        else if(!strcmp(P->Mode,"reference"))Level=MDO_CONTEXT_REFERENCE;
+        else if(Load>=Boundary){
+            Level=MDO_CONTEXT_COMPACT;
+            if(P->Summary && Load>=Boundary+Block)Level=MDO_CONTEXT_SUMMARY;
+            if(P->Reference && CanRead && Load>=Boundary+4*Block)Level=MDO_CONTEXT_REFERENCE;
+        }
+        Stable=Stable>Tokens?Stable-Tokens:0;Pressure=Pressure>Tokens?Pressure-Tokens:0;
+        if(Level==MDO_CONTEXT_FULL)continue;
+        MdoProjection* New=NULL;
+        for(size_t J=0;J<I-1;J++){
+            MdoProjection* N=Items+J;
+            if(N->Age<P->Age && N->Age<=N->Keep && MdoProjectionSame(P,N)){New=N;break;}
+        }
+        MdoProjectionRender(Owner,Instance,Q,P,New,Level,CanRead);
+    }
+    for(size_t I=0;I<Count;I++){xrtValueRelease(Items[I].Json);xrtValueRelease(Items[I].Fields);}
+    xrtFree(Items);
+}

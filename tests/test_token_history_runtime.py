@@ -117,7 +117,7 @@ void ServiceInit(XS_HostInfo* Host)
         xllmMessageUnit(&Answer);
         if(!Added){printf("fixture_error\nprobe_done=1\n");return;}
     }
-    MdoHistoryReadVersions(&Pages);
+    MdoHistoryReadVersions(NULL,&Pages);
     Ok=Ok&&strstr(Pages.pMessages[1].sContent,"3: HEAD-")&&
         strstr(Pages.pMessages[3].sContent,"Unchanged since full read call page_0")&&
         strstr(Pages.pMessages[5].sContent,"2: changed")&&!strstr(Pages.pMessages[5].sContent,"3: HEAD-")&&

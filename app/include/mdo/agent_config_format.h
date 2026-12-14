@@ -175,6 +175,47 @@ static inline bool MdoAgentConfigChoice(const xvalue* Object,cstr Key,cstr Choic
     return strstr(Choices,Token)!=NULL;
 }
 
+/* Optional, per-role context settings. Unknown keys and values are
+ * rejected at authoring time rather than silently discarding evidence. */
+static inline bool MdoAgentToolContextValid(const xvalue* V)
+{
+    uint64 N;
+    if(!V)return true;
+    if(xrtValueType(V)!=XVALUE_OBJECT ||
+       !MdoAgentConfigKeys(V,"|mode||strategy||keep_recent||compact_after_tokens||importance||allow_summary||allow_reference||allow_arguments||fields||resource_field||revision_field|") ||
+       !MdoAgentConfigChoice(V,"mode","|adaptive||full||compact||summary||reference|") ||
+       !MdoAgentConfigChoice(V,"strategy","|default||excerpt||structured||dedup||latest||delta||progress||custom|") ||
+       !MdoAgentConfigNumber(V,"keep_recent",4,256,&N) ||
+       !MdoAgentConfigNumber(V,"compact_after_tokens",0,1000000,&N) ||
+       !MdoAgentConfigNumber(V,"importance",0,100,&N) ||
+       !MdoAgentConfigBooleanValid(V,"allow_summary") ||
+       !MdoAgentConfigBooleanValid(V,"allow_reference") ||
+       !MdoAgentConfigBooleanValid(V,"allow_arguments"))return false;
+    const xvalue* Fields=MdoAgentConfigGet(V,"fields");
+    if(Fields && (xrtValueType(Fields)!=XVALUE_ARRAY || xrtValueCount(Fields)>32))return false;
+    for(size_t I=0;I<xrtValueCount(Fields);I++){
+        xstrview Key;
+        if(!xrtValueGetString(xrtValueArrayGet(Fields,I),&Key) || !Key.Size || Key.Size>128 || memchr(Key.Data,0,Key.Size))return false;
+    }
+    cstr Names[]={"resource_field","revision_field"};
+    for(size_t I=0;I<2;I++)if(MdoAgentConfigGet(V,Names[I])){
+        cstr Key=MdoAgentConfigText(V,Names[I]);
+        if(!Key || !*Key || strlen(Key)>128)return false;
+    }
+    return true;
+}
+
+static inline bool MdoAgentToolOverridesValid(const xvalue* V)
+{
+    if(!V)return true;
+    if(xrtValueType(V)!=XVALUE_OBJECT || xrtValueCount(V)>256)return false;
+    for(size_t I=0;I<xrtValueCount(V);I++){
+        xstrview Key={0};const xvalue* Config=xrtValueObjectAt(V,I,&Key);
+        if(!Key.Size || Key.Size>256 || memchr(Key.Data,0,Key.Size) || !MdoAgentToolContextValid(Config))return false;
+    }
+    return true;
+}
+
 static inline bool MdoAgentConfigValidate(const xvalue* Object, char* Error, size_t Capacity)
 {
     cstr Failure = "invalid Agent configuration";
@@ -266,7 +307,9 @@ static inline bool MdoAgentConfigValidate(const xvalue* Object, char* Error, siz
         Failure="unknown or invalid delegation option";goto failed;
     }
     const xvalue* History=MdoAgentConfigGet(Object,"history");
-    if(!MdoAgentConfigKeys(History,"|mode||keep_recent_turns||include_summary||tool_result_max_bytes||images|") ||
+    if(!MdoAgentConfigKeys(History,"|mode||keep_recent_turns||include_summary||tool_result_max_bytes||images||tool_context||tool_context_overrides|") ||
+       !MdoAgentToolContextValid(MdoAgentConfigGet(History,"tool_context")) ||
+       !MdoAgentToolOverridesValid(MdoAgentConfigGet(History,"tool_context_overrides")) ||
        !MdoAgentConfigChoice(History,"mode","|all||current||recent|") || !MdoAgentConfigChoice(History,"images","|allow||omit|") ||
        !MdoAgentConfigBooleanValid(History,"include_summary") ||
        !MdoAgentConfigNumber(History,"keep_recent_turns",0,100000,&N) ||

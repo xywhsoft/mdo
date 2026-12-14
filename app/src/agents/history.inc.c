@@ -38,13 +38,28 @@ static bool MdoHistoryExcerpt(xllm_message* Message,size_t Limit)
     return Changed;
 }
 
-static bool MdoHistoryReducible(const xllm_message* Batch,const xllm_message* M)
+/* Default host registrations share the same strategy vocabulary as
+ * extensions. Keep the tuned background worker for uncustomized tools. */
+static mdo_context_strategy MdoContextBuiltin(cstr Id)
 {
-    if(M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || !M->sContent || M->sNative)return false;
+    static const struct {cstr Id; mdo_context_strategy Strategy;} Defaults[]={
+        {"read",MDO_CONTEXT_DELTA},{"grep",MDO_CONTEXT_EXCERPT},
+        {"glob",MDO_CONTEXT_DEDUP},{"exec",MDO_CONTEXT_EXCERPT},
+        {"list",MDO_CONTEXT_DEDUP},{"search",MDO_CONTEXT_EXCERPT}
+    };
+    for(size_t I=0;I<sizeof(Defaults)/sizeof(*Defaults);I++)
+        if(!strcmp(Id,Defaults[I].Id))return Defaults[I].Strategy;
+    return MDO_CONTEXT_DEFAULT;
+}
+
+static bool MdoContextLegacy(MdoAgentInstance*,const xllm_tool_call*);
+static bool MdoHistoryReducible(MdoAgentInstance* Instance,const xllm_message* Batch,const xllm_message* M)
+{
+    if(M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || !M->sContent || M->sNative ||
+       !Batch || Batch->sNative || Batch->iPartCount)return false;
     const xllm_tool_call* C=MdoHistoryCall(Batch,M);
-    return C && MdoHistoryPayload(M->sContent,C->sName) && (!strcmp(C->sName,"read") || !strcmp(C->sName,"grep") ||
-        !strcmp(C->sName,"glob") || !strcmp(C->sName,"exec") ||
-        !strcmp(C->sName,"list") || !strcmp(C->sName,"search"));
+    return C && MdoHistoryPayload(M->sContent,C->sName) && MdoContextBuiltin(C->sName)!=MDO_CONTEXT_DEFAULT &&
+        MdoContextLegacy(Instance,C);
 }
 
 /* Background extractive compaction. The worker only reads owned copies
@@ -175,7 +190,7 @@ static void MdoHistoryWorkingSet(MdoAgentInstance* Instance,xllm_request* Reques
     for(size_t I=0;Budget && I<End;I++){
         const xllm_message* M=&Request->pMessages[I];
         if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
-        if(MdoHistoryReducible(Batch,M))Total+=xllmEstimateMessageTokens(M);
+        if(MdoHistoryReducible(Instance,Batch,M))Total+=xllmEstimateMessageTokens(M);
     }
     if(Total<Block*2u){
         /* Release the cache after full compaction without waiting on an active worker. */
@@ -196,7 +211,7 @@ static void MdoHistoryWorkingSet(MdoAgentInstance* Instance,xllm_request* Reques
     for(size_t I=0;I<End && Prepare;I++){
         xllm_message* M=&Request->pMessages[I];
         if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
-        if(!MdoHistoryReducible(Batch,M))continue;
+        if(!MdoHistoryReducible(Instance,Batch,M))continue;
         uint64 Count=xllmEstimateMessageTokens(M);
         if(!MdoHistoryTryDigest(C,M,Age!=0) && Age)MdoHistoryExcerpt(M,768u);
         Age=Age>Count?Age-Count:0;
@@ -273,7 +288,7 @@ static bool MdoHistoryReadDelta(xllm_message* M,const MdoReadVersion* Base)
     return Changed;
 }
 
-static void MdoHistoryReadVersions(xllm_request* Request)
+static void MdoHistoryReadVersions(MdoAgentInstance* Instance,xllm_request* Request)
 {
     MdoReadVersion Versions[64];
     size_t Size=0,Next=0;
@@ -285,7 +300,8 @@ static void MdoHistoryReadVersions(xllm_request* Request)
             continue;
         }
         const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
-        if(!Call || strcmp(Call->sName,"read") || !Call->sArgumentsJson ||
+        if(!Call || strcmp(Call->sName,"read") || !Call->sArgumentsJson || Batch->sNative || Batch->iPartCount ||
+           !MdoContextLegacy(Instance,Call) ||
            M->iPartCount || M->sNative || !MdoHistoryReadBody(M->sContent))continue;
         const char* Args=Call->sArgumentsJson;
         if(strlen(Args)>4096u || strlen(Call->sId)>128u ||

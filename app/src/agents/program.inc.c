@@ -445,6 +445,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         (void)MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_INSTANCE_RELEASE,Error);
         if(Instance->HistoryConfigured)xllmSessionSetHooks(Native->pSession,NULL);
         MdoHistoryDigestRelease(Instance->HistoryDigests);
+        MdoContextCacheFree(Instance->ContextCache);
         xrtMutexLock(Owner->InstanceLock);MdoAgentInstance** At=&Owner->Instances;
         while(*At && *At!=Instance)At=&(*At)->Next;
         if(*At)*At=Instance->Next;
@@ -472,9 +473,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(Owner->ReadBatchWidth==1)Native->pRequest->bParallelToolCalls=false;
         xllm_session_budget WorkingBudget;
         xllmSessionBudgetInit(&WorkingBudget);
-        if(xllmSessionGetBudget(Native->pSession,&WorkingBudget))
-            MdoHistoryWorkingSet(Instance,Native->pRequest,WorkingBudget.uInputBudgetTokens);
-        MdoHistoryReadVersions(Native->pRequest);
+        bool HasBudget=xllmSessionGetBudget(Native->pSession,&WorkingBudget);
+        MdoContextPrepare(Owner,Instance,Native->pRequest,HasBudget?WorkingBudget.uInputBudgetTokens:0);
         PrepareAttempt=0;xworkErrorInit(Error);
         while(!MdoAgentsRequestContext(Instance,Native->pRequest,Error)){
             /* This helper is transactional and has not called a C hook. */
