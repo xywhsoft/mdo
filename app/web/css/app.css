@@ -500,6 +500,9 @@ select:focus-visible,
 .session-item-trailing { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; min-height: 18px; }
 .session-run-indicator { display: none; flex: 0 0 auto; width: 12px; height: 12px; border: 1.5px solid var(--border-strong); border-top-color: var(--muted); border-radius: 50%; }
 .session-run-indicator:is(.is-created, .is-running, .is-stopping, .is-succeeded, .is-failed) { display: block; }
+.session-run-indicator.is-waiting,
+.session-run-indicator.is-finishing { display: block; width: 9px; height: 9px; border: 2px solid var(--warning); border-radius: 50%; }
+.session-run-indicator.is-finishing { border-color: var(--muted); }
 .session-run-indicator.is-running { animation: sidebar-spin 1.1s linear infinite; }
 .session-run-indicator.is-stopping { border-top-color: var(--warning); animation: pulse 1.5s ease-in-out infinite; }
 .session-run-indicator.is-succeeded,

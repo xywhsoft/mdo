@@ -67,3 +67,12 @@ test("malformed or unfinished outcomes cannot invent a completion dot", () => {
     run({ terminal: true, state: "unknown", ended_at: 10 }),
     run({ terminal: true, state: "succeeded", project_id: null, ended_at: 10 }), null]).size, 0);
 });
+
+test("model waits, disk pressure and finalization have their own sidebar activity", () => {
+  for (const execution_state of ["waiting_context", "waiting_disk_full", "waiting_rate_limit", "retrying", "finishing"]) {
+    const r = { ...run(), execution_state };
+    assert.equal(sessionRunActivities([r]).get("default/task"), execution_state);
+    assert.equal(sessionRunActivities([{ ...r, cancel_requested: true }]).get("default/task"), "stopping");
+    assert.equal(sessionRunActivities([{ ...r, terminal: true }]).size, 0);
+  }
+});

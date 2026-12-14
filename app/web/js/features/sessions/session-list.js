@@ -10,52 +10,8 @@ import { createSidebarOrganizer } from "./sidebar-organizer.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 import { positionAnchoredMenu } from "../../utils/anchored-menu.js";
 
-export function sessionRunActivities(runs = []) {
-  const activities = new Map();
-  const rank = { created: 1, stopping: 2, running: 3 };
-  for (const run of runs) {
-    if (run?.terminal !== false || !["created", "running"].includes(run.state) ||
-        typeof run.project_id !== "string" || !run.project_id ||
-        typeof run.session_id !== "string" || !run.session_id) continue;
-    const key = `${run.project_id}/${run.session_id}`;
-    const activity = run.cancel_requested ? "stopping" : run.state;
-    // A finished older run must not hide a new one. If a snapshot contains
-    // several active runs, show ongoing work before a stopping/preparing run.
-    if (rank[activity] > (rank[activities.get(key)] ?? 0)) activities.set(key, activity);
-  }
-  return activities;
-}
-
-function activityText(activity) {
-  if (activity === "created") return t("run.created", {}, "准备中");
-  if (activity === "running") return t("run.running", {}, "运行中");
-  if (activity === "stopping") return t("task.stopping", {}, "正在停止…");
-  if (activity === "succeeded") return t("run.succeeded", {}, "已完成");
-  if (activity === "failed") return t("run.failed", {}, "运行失败");
-  if (activity === "cancelled") return t("run.cancelled", {}, "已停止");
-  return "";
-}
-
-export function sessionRunOutcomes(runs = [], sessions = []) {
-  const outcomes = new Map(), times = new Map();
-  for (const session of sessions) {
-    const key = `${session.project_id}/${session.id}`;
-    times.set(key, Number(session.last_run_at) || 0);
-    if (["succeeded", "failed", "cancelled"].includes(session.last_run_outcome))
-      outcomes.set(key, session.last_run_outcome);
-  }
-  for (const run of runs) {
-    if (run?.terminal !== true || typeof run.project_id !== "string" || !run.project_id ||
-        typeof run.session_id !== "string" || !run.session_id ||
-        !["succeeded", "failed", "timed_out", "cancelled"].includes(run.state)) continue;
-    const key = `${run.project_id}/${run.session_id}`, ended = Number(run.ended_at);
-    // Persisted completion, queue blockage or a new start wins over older runs.
-    if (!Number.isFinite(ended) || ended <= (times.get(key) ?? 0)) continue;
-    times.set(key, ended);
-    outcomes.set(key, run.state === "timed_out" ? "failed" : run.state);
-  }
-  return outcomes;
-}
+import { activityText, activityKind, sessionRunActivities, sessionRunOutcomes } from "./run-activity.js";
+export { sessionRunActivities, sessionRunOutcomes };
 
 export function createSessionList({ container, count, filter, searchButton, store, projectsStore, runsStore,
   navigation, onSelect, onAction, onNewInProject, onAddProject,
@@ -162,14 +118,14 @@ export function createSessionList({ container, count, filter, searchButton, stor
       // Keep live progress visible; completed results clear on navigation.
       const hasUnread = unread.has(key) && key !== selectedKey;
       const activity = activities.get(key) || (hasUnread ? outcomes.get(key) : "") || "";
-      if (activity) row.setAttribute("data-run-state", activity);
+      if (activity) row.setAttribute("data-run-state", activityKind(activity));
       else row.removeAttribute("data-run-state");
       if (hasUnread) row.setAttribute("data-unread", "true");
       else row.removeAttribute("data-unread");
       const indicator = button.querySelector(".session-item-activity");
       const activityLabel = activityText(activity);
       const dot = button.querySelector(".session-run-indicator");
-      dot.className = `session-run-indicator${activity ? ` is-${activity}` : ""}`;
+      dot.className = `session-run-indicator${activity ? ` is-${activityKind(activity)}` : ""}`;
       if (activityLabel) dot.setAttribute("title", activityLabel);
       else dot.removeAttribute("title");
       if (indicator.textContent !== activityLabel) writeUiText(indicator, activityLabel);
