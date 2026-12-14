@@ -67,7 +67,7 @@ export function createHistorySearch({ read, navigation, sessionsStore, projectsS
           if (!valid()) return;
           const row = element("details");
           const title = [projects.get(session.project_id) || session.project_id,
-            session.title || t("nav.untitled"), tool || t("history." + type), "#" + id].join(" · ");
+            session.title || t("nav.untitled"), tool || t(`history.${type}`), "#" + id].join(" · ");
           const preview = element("summary", {}, [element("small", { text: title }),
             element("span", {}, [prefix.slice(-34), element("mark", { text: match }), suffix.slice(0, 48)])]);
           const show = element("button", { className: "text-button", text: t("history.open"),

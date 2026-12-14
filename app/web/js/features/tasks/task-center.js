@@ -60,7 +60,7 @@ export function createTaskCenter({ runsStore, sessionsStore, projectsStore, task
       output.append(element("h3", { text: t(label) + " · " + groups[group].length }));
       for (const { run, task, session, activity, time } of groups[group]) {
         const title = task?.label || session?.title || run?.agent_id || t("nav.untitled");
-        const detail = task ? [t("task.kind." + task.kind), t("task.state." + task.state)] :
+        const detail = task ? [t(`task.kind.${task.kind}`), t(`task.state.${task.state}`)] :
           [projects.get(session.project_id) || session.project_id,
             run?.goal_continuation && t("goal.title"), activityText(activity)];
         const open = element("button", { className: "session-search-result",
