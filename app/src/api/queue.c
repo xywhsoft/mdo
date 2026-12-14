@@ -79,6 +79,9 @@ static void MdoQueueScheduleWork(const char* Project, const char* Session, bool 
         (*Next)->RestartAfter = RestartAfter;
     }
     if (Wake) {
+        /* New input, stop/resume and terminal notifications take precedence
+         * over a delayed restart check. Preserve its ownership guards. */
+        if (*Next) (*Next)->RestartAfter = 0u;
         g_MdoQueuePending = true;
         xrtCondSignal(g_MdoQueueChanged);
     }

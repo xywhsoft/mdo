@@ -140,7 +140,10 @@ static bool MdoQueueDeferStart(MdoDispatchRetry* Retry, const MdoQueueItem* Item
         snprintf(Retry->Item, sizeof(Retry->Item), "%s", Item->Id);
         Retry->Failures = 0u;
     }
-    if (!Busy && ++Retry->Failures > 5u) return false;
+    /* No claim and no run: a temporarily unreadable session or a login
+     * still restoring must not strand the entire queue. Saturate the delay
+     * at 16 seconds, never the number of safe pre-admission checks. */
+    if (!Busy && Retry->Failures < 6u) ++Retry->Failures;
     Retry->After = MdoDeadlineAfterUs(Busy ? 250000u : 250000u << Retry->Failures);
     return true;
 }
@@ -510,9 +513,14 @@ static int32 MdoQueueThread(ptr User)
                     MdoRunInfo Live = {.Size = sizeof(Live)};
                     bool Draining = MdoRunUpdateRestartPending(Work->Project, Work->Session) &&
                         MdoRunGetActive(Work->Project, Work->Session, &Live);
-                    if (AtCapacity || Draining || Work->RestartAttempt < 6u)
-                        MdoQueueScheduleWork(Work->Project, Work->Session, false,
-                            Work->RestartAttempt + (AtCapacity || Draining ? 0u : 1u), MdoDeadlineAfterUs(3000000u), &Work->Retry);
+                    /* Keep the restart intent across long transient outages.
+                     * Dispatch rechecks persisted stop, ownership and recovery
+                     * evidence on every attempt. Never downgrade to a fresh run. */
+                    unsigned Attempt = Work->RestartAttempt;
+                    if (!AtCapacity && !Draining && Attempt < 7u) ++Attempt;
+                    uint64 Delay = AtCapacity || Draining || Attempt <= 6u ? 3000000u : 30000000u;
+                    MdoQueueScheduleWork(Work->Project, Work->Session, false,
+                        Attempt, MdoDeadlineAfterUs(Delay), &Work->Retry);
                 }
                 xrtFree(Work);
                 Work = Next;
