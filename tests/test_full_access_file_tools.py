@@ -124,7 +124,7 @@ void ServiceInit(XS_HostInfo *host) {
         }
     }
     CASES
-    CheckFatal(full, "oom"); CheckFatal(full, "context");
+    CheckFatal(full, "oom");
     CheckFatal(full, "cancelled"); CheckFatal(full, "uncertain");
     if (xworkAgentAllowExternalPaths(full, false, &error) || error.eCode != XWORK_ERROR_CONTEXT) {
         printf("sealed_scope=FAIL\n"); ++failed;
@@ -236,7 +236,9 @@ def run(host):
                   text='effective_offset=' + str(effective))
         check('binary-is-distinct', 'read', {'path': 'binary.dat'}, False, 'reason=binary_data')
         check('bad-encoding-is-distinct', 'read', {'path': 'invalid-encoding.txt'}, False, 'reason=invalid_encoding')
-        for fault in ('io', 'timeout', 'invalid', 'invalid-output', 'oversize'):
+        # A tool callback's context error is recoverable. Uncertain receipts,
+        # cancellations and OOM still exercise the fatal path separately.
+        for fault in ('context', 'io', 'timeout', 'invalid', 'invalid-output', 'oversize'):
             check('recoverable-executor-' + fault, 'fault', {'mode': fault}, False, 'tool_failure:')
         (site / 'probe.c').write_text(SOURCE.replace('    CASES', '\n'.join(checks)), encoding='utf-8')
         import socket
@@ -249,7 +251,7 @@ def run(host):
                              'devlang': 'c', 'devfile': 'probe.c'}}]}))
         output = run_probe(host, site, base / 'home')
         assert 'init_error=' not in output and 'cases_failed=0' in output, output
-        assert output.count(' PASS') == len(checks) + 4 and 'sealed_scope=PASS' in output, output
+        assert output.count(' PASS') == len(checks) + 3 and 'sealed_scope=PASS' in output, output
         assert (external / 'write.txt').read_text() == 'AFTER_CONTENT'
         assert novel.read_text(encoding='utf-8') == 'UNICODE_EXTERNAL_CONTENT 慕晴\n'
         print(output[output.find('case='):].strip())
