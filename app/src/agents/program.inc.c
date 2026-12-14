@@ -178,7 +178,17 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
     } else if(Error && Error->eCode==XWORK_ERROR_NONE)MdoAgentsModelError(Error,&ModelError,"cannot apply the role context plan");
     xrtFree(System);xrtFree(User);xrtValueRelease(SourcePlan);xrtValueRelease(Plan);return Ok;
 }
-static bool MdoAgentsRequestCopy(const xllm_request* Source,xllm_request* Copy)
+static uint32 MdoAgentsReadBatch(const MdoAgentOwner* Owner,const MdoAgentInstance* Instance,
+    const xllm_request* Request)
+{
+    const xvalue* Options=MdoAgentConfigGet(Instance->Configuration,"model_options");
+    if(Owner->ReadBatchWidth<2 || !(Instance->Model.Info.Capabilities & XLLM_CAP_PARALLEL_TOOL_CALL) ||
+       !MdoAgentConfigBool(Options,"parallel_tool_calls",Request->bParallelToolCalls) ||
+       MdoAgentConfigText(Options,"tool_choice"))return 0;
+    return Owner->ReadBatchWidth;
+}
+
+static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch)
 {
     *Copy=*Source;Copy->pMessages=NULL;Copy->iMessageCount=Copy->iMessageCap=0;
     Copy->pTools=NULL;Copy->iToolCount=Copy->iToolCap=0;
@@ -191,9 +201,25 @@ static bool MdoAgentsRequestCopy(const xllm_request* Source,xllm_request* Copy)
         (Source->sStop&&!xllmRequestSetStop(Copy,Source->sStop)) ||
         (Source->sExtraBodyJson&&!xllmRequestSetExtraBody(Copy,Source->sExtraBodyJson)))return false;
     for(size_t I=0;I<Source->iMessageCount;I++)if(!xllmRequestAddMessage(Copy,&Source->pMessages[I]))return false;
-    for(size_t I=0;I<Source->iToolCount;I++){const xllm_tool* Tool=&Source->pTools[I];
-        if(!xllmRequestAddTool(Copy,Tool->sName,Tool->sDescription,Tool->sParametersJson,Tool->bStrict))return false;}
+    for(size_t I=0;I<Source->iToolCount;I++){
+        const xllm_tool* Tool=&Source->pTools[I];
+        /* Pin this guidance to the existing read schema. The native batch
+         * executor still approves and records each call independently. */
+        char* Hint=NULL;
+        if(ReadBatch>1 && !strcmp(Tool->sName,"read"))
+            Hint=xrtFormat("%s For independent files, issue up to %u read calls in one response. "
+                "Wait for dependencies and writes before reading their outputs.",
+                Tool->sDescription?Tool->sDescription:"",(unsigned)ReadBatch);
+        bool Added=xllmRequestAddTool(Copy,Tool->sName,Hint?Hint:Tool->sDescription,
+            Tool->sParametersJson,Tool->bStrict);
+        xrtFree(Hint);
+        if(!Added)return false;
+    }
     return true;
+}
+static bool MdoAgentsRequestCopy(const xllm_request* Source,xllm_request* Copy)
+{
+    return MdoAgentsPrepareCopy(Source,Copy,0);
 }
 static bool MdoAgentsRequestContext(MdoAgentInstance* Instance,xllm_request* Request,xwork_error* Error)
 {
@@ -363,11 +389,13 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             MdoAgentsError(Error,XWORK_ERROR_LIMIT,"role model-call budget exhausted");return XWORK_RESULT_LIMIT;
         }
         xllm_request Copy;uint32 PrepareAttempt=0;
-        while(!MdoAgentsRequestCopy(Native->pRequest,&Copy)){
+        uint32 ReadBatch=MdoAgentsReadBatch(Owner,Instance,Native->pRequest);
+        while(!MdoAgentsPrepareCopy(Native->pRequest,&Copy,ReadBatch)){
             xllmRequestUnit(&Copy);MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot copy the role request");
             if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
         }
         xllmRequestUnit(Native->pRequest);*Native->pRequest=Copy;
+        if(Owner->ReadBatchWidth==1)Native->pRequest->bParallelToolCalls=false;
         xllm_session_budget WorkingBudget;
         xllmSessionBudgetInit(&WorkingBudget);
         if(xllmSessionGetBudget(Native->pSession,&WorkingBudget))

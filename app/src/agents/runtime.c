@@ -137,6 +137,7 @@ typedef struct MdoAgentOwner {
     xwork_approval_mode DelegationApproval;
     xwork_tool_effects DelegationEffects;
     bool IndependentDelegation;
+    uint32 ReadBatchWidth;
     uint32 MaxTurns; /* Pin the global ceiling for this run's entire roster. */
     xwork_event_fn ExternalEvent;
     void* ExternalEventData;
@@ -1815,6 +1816,8 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     DefinitionConfig.uCompletionVerificationRetries = MdoRecoveryRetryLimit();
     DefinitionConfig.uCompactionQualityRetries = MdoRecoveryRetryLimit();
     DefinitionConfig.uMaxParallelTools = Settings.MaxParallelTools;
+    /* Four full read pages still fit below the aggregate tool-result cap. */
+    Owner->ReadBatchWidth = Settings.MaxParallelTools > 4u ? 4u : Settings.MaxParallelTools;
     DefinitionConfig.uMaxSubagentDepth = AgentInfo.MaxDepth;
     DefinitionConfig.uMaxConcurrentSubagents = Settings.MaxParallelSubagents;
     /* xllm-session admits at most 2000 bytes per tool result by default.

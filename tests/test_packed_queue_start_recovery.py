@@ -60,7 +60,8 @@ class Model(BaseHTTPRequestHandler):
                 self.finished.set()
 
 
-def configure_model(port: int, endpoint: str, protocol: str = "openai-chat-completions") -> None:
+def configure_model(port: int, endpoint: str, protocol: str = "openai-chat-completions",
+                    *, parallel: bool = False) -> None:
     from model_fixture import model_catalog
     status, headers, raw = raw_request(port, "GET", "/api/v1/models/config")
     assert status == 200, raw
@@ -77,6 +78,8 @@ def configure_model(port: int, endpoint: str, protocol: str = "openai-chat-compl
         reasoning_efforts=["none", "medium"], default_reasoning_effort="medium",
         protocols=[protocol], default_protocol=protocol)
     model["capabilities"] += ["reasoning-output", "reasoning-control"]
+    if parallel:
+        model["capabilities"].append("parallel-tool-calls")
     config["providers"].append(provider)
     config["items"].append(model)
     if not config["default_model"]: config["default_model"] = model["id"]

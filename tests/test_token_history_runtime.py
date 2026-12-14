@@ -42,6 +42,24 @@ void ServiceInit(XS_HostInfo* Host)
         }
     }
     Ok=Ok&&Reduced>0&&!strcmp(View.pMessages[0].sContent,"KEEP TASK")&&View.iMessageCount==Ledger.iMessageCount;
+    MdoAgentOwner Owner={0};
+    MdoAgentInstance Role={0};
+    Owner.ReadBatchWidth=4;
+    Ledger.bParallelToolCalls=true;
+    Ok=Ok&&MdoAgentsReadBatch(&Owner,&Role,&Ledger)==0;
+    Role.Model.Info.Capabilities=XLLM_CAP_PARALLEL_TOOL_CALL;
+    Ok=Ok&&MdoAgentsReadBatch(&Owner,&Role,&Ledger)==4;
+    Role.Configuration=xrtJsonParse(XRT_STR_LITERAL("{\"model_options\":{\"parallel_tool_calls\":false}}"));
+    Ok=Ok&&Role.Configuration&&MdoAgentsReadBatch(&Owner,&Role,&Ledger)==0;
+    xrtValueRelease(Role.Configuration);
+    xllm_request Batch;
+    if(!xllmRequestAddTool(&Ledger,"read","Read file","{}",false) ||
+       !MdoAgentsPrepareCopy(&Ledger,&Batch,4))Ok=false;
+    else {
+        Ok=Ok&&strstr(Batch.pTools[0].sDescription,"up to 4 read calls")&&
+            !strcmp(Ledger.pTools[0].sDescription,"Read file");
+        xllmRequestUnit(&Batch);
+    }
     printf("history=%d reduced=%u\n",Ok,Reduced);
     xllmRequestUnit(&View);xllmRequestUnit(&Ledger);
     printf("probe_done=1\n");
