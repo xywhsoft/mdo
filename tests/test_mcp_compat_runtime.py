@@ -78,7 +78,7 @@ def run(host):
         threading.Thread(target=peer.serve_forever, daemon=True).start()
         with (base / "host.log").open("wb") as output:
             process = subprocess.Popen([str(host), str(config), "--", "--home", str(home)],
-                                       cwd=APP, env=dict(os.environ, MDO_HOME=str(home), USERPROFILE=str(base),
+                                       cwd=APP, env=dict(os.environ, MDO_MCP_PRIVATE_TEST="fixture", MDO_HOME=str(home), USERPROFILE=str(base),
                                                          USE_WEBVIEW="0"),
                                        stdout=output, stderr=subprocess.STDOUT,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -124,6 +124,29 @@ def run(host):
         try:
             wait_ready(port, process)
             url = f"http://127.0.0.1:{peer.server_port}/"
+            script = base / "stdio fixture.py"
+            script.write_text("""import json, os, sys
+assert os.environ.get("PATH") and not os.environ.get("MDO_MCP_PRIVATE_TEST")
+case=sys.argv[1]
+if case == "banner": print("Loading sample server")
+if case == "blank": print("")
+if case == "bom": sys.stdout.buffer.write(bytes([239,187,191]))
+if case == "noise": print("Starting server\\n"*10)
+if case == "broken": print("{oops")
+if case == "stderr": print("Example banner",file=sys.stderr)
+for line in sys.stdin.buffer:
+    msg=json.loads(line)
+    if 'id' not in msg: continue
+    if msg['method']=='initialize':
+        result=dict(protocolVersion=msg['params']['protocolVersion'],capabilities={'tools':{}},serverInfo={'name':'study','version':'1'})
+    elif msg['method']=='tools/list':
+        result=dict(tools=[dict(name='simple',description='Hello',inputSchema={'type':'object','properties':{}})])
+    else: result={}
+    print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}),flush=True)
+""", encoding="utf-8")
+            for variant in ("plain", "blank", "banner", "bom", "stderr", "broken", "noise"):
+                add("qa-"+variant, {"command":sys.executable,"args":[str(script),variant]},
+                    "failed" if variant in ("noise","broken") else "ready")
             for name in ("events", "fallback"):
                 path = name + "/sse" if name == "events" else name
                 assert add("qa-" + name, {"url": url + path}, "ready")["tool_count"] == 1

@@ -519,6 +519,42 @@ static bool MdoMcpDiscover(MdoMcpSource** Sources,size_t* Count,MdoMcpDiagnostic
 }
 static bool MdoMcpReadSource(MdoMcpSource* Source,char** Text,size_t* Size,char Error[MDO_MCP_ERROR_LIMIT])
 {*Text=McpDirectoryResolve(Source,Error);*Size=*Text?strlen(*Text):0;return *Text!=NULL;}
+/* A private launcher gets the paths needed to locate interpreters and
+ * caches. Explicit settings (including removals) always take precedence. */
+static bool McpLauncherPaths(MdoMcpServerEntry* Entry)
+{
+    static const char* const Names[] = {
+        "PATH", "HOME", "LANG", "LC_CTYPE",
+#if defined(_WIN32) || defined(_WIN64)
+        "SystemRoot", "ComSpec", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+        "ProgramFiles", "SystemDrive",
+#endif
+    };
+    if (Entry->InheritEnvironment) return true;
+    for (size_t i = 0; i < sizeof(Names)/sizeof(Names[0]); ++i) {
+        bool found = false;
+        for (size_t j = 0; j < Entry->EnvironmentCount; ++j) {
+            cstr a = Entry->Environment[j].Name, b = Names[i];
+            while (*a && *b && ((*a == *b) ||
+                   ((*a >= 'a' && *a <= 'z') && *a - 32 == *b) ||
+                   ((*b >= 'a' && *b <= 'z') && *b - 32 == *a))) { ++a; ++b; }
+            if (!*a && !*b) { found = true; break; }
+        }
+        if (found || Entry->EnvironmentCount >= MDO_MCP_ENVIRONMENT_LIMIT) continue;
+        char* value = xrtEnvGet(Names[i]);
+        if (!value || !*value) { xrtFree(value); xrtClearError(); continue; }
+        size_t at = Entry->EnvironmentCount;
+        MdoMcpEnvironmentEntry* next = xrtRealloc(Entry->Environment, (at+1)*sizeof(*next));
+        if (!next) { xrtFree(value); return false; }
+        Entry->Environment = next;
+        next[at].Name = xrtStrDup(Names[i]);
+        next[at].Value = value;
+        Entry->EnvironmentCount++;
+        if (!next[at].Name) return false;
+    }
+    return true;
+}
+
 static bool McpDirectoryBindRuntime(MdoMcpServerEntry* Entry,const MdoMcpSource* Source)
 {
     if(Entry->Transport!=MDO_MCP_TRANSPORT_STDIO)return true;
@@ -540,7 +576,7 @@ static bool McpDirectoryBindRuntime(MdoMcpServerEntry* Entry,const MdoMcpSource*
             MdoMcpEnvironmentEntry* E=&Entry->Environment[At];if(E->Value){xrtSecureZero(E->Value,strlen(E->Value));xrtFree(E->Value);}
             E->Value=xrtStrDup(Value.Data);Bound=E->Name&&E->Value;
         }
-        xrtValueRelease(Env);xrtValueRelease(Settings);if(!Bound)return false;
+        xrtValueRelease(Env);xrtValueRelease(Settings);if(!Bound || !McpLauncherPaths(Entry))return false;
     }
     cstr Id=MdoExtensionText(Source->Directory,"directory_id",96),Root=MdoExtensionText(Source->Directory,"root",MDO_EXTENSION_PATH_BYTES);
     char* Native=Root?MdoHomeExternalPath(Root):NULL;

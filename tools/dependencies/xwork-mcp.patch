@@ -9631,7 +9631,17 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      char *sToolSource;
      char *sRegistrySource;
      xprocessenv *pEnvironment;
-@@ -429,12 +447,14 @@
+@@ -109,6 +127,9 @@
+     xprocess *pProcess;
+     xwork_process_capture *pCapture;
+     uint64_t uStdoutOffset;
++    unsigned uPreambleLines;
++    size_t iPreambleBytes;
++    bool bSawMessage;
+     uint64_t uNextRequestId;
+     uint64_t uRequestsCompleted;
+     uint64_t uSchemaGeneration;
+@@ -429,12 +450,14 @@
      return false;
  }
  
@@ -9648,7 +9658,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          free(pClient->sHttpSessionId);
          pClient->sHttpSessionId = NULL;
          pClient->bConnected = false;
-@@ -941,6 +961,7 @@
+@@ -941,6 +964,7 @@
      xwork_buf Body;
      size_t Limit;
      bool Sse;
@@ -9656,7 +9666,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      char Session[1025];
  } xwork_mcp_stream_queue;
  
-@@ -951,6 +972,7 @@
+@@ -951,6 +975,7 @@
      const xhttpfield *Type = xrtHttpResponseHeader(Response, XRT_STR_LITERAL("Content-Type"));
      const xhttpfield *Session = xrtHttpResponseHeader(Response, XRT_STR_LITERAL("Mcp-Session-Id"));
      xrtMutexLock(Queue->Lock);
@@ -9664,7 +9674,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      Queue->Sse = Type && xwork__mcp_view_case_prefix(Type->Value, "text/event-stream");
      if (Session && Session->Value.Size < sizeof(Queue->Session))
      {
-@@ -972,6 +994,220 @@
+@@ -972,6 +997,220 @@
                xwork__buf_append(&Queue->Body, Bytes.Data, Bytes.Size);
      xrtMutexUnlock(Queue->Lock);
      return Ok;
@@ -9885,7 +9895,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
  }
  
  /* Network callbacks only copy bounded bytes. The ordinary request thread
-@@ -1114,19 +1350,19 @@
+@@ -1114,19 +1353,19 @@
          return NULL;
      }
      pRequest = xrtHttpRequestCreate((xstrview){sHttpMethod, strlen(sHttpMethod)},
@@ -9910,7 +9920,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      {
          sEncodedName = xwork__mcp_http_header_encode(sRpcName);
          if (!sEncodedName ||
-@@ -1134,7 +1370,7 @@
+@@ -1134,7 +1373,7 @@
                                       (xstrview){sEncodedName, strlen(sEncodedName)}))
              goto failed;
      }
@@ -9919,7 +9929,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          !xwork__mcp_http_add_param_headers(pClient, pRequest, sRpcName, sBody, pError))
          goto failed_set;
      if (pClient->sHttpSessionId &&
-@@ -1661,6 +1897,53 @@
+@@ -1661,6 +1900,53 @@
  {
      char *sLastEventId = NULL;
      size_t iAttempt;
@@ -9973,7 +9983,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      for (iAttempt = 0u; iAttempt <= XWORK_MCP_HTTP_RESUME_LIMIT; ++iAttempt)
      {
          const char *sHttpMethod = iAttempt == 0u ? "POST" : "GET";
-@@ -1706,6 +1989,15 @@
+@@ -1706,6 +1992,15 @@
          if (iStatus != 200u)
          {
              pContentType = xrtHttpResponseHeader(pResponse, XRT_STR_LITERAL("Content-Type"));
@@ -9989,7 +9999,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
              pClient->bHttpHeaderMismatch =
                  iStatus == 400u && pClient->bModernProtocol && pContentType && tBody.Size &&
                  xwork__mcp_view_case_prefix(pContentType->Value, "application/json") &&
-@@ -1800,7 +2092,7 @@
+@@ -1800,7 +2095,7 @@
      xworkErrorInit(pError);
      if (!bOk)
          xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to build MCP notification");
@@ -9998,7 +10008,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      {
          xhttpresult *pResult;
          const xhttpresponse *pResponse;
-@@ -1808,7 +2100,8 @@
+@@ -1808,7 +2103,8 @@
                                       NULL, tWire.pData, NULL, NULL, XLLM_DEADLINE_NEVER,
                                       pClient->uRequestTimeoutMs, pError);
          pResponse = pResult ? xrtHttpResultResponse(pResult) : NULL;
@@ -10008,7 +10018,41 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          if (pResponse && !bOk)
              xwork__mcp_http_status_error(pError, xrtHttpResponseStatus(pResponse));
          if (pResult)
-@@ -2039,7 +2332,7 @@
+@@ -1936,13 +2232,29 @@
+         xwork_operation_status eContextStatus;
+         if (sLine)
+         {
+-            if (!sLine[0])
++            /* Accept a short startup banner, not malformed JSON or arbitrary
++             * output interleaved with established JSON-RPC traffic. */
++            size_t length = strlen(sLine);
++            if (!pClient->bSawMessage && !pClient->uPreambleLines && length >= 3 &&
++                !memcmp(sLine, "\xef\xbb\xbf", 3))
++                memmove(sLine, sLine + 3, length - 2);
++            const char *first = sLine + strspn(sLine, " \t\r");
++            if (!*first || (!pClient->bSawMessage && !strpbrk(first, "{}[]\"") &&
++                ((*first >= 'A' && *first <= 'Z') || (*first >= 'a' && *first <= 'z')) &&
++                strncmp(first, "null", 4) && strncmp(first, "true", 4) && strncmp(first, "false", 5)))
+             {
+                 free(sLine);
+-                xwork__set_error(pError, XWORK_ERROR_TOOL,
+-                                 "MCP stdout contained an empty non-message line");
+-                return NULL;
++                pClient->iPreambleBytes += length + 1;
++                if (++pClient->uPreambleLines > 8 || pClient->iPreambleBytes > 4096)
++                {
++                    xwork__set_error(pError, XWORK_ERROR_TOOL, "MCP stdout exceeded startup noise limit");
++                    return NULL;
++                }
++                continue;
+             }
++            pClient->bSawMessage = true;
++            pClient->uPreambleLines = 0;
++            pClient->iPreambleBytes = 0;
+             return sLine;
+         }
+         if (pClient->tReadBuffer.iLen > pClient->iMaxMessageBytes)
+@@ -2039,7 +2351,7 @@
          return false;
      if (!xwork__buf_append_cstr(pWire,
                                  "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":") ||
@@ -10017,7 +10061,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          !xwork__buf_append_cstr(
              pWire, ",\"io.modelcontextprotocol/"
                     "clientInfo\":{\"name\":\"xwork\",\"version\":\"" XWORK_VERSION_TEXT "\"},"
-@@ -2122,7 +2415,7 @@
+@@ -2122,7 +2434,7 @@
          return NULL;
      }
      xrtFree(sProgressParams);
@@ -10026,7 +10070,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          (strcmp(sMethod, "tools/call") == 0 || strcmp(sMethod, "resources/read") == 0 ||
           strcmp(sMethod, "prompts/get") == 0))
      {
-@@ -2156,7 +2449,7 @@
+@@ -2156,7 +2468,7 @@
          xvalue *tError;
          int64 iId = -1;
          const char *sJsonRpc;
@@ -10035,7 +10079,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          {
              if (bHttpDelivered)
              {
-@@ -2250,8 +2543,10 @@
+@@ -2250,8 +2562,10 @@
              const char *sRemoteMessage = xwork__json_text(tError, "message");
              xvalue *tCode = xwork__json_get(tError, "code");
              int64 iCode = 0;
@@ -10047,7 +10091,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
                  pClient->bModernProtocol && xrtValueType(tError) == XVALUE_OBJECT &&
                  !xwork__json_get(tRoot, "result") && tCode && xrtValueGetInt(tCode, &iCode) &&
                  iCode == -32020;
-@@ -2277,6 +2572,9 @@
+@@ -2277,6 +2591,9 @@
          {
              xvalue *tResult = xwork__json_get(tRoot, "result");
              const char *sResultType = xwork__json_text(tResult, "resultType");
@@ -10057,7 +10101,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
              if (!tResult || xrtValueType(tResult) != XVALUE_OBJECT || !sResultType ||
                  strcmp(sResultType, "complete") != 0)
              {
-@@ -2401,7 +2699,7 @@
+@@ -2401,7 +2718,7 @@
                                           "Excluded tool: missing name or object inputSchema.\n");
          return true;
      }
@@ -10066,7 +10110,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          !xwork__mcp_http_schema_headers_valid(tSchema))
      {
          /* 2026-07-28 requires clients to exclude malformed header-routing
-@@ -2776,8 +3074,9 @@
+@@ -2776,8 +3093,9 @@
      pClient->iMaxTools = pConfig->iMaxTools ? pConfig->iMaxTools : XWORK_MCP_TOOLS_DEFAULT;
      pClient->uDefaultToolEffects = pConfig->uDefaultToolEffects;
      pClient->bTrustReadOnlyAnnotations = pConfig->bTrustReadOnlyAnnotations;
@@ -10078,7 +10122,17 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      pClient->bInheritEnvironment = true;
      pClient->iEnabled = 1;
      pClient->pCancel = pConfig->pCancel;
-@@ -2870,12 +3169,29 @@
+@@ -2831,6 +3149,9 @@
+     }
+     xwork__mcp_process_unit(pClient);
+     pClient->uStdoutOffset = 0u;
++    pClient->uPreambleLines = 0;
++    pClient->iPreambleBytes = 0;
++    pClient->bSawMessage = false;
+     pClient->uNextRequestId = 0u;
+     pClient->tReadBuffer.iLen = 0u;
+     if (pClient->eTransport == XWORK_MCP_TRANSPORT_STDIO)
+@@ -2870,12 +3191,29 @@
      {
          goto cleanup;
      }
@@ -10108,7 +10162,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          if (!tRoot)
              goto cleanup;
          tResult = xwork__json_get(tRoot, "result");
-@@ -2907,8 +3223,8 @@
+@@ -2907,8 +3245,8 @@
              xvalue *tVersion = xrtValueArrayGet(tSupportedVersions, i);
              xstrview tText = {0};
              if (tVersion && xrtValueGetString(tVersion, &tText) && tText.Data &&
@@ -10119,7 +10173,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
              {
                  bSupported = true;
                  break;
-@@ -2920,12 +3236,13 @@
+@@ -2920,12 +3258,13 @@
                               "modern MCP server does not support the configured revision");
              goto cleanup;
          }
@@ -10135,7 +10189,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
              !xwork__buf_append_cstr(
                  &tParams,
                  ",\"capabilities\":{\"roots\":{},\"elicitation\":{\"form\":{}}},\"clientInfo\":{"
-@@ -2937,6 +3254,19 @@
+@@ -2937,6 +3276,19 @@
          }
          tRoot = xwork__mcp_request(pClient, "initialize", tParams.pData, pCancel, uDeadline,
                                     pClient->uStartupTimeoutMs, false, pError);
@@ -10155,7 +10209,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          if (!tRoot)
              goto cleanup;
          tResult = xwork__json_get(tRoot, "result");
-@@ -2950,19 +3280,16 @@
+@@ -2950,19 +3302,16 @@
                               "MCP initialize response lacks protocolVersion or tools capability");
              goto cleanup;
          }
@@ -10179,7 +10233,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      pClient->bSupportsTools = tToolsCapability && xrtValueType(tToolsCapability) == XVALUE_OBJECT;
      pClient->bSupportsResources = xwork__json_get(tCapabilities, "resources") != NULL;
      pClient->bSupportsPrompts = xwork__json_get(tCapabilities, "prompts") != NULL;
-@@ -3415,9 +3742,9 @@
+@@ -3415,9 +3764,9 @@
          return false;
      memset(pInfo, 0, sizeof(*pInfo));
      pInfo->sServerName = pClient->sServerName;
@@ -10192,7 +10246,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      pInfo->sToolSource = pClient->sToolSource;
      pInfo->iToolCount = pClient->iToolCount;
      pInfo->uRequestsCompleted = pClient->uRequestsCompleted;
-@@ -3476,7 +3803,6 @@
+@@ -3476,7 +3825,6 @@
      free(pClient->sHttpSessionId);
      free(pClient->sWorkingDirectory);
      free(pClient->sRequestedProtocolVersion);
@@ -10200,7 +10254,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      free(pClient->sToolSource);
      free(pClient->sRegistrySource);
      xwork__buf_unit(&pClient->tReadBuffer);
-@@ -3628,11 +3954,12 @@
+@@ -3628,11 +3976,12 @@
          !pConfig->sSummary || !pConfig->sSummary[0] || strlen(pConfig->sSummary) > 2048u ||
          strchr(pConfig->sSummary, '\n') || strchr(pConfig->sSummary, '\r') ||
          (pConfig->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
@@ -10215,7 +10269,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
           (!xwork__mcp_http_endpoint_valid(pConfig->sEndpoint) ||
            (pConfig->sProgram && pConfig->sProgram[0]) || pConfig->iArgumentCount != 0u ||
            (pConfig->sWorkingDirectory && pConfig->sWorkingDirectory[0]) ||
-@@ -3643,7 +3970,8 @@
+@@ -3643,7 +3992,8 @@
          !xwork__mcp_string_array_valid(pConfig->psAllowedTools, pConfig->iAllowedToolCount) ||
          !xwork__mcp_string_array_valid(pConfig->psDeniedTools, pConfig->iDeniedToolCount) ||
          !pConfig->sProtocolVersion ||
@@ -10225,7 +10279,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
           strcmp(pConfig->sProtocolVersion, XWORK_MCP_PROTOCOL_MODERN) != 0) ||
          !xwork__mcp_effect_valid(pConfig->uDefaultToolEffects) || pConfig->iMaxTools > 4096u ||
          (sRegistrySource && (!sRegistrySource[0] || strlen(sRegistrySource) > 128u)))
-@@ -3673,7 +4001,7 @@
+@@ -3673,7 +4023,7 @@
          return NULL;
      pClient->pRuntime = pRuntime;
      pClient->eTransport = pConfig->eTransport;
@@ -10234,7 +10288,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
      {
          free(pClient->sProgram);
          pClient->sProgram = NULL;
-@@ -3687,7 +4015,7 @@
+@@ -3687,7 +4037,7 @@
      pClient->iEnabled = pConfig->bEnabled ? 1 : 0;
      pClient->bAutoReconnect = pConfig->bAutoReconnect;
      if (pClient->sSummary && (!sRegistrySource || pClient->sRegistrySource) &&
@@ -10243,7 +10297,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
           (pClient->sEndpoint && xwork__mcp_http_headers_copy(pClient, pConfig->pHttpHeaders,
                                                               pConfig->iHttpHeaderCount))) &&
          xwork__mcp_environment_copy(pClient, pConfig->pEnvironment, pConfig->iEnvironmentCount) &&
-@@ -3698,7 +4026,7 @@
+@@ -3698,7 +4048,7 @@
      }
      if (!pClient->sSummary || (sRegistrySource && !pClient->sRegistrySource) ||
          pClient->iEnvironmentCount != pConfig->iEnvironmentCount ||
@@ -10252,7 +10306,7 @@ diff --git a/tools/extensions.json b/tools/extensions.json
           pClient->iHttpHeaderCount != pConfig->iHttpHeaderCount) ||
          pClient->iAllowedToolCount != pConfig->iAllowedToolCount ||
          !xwork__mcp_string_array_copy(&pClient->psDeniedTools, pConfig->psDeniedTools,
-@@ -4197,7 +4525,9 @@
+@@ -4197,7 +4547,9 @@
      pInfo->sSummary = pClient->sSummary;
      /* Exact negotiation is required, so the immutable configured revision is
       * also the negotiated revision and remains stable for the runtime lifetime. */
