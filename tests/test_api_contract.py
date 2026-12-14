@@ -193,7 +193,9 @@ class ApiContractTests(unittest.TestCase):
         )
         self.assertIn('"/api/v1/runs/{run}"', self.router)
         self.assertIn("MdoRunStart", runs)
-        self.assertIn("MdoRunCancel", runs)
+        self.assertIn("MdoRunStop(RunId, &Info, &Error)", runs)
+        manager = (ROOT / "app/src/runs/manager.c").read_text(encoding="utf-8")
+        self.assertIn("MdoRunRequestCancellation(RunId, Info, true, Error)", manager)
         self.assertIn("MdoRunSnapshotCreate", runs)
         self.assertIn("MdoRunSnapshotResult", runs)
         self.assertIn("Present == xrtValueCount(Body.Value)", runs)
@@ -215,7 +217,9 @@ class ApiContractTests(unittest.TestCase):
             '"/api/v1/projects/{project}/sessions/{session}/resume"',
             self.router,
         )
-        self.assertIn("MDO_API_RECOVERY_CALL_MAX 32u", recovery)
+        limits = (ROOT / "app/src/api/internal.h").read_text(encoding="utf-8")
+        self.assertIn("MDO_API_RECOVERY_CALL_MAX 32u", limits)
+        self.assertIn("Count <= MDO_API_RECOVERY_CALL_MAX", recovery)
         self.assertIn("MDO_API_RECOVERY_ARGUMENT_MAX (16u * 1024u)", recovery)
         self.assertIn("MDO_API_RECOVERY_ARGUMENT_TOTAL_MAX", recovery)
         self.assertIn("XWORK_RECOVERY_RETRY", recovery)
