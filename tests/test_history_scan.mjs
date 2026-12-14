@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scanHistory, historySources } from "../app/web/js/features/chat/history-scan.js";
+import { scanHistory, historySources, historyContext } from "../app/web/js/features/chat/history-scan.js";
 
 const sessions = ["a", "b", "c"].map((id, i) => ({ project_id: i ? "p" : "q", id, status: "active" }));
 const page = (id, more = false, other = {}) => ({ epoch: "first", next_before: id, has_more: more,
@@ -41,4 +41,27 @@ test("changed history, stuck cursors, cancellation and result cap never leak lat
     assert.equal(state.partial, +(mode === "stuck" || mode === "epoch"));
     assert.equal(state.capped, mode === "limit");
   }
+});
+
+test("locate the original match in its own snapshot without replaying all history", async () => {
+  const source = page(8, false, { latest_event_id: 9 });
+  source.items.unshift({ kind: "agent_start", event_id: 7, text: "prior" });
+  source.items.push({ kind: "tool_done", event_id: 9, text: "next" });
+  source.items[1].text = "x".repeat(20000) + "a+B 项目";
+  let hit;
+  const controller = new AbortController(), signal = controller.signal;
+  await scanHistory({ sessions: sessions.slice(0, 1), query: "a+b", signal,
+    read: async () => source, onMatch: value => { hit = value; } });
+  const result = await historyContext(hit, async (owner, params) => {
+    assert.equal(owner.sessionId, "a");
+    assert.equal(params, "limit=4&before=10");
+    return source;
+  }, signal);
+  assert.deepEqual(result.map(row => row.id), [7,8,9]);
+  assert.equal(result[1].match, "a+B");
+  assert.equal(result[1].prefix.length, 16384);
+  assert.equal(result[1].partial, true);
+  assert.equal(await historyContext(hit, async () => ({ ...source, epoch: "changed" }), signal), null);
+  assert.equal(await historyContext(hit, async () => page(8), signal), null);
+  assert.equal(await historyContext(hit, async () => { controller.abort(); return source; }, signal), null);
 });

@@ -2328,3 +2328,10 @@ select:focus-visible,
 #history-results details[open] summary span { display: none; }
 #history-results details div { padding-block: 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 #history-results mark { color: var(--ink); background: color-mix(in srgb, #f3b533 34%, transparent); }
+
+#history-results .history-context {
+  max-height: min(40dvh, 420px); overflow: auto; overscroll-behavior: contain;
+  margin-block: 8px; padding: 10px; background: var(--bg); border-radius: 8px;
+}
+#history-results .history-context small { color: var(--muted); overflow-wrap: anywhere; }
+#history-results details > button + button { margin-inline-start: 8px; }

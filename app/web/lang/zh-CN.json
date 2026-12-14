@@ -1,4 +1,9 @@
 {
+  "history.locate": "定位原文",
+  "history.collapse": "收起原文",
+  "history.loading": "正在定位消息…",
+  "history.changed": "无法定位这条消息，请重新搜索。",
+  "history.clipped": "节选",
   "toolContent.openFile": "在工作台打开",
   "mcpQuick.revision": "MCP 协议版本",
   "mcpQuick.invalidRevision": "协议版本不支持或配置冲突。旧版 SSE 请选择自动识别或 2024-11-05。",

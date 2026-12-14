@@ -1,4 +1,9 @@
 {
+  "history.locate": "Показать в контексте",
+  "history.collapse": "Скрыть контекст",
+  "history.loading": "Поиск сообщения…",
+  "history.changed": "Не удалось найти сообщение. Повторите поиск.",
+  "history.clipped": "Фрагмент",
   "toolContent.openFile": "Открыть в рабочей области",
   "mcpQuick.revision": "Версия протокола MCP",
   "mcpQuick.invalidRevision": "Версия не поддерживается или задана неоднозначно. Для SSE выберите авто или 2024-11-05.",

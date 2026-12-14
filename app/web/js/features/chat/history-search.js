@@ -1,7 +1,7 @@
 import { t } from "../../i18n.js";
 import { element } from "../../utils/dom.js";
 import { resourceId } from "../../api/client.js";
-import { scanHistory, historySources } from "./history-scan.js";
+import { scanHistory, historySources, historyContext } from "./history-scan.js";
 
 export function createHistorySearch({ read, navigation, sessionsStore, projectsStore, conversationSearch,
   sessionSearch, targetState, subscribeTarget, closeDrawers }) {
@@ -9,10 +9,46 @@ export function createHistorySearch({ read, navigation, sessionsStore, projectsS
   const dialog = get("history-dialog"), input = get("history-query"), scope = get("history-scope");
   const list = get("history-results"), status = get("history-status"), cancel = get("history-cancel");
   const target = () => JSON.stringify([targetState().selected, targetState().runtimeChanged]);
-  let device, selection, request;
+  let device, selection, request, detail;
+  function dismissContext() {
+    if (!detail) return;
+    detail.controller.abort();
+    detail.content.remove();
+    detail.excerpt.hidden = false;
+    detail.button.textContent = t("history.locate");
+    detail.button.setAttribute("aria-expanded", "false");
+    detail = null;
+  }
+  async function showContext(hit, row, excerpt, button) {
+    const same = detail?.button === button;
+    dismissContext();
+    if (same || !row.isConnected || device !== target()) return;
+    const content = element("section", { className: "history-context", text: t("history.loading"),
+      attrs: { role: "region", tabindex: "0", "aria-label": t("history.locate") } });
+    const controller = new AbortController();
+    detail = { content, controller, button, excerpt };
+    button.textContent = t("history.collapse");
+    button.setAttribute("aria-expanded", "true");
+    excerpt.hidden = true;
+    excerpt.after(content);
+    let entries;
+    try { entries = await historyContext(hit, read, controller.signal); }
+    catch { entries = null; }
+    if (controller.signal.aborted || !content.isConnected || device !== target()) return;
+    if (!entries) { content.textContent = t("history.changed"); return; }
+    content.replaceChildren();
+    for (const entry of entries) {
+      const name = entry.tool || t("history." + entry.type);
+      const label = name + " · #" + entry.id + (entry.partial ? " · " + t("history.clipped") : "");
+      content.append(element("small", { text: label }), element("div", {}, [entry.prefix,
+        entry.match ? element("mark", { text: entry.match }) : null, entry.suffix]));
+    }
+    const marker = content.querySelector("mark");
+    marker?.scrollIntoView({ block: "center" });
+  }
   function reset(clear = true) {
     request?.abort(); request = null; cancel.hidden = true;
-    if (clear) list.replaceChildren();
+    if (clear) { dismissContext(); list.replaceChildren(); }
     status.textContent = t(clear ? "history.hint" : "history.stopped");
   }
   function open(mode, query) {
@@ -63,7 +99,8 @@ export function createHistorySearch({ read, navigation, sessionsStore, projectsS
         read(owner, params, abort) {
           resourceId(owner.projectId); resourceId(owner.sessionId);
           return read(owner, params, abort);
-        }, onProgress: report, onMatch({ session, id, type, tool, prefix, match, suffix }) {
+        }, onProgress: report, onMatch(hit) {
+          const { session, id, type, tool, prefix, match, suffix } = hit;
           if (!valid()) return;
           const row = element("details");
           const title = [projects.get(session.project_id) || session.project_id,
@@ -76,7 +113,12 @@ export function createHistorySearch({ read, navigation, sessionsStore, projectsS
             if (device !== target() || !row.isConnected) return;
             close(); closeDrawers(); navigation.select(session.project_id, session.id);
           };
-          row.append(preview, element("div", {}, [prefix, element("mark", { text: match }), suffix]), show);
+          const excerpt = element("div", {}, [prefix, element("mark", { text: match }), suffix]);
+          const locate = element("button", { className: "text-button", text: t("history.locate"),
+            attrs: { type: "button", "aria-expanded": "false" } });
+          locate.onclick = () => void showContext(hit, row, excerpt, locate);
+          row.ontoggle = () => { if (!row.open && detail?.button === locate) dismissContext(); };
+          row.append(preview, excerpt, locate, show);
           list.append(row);
         } });
       report(result);

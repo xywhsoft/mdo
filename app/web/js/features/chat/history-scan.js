@@ -49,7 +49,10 @@ export async function scanHistory({ sessions, query, read, signal, onMatch, onPr
           const hit = literal.exec(text);
           if (!hit) continue;
           const start = hit.index, end = start + hit[0].length;
+          const replay = before === undefined && Number.isSafeInteger(page.latest_event_id + 1)
+            ? params + "&before=" + (page.latest_event_id + 1) : params;
           onMatch({ session, type, tool: event.tool_name, id: event.event_id,
+            locator: { params: replay, epoch: page.epoch, kind: event.kind, offset: start },
             prefix: (start > 480 ? "…" : "") + text.slice(Math.max(0, start - 480), start),
             match: hit[0], suffix: text.slice(end, end + 480) + (text.length > end + 480 ? "…" : "") });
           if (++progress.hits >= limit) return { ...progress, capped: true };
@@ -70,4 +73,29 @@ export async function scanHistory({ sessions, query, read, signal, onMatch, onPr
     pending = next;
   }
   return progress;
+}
+
+// Re-read only the matching window. Never rewind the live cursor or keep
+// full conversation pages alive in the result list.
+export async function historyContext(hit, read, signal) {
+  const { session, id, locator, match } = hit;
+  if (signal.aborted) return null;
+  const page = await read({ projectId: session.project_id, sessionId: session.id }, locator.params, signal);
+  if (signal.aborted || page?.delta || !page?.epoch || page.epoch !== locator.epoch) return null;
+  const visible = page.items.filter(item => item.text && typeof types[item.kind] === "string");
+  const index = visible.findIndex(item => item.event_id === id && item.kind === locator.kind);
+  const item = visible[index], start = locator.offset, end = start + match.length;
+  if (!item || item.text.slice(start, end) !== match) return null;
+  const neighbours = visible.slice(Math.max(0, index - 2), index + 3);
+  return neighbours.map(event => {
+    const selected = event === item;
+    const left = selected ? Math.max(0, start - 16384) : 0;
+    const right = selected ? end + 16384 : 600;
+    return {
+      id: event.event_id, type: types[event.kind], tool: event.tool_name,
+      prefix: event.text.slice(left, selected ? start : right),
+      match: selected ? match : "", suffix: selected ? event.text.slice(end, right) : "",
+      partial: Boolean(left || event.text.length > right || event.text_truncated),
+    };
+  });
 }
