@@ -72,11 +72,18 @@ UI 事件中的可选 `context` 仅投影基准、增长、预计输入、预算
 
 ## UI event replay
 
-每条事件是单行 schema v1 JSON，包含 session-local `event_id`、xwork 原始事件
+每条新事件是单行 schema v13 JSON，读取时仍支持 v1 至 v12。事件包含 session-local `event_id`、xwork 原始事件
 ID、Unix 微秒时间、project/session、kind、Agent/run/task/artifact 血缘、tool
 元数据、effect、终态和有界文本。文本最大 64 KiB，单条记录最大 96 KiB。
 事件先完成持久化，再调用产品注入的 event callback；写盘失败会让 callback
 返回 false，请求 xwork 协作取消当前运行，不能在事件审计失败后静默继续。
+
+v13 的 `model_done` 增加 `model_usage`，保存模型报告的缓存读取、写入和推理
+计数，以及发送前系统、用户、助手、工具结果和工具定义的五项输入估算。
+不增加消息正文副本。历史记录没有的分项不从其他调用补齐。SDK 将缺省计数
+与零合并，所以 API 只在明确获得有效的正缓存读取数时返回命中与未命中拆分。
+缓存命中仍占上下文，写入量已在输入统计内。分支沿用原事件的计数。
+新记录不保证可由旧版客户端回读。
 
 事件文件不再有自动裁剪上限。历史保存在 `ui-events.jsonl`，仅用户明确清空、
 编辑或重试时才移除对应范围。模型上下文整理不会删除显示历史。旧版本已经

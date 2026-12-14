@@ -13,6 +13,13 @@ static bool AddBatch(xllm_request* Q,unsigned Index,const char* Name,const char*
         xllmRequestAddToolResult(Q,Id,Text);
     xllmMessageUnit(&M);return Ok;
 }
+static uint64 EstimateResults(const xllm_request* Q)
+{
+    uint64 Tokens=0;
+    for(size_t I=0;I<Q->iMessageCount;I++)
+        if(Q->pMessages[I].eRole==XLLM_ROLE_TOOL)Tokens+=xllmEstimateMessageTokens(&Q->pMessages[I]);
+    return Tokens;
+}
 void ServiceInit(XS_HostInfo* Host)
 {
     (void)Host;
@@ -47,6 +54,13 @@ void ServiceInit(XS_HostInfo* Host)
     for(unsigned I=0;I<300 && !xrtAtomic32Load(&Work.HistoryDigests->Ready,XMEMORY_ACQUIRE);I++)
         xrtSleep(5);
     xllm_request Next;
+    if(!MdoAgentsRequestCopy(&Ledger,&Next)){printf("copy_error\nprobe_done=1\n");return;}
+    MdoHistoryWorkingSet(&Work,&Next,24576u);
+    uint64 Full=EstimateResults(&Ledger),Cold=EstimateResults(&View),Warm=EstimateResults(&Next);
+    Ok=Ok&&Warm<Cold&&Cold<Full&&Warm<Full/2u;
+    printf("history_results full=%llu cold=%llu warm=%llu\n",
+           (unsigned long long)Full,(unsigned long long)Cold,(unsigned long long)Warm);
+    xllmRequestUnit(&Next);
     if(!MdoAgentsRequestCopy(&Ledger,&Next)){printf("copy_error\nprobe_done=1\n");return;}
     /* An old worker result must not replace new text at the same call ID. */
     char* Changed=xrtFormat("NEW-%s",Text);
@@ -149,6 +163,7 @@ def main():
         (site/"probe.c").write_text(PROBE,encoding="utf-8")
         text=run_probe(host,site,base/"home")
         assert "history=1" in text and "probe_done=1" in text,text
+        print(next(line for line in text.splitlines() if line.startswith("history_results ")))
         print("Token history: PASS")
 
 if __name__=="__main__":
