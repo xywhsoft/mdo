@@ -89,13 +89,11 @@ def main():
                     "devfile": "generated/mdo_unity.c"}}]}))
             log = (base / "native.log").open("wb")
             env = dict(os.environ, USE_WEBVIEW="0", MDO_HOME=str(base / "home"), MDO_CONTEXT_FIXTURE_KEY="fixture-only")
-            def start():
-                child = subprocess.Popen([str(exe)], cwd=base, env=env, stdout=log, stderr=log,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                wait_ready(port, child)
-                return child
-            process = start()
+            process = None
             try:
+                process = subprocess.Popen([str(exe)], cwd=base, env=env, stdout=log, stderr=log,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                wait_ready(port, process)
                 def call(method, path, body=None, headers=None, status=200):
                     actual, fields, value = request(port, method, "/api/v1" + path,
                         body=None if body is None else json.dumps(body).encode(),
@@ -216,7 +214,7 @@ def main():
                 print((base / "native.log").read_text(errors="replace"))
                 raise
             finally:
-                if process.poll() is None:
+                if process is not None and process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
                 log.close()
