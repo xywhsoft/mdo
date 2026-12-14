@@ -35,7 +35,118 @@ static bool MdoHistoryReducible(const xllm_message* Batch,const xllm_message* M)
         !strcmp(C->sName,"list") || !strcmp(C->sName,"search"));
 }
 
-static void MdoHistoryWorkingSet(xllm_request* Request,uint64 Budget)
+/* Background extractive compaction. The worker only reads owned copies
+ * and writes private results, never the ledger, transport or Agent. Its
+ * output becomes visible at a request boundary after the owning thread
+ * rechecks the exact content hash. Recovery rebuilds from the ledger. */
+#define MDO_DIGEST_BATCH 64u
+#define MDO_DIGEST_SLOTS 1024u
+typedef struct MdoHistoryDigest {
+    uint8 Hash[32];
+    char Summary[448];
+} MdoHistoryDigest;
+typedef struct MdoHistoryDigestJob {
+    char* Input;
+    MdoHistoryDigest Result;
+} MdoHistoryDigestJob;
+struct MdoHistoryDigestCache {
+    MdoHistoryDigest Saved[MDO_DIGEST_SLOTS];
+    MdoHistoryDigestJob Pending[MDO_DIGEST_BATCH];
+    size_t Count,Bytes;
+    xthread* Thread;
+    xatomic32 Ready;
+};
+
+static void MdoHistoryExtract(const char* Text,char* Out,size_t Capacity)
+{
+    size_t N=strlen(Text);
+    if(N<960)return;
+    size_t Head=144,Tail=N-92u,Focus=0,Length=0;
+    while(Head && ((unsigned char)Text[Head]&0xc0)==0x80)--Head;
+    while(Tail<N && ((unsigned char)Text[Tail]&0xc0)==0x80)++Tail;
+    /* Prefer a diagnostic or a declaration from the omitted middle.
+     * Keep it as quoted tool data under the original tool call ID. */
+    const char* Keys[]={"error:", "failed", "FAIL", "warning:", "TODO", "class ", "function ", "def ", "struct "};
+    for(size_t I=0;I<sizeof(Keys)/sizeof(Keys[0]);I++){
+        const char* Match=strstr(Text+Head,Keys[I]);
+        if(!Match || Match>=Text+Tail)continue;
+        Focus=Match-Text;
+        while(Focus>Head && Text[Focus-1]!='\n' && Match-(Text+Focus)<32)--Focus;
+        while(Focus<Tail && ((unsigned char)Text[Focus]&0xc0)==0x80)++Focus;
+        while(Focus+Length<Tail && Length<112u && Text[Focus+Length]!='\n')++Length;
+        while(Length && ((unsigned char)Text[Focus+Length]&0xc0)==0x80)--Length;
+        break;
+    }
+    int Written=snprintf(Out,Capacity,"%.*s\n[older tool excerpts; %u bytes in history]\n%.*s\n...\n%s",
+        (int)Head,Text,(unsigned)N,(int)Length,Text+Focus,Text+Tail);
+    if(Written<=0 || (size_t)Written>=Capacity)Out[0]=0;
+}
+static int32 MdoHistoryDigestWorker(ptr Data)
+{
+    MdoHistoryDigestCache* C=Data;
+    for(size_t I=0;I<C->Count && !xrtThreadStopping();I++){
+        MdoHistoryDigestJob* Job=&C->Pending[I];
+        MdoHistoryExtract(Job->Input,Job->Result.Summary,sizeof(Job->Result.Summary));
+    }
+    xrtAtomic32Store(&C->Ready,1u,XMEMORY_RELEASE);
+    return 0;
+}
+static MdoHistoryDigest* MdoHistoryDigestSlot(MdoHistoryDigestCache* C,const uint8* Hash)
+{
+    unsigned Slot=((unsigned)Hash[0]<<8)|Hash[1];
+    for(unsigned I=0;I<12u;I++){
+        MdoHistoryDigest* D=&C->Saved[(Slot+I)%MDO_DIGEST_SLOTS];
+        if(!D->Summary[0] || !memcmp(D->Hash,Hash,32u))return D;
+    }
+    return NULL;
+}
+static void MdoHistoryDigestCollect(MdoHistoryDigestCache* C,bool Close)
+{
+    if(C->Thread){
+        if(!Close && !xrtAtomic32Load(&C->Ready,XMEMORY_ACQUIRE))return;
+        if(Close)xrtThreadStop(C->Thread);
+        xrtThreadWait(C->Thread);
+        xrtThreadDestroy(C->Thread);
+        C->Thread=NULL;
+    }
+    for(size_t I=0;I<C->Count;I++){
+        MdoHistoryDigestJob* Job=&C->Pending[I];
+        if(!Close && Job->Result.Summary[0]){
+            MdoHistoryDigest* Slot=MdoHistoryDigestSlot(C,Job->Result.Hash);
+            if(Slot)*Slot=Job->Result;
+        }
+        xrtFree(Job->Input);
+    }
+    C->Count=C->Bytes=0;
+}
+static void MdoHistoryDigestRelease(MdoHistoryDigestCache* C)
+{
+    if(!C)return;
+    MdoHistoryDigestCollect(C,true);
+    xrtFree(C);
+}
+static bool MdoHistoryTryDigest(MdoHistoryDigestCache* C,xllm_message* M,bool Apply)
+{
+    if(!C)return false;
+    size_t Size=strlen(M->sContent);
+    uint8 Hash[32];
+    if(Size<960 || Size>16384 || !xrtSha256(M->sContent,Size,Hash))return false;
+    MdoHistoryDigest* Slot=MdoHistoryDigestSlot(C,Hash);
+    if(!Slot)return false;
+    if(Slot->Summary[0])return Apply && xllmMessageSetContent(M,Slot->Summary);
+    if(C->Thread || C->Count==MDO_DIGEST_BATCH || C->Bytes+Size>512u*1024u)return false;
+    for(size_t I=0;I<C->Count;I++)
+        if(!memcmp(C->Pending[I].Result.Hash,Hash,32))return false;
+    MdoHistoryDigestJob* Job=&C->Pending[C->Count];
+    Job->Input=xrtStrDupN(M->sContent,Size);
+    if(!Job->Input)return false;
+    Job->Result.Summary[0]=0;
+    memcpy(Job->Result.Hash,Hash,32);
+    ++C->Count;C->Bytes+=Size;
+    return false;
+}
+
+static void MdoHistoryWorkingSet(MdoAgentInstance* Instance,xllm_request* Request,uint64 Budget)
 {
     /* Preserve at least the last four assistant exchanges, including all
      * parallel results in each. Never remove a tool ID or a message. */
@@ -43,26 +154,46 @@ static void MdoHistoryWorkingSet(xllm_request* Request,uint64 Budget)
     while(End){
         if(Request->pMessages[--End].eRole==XLLM_ROLE_ASSISTANT && ++Turns==4u)break;
     }
-    if(!End || !Budget)return;
+    MdoHistoryDigestCache* C=Instance->HistoryDigests;
+    if(C)MdoHistoryDigestCollect(C,false);
     uint64 Block=Budget/12u,Total=0;
     if(Block<2048u)Block=2048u;
     if(Block>32768u)Block=32768u;
     const xllm_message* Batch=NULL;
-    for(size_t I=0;I<End;I++){
+    for(size_t I=0;Budget && I<End;I++){
         const xllm_message* M=&Request->pMessages[I];
         if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
         if(MdoHistoryReducible(Batch,M))Total+=xllmEstimateMessageTokens(M);
     }
-    if(Total<Block*3u)return;
-    uint64 Age=(Total/Block-2u)*Block;
+    if(Total<Block*2u){
+        /* Release the cache after full compaction without waiting on an active worker. */
+        if(C && !C->Thread){
+            MdoHistoryDigestRelease(C);
+            Instance->HistoryDigests=NULL;
+        }
+        return;
+    }
+    /* Precompute one block ahead, never wait for it on the request path. */
+    if(!C){
+        C=xrtCalloc(1,sizeof(*C));
+        if(C)xrtAtomic32Init(&C->Ready,0u);
+        Instance->HistoryDigests=C;
+    }
+    uint64 Age=(Total/Block-2u)*Block,Prepare=Age+Block;
     Batch=NULL;
-    for(size_t I=0;I<End && Age;I++){
+    for(size_t I=0;I<End && Prepare;I++){
         xllm_message* M=&Request->pMessages[I];
         if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
         if(!MdoHistoryReducible(Batch,M))continue;
         uint64 Count=xllmEstimateMessageTokens(M);
+        if(!MdoHistoryTryDigest(C,M,Age!=0) && Age)MdoHistoryExcerpt(M,768u);
         Age=Age>Count?Age-Count:0;
-        MdoHistoryExcerpt(M,768u);
+        Prepare=Prepare>Count?Prepare-Count:0;
+    }
+    if(C && !C->Thread && C->Count){
+        xrtAtomic32Store(&C->Ready,0u,XMEMORY_RELEASE);
+        C->Thread=xrtThreadCreate(MdoHistoryDigestWorker,C,0);
+        if(!C->Thread)MdoHistoryDigestCollect(C,true);
     }
 }
 

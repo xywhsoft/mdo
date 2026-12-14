@@ -26,9 +26,10 @@ void ServiceInit(XS_HostInfo* Host)
     for(unsigned I=1;I<42;I++)Ok=Ok&&AddBatch(&Ledger,I,"read",Text);
     Ok=Ok&&MdoAgentsRequestCopy(&Ledger,&View);
     if(!Ok){printf("setup_failed\nprobe_done=1\n");return;}
-    MdoHistoryWorkingSet(&View,838928u);
+    MdoAgentInstance Work={0};
+    MdoHistoryWorkingSet(&Work,&View,838928u);
     Ok=!strcmp(View.pMessages[4].sContent,Text);
-    MdoHistoryWorkingSet(&View,24576u);
+    MdoHistoryWorkingSet(&Work,&View,24576u);
     unsigned Reduced=0;
     for(unsigned I=0;I<42;I++){
         size_t Index=2u+2u*I;
@@ -42,6 +43,31 @@ void ServiceInit(XS_HostInfo* Host)
         }
     }
     Ok=Ok&&Reduced>0&&!strcmp(View.pMessages[0].sContent,"KEEP TASK")&&View.iMessageCount==Ledger.iMessageCount;
+    if(!Work.HistoryDigests || !Work.HistoryDigests->Thread){printf("no_worker\nprobe_done=1\n");return;}
+    for(unsigned I=0;I<300 && !xrtAtomic32Load(&Work.HistoryDigests->Ready,XMEMORY_ACQUIRE);I++)
+        xrtSleep(5);
+    xllm_request Next;
+    if(!MdoAgentsRequestCopy(&Ledger,&Next)){printf("copy_error\nprobe_done=1\n");return;}
+    /* An old worker result must not replace new text at the same call ID. */
+    char* Changed=xrtFormat("NEW-%s",Text);
+    Ok=Ok&&Changed&&xllmMessageSetContent(&Next.pMessages[6],Changed);
+    xrtFree(Changed);
+    MdoHistoryWorkingSet(&Work,&Next,24576u);
+    Ok=Ok&&!strncmp(Next.pMessages[6].sContent,"NEW-HEAD-",9)&&
+        !strcmp(Ledger.pMessages[6].sContent,Text);
+    Ok=Ok&&strstr(Next.pMessages[4].sContent,"older tool excerpts")&&
+        !strcmp(Next.pMessages[2].sContent,Text)&&!strcmp(Next.pMessages[84].sContent,Text)&&
+        !strcmp(Ledger.pMessages[4].sContent,Text);
+    xllmRequestUnit(&Next);
+    MdoHistoryDigestRelease(Work.HistoryDigests);
+    Work.HistoryDigests=NULL;
+    /* Simulate a cold resume and immediate release during preparation. */
+    MdoAgentsRequestCopy(&Ledger,&Next);
+    MdoHistoryWorkingSet(&Work,&Next,24576u);
+    Ok=Ok&&strstr(Next.pMessages[4].sContent,"older tool output pruned")&&
+        !strcmp(Next.pMessages[84].sContent,Text);
+    xllmRequestUnit(&Next);
+    MdoHistoryDigestRelease(Work.HistoryDigests);
     MdoAgentOwner Owner={0};
     MdoAgentInstance Role={0};
     Owner.ReadBatchWidth=4;

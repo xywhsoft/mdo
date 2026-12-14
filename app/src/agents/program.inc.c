@@ -441,6 +441,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RELEASE){
         (void)MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_INSTANCE_RELEASE,Error);
         if(Instance->HistoryConfigured)xllmSessionSetHooks(Native->pSession,NULL);
+        MdoHistoryDigestRelease(Instance->HistoryDigests);
         xrtMutexLock(Owner->InstanceLock);MdoAgentInstance** At=&Owner->Instances;
         while(*At && *At!=Instance)At=&(*At)->Next;
         if(*At)*At=Instance->Next;
@@ -469,7 +470,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         xllm_session_budget WorkingBudget;
         xllmSessionBudgetInit(&WorkingBudget);
         if(xllmSessionGetBudget(Native->pSession,&WorkingBudget))
-            MdoHistoryWorkingSet(Native->pRequest,WorkingBudget.uInputBudgetTokens);
+            MdoHistoryWorkingSet(Instance,Native->pRequest,WorkingBudget.uInputBudgetTokens);
         MdoHistoryReadVersions(Native->pRequest);
         PrepareAttempt=0;xworkErrorInit(Error);
         while(!MdoAgentsRequestContext(Instance,Native->pRequest,Error)){
