@@ -69,6 +69,7 @@ import { createSubmissionTimeline } from "./features/chat/submission-timeline.js
 import { createSubmissionController } from "./features/chat/submission-controller.js";
 import { createNewTaskController, taskTitle } from "./features/chat/new-task-controller.js";
 import { createNewTaskComposerFocus } from "./features/chat/new-task-composer-focus.js";
+import { imageNames } from "./features/chat/image-names.js";
 import { createComposerImages, unsupportedModelError } from "./features/chat/composer-images.js";
 import { renderComposerAction } from "./features/chat/composer-action.js";
 import { createComposerProject } from "./features/chat/composer-project.js";
@@ -1228,6 +1229,11 @@ export async function boot() {
     estimate: $("#composer-input-estimate"), prompt,
     modelSelect: $("#composer-model"),
     attachments: () => composerAttachments, text: composerText,
+    attachmentSize(id) {
+      const owner = navigation.get();
+      if (!owner.sessionId || !owner.projectId || !/^[0-9a-f]{32}$/.test(id)) return;
+      return imageNames.size(owner, id);
+    },
     sessionStore: sessionDetailStore, timelineStore, modelsStore, runsStore,
   });
   draftStore = createDraftStore({

@@ -4,14 +4,32 @@ import { clear, element, isImeKey } from "../../utils/dom.js";
 
 import { findModel } from "../../utils/models.js";
 
-export function estimateInputTokens(text) {
+export function estimateDraft(text, sizes) {
   // Match xllmEstimateTextTokens: ceil(ASCII / 4) + Unicode scalar count.
-  let ascii = 0, other = 0;
+  let ascii = 0, other = 0, bytes = 0;
   for (const character of String(text || "")) {
-    if (character.codePointAt(0) < 128) ascii += 1;
-    else other += 1;
+    const scalar = character.codePointAt(0);
+    if (scalar < 128) {
+      ascii++;
+      bytes += scalar === 34 || scalar === 92 ? 2 : scalar >= 32 ? 1 :
+        [8, 9, 10, 12, 13].includes(scalar) ? 2 : 6;
+    } else {
+      other++;
+      bytes += scalar < 2048 ? 2 : scalar <= 65535 ? 3 : 4;
+    }
   }
-  return Math.ceil(ascii / 4) + other;
+  // Inline images use independently padded Base64 strings. This subtotal
+  // excludes the conversation, tool schemas and provider-specific envelopes.
+  let unknown = 0;
+  for (const size of sizes) {
+    if (!Number.isSafeInteger(size) || size < 1) unknown++;
+    else bytes += 4 * Math.ceil(size / 3);
+  }
+  return { input: Math.ceil(ascii / 4) + other, bytes, unknown };
+}
+
+export function estimateInputTokens(text) {
+  return estimateDraft(text, []).input;
 }
 
 export function contextCheckpoint(events, target = null) {
@@ -40,14 +58,15 @@ export function executionCheckpoint(events, execution, running = false) {
 
 export function createTokenMeter({ root, trigger, ring, panel, estimate, prompt,
   modelSelect, sessionStore, timelineStore, modelsStore, runsStore,
-  attachments = () => [], text = () => prompt.value }) {
+  attachments = () => [], attachmentSize = () => undefined, text = () => prompt.value }) {
   let open = false;
   let closeButton = null;
 
   function update() {
     const number = (value) => value.toLocaleString(currentLocale());
-    const input = estimateInputTokens(text());
-    const imageCount = attachments().length;
+    const ids = attachments();
+    const { input, bytes, unknown } = estimateDraft(text(), ids.map(attachmentSize));
+    const imageCount = ids.length;
     const hasImages = imageCount > 0;
     const draft = input + imageCount * 4096 + (input || hasImages ? 12 : 0);
     writeUiText(estimate, hasImages
@@ -96,6 +115,12 @@ export function createTokenMeter({ root, trigger, ring, panel, estimate, prompt,
     const base = contextEvent ? contextEvent.context.estimated_input_tokens : latestInput + latestOutput;
     const nextInput = base + draft;
     const compactThreshold = Number(contextEvent?.context.compact_threshold_tokens || 0);
+    const budget = Number(contextEvent?.context.input_budget_tokens || 0);
+    const same = (!latestModel || latestModel.id === model?.id) &&
+      (!historicalModelId || historicalModelId === model?.id || latestModel?.id === model?.id);
+    const compactSoon = same && compactThreshold > 0 && nextInput >= compactThreshold;
+    const mediaPressure = model?.requires_login && bytes >= 30 * 1024 * 1024;
+    ring.setAttribute("data-pressure", mediaPressure ? "bytes" : compactSoon ? "context" : "normal");
     const percent = lastWindowTokens
       ? Math.min(100, Math.round(nextInput / lastWindowTokens * 100)) : 0;
     ring.style.setProperty("--meter-percent", `${percent}%`);
@@ -128,6 +153,9 @@ export function createTokenMeter({ root, trigger, ring, panel, estimate, prompt,
       [t("token.lastInput", {}, "上次模型输入"), latestInput ? number(latestInput) : "—"],
       [t("token.lastOutput", {}, "上次模型输出"), latestOutput ? number(latestOutput) : "—"],
       [t("token.nextInput", {}, "预计下次输入"), `~${number(nextInput)}`],
+      ...(bytes || unknown ? [[t("token.draftBytes"), (unknown ? "≥ " : "~") +
+        number(Math.ceil(bytes / 1024)) + " KiB"]] : []),
+      ...(budget && same ? [[t("token.available"), "~" + number(Math.max(0, budget - nextInput))]] : []),
       ...(contextEvent ? [
         [t("token.usageBase", {}, "服务端用量基准"), contextEvent.context.exact
           ? number(contextEvent.context.fill_tokens) : t("token.estimatedBase", {}, "历史内容估算")],
@@ -144,6 +172,9 @@ export function createTokenMeter({ root, trigger, ring, panel, estimate, prompt,
     panel.append(heading, details,
       element("p", { text: uiMessage("token.note", {},
         "预计输入与自动压缩共用上下文检查点：上次服务端输入与输出，加上此后新增内容及草稿估算。输出预留与安全余量已计入压缩阈值；累计用量只包含可见调用。") }));
+    if (compactSoon) panel.append(element("p", { text: t("token.compactSoon") }));
+    if (hasImages || bytes > 1024 * 64) panel.append(element("p", { text: t("token.bytesNote") }));
+    if (mediaPressure) panel.append(element("p", { text: t("token.uploadPressure") }));
     if (unavailable) panel.append(element("p", { text: execution.message || uiMessage("token.targetUnavailable", {}, "当前主讲配置无法读取，未使用其他上下文的用量替代。") }));
     if (hasImages)
       panel.append(element("p", { text: uiMessage("token.imageEstimateNote", {},

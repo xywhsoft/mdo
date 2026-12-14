@@ -37,19 +37,24 @@ export function createImageNameCache({ limit = 128, retryMs = 5000,
       const name = data.schema_version === 2 ? attachmentFileName(data.file_name) : "";
       if (data.schema_version === 2 && !name) throw new Error(uiErrorText("error.detail.invalidImageName", {}, "Invalid image name"));
       entry.name = name;
+      entry.size = data.size;
       return name;
     }).catch(() => { entry.retryAt = now() + retryMs; return ""; });
     store(path, entry);
     return entry.promise;
   }
 
-  function remember(owner, id, name) {
+  function remember(owner, id, name, size) {
     const valid = attachmentFileName(name);
-    if (!valid) return;
-    store(key(owner, id), { name: valid, retryAt: Infinity, promise: Promise.resolve(valid) });
+    if (!valid) {
+      if (Number.isSafeInteger(size) && size > 0)
+        store(key(owner, id), { name: "", size, retryAt: Infinity, promise: Promise.resolve("") });
+      return;
+    }
+    store(key(owner, id), { name: valid, size, retryAt: Infinity, promise: Promise.resolve(valid) });
   }
 
-  return { get, remember, peek: (owner, id) => entries.get(key(owner, id))?.name };
+  return { get, remember, size: (owner, id) => entries.get(key(owner, id))?.size, peek: (owner, id) => entries.get(key(owner, id))?.name };
 }
 
 export const imageNames = createImageNameCache();

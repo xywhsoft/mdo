@@ -313,3 +313,12 @@ test("composer estimate names uncounted image tokens and restores text-only stat
     globalThis.document = previousDocument;
   }
 });
+
+test("draft wire subtotal counts escaped UTF-8 and pads each known image independently", async () => {
+  const { estimateDraft } = await import("../app/web/js/features/chat/token-meter.js");
+  const text = 'A\n"\\\t中文😀';
+  const estimate = estimateDraft(text, [1, 2, 3, 4, undefined]);
+  assert.equal(estimate.bytes, Buffer.byteLength(JSON.stringify(text)) - 2 + 4 + 4 + 4 + 8);
+  assert.equal(estimate.unknown, 1);
+  assert.equal(estimate.input, 5);
+});

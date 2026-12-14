@@ -276,7 +276,7 @@ export function createComposerImages({ composer, prompt, button, input, strip,
             job.reserved -= 1;
           }
           if (!stored) continue;
-          imageNames.remember(selected, stored.id, stored.file_name);
+          imageNames.remember(selected, stored.id, stored.file_name, stored.size);
           if (scopeKey() !== job.key) {
             discarded = true;
             // The response arrived after this editor moved away. Give the

@@ -1,4 +1,9 @@
 {
+  "token.draftBytes": "本次草稿编码体积",
+  "token.available": "预计剩余输入预算",
+  "token.compactSoon": "预计下次输入达到自动压缩阈值。",
+  "token.bytesNote": "只计算本次文字和已知图片的 Base64 编码，不含历史、工具定义及协议开销。≥ 表示部分图片大小未知。",
+  "token.uploadPressure": "仅草稿就已接近或超过在线服务 32 MiB 的请求上限。建议分批发送附件。",
   "goal.idle": "未记录新进展 {count}/3",
   "history.more": "搜历史",
   "history.title": "搜索消息内容",

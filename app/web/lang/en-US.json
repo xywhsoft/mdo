@@ -1,4 +1,9 @@
 {
+  "token.draftBytes": "Encoded draft size",
+  "token.available": "Remaining input budget",
+  "token.compactSoon": "Next input may trigger compaction.",
+  "token.bytesNote": "Includes draft text and known Base64 images. Excludes history, tools and protocol overhead. ≥ indicates missing image sizes.",
+  "token.uploadPressure": "The draft alone approaches or exceeds the 32 MiB online request limit. Split attachments between messages.",
   "goal.idle": "No new evidence {count}/3",
   "history.more": "History",
   "history.title": "Search messages",
