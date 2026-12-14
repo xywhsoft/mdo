@@ -91,7 +91,7 @@ window.qa = { calls, setScenario, check() {
   const buttons = [...root.querySelectorAll("button")].filter(button => button.getBoundingClientRect().height > 0);
   return { calls: calls.length, overflow: document.documentElement.scrollWidth > innerWidth,
     minTarget: Math.min(...buttons.map(button => button.getBoundingClientRect().height)),
-    selected: root.querySelector('.recovery-option[aria-pressed="true"]')?.textContent,
+    recoveryHidden: !root.querySelector('.recovery-dock:not([hidden])'),
     promptEditable: !document.querySelector("#prompt").disabled,
     rawArgumentsOpen: [...root.querySelectorAll(".approval-arguments")].some(details => details.open) };
 } };

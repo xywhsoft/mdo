@@ -49,7 +49,7 @@ test("exhaustion retains an actual interrupted response and only explicit retry 
   await loadRecovery();
   for (const delay of [500, 1000, 2000, 4000, 8000]) { tick(delay); await flush(); }
   assert.equal(calls, 6); assert.equal(recoveryStore.get().data, saved);
-  assert.equal(needsRecoveryCard(recoveryStore.get(), "qa", "one"), true);
+  assert.equal(needsRecoveryCard(recoveryStore.get(), "qa", "one"), false);
   await loadRecovery(); assert.equal(calls, 6);
   context.mock.method(globalThis, "fetch", async () => { calls++; return ok(data()); });
   await loadRecovery({ retry: true }); assert.equal(calls, 7);

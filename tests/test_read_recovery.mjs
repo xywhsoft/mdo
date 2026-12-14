@@ -27,7 +27,7 @@ test("managed steering owns the gap between the cancelled run and its next input
   for (const changed of [{ ...queue, paused: true }, { ...queue, managed: false },
     { ...queue, items: [] }, { ...queue, items: [{ state: "staged" }] }]) {
     assert.equal(conversationContinuing(changed, [], "qa", "a"), false);
-    assert.equal(needsRecoveryCard(recovery, "qa", "a"), true);
+    assert.equal(needsRecoveryCard(recovery, "qa", "a"), false);
   }
   const run = { project_id: "qa", session_id: "a", terminal: false };
   assert.equal(conversationContinuing(null, [run], "qa", "a"), true);
@@ -85,11 +85,11 @@ test("an actual remote read deadline is recoverable while an admitted write rema
   } finally { transport.close(); }
 });
 
-test("the recovery card is reserved for unresolved tool choices", () => {
+test("unresolved tool results do not prompt for replay", () => {
   const pending = { status: "error", error: { code: "network_error" },
     data: { project_id: "qa", session_id: "a", resume_required: true,
       items: [{ tool_available: true, automatic_retry_safe: false }] } };
-  assert.equal(needsRecoveryCard(pending, "qa", "a"), true);
+  assert.equal(needsRecoveryCard(pending, "qa", "a"), false);
   assert.equal(needsRecoveryCard(pending, "qa", "b"), false);
   assert.equal(needsRecoveryCard(pending, "other", "a"), false);
   assert.equal(needsRecoveryCard(pending, "qa", ""), false);

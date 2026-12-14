@@ -1139,7 +1139,6 @@ select:focus-visible,
 .approval-summary strong { color: var(--ink); font-size: 16px; }
 .approval-summary span { margin-left: auto; color: var(--warning); }
 .approval-list { display: grid; gap: 10px; }
-.recovery-card { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
 .approval-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
 .approval-heading h3 { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
 .approval-heading p { margin: 4px 0 0; color: var(--muted); font-size: 9px; line-height: 1.45; }
@@ -1147,13 +1146,6 @@ select:focus-visible,
 .approval-arguments { margin-top: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .approval-arguments summary { padding: 7px 8px; color: var(--muted); font-size: 9px; cursor: pointer; }
 .approval-arguments pre { max-height: 220px; margin: 0; overflow: auto; padding: 8px; border-top: 1px solid var(--border); background: var(--surface-hover); font: 9px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
-.recovery-warning { margin: 10px 0 0; color: var(--warning); font-size: 10px; line-height: 1.5; }
-.recovery-options { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 10px; }
-.recovery-option { min-height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted); font-size: 10px; cursor: pointer; }
-.recovery-option:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--border-strong); background: var(--surface-hover); }
-.recovery-option.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--ink); }
-.recovery-option:disabled { opacity: .45; cursor: not-allowed; }
-.recovery-option[aria-disabled="true"] { opacity: .5; cursor: wait; }
 
 .scrim { display: none; }
 
@@ -2203,10 +2195,7 @@ select:focus-visible,
 }
 
 .recovery-dock .approval-summary { margin: 9px 0; }
-.recovery-dock .recovery-card { padding: 10px; background: var(--surface); }
-.recovery-dock .recovery-warning { font-size: 12px; }
 .recovery-dock .approval-heading p, .recovery-dock .approval-arguments summary { font-size: 11px; }
-.recovery-dock .recovery-option { font-size: 12px; }
 
 /* Pending interactions share one compact surface. Concrete actions stay
  * visible; raw arguments and broader grants are secondary disclosures. */
@@ -2226,10 +2215,6 @@ select:focus-visible,
 .approval-scope .conversation-dock-actions button:last-child { border-color: var(--border-strong); background: var(--surface); color: var(--ink); }
 .approval-dock > .conversation-dock-actions .interaction-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
 .recovery-dock .approval-summary { display: block; margin: 8px 0 12px; font-size: 12px; line-height: 1.55; }
-.recovery-dock .recovery-card { padding: 12px; border-radius: 10px; }
-.recovery-dock .recovery-warning { margin: 8px 0; color: var(--muted); line-height: 1.55; }
-.recovery-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.recovery-option { padding: 8px; overflow-wrap: anywhere; }
 .ask-dock .ask-dock-question { color: var(--ink); font-size: 14px; line-height: 1.6; }
 .composer-error[data-code="recovery_required"] { border-color: var(--border-strong); background: var(--surface-raised); color: var(--muted); }
 .prompt-context-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; padding: 6px 0; }
@@ -2275,8 +2260,6 @@ select:focus-visible,
 @media (max-width: 640px) {
   .approval-dock, .ask-dock, .recovery-dock { padding: 12px; }
   .approval-scope > summary { min-height: 40px; padding-block: 11px; }
-  .recovery-dock .recovery-option { min-height: 40px; }
-  .recovery-options { gap: 6px; }
 }
 
 /* Read-only history faults stay separate from model failure cards. */

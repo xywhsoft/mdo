@@ -277,7 +277,7 @@ class FrontendContractTests(unittest.TestCase):
                       self.scripts["js/features/chat/conversation-docks.js"])
         self.assertNotIn("innerHTML", panel)
 
-    def test_interrupted_calls_require_explicit_recovery_decisions(self) -> None:
+    def test_interrupted_calls_use_snapshot_decisions_without_a_replay_prompt(self) -> None:
         state = self.scripts["js/state/recovery.js"]
         panel = self.scripts["js/features/chat/recovery-dock.js"]
         app = self.scripts["js/app.js"]
@@ -290,13 +290,12 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("recovery_token", state)
         self.assertIn('new Set(["retry", "record_uncertain"])', state)
         self.assertIn("every pending call needs a recovery decision", state)
-        self.assertIn('t("recovery.recordUncertain")', panel)
-        self.assertIn('t("recovery.retry")', panel)
-        self.assertIn("!item.tool_available", panel)
-        self.assertIn('"recovery.retryWarning"', panel)
+        self.assertIn("decisions.begin(data)", panel)
+        self.assertNotIn("recovery.retryWarning", panel)
+        self.assertNotIn("optionButton", panel)
         self.assertIn("loadRecovery()", app)
         self.assertIn("monitorRun(run)", app)
-        self.assertIn(".recovery-option.selected", self.css)
+        self.assertNotIn(".recovery-option.selected", self.css)
         self.assertNotIn("innerHTML", panel)
 
     def test_responsive_and_accessibility_modes_are_explicit(self) -> None:

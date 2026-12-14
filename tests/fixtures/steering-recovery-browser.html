@@ -58,7 +58,7 @@ try{
  checks.realStopStillResumable=card.hidden&&send.dataset.action==='resume';
  recovery.setData({...data, recovery_token:'c'.repeat(64),
    items:[{tool_call_id:'uncertain',tool:'write',tool_available:true}],total:1});
- checks.uncertainToolKeepsReview=!card.hidden&&Boolean(card.querySelector('.recovery-option'));
+ checks.uncertainToolUsesComposer=card.hidden&&send.dataset.action==='resume'&&!card.querySelector('.recovery-option');
  let complete, submitted;
  globalThis.fetch=async (url, options)=>{
    writes++;
