@@ -1,0 +1,305 @@
+{
+  "version_name": "1.1.1",
+  "version_code": "00010101",
+  "status": "published",
+  "required": true,
+  "published_at": "2026-12-15T04:30:51+08:00",
+  "source": "1a64d39c1b03667445d0dc1c8acc1dd45ae2073f",
+  "website_commit": "ad21b377d7b629b02f672cfc6d7bb7cff138c3a9",
+  "website": "https://mdo.xywhsoft.com/download/",
+  "update_endpoint": "https://ai.xywhsoft.com/update/version",
+  "release_notes": "https://mdo.xywhsoft.com/download/release-notes-1.1.1.html",
+  "application_source_sha256": "7429e6ecb0bf8f47fc82265902ddc7a142ef279978ffd5fe6b756dffd5f436a4",
+  "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+  "xrt_commit": "cfeac8be96145f51d1982844878803a0ccb560ff",
+  "toolpack_revision": 4,
+  "products": [
+    {
+      "host_bytes": 4887040,
+      "host_sha256": "83e38bb9c2e4c766dbd2625365a048e14b73bac86924a5f73990463ef6244db3",
+      "libc": "mingw",
+      "packaged_app_sha256": "a9a596239ce4e4d415c9eb5d0de08da61ee6b5fa702cf758eab115da3f662fa7",
+      "filename": "mdo.exe",
+      "platform": "windows-x86_64",
+      "edition": "desktop",
+      "build_id": 70000364,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 8160083,
+      "sha256": "8f0732debbee4b5980f06305f102f827b9bc707fdb2888315d65dc0cd7aa6d04"
+    },
+    {
+      "host_bytes": 4213248,
+      "host_sha256": "4141e5d1a6fc49b07de2a29157509195f641d9d9e54dfe57714a7db2c4288e14",
+      "libc": "mingw",
+      "packaged_app_sha256": "28b2816c34cc09a78a1297030b095e9596108740031e9bc45c236cdcc7834efd",
+      "filename": "mdo-server.exe",
+      "platform": "windows-x86_64",
+      "edition": "server",
+      "build_id": 70000365,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 7485972,
+      "sha256": "cd1461b85f230c887c401346b127391b647ec7da3c4db7c89e17e3157eb81bf6"
+    },
+    {
+      "host_bytes": 4193208,
+      "host_sha256": "0b5bcc1413e8870806755667a16d3b36311f024a4104bb6f82721024c47c9a70",
+      "libc": "glibc",
+      "packaged_app_sha256": "01d10e9635fd0705fded960be85b25f6209ba76400741dabb8384a064cd37d32",
+      "filename": "mdo-linux-x86_64-glibc",
+      "platform": "linux-x86_64-glibc",
+      "edition": "desktop",
+      "build_id": 70000366,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 7278229,
+      "sha256": "a0e4e64328acd9c3ed1379b00c7584405abb7a490dbbe7ca6b4db9b344acf8cb"
+    },
+    {
+      "host_bytes": 4152184,
+      "host_sha256": "61151dcf55a248cc938bd47e87dc34f28aa82ac7d40da68fa2bfaaf605bdcc1d",
+      "libc": "glibc",
+      "packaged_app_sha256": "fc31c1563c41192d1be616b48f655286331ff453911b2c79b204f8d80ec1dbb0",
+      "filename": "mdo-server-linux-x86_64-glibc",
+      "platform": "linux-x86_64-glibc",
+      "edition": "server",
+      "build_id": 70000367,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 7236886,
+      "sha256": "81e0d89330890d0beba468bfe3d19de9570d660cb6fa1021755b93f780eaa53f"
+    },
+    {
+      "host_bytes": 5833848,
+      "host_sha256": "0430df210959481a1d375035f6afdf54365bd312c3ec77cba4a5609ac44d79bd",
+      "libc": "musl",
+      "packaged_app_sha256": "52da241337a09dfc1334357d4c92ec743c2822180500b6be9b8385e3bd7a0e0b",
+      "filename": "mdo-linux-x86_64-musl",
+      "platform": "linux-x86_64-musl",
+      "edition": "desktop",
+      "build_id": 70000368,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 8920126,
+      "sha256": "401071ec5de9df6127dcb535ed6c6102645baec3dd0252746a698354c5fe19b0"
+    },
+    {
+      "host_bytes": 5792888,
+      "host_sha256": "7e68d3efc2a26bbf6359b16a7cbe33bea797e9b260b625de2cea57e2ea3dba11",
+      "libc": "musl",
+      "packaged_app_sha256": "085f0e220209e93d3a89018c1eb9726afa622cf3811429fc8d48a2f820d8f400",
+      "filename": "mdo-server-linux-x86_64-musl",
+      "platform": "linux-x86_64-musl",
+      "edition": "server",
+      "build_id": 70000369,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 8878847,
+      "sha256": "554bfb50c872f3984ca69008252041a90f762ee7ff181e225762b5b1e4b683ee"
+    },
+    {
+      "host_bytes": 4080632,
+      "host_sha256": "d099b39eb0d6d494c16d2d5e9f425e015123efc4c229912d4aebed6a4e63a099",
+      "libc": "bionic",
+      "packaged_app_sha256": "392796e468ebdd6308d5e964557d798f40e968c1da11d83dc2e4d155793c259f",
+      "filename": "mdo-arm64-v8a.apk",
+      "platform": "android-arm64-v8a",
+      "edition": "lite",
+      "build_id": 70000370,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 7882132,
+      "sha256": "6df8a772d6e2322330a43f992cb2aec8a45e070fdc81205ad690cd7a9fcb250a"
+    },
+    {
+      "host_bytes": 4080632,
+      "host_sha256": "d099b39eb0d6d494c16d2d5e9f425e015123efc4c229912d4aebed6a4e63a099",
+      "libc": "bionic",
+      "packaged_app_sha256": "392796e468ebdd6308d5e964557d798f40e968c1da11d83dc2e4d155793c259f",
+      "filename": "mdo-full-arm64-v8a.apk",
+      "platform": "android-arm64-v8a",
+      "edition": "full",
+      "build_id": 70000371,
+      "xs_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+      "bytes": 88538761,
+      "sha256": "37b9f2eda016ffae6bcb66310db516d6857e10362889579b1852d311261bff7e"
+    }
+  ],
+  "compatibility_version": "0.9.9",
+  "previous_release_retained": true,
+  "catalog_revision": 53,
+  "service_restarted": true,
+  "android_overwrite_upgrade_tested": false,
+  "checks": {
+    "version_code_tests": 5,
+    "contracts": 132,
+    "production_signature_verifications": 8,
+    "signed_android_packages": 2,
+    "windows_packed_probes": 14,
+    "windows_native_workbench_scenarios": 5,
+    "windows_portable_home": true,
+    "windows_packed_startup_seconds": 20,
+    "windows_final_probe_retries": [],
+    "linux_packed_restart_and_persistence": 4,
+    "update_policy_checks": 16,
+    "tool_context": {
+      "packed_result_characters_before": 4197,
+      "packed_result_characters_after": 229,
+      "read_back_verified": true,
+      "agent_context": true,
+      "token_history": true,
+      "packed_token_economy": true
+    },
+    "service_update_routing": true
+  },
+  "validation_limits": [
+    "The preliminary desktop builds without the pinned key were rejected before upload. All six desktop and server artifacts were rebuilt with the release key pinned.",
+    "Under concurrent load a Windows module test reported memory exhaustion, and a preliminary WebView2 launcher run failed. The final Windows packed suite passed all 21 checks, including both scenarios. The Linux musl server restart check passed separately on the final artifact.",
+    "Targeted release and context checks. No physical Android upgrade, full runtime sweep, or live provider benchmark was performed."
+  ],
+  "public_https_verification": {
+    "passed": true,
+    "home_and_guide_pages": [
+      "/",
+      "/en/",
+      "/ru/",
+      "/guide.html",
+      "/en/guide.html",
+      "/ru/guide.html"
+    ],
+    "download_pages": [
+      "/download/",
+      "/en/download/",
+      "/ru/download/",
+      "/download/release-notes-1.1.1.html"
+    ],
+    "tested_updates_from": [
+      "legacy unversioned",
+      "0.9.9",
+      "1.0.0",
+      "1.0.1",
+      "1.1.0",
+      "1.1.1"
+    ],
+    "channels": [
+      {
+        "id": "desktop",
+        "build_id": 70000364,
+        "bridge_build_id": 70000332,
+        "update_blob": {
+          "bytes": 8160083,
+          "sha256": "8f0732debbee4b5980f06305f102f827b9bc707fdb2888315d65dc0cd7aa6d04"
+        },
+        "website_file": {
+          "bytes": 8160083,
+          "sha256": "8f0732debbee4b5980f06305f102f827b9bc707fdb2888315d65dc0cd7aa6d04"
+        }
+      },
+      {
+        "id": "windows-server",
+        "build_id": 70000365,
+        "bridge_build_id": 70000333,
+        "update_blob": {
+          "bytes": 7485972,
+          "sha256": "cd1461b85f230c887c401346b127391b647ec7da3c4db7c89e17e3157eb81bf6"
+        },
+        "website_file": {
+          "bytes": 7485972,
+          "sha256": "cd1461b85f230c887c401346b127391b647ec7da3c4db7c89e17e3157eb81bf6"
+        }
+      },
+      {
+        "id": "linux-glibc-gui",
+        "build_id": 70000366,
+        "bridge_build_id": 70000334,
+        "update_blob": {
+          "bytes": 7278229,
+          "sha256": "a0e4e64328acd9c3ed1379b00c7584405abb7a490dbbe7ca6b4db9b344acf8cb"
+        },
+        "website_file": {
+          "bytes": 7278229,
+          "sha256": "a0e4e64328acd9c3ed1379b00c7584405abb7a490dbbe7ca6b4db9b344acf8cb"
+        }
+      },
+      {
+        "id": "linux-glibc-server",
+        "build_id": 70000367,
+        "bridge_build_id": 70000335,
+        "update_blob": {
+          "bytes": 7236886,
+          "sha256": "81e0d89330890d0beba468bfe3d19de9570d660cb6fa1021755b93f780eaa53f"
+        },
+        "website_file": {
+          "bytes": 7236886,
+          "sha256": "81e0d89330890d0beba468bfe3d19de9570d660cb6fa1021755b93f780eaa53f"
+        }
+      },
+      {
+        "id": "linux-musl-gui",
+        "build_id": 70000368,
+        "bridge_build_id": 70000336,
+        "update_blob": {
+          "bytes": 8920126,
+          "sha256": "401071ec5de9df6127dcb535ed6c6102645baec3dd0252746a698354c5fe19b0"
+        },
+        "website_file": {
+          "bytes": 8920126,
+          "sha256": "401071ec5de9df6127dcb535ed6c6102645baec3dd0252746a698354c5fe19b0"
+        }
+      },
+      {
+        "id": "linux-musl-server",
+        "build_id": 70000369,
+        "bridge_build_id": 70000337,
+        "update_blob": {
+          "bytes": 8878847,
+          "sha256": "554bfb50c872f3984ca69008252041a90f762ee7ff181e225762b5b1e4b683ee"
+        },
+        "website_file": {
+          "bytes": 8878847,
+          "sha256": "554bfb50c872f3984ca69008252041a90f762ee7ff181e225762b5b1e4b683ee"
+        }
+      },
+      {
+        "id": "lite",
+        "build_id": 70000370,
+        "bridge_build_id": 70000338,
+        "update_blob": {
+          "bytes": 7882132,
+          "sha256": "6df8a772d6e2322330a43f992cb2aec8a45e070fdc81205ad690cd7a9fcb250a"
+        },
+        "website_file": {
+          "bytes": 7882132,
+          "sha256": "6df8a772d6e2322330a43f992cb2aec8a45e070fdc81205ad690cd7a9fcb250a"
+        }
+      },
+      {
+        "id": "full",
+        "build_id": 70000371,
+        "bridge_build_id": 70000339,
+        "update_blob": {
+          "bytes": 88538761,
+          "sha256": "37b9f2eda016ffae6bcb66310db516d6857e10362889579b1852d311261bff7e"
+        },
+        "website_file": {
+          "bytes": 88538761,
+          "sha256": "37b9f2eda016ffae6bcb66310db516d6857e10362889579b1852d311261bff7e"
+        }
+      }
+    ]
+  },
+  "update_dialog_verification": {
+    "client": "1.1.0 Windows server",
+    "notes_sha256": "8451436b72923da3118eca6e35d2e6e61979d86b37271fed9ae5f27eab7d3b40",
+    "layouts": [
+      {
+        "width": 1280,
+        "height": 800,
+        "description_exact": true,
+        "mandatory": true,
+        "download_button_visible": true
+      },
+      {
+        "width": 390,
+        "height": 750,
+        "description_exact": true,
+        "mandatory": true,
+        "download_button_visible": true
+      }
+    ]
+  }
+}
