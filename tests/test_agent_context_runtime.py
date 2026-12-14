@@ -34,7 +34,7 @@ static xllm_result ConfigComplete(void* Data,const xllm_request* Request,const x
         Once1|=strstr(Text,"ONCE-V1")!=NULL;Once2|=strstr(Text,"ONCE-V2")!=NULL;
         Live1|=strstr(Text,"LIVE-V1")!=NULL;Live2|=strstr(Text,"LIVE-V2")!=NULL;
         Old|=strstr(Text,"FIRST-CONFIG-TASK")!=NULL;
-        Shortened|=strstr(Text,"shortened by this role")!=NULL;
+        Shortened|=Request->pMessages[I].eRole==XLLM_ROLE_TOOL && !strncmp(Text,"status: ",8) && strstr(Text,"shortened by this role")!=NULL;
     }
     ConfigProjection &= Request->iToolCount==1 && !strcmp(Request->pTools[0].sName,"read") &&
         Request->bHasTemperature && Request->fTemperature==0.4 && Request->bHasTopP && !Request->bParallelToolCalls;
@@ -105,7 +105,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agent-context-", dir=fixture.ROOT / ".build") as raw:
         site = Path(raw) / "site"
         fixture.write_site(site)
-        (site / "context-data.txt").write_text("A meaningful tool result that should be projected and retained in full on disk.", encoding="utf-8")
+        # WorkspaceRoot="." resolves to the product Home in this harness.
+        # Ensure the limit is exercised on a successful read, not a missing-file error.
+        (Path(raw) / "home").mkdir(exist_ok=True)
+        (Path(raw) / "home" / "context-data.txt").write_text("A meaningful tool result that should be projected and retained in full on disk.", encoding="utf-8")
         source = (site / "probe.c").read_text(encoding="utf-8")
         source = source.replace("void ServiceInit(", PROBE + "\nvoid ServiceInit(")
         budget = {**ROLE, "runtime": {"max_model_calls": 1}}

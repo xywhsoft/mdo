@@ -126,6 +126,12 @@ static bool Run(void)
     MdoContextPrepare(&Owner,&I,&Q,24576);
     CHECK(strstr(Q.pMessages[1].sContent,"\"total\":7") && !strstr(Q.pMessages[1].sContent,"data"));
     xrtFree(Row);xrtValueRelease(I.Configuration);xllmRequestUnit(&Q);
+    I.Configuration=xrtJsonParse(xrtStrView("{\"history\":{\"tool_result_max_bytes\":8}}"));
+    xllm_message Failure;xllmMessageInit(&Failure,XLLM_ROLE_TOOL);
+    CHECK(xllmMessageSetContent(&Failure,"status: error\ntool: read\nread_failure: reason=not_found"));
+    CHECK(MdoAgentsHistoryMessage(NULL,0,0,0,&Failure,&I)==XLLM_RENDER_KEEP);
+    CHECK(strstr(Failure.sContent,"reason=not_found"));xllmMessageUnit(&Failure);
+    xrtValueRelease(I.Configuration);
     const char* Modes[]={"dedup","delta","latest","progress"};
     const char* Labels[]={"Same result as tool call b","Earlier version of b","Earlier state","Earlier progress"};
     for(int K=0;K<4;K++){
