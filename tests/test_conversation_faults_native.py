@@ -25,6 +25,7 @@ def native_source(paths):
         return source[start:source.index(after, start)]
     source = '''#include <xsbase.h>
 #include <xwork.h>
+#include <xllm-time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +61,8 @@ bool MdoHomeExternalStat(cstr P,bool* Exists,xfileinfo* Info){xfile F=xrtOpen(P,
     source += part(events, 'static bool MdoEventsSnapshotGrow(', '#include "conversation_page.inc.c"')
     source += part(events, 'void MdoSessionEventSnapshotRelease(', 'size_t MdoSessionEventSnapshotCount(')
     source += (ROOT/'app/src/sessions/event_reader.inc.c').read_text(encoding='utf-8')
+    source += '#define MdoMonotonicUs xllmClockUs\n#define MDO_CONVERSATION_SUMMARY_BYTES 512u\n'
+    source += (ROOT/'app/src/sessions/conversation_scalar.inc.c').read_text(encoding='utf-8')
     source += (ROOT/'app/src/sessions/conversation_page.inc.c').read_text(encoding='utf-8')
     source += r'''
 static unsigned Failed;

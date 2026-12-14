@@ -11,7 +11,6 @@ typedef struct MdoEventReader {
     uint64 CacheAt;
     size_t CacheSize;
     char Cache[65536];
-    char Block[8192];
     char Record[MDO_SESSION_EVENT_RECORD_LIMIT + 1u];
 } MdoEventReader;
 
@@ -43,25 +42,27 @@ static void MdoEventReaderClose(MdoEventReader* Reader)
     xrtFree(Reader);
 }
 
-static bool MdoEventReaderRead(MdoEventReader* Reader, uint64 At,
-    void* Buffer, size_t Size)
+/* Search the aligned cache in place. A backwards lookahead must never
+ * evict the current block merely because a short row starts near its edge. */
+static bool MdoEventReaderWindow(MdoEventReader* Reader, uint64 At)
 {
-    if ( Size == 0u ) return true;
-    if ( At > Reader->Size || Size > Reader->Size - At ) {
-        Reader->Failed = true;
-        return false;
-    }
+    if (At >= Reader->Size) { Reader->Failed = true; return false; }
+    if (Reader->CacheSize && At >= Reader->CacheAt && At-Reader->CacheAt < Reader->CacheSize) return true;
+    Reader->CacheAt = At - At % sizeof(Reader->Cache);
+    uint64 Left = Reader->Size - Reader->CacheAt;
+    Reader->CacheSize = Left < sizeof(Reader->Cache) ? (size_t)Left : sizeof(Reader->Cache);
+    if (xrtSeek(Reader->File, (int64)Reader->CacheAt, XSEEK_START, NULL) &&
+        xrtReadFull(Reader->File, Reader->Cache, Reader->CacheSize, NULL)) return true;
+    Reader->CacheSize = 0;
+    Reader->Failed = true;
+    return false;
+}
+
+static bool MdoEventReaderRead(MdoEventReader* Reader, uint64 At, void* Buffer, size_t Size)
+{
     char* Output = Buffer;
     while (Size) {
-        if (!Reader->CacheSize || At < Reader->CacheAt || At-Reader->CacheAt >= Reader->CacheSize) {
-            Reader->CacheAt = At - At % sizeof(Reader->Cache);
-            uint64 Left = Reader->Size-Reader->CacheAt;
-            Reader->CacheSize = Left < sizeof(Reader->Cache) ? (size_t)Left : sizeof(Reader->Cache);
-            if (!xrtSeek(Reader->File, (int64)Reader->CacheAt, XSEEK_START, NULL) ||
-                !xrtReadFull(Reader->File, Reader->Cache, Reader->CacheSize, NULL)) {
-                Reader->Failed = true; return false;
-            }
-        }
+        if (!MdoEventReaderWindow(Reader, At)) return false;
         size_t Offset = (size_t)(At-Reader->CacheAt), Copy = Reader->CacheSize-Offset;
         if (Copy > Size) Copy = Size;
         memcpy(Output, Reader->Cache+Offset, Copy);
@@ -70,22 +71,17 @@ static bool MdoEventReaderRead(MdoEventReader* Reader, uint64 At,
     return true;
 }
 
-/* Find the last newline strictly before End. No match is an ordinary BOF. */
-static bool MdoEventReaderNewline(MdoEventReader* Reader, uint64 End,
-    uint64* At)
+static bool MdoEventReaderNewline(MdoEventReader* Reader, uint64 End, uint64* At)
 {
-    while ( End != 0u ) {
-        size_t Size = End < sizeof(Reader->Block) ? (size_t)End : sizeof(Reader->Block);
-        uint64 Start = End - Size;
-        size_t i;
-        if ( !MdoEventReaderRead(Reader, Start, Reader->Block, Size) ) return false;
-        for ( i = Size; i != 0u; --i ) {
-            if ( Reader->Block[i - 1u] == '\n' ) {
-                *At = Start + i - 1u;
+    while (End) {
+        if (!MdoEventReaderWindow(Reader, End-1u)) return false;
+        for (size_t i=(size_t)(End-Reader->CacheAt); i; --i) {
+            if (Reader->Cache[i-1u] == '\n') {
+                *At = Reader->CacheAt+i-1u;
                 return true;
             }
         }
-        End = Start;
+        End = Reader->CacheAt;
     }
     return false;
 }
@@ -96,21 +92,15 @@ static bool MdoEventReaderNext(MdoEventReader* Reader, xstrview* Record)
     size_t Used = 0u;
     bool Oversized = false;
     while ( Reader->Position < Reader->Size ) {
-        uint64 Left = Reader->Size - Reader->Position;
-        size_t Size = Left < sizeof(Reader->Block) ? (size_t)Left : sizeof(Reader->Block);
-        /* Stop lookahead at the current cache boundary. Reading through it
-         * would evict this block even when the very next newline is here,
-         * forcing every short record near the boundary to reload both. */
-        size_t InCache = sizeof(Reader->Cache) - Reader->Position % sizeof(Reader->Cache);
-        if (Size > InCache) Size = InCache;
-        const char* End;
-        size_t Length;
-        if ( !MdoEventReaderRead(Reader, Reader->Position, Reader->Block, Size) ) return false;
-        End = (const char*)memchr(Reader->Block, '\n', Size);
-        Length = End != NULL ? (size_t)(End - Reader->Block) : Size;
+        if (!MdoEventReaderWindow(Reader, Reader->Position)) return false;
+        size_t Offset = (size_t)(Reader->Position - Reader->CacheAt);
+        size_t Size = Reader->CacheSize - Offset;
+        const char* Block = Reader->Cache + Offset;
+        const char* End = (const char*)memchr(Block, '\n', Size);
+        size_t Length = End ? (size_t)(End - Block) : Size;
         if ( Length > MDO_SESSION_EVENT_RECORD_LIMIT - Used ) Oversized = true;
         if ( !Oversized ) {
-            memcpy(Reader->Record + Used, Reader->Block, Length);
+            memcpy(Reader->Record + Used, Block, Length);
             Used += Length;
         }
         Reader->Position += Length + (End != NULL ? 1u : 0u);
