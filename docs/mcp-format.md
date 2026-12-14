@@ -161,6 +161,12 @@ codec takes cache metadata from the server. The actual transport and negotiated
 revision appear in connection status. Reconnection reuses the last successful
 negotiation for that client and refreshes its tools.
 
+For a new automatic stdio connection the initial discovery probe gets an eighth
+of the configured startup timeout, with a three-second minimum bounded by
+the startup timeout itself. With the default 60 s startup timeout this gives a
+cold process 7.5 s. A previously negotiated modern connection uses its full
+startup timeout. An explicit modern revision also uses the full startup timeout.
+
 In automatic mode a stdio server that ignores discovery can start once more
 with `initialize`. The first probe waits up to three seconds within the startup
 budget. The reader accepts a leading UTF-8 BOM and up to eight startup lines

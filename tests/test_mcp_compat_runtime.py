@@ -206,6 +206,9 @@ def run(host, sdk=None):
             script.write_text("""import json, os, sys
 assert os.environ.get("PATH") and not os.environ.get("MDO_MCP_PRIVATE_TEST")
 case=sys.argv[1]
+if case == "cold":
+    import time
+    time.sleep(3.65)
 if case == "banner": print("Loading sample server")
 if case == "blank": print("")
 if case == "bom": sys.stdout.buffer.write(bytes([239,187,191]))
@@ -216,7 +219,13 @@ for line in sys.stdin.buffer:
     msg=json.loads(line)
     if 'id' not in msg: continue
     if msg['method']=='server/discover' and case=='silent': continue
-    if msg['method']=='initialize':
+    if case == "cold":
+        assert msg["method"] != "initialize"
+        result = dict(supportedVersions=["2026-07-28"], capabilities={"tools": {}},
+                      serverInfo=dict(name="cold", version="1")) if msg["method"] == "server/discover" else dict(
+                      tools=[dict(name="echo", description="Hello", inputSchema=dict(type="object"))])
+        result.update(resultType="complete", cacheScope="private", ttlMs=5000)
+    elif msg['method']=='initialize':
         result=dict(protocolVersion=msg['params']['protocolVersion'],capabilities={'tools':{}},serverInfo={'name':'study','version':'1'})
     elif msg['method']=='tools/list':
         result=dict(tools=[dict(name='simple',description='Hello',inputSchema={'type':'object','properties':{}})])
@@ -230,6 +239,8 @@ for line in sys.stdin.buffer:
             for variant in ("plain", "blank", "banner", "bom", "stderr", "broken", "noise"):
                 add("qa-"+variant, {"command":sys.executable,"args":[str(script),variant]},
                     "failed" if variant in ("noise","broken") else "ready")
+            cold = add("qa-cold", {"command":sys.executable, "args":[str(script),"cold"]}, "ready", 14)
+            assert cold["negotiated_protocol"] == "2026-07-28", cold
             add("qa-silent", {"command":sys.executable, "args":[str(script),"silent"]}, "ready", 10)
             assert add("qa-large", {"command":sys.executable,"args":[str(script),"large"]},
                        "ready", 15)["tool_count"] == 1024
