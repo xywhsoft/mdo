@@ -1310,9 +1310,9 @@ static bool MdoMcpParseServer(const MdoMcpSource* pSource,
     pEntry->StartupTimeoutMilliseconds = (uint32)Number;
     if ( !MdoMcpValueUnsigned(MdoMcpObjectGet(pRoot,
             "request_timeout_ms"), &Number) || Number < 100u ||
-         Number > 300000u ) {
+         Number > 600000u ) {
         MdoMcpFormatError(Error, MDO_MCP_ERROR_LIMIT,
-            "request_timeout_ms must be between 100 and 300000");
+            "request_timeout_ms must be between 100 and 600000");
         goto done;
     }
     pEntry->RequestTimeoutMilliseconds = (uint32)Number;

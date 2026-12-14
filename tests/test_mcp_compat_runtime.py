@@ -141,12 +141,18 @@ for line in sys.stdin.buffer:
         result=dict(protocolVersion=msg['params']['protocolVersion'],capabilities={'tools':{}},serverInfo={'name':'study','version':'1'})
     elif msg['method']=='tools/list':
         result=dict(tools=[dict(name='simple',description='Hello',inputSchema={'type':'object','properties':{}})])
+        if case == "large":
+            result['tools'] = [dict(name='tool_'+str(n), description='x'*1100, inputSchema={}) for n in range(1030)]
+            result['nextCursor'] = 'should-not-fetch'
+            assert not msg['params'].get('cursor')
     else: result={}
     print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}),flush=True)
 """, encoding="utf-8")
             for variant in ("plain", "blank", "banner", "bom", "stderr", "broken", "noise"):
                 add("qa-"+variant, {"command":sys.executable,"args":[str(script),variant]},
                     "failed" if variant in ("noise","broken") else "ready")
+            assert add("qa-large", {"command":sys.executable,"args":[str(script),"large"]},
+                       "ready", 15)["tool_count"] == 1024
             for name in ("events", "fallback"):
                 path = name + "/sse" if name == "events" else name
                 assert add("qa-" + name, {"url": url + path}, "ready")["tool_count"] == 1

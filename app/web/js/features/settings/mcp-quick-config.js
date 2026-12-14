@@ -117,8 +117,8 @@ export function mcpConnectionDraft(name, source, id, variables = {}, envFile) {
   }
   for (const [from, to] of [["startupMs", "startup_timeout_ms"], ["requestMs", "request_timeout_ms"]]) {
     if (source[from] === undefined) continue;
-    if (!Number.isInteger(source[from]) || source[from] < 100 || source[from] > 300000)
-      throw Error(t("mcpQuick.timeoutInvalid", {}, "连接超时必须是 100 至 300000 毫秒的整数。"));
+    if (!Number.isInteger(source[from]) || source[from] < 100 || source[from] > (from === "requestMs" ? 600000 : 300000))
+      throw Error(t("mcpQuick.timeoutRange", {}, "启动超时范围为 100 至 300000 毫秒，调用超时范围为 100 至 600000 毫秒。"));
     config[to] = source[from];
   }
   for (const [from, to] of [["enabled_tools", "allow"], ["disabled_tools", "deny"]]) {

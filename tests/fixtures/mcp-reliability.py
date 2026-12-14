@@ -23,6 +23,8 @@ for line in sys.stdin:
     elif method == "tools/call":
         if mode!='image': time.sleep(0.4)
         result = {"content": [{"type": "text", "text": "SERIAL_OK"}]}
+        if mode == 'structured':
+            result = {'structuredContent': {'ok': True, 'detail': '多' * 47000}}
         if mode=='image':
             result['content'] += [{'type':'image','mimeType':'image/png','data':'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV9kAAAAASUVORK5CYII='},
                 {'type':'resource','resource':{'uri':'fixture:///binary','blob':'BINARY_MUST_NOT_ENTER_CONTEXT'}}]
