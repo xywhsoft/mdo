@@ -12,7 +12,10 @@ typedef struct MdoBackupOwnedFile {
     char Path[MDO_SESSION_BACKUP_PATH_CAPACITY];
     char* Data;
     size_t Bytes;
+    xatomic32* Readers; /* Large decoded files are immutable until replaced. */
 } MdoBackupOwnedFile;
+
+void MdoBackupFileRelease(MdoBackupOwnedFile* File);
 
 typedef struct MdoBackupHistory { uint64 First, Last, Records; } MdoBackupHistory;
 

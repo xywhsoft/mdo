@@ -164,7 +164,7 @@ static bool MdoBackupRead(MdoSessionBackup* Backup, const char* HomePath,
     }
     File = &Backup->Files[Backup->Count++];
     snprintf(File->Path, sizeof(File->Path), "%s", Path);
-    File->Data = Data; File->Bytes = Bytes; Backup->Bytes += Bytes;
+    File->Readers = NULL; File->Data = Data; File->Bytes = Bytes; Backup->Bytes += Bytes;
     Data = NULL; Ok = true;
     goto done;
 memory:
@@ -342,11 +342,21 @@ failed:
     return NULL;
 }
 
+void MdoBackupFileRelease(MdoBackupOwnedFile* File)
+{
+    if (!File->Readers || xrtAtomic32FetchSub(File->Readers, 1u, XMEMORY_ACQ_REL) == 1u) {
+        xrtFree(File->Readers);
+        xrtFree(File->Data);
+    }
+    File->Readers = NULL;
+    File->Data = NULL;
+}
+
 void MdoSessionBackupRelease(MdoSessionBackup* Backup)
 {
     size_t i;
     if ( Backup == NULL ) return;
-    for ( i = 0u; i < Backup->Count; ++i ) xrtFree(Backup->Files[i].Data);
+    for ( i = 0u; i < Backup->Count; ++i ) MdoBackupFileRelease(&Backup->Files[i]);
     xrtFree(Backup->Files); xrtFree(Backup);
 }
 
@@ -374,6 +384,11 @@ MdoSessionBackup* MdoBackupClone(const MdoSessionBackup* Source, bool Data,
         snprintf(File->Path, sizeof(File->Path), "%s", Source->Files[i].Path);
         File->Bytes = Source->Files[i].Bytes;
         if ( !Data ) continue;
+        if (Source->Files[i].Readers) {
+            *File = Source->Files[i];
+            xrtAtomic32FetchAdd(File->Readers, 1u, XMEMORY_RELAXED);
+            continue;
+        }
         File->Data = (char*)xrtMalloc(File->Bytes + 1u);
         if ( File->Data == NULL ) goto memory;
         while ( Offset < File->Bytes ) {
@@ -417,7 +432,7 @@ bool MdoBackupReplaceOwned(MdoSessionBackup* Copy, const char* Path, char** Data
         File = &Copy->Files[Copy->Count++]; memset(File, 0, sizeof(*File));
         snprintf(File->Path, sizeof(File->Path), "%s", Path);
     }
-    xrtFree(File->Data); File->Data = *Data; File->Bytes = Bytes; *Data = NULL;
+    MdoBackupFileRelease(File); File->Data = *Data; File->Bytes = Bytes; *Data = NULL;
     Copy->Bytes = Copy->Bytes - Before + Bytes;
     qsort(Copy->Files, Copy->Count, sizeof(*Copy->Files), MdoBackupCompare);
     return true;

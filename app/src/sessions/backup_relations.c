@@ -378,7 +378,7 @@ static void MdoBackupRepairDrop(MdoSessionBackup* Copy, const char* Path)
     for ( i = 0u; i < Copy->Count; ++i ) {
         MdoBackupOwnedFile* File = &Copy->Files[i];
         if ( strcmp(File->Path, Path) != 0 ) continue;
-        Copy->Bytes -= File->Bytes; xrtFree(File->Data);
+        Copy->Bytes -= File->Bytes; MdoBackupFileRelease(File);
         memmove(File, File + 1, (Copy->Count - i - 1u) * sizeof(*File));
         --Copy->Count; memset(&Copy->Files[Copy->Count], 0, sizeof(*File));
         return;

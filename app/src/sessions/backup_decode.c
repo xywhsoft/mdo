@@ -570,7 +570,17 @@ MdoSessionBackup* MdoSessionBackupDecode(const void* Document, size_t Bytes,
     }
     qsort(Decode.Backup->Files, Decode.Backup->Count, sizeof(*Decode.Backup->Files), MdoBackupCompare);
     if ( !MdoDecodePaths(&Decode) ) goto done;
-    Ok = MdoDecodeManifest(&Decode) && MdoBackupCheck(&Budget, Cancel, &Decode.Error);
+    if (!MdoDecodeManifest(&Decode)) goto done;
+    /* Reconciliation, input review and rebinding all need independent file
+     * tables, but need not copy hundreds of MiB of identical, read-only data. */
+    for (size_t i=0; i<Decode.Backup->Count; ++i) {
+        MdoBackupOwnedFile* File = &Decode.Backup->Files[i];
+        if (File->Bytes < 65536u) continue;
+        File->Readers = (xatomic32*)xrtMalloc(sizeof(*File->Readers));
+        if (!File->Readers) goto memory;
+        xrtAtomic32Init(File->Readers, 1u);
+    }
+    Ok = MdoBackupCheck(&Budget, Cancel, &Decode.Error);
     goto done;
 memory:
     (void)MdoDecodeMemory(&Decode);
