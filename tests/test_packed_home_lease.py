@@ -68,7 +68,9 @@ def start(path: Path, packed: Path, home: Path, env: dict) -> subprocess.Popen:
 
 
 def wait_bootstrap(process: subprocess.Popen, port: int, log: Path) -> tuple[int, dict]:
-    deadline = time.monotonic() + 10.0
+    # First launch publishes each bundled extension using its own durable
+    # transaction. Cold homes on slower volumes can exceed ten seconds.
+    deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise AssertionError(log.read_text(errors="replace"))
@@ -139,6 +141,9 @@ def main() -> int:
         try:
             status, response = wait_bootstrap(first, first_port, first_site / "packed.log")
             assert status == 200 and response["data"]["ready"], response
+            assert (home / 'agents/default/agent.c').is_file()
+            assert (home / 'data/extensions/builtins.json').is_file()
+            assert not list((home / 'data/extension-tasks').glob('*/builtin.zip'))
             configure_offline_model(first_port)
             status, response = request(first_port, "POST", "/api/v1/sessions", {
                 "project_id": "default", "title": "Home lease QA",

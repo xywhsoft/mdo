@@ -16,6 +16,25 @@ bool MdoExtensionsBuiltinRole(cstr Kind,cstr Directory,cstr Ref)
         if(!strcmp(Kind,MdoBuiltinExtensions[I].Kind)&&!strcmp(Directory,MdoBuiltinExtensions[I].Id))return true;
     return false;
 }
+/* Builtin ZIPs are immutable application VFS files. Borrow the handle for
+ * the regular install transaction, including both digest checks. Only the
+ * extracted staging directory and recovery records belong on disk. */
+static bool MdoExtInstallPackaged(size_t I,cstr Expected,bool Trust,xcancel* Cancel,xvalue** Result,char Error[512])
+{
+    char* Packaged=xrtFormat("/app/generated/builtin-extensions/%s",MdoBuiltinExtensions[I].File);
+    xfileoptions Options;xrtFileOptionsInit(&Options);Options.Flags=XFILE_READ;
+    xfile Input=Packaged?xrtVfsOpen(MdoHomeApplicationVfs(),Packaged,&Options):NULL;
+    xrtFree(Packaged);
+    xvalue* Credits=xrtValueObject();
+    bool Ok=Input&&Credits&&(!Cancel||!xrtCancelRequested(Cancel))&&
+        xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("source"),xrtValueString(XRT_STR_LITERAL("builtin")))&&
+        xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("expected_revision"),xrtValueString(xrtStrView(Expected)))&&
+        xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("sha256"),xrtValueString(xrtStrView(MdoBuiltinExtensions[I].Sha256)))&&
+        MdoExtInstallArchive(MdoBuiltinExtensions[I].Kind,MdoBuiltinExtensions[I].Id,NULL,Input,Credits,Trust,Cancel,Result,Error);
+    xrtValueRelease(Credits);
+    if(Input)xrtClose(Input);
+    return Ok;
+}
 bool MdoExtensionsRestoreBuiltin(cstr Kind,cstr Directory,cstr Expected,bool Trust,xcancel* Cancel,xvalue** Result,char Error[512])
 {
     *Result=NULL;
@@ -28,24 +47,7 @@ bool MdoExtensionsRestoreBuiltin(cstr Kind,cstr Directory,cstr Expected,bool Tru
      * The archive and digest come only from this executable's VFS. */
     for(size_t I=0;I<sizeof(MdoBuiltinExtensions)/sizeof(*MdoBuiltinExtensions);I++){
         if(strcmp(Kind,MdoBuiltinExtensions[I].Kind)||strcmp(Directory,MdoBuiltinExtensions[I].Id))continue;
-        char* Packaged=xrtFormat("/app/generated/builtin-extensions/%s",MdoBuiltinExtensions[I].File);
-        char* Task=xrtXidMakeString(),*Relative=Task?xrtFormat("data/extension-tasks/%s/builtin.zip",Task):NULL;
-        xfileoptions Options;xrtFileOptionsInit(&Options);Options.Flags=XFILE_READ;
-        xfile Input=Packaged?xrtVfsOpen(MdoHomeApplicationVfs(),Packaged,&Options):NULL;
-        xfile Output=Input&&Relative?MdoHomeOpenWrite(Relative,XFILE_WRITE|XFILE_CREATE|XFILE_EXCLUSIVE):NULL;
-        bool Created=Output!=NULL,Ok=Input&&Output;unsigned char Buffer[65536];size_t N=0;
-        while(Ok){Ok=(!Cancel||!xrtCancelRequested(Cancel))&&xrtRead(Input,Buffer,sizeof(Buffer),&N);if(!Ok||!N)break;Ok=xrtWriteFull(Output,Buffer,N,NULL);}
-        if(Output&&!xrtClose(Output))Ok=false;
-        if(Input&&!xrtClose(Input))Ok=false;
-        xvalue* Credits=xrtValueObject();
-        Ok=Ok&&Credits&&xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("source"),xrtValueString(XRT_STR_LITERAL("builtin")))&&
-            xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("expected_revision"),xrtValueString(xrtStrView(Expected)))&&
-            xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("sha256"),xrtValueString(xrtStrView(MdoBuiltinExtensions[I].Sha256)))&&
-            MdoExtensionsInstall(Kind,Directory,Relative,Credits,Trust,Cancel,Result,Error);
-        xrtValueRelease(Credits);
-        if(Created)(void)MdoHomeRemove(Relative,false);
-        char* Parent=Relative?xrtPathParent(Relative):NULL;if(Parent)(void)MdoHomeRemoveEmptyDirectory(Parent);
-        xrtFree(Parent);xrtFree(Packaged);xrtFree(Task);xrtFree(Relative);
+        bool Ok=MdoExtInstallPackaged(I,Expected,Trust,Cancel,Result,Error);
         if(!Ok&&!Error[0])snprintf(Error,512,"Cannot restore the packaged builtin role");
         return Ok;
     }
@@ -98,24 +100,9 @@ static bool MdoExtensionsSeedBuiltinsMode(bool Migrate,char Error[512])
             }
         }
         if(Ok&&(First||Update)){
-            char* Packaged=xrtFormat("/app/generated/builtin-extensions/%s",MdoBuiltinExtensions[I].File);
-            char* Task=xrtXidMakeString(),*Relative=Task?xrtFormat("data/extension-tasks/%s/builtin.zip",Task):NULL;
-            xfileoptions Options;xrtFileOptionsInit(&Options);Options.Flags=XFILE_READ;
-            xfile Input=Ok&&Packaged?xrtVfsOpen(MdoHomeApplicationVfs(),Packaged,&Options):NULL;
-            xfile Output=Input&&Relative?MdoHomeOpenWrite(Relative,XFILE_WRITE|XFILE_CREATE|XFILE_EXCLUSIVE):NULL;
-            bool Created=Output!=NULL;unsigned char Buffer[65536];size_t N=0;Ok=Ok&&Input&&Output;
-            while(Ok){Ok=xrtRead(Input,Buffer,sizeof(Buffer),&N);if(!Ok||!N)break;Ok=xrtWriteFull(Output,Buffer,N,NULL);}
-            if(Output&&!xrtClose(Output))Ok=false;
-            if(Input&&!xrtClose(Input))Ok=false;
-            xvalue* Credits=xrtValueObject(),*Result=NULL;
-            Ok=Ok&&Credits&&xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("expected_revision"),xrtValueString(xrtStrView(Update?ApprovedRevision:"")))&&
-                xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("source"),xrtValueString(XRT_STR_LITERAL("builtin")))&&
-                xrtValueObjectSetNew(Credits,XRT_STR_LITERAL("sha256"),xrtValueString(xrtStrView(Sha)))&&
-                MdoExtensionsInstall(Kind,Id,Relative,Credits,true,NULL,&Result,Error);
-            xrtValueRelease(Result);xrtValueRelease(Credits);
-            if(Created)(void)MdoHomeRemove(Relative,false);
-            char* Parent=Relative?xrtPathParent(Relative):NULL;if(Parent)(void)MdoHomeRemoveEmptyDirectory(Parent);
-            xrtFree(Parent);xrtFree(Packaged);xrtFree(Task);xrtFree(Relative);
+            xvalue* Result=NULL;
+            Ok=MdoExtInstallPackaged(I,Update?ApprovedRevision:"",true,NULL,&Result,Error);
+            xrtValueRelease(Result);
         }
         xstrview PreviousSha={0};
         if(Ok&&(!xrtValueGetString(Before,&PreviousSha)||!xrtStrEqual(PreviousSha,xrtStrView(Sha)))){

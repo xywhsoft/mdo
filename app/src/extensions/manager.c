@@ -653,10 +653,10 @@ static bool MdoExtPublish(cstr Kind,cstr Id,cstr Task,bool Remove,const xvalue* 
     if(!Ok&&Error&&!Error[0])MdoExtError(Error,"Extension directory transaction failed; previous installation was recovered when possible");
     xrtFree(Root);xrtFree(Base);xrtFree(Prior);xrtFree(Incoming);xrtFree(Journal);xrtFree(Key);xrtValueRelease(State);xrtValueRelease(J);xrtValueRelease(Previous);return Ok;
 }
-bool MdoExtensionsInstall(cstr Kind,cstr Id,cstr Archive,const xvalue* Credits,bool Trust,xcancel* Cancel,xvalue** Result,char Error[512])
+static bool MdoExtInstallArchive(cstr Kind,cstr Id,cstr Archive,xfile Packaged,const xvalue* Credits,bool Trust,xcancel* Cancel,xvalue** Result,char Error[512])
 {
     *Result=NULL;if(Error)Error[0]=0;
-    if(!MdoExtLock||!MdoExtensionDirectoryKind(Kind)||!MdoExtensionDirectoryId(Id)||!Archive||!MdoExtensionRelativePath(Archive))return MdoExtError(Error,"Choose an extension type, directory identity and downloaded ZIP");
+    if(!MdoExtLock||!MdoExtensionDirectoryKind(Kind)||!MdoExtensionDirectoryId(Id)||(!Packaged&&(!Archive||!MdoExtensionRelativePath(Archive))))return MdoExtError(Error,"Choose an extension type, directory identity and downloaded ZIP");
     if(Credits&&!MdoExtensionPresentation(Credits,Error,512))return false;
     xrtMutexLock(MdoExtLock);if(MdoExtBusy(Kind,Id)){xrtMutexUnlock(MdoExtLock);return MdoExtError(Error,"Extension directory is in use; stop its active calls before updating");}
     cstr ExpectedRevision=MdoExtensionText(Credits,"expected_revision",64);
@@ -669,7 +669,7 @@ bool MdoExtensionsInstall(cstr Kind,cstr Id,cstr Archive,const xvalue* Credits,b
         return MdoExtError(Error,"Extension directory changed; inspect the current files before installing");
         }
         }
-    xfile Input=MdoHomeOpenRead(Archive);MdoZip Z={0};xvalue* Meta=NULL,*Record=NULL;char Digest[65]={0};uint64 Bytes=0;
+    xfile Input=Packaged?Packaged:MdoHomeOpenRead(Archive);MdoZip Z={0};xvalue* Meta=NULL,*Record=NULL;char Digest[65]={0};uint64 Bytes=0;
     bool Ok=Input&&MdoZipOpen(&Z,Input);if(Ok)Meta=MdoExtensionZipManifest(&Z,Cancel);
     Ok=Ok&&Meta&&!strcmp(Kind,MdoExtensionText(Meta,"kind",32));
     if(Ok&&!MdoExtensionSupportsPlatform(Meta,MdoExtensionRuntimePlatform())){MdoExtError(Error,"This extension ZIP does not support the current device platform");Ok=false;}
@@ -697,7 +697,11 @@ bool MdoExtensionsInstall(cstr Kind,cstr Id,cstr Archive,const xvalue* Credits,b
         xrtFree(Journal);
         }
     if(!Ok&&Error&&!Error[0])MdoExtError(Error,Z.Error[0]?Z.Error:"Extension ZIP kind, approval, source or digest check failed");
-    MdoZipClose(&Z);xrtClose(Input);xrtValueRelease(Meta);xrtValueRelease(Record);xrtFree(Task);xrtFree(Base);xrtFree(Incoming);xrtMutexUnlock(MdoExtLock);return Ok;
+    MdoZipClose(&Z);if(!Packaged)xrtClose(Input);xrtValueRelease(Meta);xrtValueRelease(Record);xrtFree(Task);xrtFree(Base);xrtFree(Incoming);xrtMutexUnlock(MdoExtLock);return Ok;
+}
+bool MdoExtensionsInstall(cstr Kind,cstr Id,cstr Archive,const xvalue* Credits,bool Trust,xcancel* Cancel,xvalue** Result,char Error[512])
+{
+    return MdoExtInstallArchive(Kind,Id,Archive,NULL,Credits,Trust,Cancel,Result,Error);
 }
 bool MdoExtensionsRemove(cstr Kind,cstr Id,xvalue** Result,char Error[512])
 {
