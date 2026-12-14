@@ -1,4 +1,9 @@
 {
+  "modelSetup.probeDescriptors": "准备工具定义失败",
+  "modelSetup.probeReply": "流式回复未通过",
+  "modelSetup.probeCall": "未收到有效的工具调用",
+  "modelSetup.probeReplay": "已收到工具调用，返回结果后的回复失败",
+  "modelSetup.probeTimings": "验证通过 · {count} 个工具定义 · 调用 {first} ms · 回传后回复 {replay} ms",
   "handoff.title": "整理项目交接",
   "handoff.source": "来源会话",
   "handoff.plan": "计划快照",

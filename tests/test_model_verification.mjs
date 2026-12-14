@@ -384,3 +384,14 @@ test("skip verification adds selected profiles without claiming verified evidenc
  assert(!f.surface.textContent.includes("验证记录未保存"));
  }finally{f.restore();}
 });
+
+test("tool replay timing and failure reasons distinguish rejected follow-up requests", async () => {
+  const { describeProbe } = await import("../app/web/js/features/settings/model-verification.js");
+  const result = await verifyModelSetup([model("example")], { request: async (_, tools) => tools
+    ? { verified: true, probe_stage: "tool_replay", first_ms: 110, replay_ms: 88, tool_count: 19 }
+    : { verified: true } });
+  assert.deepEqual(result.get("example").timings, { first: 110, replay: 88, count: 19 });
+  assert.equal(describeProbe({}, "unchanged"), "unchanged");
+  const failed = stage => describeProbe({ details: { probe_stage: stage } }, "test");
+  assert.notEqual(failed("tool_call"), failed("tool_replay"));
+});

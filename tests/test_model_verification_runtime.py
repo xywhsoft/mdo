@@ -358,14 +358,19 @@ def main():
 
                 Supplier.mode = 'reasoning_only'
                 result = probe('chat', expected=422); assert result['error']['code'] == 'model_test_failed', result
+                assert result["error"]["details"]["probe_stage"] == "reply"
                 assert not get()[0]['verification']['chat']['verified']
                 Supplier.mode = 'ok'; probe('chat')
                 Supplier.mode = 'invalid_tool'
                 result = probe('chat', True, 422); assert result['error']['code'] == 'model_tools_test_failed', result
                 assert not get()[0]['verification']['chat']['verified']
+                assert result["error"]["details"]["probe_stage"] == "tool_call"
+                assert result["error"]["details"]["tool_count"] >= 4
                 Supplier.mode = 'invalid_followup'
                 for name in ('chat', 'responses', 'messages'):
-                    probe(name, True, 422)
+                    failed = probe(name, True, 422)
+                    trace = failed["error"]["details"]
+                    assert trace["probe_stage"] == "tool_replay" and trace["replay_ms"] >= 0, trace
                     assert not get()[0]['verification'][name]['verified']
                 Supplier.mode = 'ok'
                 for name in ('chat', 'responses', 'messages'): probe(name, True)

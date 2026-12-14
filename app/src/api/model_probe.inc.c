@@ -272,8 +272,26 @@ static bool MdoApiModelProbeAddTools(xllm_request* Request)
         xllmRequestSetToolChoice(Request, XLLM_TOOL_CHOICE_AUTO, NULL);
 }
 
-static bool MdoApiModelProbeExecute(MdoApiContext* Context, MdoModelCatalog* Catalog,
-    cstr Id, uint32 Output, bool Tools, uint64* Latency, xllm_error* Error)
+/* Report the failed leg without retaining provider content, arguments or URLs. */
+typedef struct MdoProbeTrace {
+    cstr Stage;
+    uint64 Tools, FirstMs;
+} MdoProbeTrace;
+
+static xvalue* MdoProbeDetails(const MdoProbeTrace* Trace, uint64 Latency)
+{
+    xvalue* Details = xrtValueObject();
+    if (Details && MdoApiValueSetString(Details, "probe_stage", Trace->Stage) &&
+        MdoApiValueSetUInt(Details, "tool_count", Trace->Tools) &&
+        MdoApiValueSetUInt(Details, "first_ms", Trace->FirstMs) &&
+        MdoApiValueSetUInt(Details, "replay_ms", Latency > Trace->FirstMs ? Latency - Trace->FirstMs : 0u))
+        return Details;
+    xrtValueRelease(Details);
+    return NULL;
+}
+
+static bool MdoApiModelProbeTrace(MdoApiContext* Context, MdoModelCatalog* Catalog,
+    cstr Id, uint32 Output, bool Tools, uint64* Latency, xllm_error* Error, MdoProbeTrace* Trace)
 {
     uint64 Started = MdoMonotonicUs(); xllm_request Request; xllm_response* Response = NULL;
     MdoModelClientOptions Options; MdoModelClientOptionsInit(&Options);
@@ -284,6 +302,8 @@ static bool MdoApiModelProbeExecute(MdoApiContext* Context, MdoModelCatalog* Cat
     MdoModelApplyRequestDefaults(Catalog,Id,&Request);
     Request.uDeadline = Context->SendDeadline; xllmRequestSetCancel(&Request, Context->SendCancel);
     bool Prepared = !Tools || MdoApiModelProbeAddTools(&Request), Ok = false;
+    Trace->Stage = !Prepared ? "descriptors" : Tools ? "tool_call" : "reply";
+    Trace->Tools = Request.iToolCount;
     if (!Prepared) { Error->eCode = XLLM_ERROR_OUT_OF_MEMORY;
         snprintf(Error->sMessage, sizeof(Error->sMessage), "Model verification tool descriptors are unavailable"); }
     if (Prepared && (Client || Online) && xllmRequestAddTextMessage(&Request, XLLM_ROLE_USER,
@@ -292,6 +312,8 @@ static bool MdoApiModelProbeExecute(MdoApiContext* Context, MdoModelCatalog* Cat
             MdoModelComplete(Client, &Request, NULL, &Response, Error)) == XLLM_RESULT_OK;
     Ok = Ok && (Tools ? MdoApiModelProbeToolReply(Response) : MdoApiModelProbeVisibleReply(Response));
     if (Ok && Tools) {
+        Trace->FirstMs = (MdoMonotonicUs() - Started) / 1000u;
+        Trace->Stage = "tool_replay";
         /* Exercise the actual provider's assistant/tool replay encoding. The
          * synthetic tool has no side effects and no real tool is executed. */
         xllm_message Assistant = {0};
@@ -305,8 +327,16 @@ static bool MdoApiModelProbeExecute(MdoApiContext* Context, MdoModelCatalog* Cat
         Ok = Ok && MdoApiModelProbeVisibleReply(Response) && Response->iToolCallCount == 0u;
     }
     *Latency = (MdoMonotonicUs() - Started) / 1000u;
+    if (strcmp(Trace->Stage, "tool_replay")) Trace->FirstMs = *Latency;
     xllmResponseDestroy(Response); xllmRequestUnit(&Request); xllmClientDestroy(Client); xrtClearError();
     return Ok;
+}
+
+static bool MdoApiModelProbeExecute(MdoApiContext* Context, MdoModelCatalog* Catalog,
+    cstr Id, uint32 Output, bool Tools, uint64* Latency, xllm_error* Error)
+{
+    MdoProbeTrace Trace = {0};
+    return MdoApiModelProbeTrace(Context, Catalog, Id, Output, Tools, Latency, Error, &Trace);
 }
 
 static bool MdoApiModelTestRun(MdoApiContext* Context, MdoApiJsonBody Body)
@@ -348,7 +378,9 @@ static bool MdoApiModelTestRun(MdoApiContext* Context, MdoApiJsonBody Body)
         }
         xrtValueRelease(Verification); Verification = NULL;
     }
-    Ok = MdoApiModelProbeExecute(Context, Catalog, Id, MdoModelCatalogOutputBudget(Catalog,Id,NULL), Tools, &Latency, &Error);
+    MdoProbeTrace Trace = {0};
+    Ok = MdoApiModelProbeTrace(Context, Catalog, Id, MdoModelCatalogOutputBudget(Catalog,Id,NULL),
+        Tools, &Latency, &Error, &Trace);
     MdoModelCatalogRelease(Catalog); xrtClearError();
     char Code[64];
     snprintf(Code, sizeof(Code), "model_%s", Error.eCode == XLLM_ERROR_NONE ?
@@ -363,7 +395,7 @@ static bool MdoApiModelTestRun(MdoApiContext* Context, MdoApiJsonBody Body)
             return MdoApiReplyError(Context, 503u, "model_verification_unavailable", "The model verification result could not be saved", NULL);
     }
     if (Ok) {
-        Data = xrtValueObject(); Ok = Data && MdoApiValueSetBool(Data, "verified", true) &&
+        Data = MdoProbeDetails(&Trace, Latency); Ok = Data && MdoApiValueSetBool(Data, "verified", true) &&
             MdoApiValueSetUInt(Data, "latency_ms", Latency) &&
             (!Verification || MdoApiValueSetTake(Data, "verification", &Verification));
         xrtValueRelease(Verification);
@@ -372,10 +404,10 @@ static bool MdoApiModelTestRun(MdoApiContext* Context, MdoApiJsonBody Body)
         return MdoApiReplyError(Context, 503u, "model_verification_unavailable", "The model verification response is unavailable", NULL);
     }
     xrtValueRelease(Verification);
-    return MdoApiReplyError(Context, 422u, Error.eCode == XLLM_ERROR_NONE ?
+    return MdoApiReplyErrorDetailsTake(Context, 422u, Error.eCode == XLLM_ERROR_NONE ?
         (Tools ? "model_tools_test_failed" : "model_test_failed") : Code,
         Error.eCode == XLLM_ERROR_NONE ? "The model response did not satisfy the connection test" :
-        MdoModelErrorMessage(&Error), NULL);
+        MdoModelErrorMessage(&Error), MdoProbeDetails(&Trace, Latency));
 }
 
 #include "model_add.inc.c"

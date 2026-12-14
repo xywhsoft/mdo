@@ -1,4 +1,9 @@
 {
+  "modelSetup.probeDescriptors": "Tool setup failed",
+  "modelSetup.probeReply": "Streaming reply failed",
+  "modelSetup.probeCall": "No valid tool call received",
+  "modelSetup.probeReplay": "Tool call received, follow-up after tool result failed",
+  "modelSetup.probeTimings": "Passed · {count} tool schemas · Call {first} ms · Follow-up {replay} ms",
   "handoff.title": "Prepare project handoff",
   "handoff.source": "Source conversation",
   "handoff.plan": "Plan snapshot",

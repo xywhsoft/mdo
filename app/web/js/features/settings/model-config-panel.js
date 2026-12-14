@@ -11,7 +11,7 @@ import { providerPresets, setProviderCatalog, presetVariant, providerDisplayName
 import { mergeParameterRecord } from "./model-policy.js";
 import { sameModelConfig } from "./model-config-state.js";
 import { createModelSetupWizard } from "./model-setup-wizard.js";
-import { verifyModelSetup } from "./model-verification.js";
+import { verifyModelSetup, describeProbe } from "./model-verification.js";
 import { parameterDraft, parameterIssues, applyParameters, createParameterEditor, parameterSummary } from "./model-parameters.js";
 
 const clone = (value) => structuredClone(value);
@@ -21,7 +21,8 @@ const probeErrorKeys = { authentication_failed: "authFailed", credential_unavail
   probe_busy: "probeBusy", model_test_failed: "testFailed", model_tools_test_failed: "toolTestFailed",
   model_config_changed: "verificationChanged", model_verification_unavailable: "verificationUnavailable",
   model_tools_unsupported: "toolsUnsupported" };
-const probeError = (cause) => probeErrorKeys[cause.code] ? text(probeErrorKeys[cause.code], errorMessage(cause)) : errorMessage(cause);
+const probeError = (cause) => describeProbe(cause, probeErrorKeys[cause.code]
+  ? text(probeErrorKeys[cause.code], errorMessage(cause)) : errorMessage(cause));
 const button = (label, action, primary = false) => {
   const node = element("button", { text: label, className: primary ? "primary-button" : "secondary-button", attrs: { type: "button" } });
   node.addEventListener("click", action); return node;
@@ -306,6 +307,7 @@ export function createModelConfigPanel(container) {
     if (!record) return text("untested", "已配置 · 尚未测试");
     if (record.running) return text(record.running === "tools" ? "verifyingTools" : "verifyingReply", record.running === "tools" ? "正在验证工具调用…" : "正在验证回复…");
     if (record.error) return record.reply?.state === "passed" ? text("toolsFailureDetail", "回复通过 · 工具调用失败：{reason}", { reason: probeError(record.error) }) : probeError(record.error);
+    if (record.verified && record.timings) return t("modelSetup.probeTimings", record.timings);
     if (record.verified) return record.tools?.state === "passed" ? text("verified", "已验证 · 流式回复和工具调用通过") : text("replyVerified", "已验证 · 流式回复通过（未声明工具能力）");
     if (record.reply?.state === "failed") return text("replyFailed", "回复验证失败，请检查配置后重新验证。");
     if (record.tools?.state === "failed") return text("toolsFailed", "回复通过 · 工具调用验证失败，请检查配置后重新验证。");

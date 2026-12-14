@@ -6,6 +6,8 @@ static bool MdoApiModelAddRun(MdoApiContext* Context, MdoApiJsonBody Body, uint6
     MdoSettingsResult Result = {0}; MdoSettingsServiceSnapshot Settings = {0};
     MdoModelCatalog* Catalog = NULL; MdoModelInfo Info = {0}; xllm_error Error = {0};
     xvalue *Root = NULL, *Document = NULL, *Patch = NULL, *Provider = NULL, *Data = NULL, *Evidence = NULL;
+    MdoProbeTrace Trace = {0};
+    xvalue* ProbeFailure = NULL;
     char *Json = NULL; size_t Bytes = 0u; uint64 ReplyMs = 0u, ToolMs = 0u;
     char Reference[MDO_SECRET_VAULT_REFERENCE_CAPACITY] = {0}, Fingerprint[65], Current[65], FailureCode[96];
     bool Committed = false, MakeDefault = false, NeedsTools = false, EvidenceSaved = false;
@@ -72,14 +74,16 @@ static bool MdoApiModelAddRun(MdoApiContext* Context, MdoApiJsonBody Body, uint6
     const xvalue* Transport = xrtValueObjectGet(xrtValueObjectGet(Root, XRT_STR_LITERAL("settings")), XRT_STR_LITERAL("transport"));
     if (Verify && !MdoModelVerificationKey(Patch, Transport, Id, Fingerprint)) goto done;
     NeedsTools = (Info.Capabilities & XLLM_CAP_TOOL_CALL_OUT) != 0u;
-    bool Ok = !Verify || MdoApiModelProbeExecute(Context, Catalog, Id, MdoModelCatalogOutputBudget(Catalog,Id,NULL), false, &ReplyMs, &Error);
+    bool Ok = !Verify || MdoApiModelProbeTrace(Context, Catalog, Id, MdoModelCatalogOutputBudget(Catalog,Id,NULL), false, &ReplyMs, &Error, &Trace);
     bool ToolPhase = Verify && Ok && NeedsTools;
     if (ToolPhase && MdoApiDownloadLive(Context))
-        Ok = MdoApiModelProbeExecute(Context, Catalog, Id, MdoModelCatalogOutputBudget(Catalog,Id,NULL), true, &ToolMs, &Error);
+        Ok = MdoApiModelProbeTrace(Context, Catalog, Id, MdoModelCatalogOutputBudget(Catalog,Id,NULL), true, &ToolMs, &Error, &Trace);
     else if (ToolPhase) Ok = false;
     if (!Ok) {
         static char const ReplyFailure[] = "model_test_failed", ToolFailure[] = "model_tools_test_failed";
         Code = ToolPhase ? ToolFailure : ReplyFailure;
+        if (!ToolPhase || strcmp(Trace.Stage, "reply"))
+            ProbeFailure = MdoProbeDetails(&Trace, ToolPhase ? ToolMs : ReplyMs);
         Message = Error.eCode == XLLM_ERROR_NONE ? (ToolPhase ? "The tool response did not pass verification" : "The reply did not pass verification") : MdoModelErrorMessage(&Error);
         if (Error.eCode != XLLM_ERROR_NONE) { snprintf(FailureCode, sizeof(FailureCode), "model_%s", MdoModelErrorKind(&Error)); Code = FailureCode; }
         goto done;
@@ -117,5 +121,5 @@ done:
     if (!Committed && Reference[0] && Result.Status != MDO_SETTINGS_STATUS_ROLLBACK_FAILED) (void)MdoSecretDiscard(Reference);
     MdoModelCatalogRelease(Catalog); xrtFree(Json); xrtValueRelease(Evidence); xrtValueRelease(Document); xrtValueRelease(Root); xrtClearError();
     if (Committed && Data && xrtValueObjectHas(Data, XRT_STR_LITERAL("added"))) return MdoApiReplySuccessTakeRevision(Context, 201u, Data, Result.Revision);
-    xrtValueRelease(Data); return MdoApiReplyError(Context, Status, Code, Message, NULL);
+    xrtValueRelease(Data); return MdoApiReplyErrorDetailsTake(Context, Status, Code, Message, ProbeFailure);
 }

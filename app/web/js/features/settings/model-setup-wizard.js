@@ -1,3 +1,4 @@
+import { describeProbe } from "./model-verification.js";
 import { element, clear, errorMessage } from "../../utils/dom.js";
 import { t, subscribeLocale } from "../../i18n.js";
 import { api } from "../../api/client.js";
@@ -150,7 +151,7 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
           // automatically repeat a billed probe or add the same model again.
           try {await readCurrent();refreshed=true;}catch {refreshed=false;}
           if(!acknowledged&&installed(model,shouldVerify)){completed.add(id);++added;connection=clone(current.providers.find(p=>p.id===connection.id));existing=true;key="";if(current.default_model===model.id)defaultApplied=true;}
-          else if(!acknowledged&&!control.signal.aborted)errors.set(id,errorMessage(error));
+          else if(!acknowledged&&!control.signal.aborted)errors.set(id,describeProbe(error,errorMessage(error)));
           if(control.signal.aborted||!refreshed||[409,412].includes(error.status))break;
         }
       }

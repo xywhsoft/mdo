@@ -1,4 +1,9 @@
 {
+  "modelSetup.probeDescriptors": "Ошибка подготовки инструментов",
+  "modelSetup.probeReply": "Ошибка потокового ответа",
+  "modelSetup.probeCall": "Не получен корректный вызов инструмента",
+  "modelSetup.probeReplay": "Вызов получен, ответ после результата не прошёл проверку",
+  "modelSetup.probeTimings": "Успешно · Схем инструментов {count} · Вызов {first} мс · Ответ {replay} мс",
   "handoff.title": "Подготовить передачу проекта",
   "handoff.source": "Исходный чат",
   "handoff.plan": "План на момент передачи",
