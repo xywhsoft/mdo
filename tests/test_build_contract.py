@@ -250,6 +250,34 @@ class BuildContractTests(unittest.TestCase):
             "config_schema_version": 1,
         })
 
+    def test_xrudp_native_sources_and_embedded_headers_share_the_xrt_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            revision = "a" * 40
+            names = ["lib/xrudp/include/xrudp.h", "lib/xrudp/src/network/rudp_endpoint.c",
+                     "src/script/import_xrudp.inc"]
+            files = {}
+            for name in names:
+                source = root / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(name.encode())
+                files[name] = {"sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+            manifest = root / "lib/xrt_sources.lock.json"
+            manifest.write_text(json.dumps({"files": files, "upstream_commit": revision}), encoding="utf8")
+            record = {"source_commit": revision, "snapshot_manifest_sha256": BUILD.source_file_sha256(manifest)}
+            BUILD.verify_xrudp_snapshot(root, record, revision)
+            with self.assertRaisesRegex(BUILD.BuildError, "same upstream"):
+                BUILD.verify_xrudp_snapshot(root, record, "b" * 40)
+            for name in names:
+                with self.subTest(name=name):
+                    (root / name).write_bytes(b"stale")
+                    with self.assertRaisesRegex(BUILD.BuildError, "source differs"):
+                        BUILD.verify_xrudp_snapshot(root, record, revision)
+                    (root / name).write_bytes(name.encode())
+            (root / names[0]).unlink()
+            with self.assertRaisesRegex(BUILD.BuildError, "file list"):
+                BUILD.verify_xrudp_snapshot(root, record, revision)
+
     def test_dependency_source_hash_is_checkout_line_ending_independent(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

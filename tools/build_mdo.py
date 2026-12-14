@@ -307,6 +307,27 @@ def verify_version(header_path: Path, names: tuple[str, str, str], expected: str
         raise BuildError(f"{header_path.name} version {actual} does not match {expected}")
 
 
+def verify_xrudp_snapshot(xserver: Path, record: dict, xrt_commit: str) -> None:
+    """Keep XRUDP's changed native structs and embedded SDK on one snapshot."""
+    path = xserver / "lib/xrt_sources.lock.json"
+    if not path.is_file() or source_file_sha256(path) != record.get("snapshot_manifest_sha256"):
+        raise BuildError("XRUDP snapshot manifest hash differs from deps.lock")
+    manifest = load_object(path)
+    if (manifest.get("upstream_commit") != xrt_commit or
+            record.get("source_commit") != xrt_commit):
+        raise BuildError("XRUDP and XRT must use the same upstream snapshot")
+    files = manifest["files"]
+    expected = {name for name in files if name.startswith("lib/xrudp/")}
+    actual = {item.relative_to(xserver).as_posix()
+              for item in (xserver / "lib/xrudp").rglob("*") if item.is_file()}
+    if not expected or actual != expected:
+        raise BuildError("XRUDP snapshot file list mismatch")
+    for name in sorted(expected | {"src/script/import_xrudp.inc"}):
+        source = xserver / name
+        if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != files.get(name, {}).get("sha256"):
+            raise BuildError("XRUDP source differs from the locked snapshot: " + name)
+
+
 def verify_dependencies(xserver: Path, lock: dict) -> None:
     xrt = lock.get("xrt")
     libraries = lock.get("libraries")
@@ -329,6 +350,8 @@ def verify_dependencies(xserver: Path, lock: dict) -> None:
             raise BuildError("xoauth2 production source hash differs from deps.lock")
         verify_version(oauth_root / "xoauth2.h", ("XOAUTH2_VERSION_MAJOR", "XOAUTH2_VERSION_MINOR", "XOAUTH2_VERSION_PATCH"), "2.0.0")
     xrt_commit = locked_commit(xrt, "xrt")
+    if "xrudp" in lock["xserver"].get("required_extensions", []):
+        verify_xrudp_snapshot(xserver, lock["xserver"]["native_extensions"]["xrudp"], xrt_commit)
     header = xserver / "lib" / "xrt.h"
     expected_xrt = lock.get("sdk_overlay", {}).get("xrt_single_header_sha256", xrt.get("single_header_sha256"))
     if source_file_sha256(header) != expected_xrt:
