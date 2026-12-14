@@ -6,7 +6,12 @@ typedef struct MdoContextSlot {
     xvalue* Fields;
     char* Merge;
 } MdoContextSlot;
+typedef struct MdoVerifiedArtifact {
+    char Hash[65];
+    xfileinfo Stat;
+} MdoVerifiedArtifact;
 struct MdoContextCache {
+    MdoVerifiedArtifact* Verified;
     size_t Count,Next,Scanned;
     xvalue* Pinned;
     MdoContextSlot Slots[MDO_CONTEXT_CACHE_SIZE];
@@ -17,7 +22,7 @@ static void MdoContextCacheFree(MdoContextCache* C)
     for(size_t I=0;I<C->Count;I++){
         xrtValueRelease(C->Slots[I].Fields);xrtFree(C->Slots[I].Merge);
     }
-    xrtValueRelease(C->Pinned);xrtFree(C);
+    xrtValueRelease(C->Pinned);xrtFree(C->Verified);xrtFree(C);
 }
 
 static bool MdoContextTrackPins(MdoAgentInstance* I)
@@ -131,7 +136,8 @@ static bool MdoProjectionInit(MdoProjection* P,MdoAgentOwner* Owner,MdoAgentInst
     if(!P->Settings[2] && !P->Policy && !P->Settings[0] && P->Strategy==MDO_CONTEXT_DEFAULT &&
        strcmp(Name,"write") && strcmp(Name,"edit"))return false;
     P->Settings[1]=MdoAgentConfigGet(H,"tool_context");
-    if(!P->Policy && !P->Settings[0] && !P->Settings[1] && !P->Settings[2])return false;
+    if(!P->Policy && !P->Settings[0] && !P->Settings[1] && !P->Settings[2] &&
+       P->Strategy!=MDO_CONTEXT_DEDUP)return false;
     P->Mode="adaptive";P->Summary=true;P->Reference=true;
     P->Keep=P->Policy?P->Policy->KeepRecent:4;
     P->Importance=P->Policy?P->Policy->Importance:0;
@@ -144,6 +150,7 @@ static bool MdoProjectionInit(MdoProjection* P,MdoAgentOwner* Owner,MdoAgentInst
     if(P->Keep<4)P->Keep=4;
     P->Body=MdoHistoryPayload(M->sContent,Name);
     if(!P->Body || P->Body==M->sContent || !*P->Body || strstr(P->Body,"@results/") ||
+       strstr(P->Body,"[... older tool output pruned") || strstr(P->Body,"[older tool excerpts;") ||
        strstr(P->Body,"[Tool result shortened by this role"))return false;
     if(P->Policy){
         if(!MdoToolHistoryKey(Source,Name,Call->sId,Args,P->Body,P->Identity))return false;
@@ -175,7 +182,7 @@ static bool MdoProjectionInit(MdoProjection* P,MdoAgentOwner* Owner,MdoAgentInst
 
 /* Use xwork's existing read-only artifact namespace and portable filename
  * grammar. Never materialize an unscoped reference or execute a tool again. */
-static char* MdoContextReference(MdoAgentOwner* Owner,cstr Text)
+static char* MdoContextReference(MdoAgentOwner* Owner,MdoContextCache* Cache,cstr Text)
 {
     char Hash[65];
     if(!Owner->ProductProject[0] || !Owner->ProductSession[0] || !Text ||
@@ -184,10 +191,30 @@ static char* MdoContextReference(MdoAgentOwner* Owner,cstr Text)
     snprintf(Relative,sizeof(Relative),"run-18446744073709551615/00000000000000000001-history-%s.txt",Hash);
     char* Path=xrtFormat("sessions/%s/%s/artifacts/%s",Owner->ProductProject,Owner->ProductSession,Relative);
     if(!Path)return NULL;
-    bool Missing=false;
-    char* Check=MdoExtensionRead(Path,true,strlen(Text),&Missing);
-    bool Ok=Check?!strcmp(Check,Text):Missing && MdoHomeAtomicWrite(Path,Text,strlen(Text),false);
-    xrtFree(Check);xrtFree(Path);
+    if(!Cache->Verified)Cache->Verified=xrtCalloc(MDO_CONTEXT_CACHE_SIZE,sizeof(MdoVerifiedArtifact));
+    unsigned Slot=((unsigned)Hash[0]*31u+(unsigned)Hash[1]*17u+(unsigned)Hash[2])%MDO_CONTEXT_CACHE_SIZE;
+    MdoVerifiedArtifact* Known=Cache->Verified?&Cache->Verified[Slot]:NULL;
+    xfileinfo Info={0};bool Exists=false,Ok=false;
+    unsigned Required=XFILE_INFO_IDENTITY|XFILE_INFO_SIZE|XFILE_INFO_MODIFY_TIME|XFILE_INFO_CHANGE_TIME;
+    if(MdoHomeExternalStat(Path,&Exists,&Info)){
+        if(!Exists){
+            Ok=MdoHomeAtomicWrite(Path,Text,strlen(Text),false);
+            if(Ok && !MdoHomeExternalStat(Path,&Exists,&Info))Exists=false;
+        }else if(Info.Type==XFILE_TYPE_FILE && Info.Size==strlen(Text)){
+            if(Known && !strcmp(Known->Hash,Hash) && (Info.Available&Required)==Required &&
+               Info.Device==Known->Stat.Device && Info.Identity==Known->Stat.Identity &&
+               Info.Modified==Known->Stat.Modified && Info.Changed==Known->Stat.Changed)Ok=true;
+            else{
+                char* Check=MdoExtensionRead(Path,true,strlen(Text),NULL);
+                Ok=Check && !strcmp(Check,Text);
+                xrtFree(Check);
+            }
+        }
+        if(Known && Ok && Exists && (Info.Available&Required)==Required){
+            Known->Stat=Info;memcpy(Known->Hash,Hash,sizeof(Known->Hash));
+        }
+    }
+    xrtFree(Path);
     if(!Ok){xrtClearError();return NULL;}
     return xrtFormat("@results/%s",Relative);
 }
@@ -313,6 +340,7 @@ static char* MdoProjectionArgumentFields(const MdoProjection* P)
 static void MdoProjectionRender(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xllm_request* Q,
     MdoProjection* P,MdoProjection* New,mdo_context_level Level,bool CanRead)
 {
+    if(P->Reference && !CanRead)return;
     bool CanReference=P->Reference && CanRead;
     cstr Summary=P->Summary?MdoAgentConfigText(P->Fields,"summary"):NULL;
     cstr Compact=MdoAgentConfigText(P->Fields,"compact");
@@ -325,7 +353,8 @@ static void MdoProjectionRender(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
     }
     cstr Candidate=Level>=MDO_CONTEXT_SUMMARY && Summary?Summary:Compact;
     if(!Candidate)Candidate=Summary;
-    if(Level==MDO_CONTEXT_REFERENCE && CanReference)Candidate="Earlier tool result";
+    if(Level==MDO_CONTEXT_REFERENCE && CanReference)
+        Candidate=Summary && strlen(Summary)<=256?Summary:"Earlier tool result";
     if(Candidate && strlen(Candidate)+64>=strlen(P->Body))Candidate=NULL;
     cstr Args=NULL;
     char* Derived=NULL;
@@ -337,9 +366,9 @@ static void MdoProjectionRender(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
     char *ArgPath=NULL,*BodyPath=NULL;
     if(Args && MdoContextArguments(MdoContextTool(Q,P->Call->sName),P->Call->sArgumentsJson,Args) &&
        xllmMessageAddToolCall(&Staged,P->Call->sId,P->Call->sName,Args))
-        ArgPath=MdoContextReference(Owner,P->Call->sArgumentsJson);
+        ArgPath=MdoContextReference(Owner,Instance->ContextCache,P->Call->sArgumentsJson);
     if(Candidate && CanReference && strlen(Candidate)+180<strlen(P->Body)){
-        BodyPath=MdoContextReference(Owner,P->Body);
+        BodyPath=MdoContextReference(Owner,Instance->ContextCache,P->Body);
         if(!BodyPath)Candidate=NULL;
     }
     if(CanReference && !BodyPath)Candidate=NULL;
@@ -424,9 +453,19 @@ static void MdoContextPrepare(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xl
         Stable=Stable>Tokens?Stable-Tokens:0;Pressure=Pressure>Tokens?Pressure-Tokens:0;
         if(Level==MDO_CONTEXT_FULL)continue;
         MdoProjection* New=NULL;
-        for(size_t J=0;J<I-1;J++){
-            MdoProjection* N=Items+J;
-            if(N->Age<P->Age && N->Age<=N->Keep && MdoProjectionSame(P,N)){New=N;break;}
+        bool NeedsBaseline=P->Strategy==MDO_CONTEXT_LATEST || P->Strategy==MDO_CONTEXT_PROGRESS ||
+            P->Strategy==MDO_CONTEXT_DEDUP || P->Strategy==MDO_CONTEXT_DELTA;
+        if(NeedsBaseline || (P->Policy && (P->Policy->Compare || P->Policy->Merge))){
+            for(size_t J=0;J<I-1;J++){
+                MdoProjection* N=Items+J;
+                if(N->Age<P->Age && (NeedsBaseline || N->Age<=N->Keep) && MdoProjectionSame(P,N)){
+                    New=N;
+                    /* Even when all snapshots are old, keep one complete
+                     * baseline. Parallel siblings never supersede each other. */
+                    N->Keep=N->Age>N->Keep?N->Age:N->Keep;
+                    break;
+                }
+            }
         }
         MdoProjectionRender(Owner,Instance,Q,P,New,Level,CanRead);
     }

@@ -117,7 +117,7 @@ static bool Run(void)
     CHECK(strstr(Q.pMessages[0].pToolCalls[0].sArgumentsJson,"omitted 3000 bytes") &&
         strstr(Q.pMessages[1].sContent,"Original arguments: read @results/"));
     xrtValueRelease(I.Configuration);xllmRequestUnit(&Q);
-    I.Configuration=xrtJsonParse(xrtStrView("{\"history\":{\"tool_context_overrides\":{\"mcp__*\":{\"strategy\":\"structured\",\"fields\":[\"total\"],\"mode\":\"compact\"}}}}"));
+    I.Configuration=xrtJsonParse(xrtStrView("{\"history\":{\"tool_context_overrides\":{\"mcp__*\":{\"strategy\":\"structured\",\"allow_reference\":false,\"fields\":[\"total\"],\"mode\":\"compact\"}}}}"));
     CHECK(MdoAgentConfigValidate(I.Configuration,Error,sizeof(Error)));
     xllmRequestInit(&Q);
     char* Row=xrtFormat("status: success\ntool: mcp__qa\n{\"total\":7,\"data\":\"%s\"}",Huge);
@@ -125,7 +125,32 @@ static bool Run(void)
     for(int J=0;J<4;J++)CHECK(xllmRequestAddTextMessage(&Q,XLLM_ROLE_ASSISTANT,"response"));
     MdoContextPrepare(&Owner,&I,&Q,24576);
     CHECK(strstr(Q.pMessages[1].sContent,"\"total\":7") && !strstr(Q.pMessages[1].sContent,"data"));
-    xrtFree(Row);xrtValueRelease(I.Configuration);MdoContextCacheFree(I.ContextCache);
+    xrtFree(Row);xrtValueRelease(I.Configuration);xllmRequestUnit(&Q);
+    const char* Modes[]={"dedup","delta","latest","progress"};
+    const char* Labels[]={"Same result as tool call b","Earlier version of b","Earlier state","Earlier progress"};
+    for(int K=0;K<4;K++){
+        char* Config=xrtFormat("{\"history\":{\"tool_context_overrides\":{\"qa_state\":{\"strategy\":\"%s\",\"mode\":\"compact\",\"allow_reference\":false,\"resource_field\":\"resource\"}}}}",Modes[K]);
+        I.Configuration=xrtJsonParse(xrtStrView(Config));xrtFree(Config);
+        CHECK(MdoAgentConfigValidate(I.Configuration,Error,sizeof(Error)));
+        xllmRequestInit(&Q);
+        char* Old=xrtFormat("status: success\ntool: qa_state\n{\"resource\":\"X\",\"data\":\"%s甲\"}",Huge);
+        char* New=xrtFormat("status: success\ntool: qa_state\n{\"resource\":\"X\",\"data\":\"%s乙\"}",Huge);
+        CHECK(Add(&Q,"a","qa_state","{}",Old) && Add(&Q,"b","qa_state","{}",K?New:Old));
+        for(int J=0;J<5;J++)CHECK(xllmRequestAddTextMessage(&Q,XLLM_ROLE_ASSISTANT,"later"));
+        MdoContextPrepare(&Owner,&I,&Q,24576);
+        CHECK(strstr(Q.pMessages[1].sContent,Labels[K]) && !strcmp(Q.pMessages[3].sContent,K?New:Old));
+        xrtFree(Old);xrtFree(New);xrtValueRelease(I.Configuration);xllmRequestUnit(&Q);
+    }
+    I.Configuration=xrtJsonParse(xrtStrView("{\"history\":{\"tool_context\":{\"mode\":\"reference\"}}}"));
+    xllmRequestInit(&Q);
+    CHECK(Add(&Q,"call-0","qa",Args,Full));
+    for(int J=0;J<5;J++)CHECK(xllmRequestAddTextMessage(&Q,XLLM_ROLE_ASSISTANT,"later"));
+    MdoContextPrepare(&Owner,&I,&Q,24576);
+    CHECK(!strcmp(Q.pMessages[1].sContent,Full)); /* read unavailable */
+    CHECK(xllmRequestAddTool(&Q,"read","Read","{}",false));
+    MdoContextPrepare(&Owner,&I,&Q,24576);
+    CHECK(strstr(Q.pMessages[1].sContent,"Full result: read @results/"));
+    xrtValueRelease(I.Configuration);MdoContextCacheFree(I.ContextCache);
     xllmRequestUnit(&Q);xrtFree(Args);xrtFree(Full);
     MdoHomeUnit();return true;
 }
