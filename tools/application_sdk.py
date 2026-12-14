@@ -203,7 +203,7 @@ def generate_native(root: Path):
         if stale.name not in names:stale.unlink()
     for header in headers:
         if header.name=='application.h':continue
-        source=header.read_text(encoding='utf-8').replace('../../generated/module-sdk/mdo/module.h','../module.h').replace('../../generated/module-sdk/mdo/sdk.h','../sdk.h')
+        source=header.read_text(encoding='utf-8').replace('../../generated/module-sdk/mdo/module.h','../module.h').replace('../../generated/module-sdk/mdo/sdk.h','../sdk.h').replace('../../generated/module-sdk/mdo/tool_context.h','../tool_context.h')
         target=directory/header.name
         if not target.exists() or target.read_text(encoding='utf-8')!=source:target.write_text(source,encoding='utf-8')
     symbols=native_symbols(root)

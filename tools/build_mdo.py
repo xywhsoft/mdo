@@ -585,7 +585,7 @@ def stage_app(package: Path) -> None:
         copy(Path("generated") / name)
     sdk = Path("generated/module-sdk/mdo")
     for name in ("agent", "builtin_tool", "command", "execution", "instance", "lease", "lifecycle",
-                 "mailbox", "module", "sdk", "state", "work", "workbench"):
+                 "mailbox", "module", "sdk", "state", "tool_context", "work", "workbench"):
         copy(sdk / (name + ".h"))
     for header in sorted((package / "include/mdo").glob("*.h")):
         if header.name != "application.h":
