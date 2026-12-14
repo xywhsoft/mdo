@@ -10,6 +10,7 @@
 #include "../../include/mdo/session_external.h"
 #include "internal.h"
 #include "backup_internal.h"
+#include "sidecars/goal.h"
 
 #define MDO_BACKUP_SCAN_NODES 4096u
 #define MDO_BACKUP_READ_CHUNK 65536u
@@ -628,6 +629,10 @@ bool MdoBackupValidate(const MdoSessionBackup* Backup,
             if ( Ok && strcmp(File->Path, "restore-origin.json") == 0 &&
                  !MdoBackupOriginValid(Root, Limits, Cancel, Error) ) {
                 xrtValueRelease(Root); return false;
+            }
+            if ( Ok && !strcmp(File->Path, "goal.json") ) {
+                MdoGoal Goal;
+                Ok = MdoGoalDecode(Root, &Goal);
             }
             if ( Ok && strcmp(File->Path, "meta.json") == 0 ) {
                 MdoSessionInfo Meta;

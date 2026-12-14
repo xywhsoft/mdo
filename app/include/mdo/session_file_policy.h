@@ -4,6 +4,8 @@
 #include <xsbase.h>
 #include <string.h>
 
+#define MDO_GOAL_FILE_LIMIT (128u * 1024u)
+
 /* Shared portable backup/private-restore inventory policy. No filesystem or
  * runtime dependency: bootstrap recovery must use the same whitelist before
  * session managers exist. Runtime lock/temp/backup files are never payload. */
@@ -74,6 +76,7 @@ static inline size_t MdoSessionFileLimit(const char* Path, bool Directory)
     if ( strcmp(Path, "snapshot.json") == 0 || strcmp(Path, "journal.jsonl") == 0 )
         return (32u * 1024u * 1024u);
     if ( strcmp(Path, "ui-events.jsonl") == 0 ) return 16u * 1024u * 1024u;
+    if ( strcmp(Path, "goal.json") == 0 ) return MDO_GOAL_FILE_LIMIT;
     if ( strcmp(Path, "todo.json") == 0 ) return 16u * 1024u;
     if ( strcmp(Path, "draft.json") == 0 || strcmp(Path, "queue.json") == 0 )
         return 256u * 1024u;

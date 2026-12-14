@@ -47,6 +47,19 @@ def restore(port, home):
     artifact = original / artifact_path
     artifact.parent.mkdir(parents=True)
     artifact.write_bytes(payload)
+    # A goal survives a portable copy, but the source device owns its dispatch.
+    goal_file = original / "goal.json"
+    goal = dict(schema_version=1, revision=3, generation=2, status="paused",
+        objective="finish report", criteria="verified", evidence="step one", next_step="review",
+        reason="stopped", rounds=3, tokens=8, token_budget=1200, running=False,
+        run="", interrupted_run="a"*32, epoch="before", anchor=4, agent_run=1,
+        member=0, idle_rounds=1, new_evidence=True, finish_requested=False,
+        block_requested=False, recovery_checked=False)
+    goal_file.write_text(json.dumps({**goal, "status": "bad-state"}), encoding="utf8")
+    assert raw_request(port, "GET", path + "/backup")[0] == 422
+    goal_file.write_text(json.dumps({**goal, "status": "none", "objective": ""}), encoding="utf8")
+    assert raw_request(port, "GET", path + "/backup")[0] == 200
+    goal_file.write_text(json.dumps(goal), encoding="utf8")
     status, _, data = raw_request(port, "GET", path + "/backup")
     assert status == 200, data[:512]
     manifest = json.loads(data)
@@ -95,6 +108,11 @@ def restore(port, home):
         if name in before:
             assert actual[name] == before[name]
     assert json.loads(actual["queue.json"])["items"][0]["state"] == "staged"
+    copied = json.loads(actual["goal.json"])
+    for key in ("objective", "criteria", "evidence", "next_step", "rounds", "tokens", "token_budget"):
+        assert copied[key] == goal[key]
+    assert copied["status"] == "paused" and not copied["running"]
+    assert not any(copied[k] for k in ("run", "interrupted_run", "epoch", "anchor", "agent_run", "new_evidence"))
     meta = json.loads(actual["meta.json"])
     assert meta["id"] == target_id and meta["project_id"] == "default"
     assert inventory(original) == before

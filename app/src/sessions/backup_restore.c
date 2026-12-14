@@ -2,6 +2,7 @@
 #include <string.h>
 #include "backup_internal.h"
 #include "internal.h"
+#include "sidecars/goal.h"
 
 typedef struct MdoRestoreBuffer { char* Data; size_t Bytes, Capacity, Limit; } MdoRestoreBuffer;
 
@@ -9,6 +10,37 @@ static bool MdoRestoreSet(xvalue* Root, const char* Key, xvalue* Value)
 {
     bool Ok = Root != NULL && Value != NULL && xrtValueObjectSetTake(Root, xrtStrView(Key), &Value);
     xrtValueRelease(Value); return Ok;
+}
+
+/* Moving a goal copies intent and accounting, never a runnable lease, a
+ * pending tool decision or an execution identity from the source device. */
+static bool MdoRestoreGoal(MdoSessionBackup* Copy, const MdoSessionBackupLimits* Limits,
+    const xcancel* Cancel, xwork_error* Error)
+{
+    const MdoBackupOwnedFile* File = MdoBackupFind(Copy, "goal.json");
+    if (!File) return true;
+    MdoGoal Goal;
+    xvalue* Root = MdoBackupJson(File->Data, File->Bytes);
+    bool Ok = Root && MdoGoalDecode(Root, &Goal);
+    if (Ok && (Goal.Status == MDO_GOAL_ACTIVE || Goal.Status == MDO_GOAL_WAITING ||
+               Goal.Status == MDO_GOAL_PAUSED)) {
+        Ok = MdoRestoreSet(Root, "status", xrtValueString(XRT_STR_LITERAL("paused"))) &&
+             MdoRestoreSet(Root, "reason", xrtValueString(XRT_STR_LITERAL("review_run")));
+    }
+    const char* Empty[] = { "run", "interrupted_run", "epoch", NULL };
+    const char* Zero[] = { "anchor", "agent_run", "idle_rounds", NULL };
+    const char* Flags[] = { "running", "new_evidence", "finish_requested",
+        "block_requested", "recovery_checked", NULL };
+    for (size_t i=0; Ok && Empty[i]; ++i)
+        Ok = MdoRestoreSet(Root, Empty[i], xrtValueString(XRT_STR_LITERAL("")));
+    for (size_t i=0; Ok && Zero[i]; ++i)
+        Ok = MdoRestoreSet(Root, Zero[i], xrtValueUInt(0));
+    for (size_t i=0; Ok && Flags[i]; ++i)
+        Ok = MdoRestoreSet(Root, Flags[i], xrtValueBool(false));
+    if (Ok) Ok = MdoBackupReplaceJson(Copy, "goal.json", Root, Limits, Cancel, Error);
+    else MdoBackupError(Error, XWORK_ERROR_IO, "cannot prepare restored goal", "goal.json");
+    xrtValueRelease(Root);
+    return Ok;
 }
 
 static bool MdoRestoreText(char* Output, size_t Capacity, const char* Input)
@@ -181,6 +213,7 @@ MdoSessionBackup* MdoSessionBackupPrepareRestore(const MdoSessionBackup* Backup,
     if ( Copy == NULL ) goto done;
     Copy->Info = Parsed;
     if ( !MdoBackupReplaceOwned(Copy, "meta.json", &Meta, Bytes, &Budget, Cancel, Error) ||
+         !MdoRestoreGoal(Copy, &Budget, Cancel, Error) ||
          !MdoRestoreUi(Backup, Copy, Paths, Result, &Budget, Cancel, Error) ||
          !MdoBackupOriginAppend(Backup, Copy, &Paths, Result, Target->PreserveLifecycle, &Budget, Cancel, Error) ||
          !MdoBackupValidate(Copy, &Budget, Cancel, &Copy->History, Error) ||
