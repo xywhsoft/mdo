@@ -1339,13 +1339,14 @@ static bool MdoMcpParseServer(const MdoMcpSource* pSource,
                     MDO_MCP_DIAGNOSTIC_SECRET : MDO_MCP_DIAGNOSTIC_PARSE);
             goto done;
         }
-    } else if ( MdoMcpViewEqual(View, "streamable-http") ) {
+    } else if ( MdoMcpViewEqual(View, "streamable-http") || MdoMcpViewEqual(View, "sse") ) {
         if ( !MdoMcpParseHttp(pTransport, pEntry, Error) ) {
             *pStage = MdoMcpMemoryError() ? MDO_MCP_DIAGNOSTIC_PARSE :
                 (strstr(Error, "secret") != NULL ?
                     MDO_MCP_DIAGNOSTIC_SECRET : MDO_MCP_DIAGNOSTIC_PARSE);
             goto done;
         }
+        if (MdoMcpViewEqual(View, "sse")) pEntry->Transport = MDO_MCP_TRANSPORT_SSE;
     } else {
         MdoMcpFormatError(Error, MDO_MCP_ERROR_LIMIT,
             "transport.type is unsupported");
@@ -1356,7 +1357,7 @@ static bool MdoMcpParseServer(const MdoMcpSource* pSource,
         pEntry->OAuthJson=McpOAuthConfig(OAuth,Error);
         if(Error[0])goto done;
         if(pEntry->OAuthJson) {
-            if(pEntry->Transport!=MDO_MCP_TRANSPORT_STREAMABLE_HTTP) {
+            if(pEntry->Transport==MDO_MCP_TRANSPORT_STDIO) {
                 snprintf(Error,MDO_MCP_ERROR_LIMIT,"OAuth requires Streamable HTTP; stdio servers use environment credentials");goto done;
             }
             for(size_t i=0;i<pEntry->HttpHeaderCount;i++)if(MdoMcpHeaderNameEqualsText(xrtStrView(pEntry->HttpHeaders[i].Name),"Authorization")) {
@@ -1559,7 +1560,7 @@ static bool MdoMcpRegisterCatalog(MdoMcpCatalog* pCatalog,
         Configs[i].eTransport = pEntry->Transport ==
                 MDO_MCP_TRANSPORT_STREAMABLE_HTTP
             ? XWORK_MCP_TRANSPORT_STREAMABLE_HTTP
-            : XWORK_MCP_TRANSPORT_STDIO;
+            : pEntry->Transport == MDO_MCP_TRANSPORT_SSE ? XWORK_MCP_TRANSPORT_SSE : XWORK_MCP_TRANSPORT_STDIO;
         Configs[i].sEndpoint = pEntry->Endpoint;
         Configs[i].pHttpHeaders = HttpHeaders[i];
         Configs[i].iHttpHeaderCount = pEntry->HttpHeaderCount;

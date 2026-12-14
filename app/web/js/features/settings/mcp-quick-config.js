@@ -27,7 +27,7 @@ export function mcpConnectionDraft(name, source, id) {
   if (unknown) throw Error(t("mcpQuick.unknownField", { field: unknown }, "不支持配置项 {field}。"));
   const http = Object.hasOwn(source, "url");
   if (http === Object.hasOwn(source, "command") ||
-      (source.type != null && !(http ? ["http", "streamable-http"] : ["stdio"]).includes(source.type)))
+      (source.type != null && !(http ? ["http", "streamable-http", "sse"] : ["stdio"]).includes(source.type)))
     throw Error(t("mcpQuick.transportInvalid", {}, "请选择 Streamable HTTP 或本地程序，旧版 SSE 地址需换成服务方提供的 Streamable HTTP 地址。"));
 
   const endpoint = http ? mcpEndpoint(String(source.url ?? "")) : null;
@@ -64,7 +64,8 @@ export function mcpConnectionDraft(name, source, id) {
     if (source.args !== undefined || source.cwd !== undefined || source.env !== undefined)
       throw Error(t("mcpQuick.mixedTransport", {}, "请将本地程序参数和 HTTP 服务分开配置。"));
     const headers = pairs(source.headers, "header", true);
-    config.transport = { type: "streamable-http", endpoint: input("endpoint", endpoint.href, t("ui.mcpTemplate.serviceUrl", {}, "服务地址")), headers };
+    const legacy = source.type === "sse" || (!source.type && /\/sse\/?$/.test(endpoint.pathname));
+    config.transport = { type: legacy ? "sse" : "streamable-http", endpoint: input("endpoint", endpoint.href, t("ui.mcpTemplate.serviceUrl", {}, "服务地址")), headers };
     const oauth = source.oauth ?? source.auth;
     // OAuth discovery is deferred until a protected resource challenges the connection.
     const staticAuthorization = headers.some(header => header.name.toLowerCase() === "authorization");

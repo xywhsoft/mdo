@@ -30,5 +30,5 @@ test("stdio preserves argv and reports unsupported input on the affected entry",
   assert.equal(draft.values["argument-3"], "");
   assert(!JSON.stringify(draft.template).includes("fixture-token"));
   assert.equal(draft.secrets["env-1"], "fixture-token");
-  assert.throws(() => mcpConnectionDraft("Old", { type: "sse", url: "https://example.invalid/sse" }, "old"));
+  assert.equal(mcpConnectionDraft("Old", { type: "sse", url: "https://example.invalid/events" }, "old").transport, "sse");
 });

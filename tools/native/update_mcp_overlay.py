@@ -35,9 +35,20 @@ def main():
                                          fromfile="a/" + target, tofile="b/" + target))
     pattern = r"(?ms)^--- a/" + re.escape(target) + r"\n.*?(?=^--- (?:a/|/dev/null)|\Z)"
     content = re.sub(pattern, "", content) + delta
+    header = "lib/xwork/xwork.h"
+    enum = r"(?s)typedef enum xwork_mcp_transport \{.*?\} xwork_mcp_transport;"
+    api = (args.source / "extlibs/xwork/include/xwork/api.h").read_text(encoding="utf-8")
+    hdr = re.sub(enum, re.search(enum, api)[0], (sdk / header).read_text(encoding="utf-8"))
+    original = subprocess.check_output(["git", "show", overlay["base_commit"] + ":" + header],
+                                       cwd=args.xs).decode().replace("\r\n", "\n")
+    hd = ''.join(difflib.unified_diff(original.splitlines(True), hdr.splitlines(True),
+                                      fromfile="a/" + header, tofile="b/" + header))
+    content = re.sub(r"(?ms)^--- a/lib/xwork/xwork\.h\n.*?(?=^--- (?:a/|/dev/null)|\Z)",
+                     lambda _: hd, content)
     with tempfile.TemporaryDirectory() as work:
         lib = Path(work) / "lib/xwork"
         shutil.copytree(sdk / "lib/xwork", lib)
+        (Path(work) / header).write_text(hdr, encoding="utf-8", newline="\n")
         (Path(work) / target).write_text(new, encoding="utf-8", newline="\n")
         lock["libraries"]["xwork"]["production_tree_sha256"] = build_mdo.production_tree_sha256(lib)
     patch.write_text(content, encoding="utf-8", newline="\n")

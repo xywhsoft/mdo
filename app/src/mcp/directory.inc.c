@@ -126,7 +126,7 @@ static char* McpDirectoryResolveDocument(MdoMcpSource* Source,const xvalue* Conn
     xvalue* Transport=xrtValueObjectGet(Config,XRT_STR_LITERAL("transport"));cstr Type=MdoExtensionText(Transport,"type",32);
     Ok=Ok&&Config&&McpDirectoryPut(Config,"id",Source->Id)&&xrtValueObjectSetNew(Config,XRT_STR_LITERAL("enabled"),xrtValueBool(Enabled));
     cstr Name=MdoExtensionText(Connection,"name",256);if(Ok&&Name&&Name[0])Ok=McpDirectoryPut(Config,"name",Name);
-    if(Ok&&Type&&!strcmp(Type,"streamable-http"))Ok=McpDirectoryHttpHeaders(Config,Transport);
+    if(Ok&&Type&&(!strcmp(Type,"streamable-http")||!strcmp(Type,"sse")))Ok=McpDirectoryHttpHeaders(Config,Transport);
     if(Ok&&Type&&!strcmp(Type,"stdio")){
         const xvalue* ProgramRef=xrtValueObjectGet(Transport,XRT_STR_LITERAL("program"));
         if(xrtValueType(ProgramRef)==XVALUE_OBJECT){

@@ -88,6 +88,7 @@ static cstr MdoApiMcpTransportText(MdoMcpTransport Transport)
 {
     switch ( Transport ) {
     case MDO_MCP_TRANSPORT_STDIO: return "stdio";
+    case MDO_MCP_TRANSPORT_SSE: return "sse";
     case MDO_MCP_TRANSPORT_STREAMABLE_HTTP: return "streamable_http";
     default: return "unknown";
     }
