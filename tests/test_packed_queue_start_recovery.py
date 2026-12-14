@@ -79,6 +79,7 @@ def configure_model(port: int, endpoint: str, protocol: str = "openai-chat-compl
         protocols=[protocol], default_protocol=protocol)
     model["capabilities"] += ["reasoning-output", "reasoning-control"]
     if parallel:
+        model["wire_model"] = "gpt-5.4"
         model["capabilities"].append("parallel-tool-calls")
     config["providers"].append(provider)
     config["items"].append(model)

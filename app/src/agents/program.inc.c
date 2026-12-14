@@ -201,10 +201,12 @@ static bool MdoAgentsMcpReferenced(const xllm_request* Source,const char* Name)
         if(M->eRole==XLLM_ROLE_USER && M->sContent && strstr(M->sContent,Name))return true;
         for(size_t J=0;J<M->iToolCallCount;J++)
             if(M->pToolCalls[J].sName && !strcmp(M->pToolCalls[J].sName,Name))return true;
-        if(M->eRole!=XLLM_ROLE_TOOL || !M->sContent || strncmp(M->sContent,"loaded=",7))continue;
+        if(M->eRole!=XLLM_ROLE_TOOL)continue;
+        const char* Report=MdoHistoryPayload(M->sContent,"load");
+        if(!Report || strncmp(Report,"loaded=",7))continue;
         const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
-        if(Call && !strcmp(Call->sName,"load") && !strncmp(M->sContent+7,Name,N) &&
-           (M->sContent[7+N]=='\n' || M->sContent[7+N]==0))return true;
+        if(Call && !strcmp(Call->sName,"load") && !strncmp(Report+7,Name,N) &&
+           (Report[7+N]=='\n' || Report[7+N]==0))return true;
     }
     return false;
 }
@@ -225,17 +227,18 @@ static void MdoAgentsSchemaReceipts(xllm_request* Copy)
         xllm_message* M=&Copy->pMessages[I];
         if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
         if((Copy->pbMessageBorrowed && Copy->pbMessageBorrowed[I]) ||
-           M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || M->sNative || !M->sContent ||
-           strncmp(M->sContent,"loaded=mcp__",12))continue;
+           M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || M->sNative)continue;
+        const char* Report=MdoHistoryPayload(M->sContent,"load");
+        if(!Report || strncmp(Report,"loaded=mcp__",12))continue;
         const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
         if(!Call || strcmp(Call->sName,"load"))continue;
-        const char* End=strchr(M->sContent,'\n');
-        const char* Schema=strstr(M->sContent,"\ninput_schema=");
+        const char* End=strchr(Report,'\n');
+        const char* Schema=strstr(Report,"\ninput_schema=");
         if(!End || !Schema)continue;
         for(size_t J=0;J<Copy->iToolCount;J++){
             const xllm_tool* T=&Copy->pTools[J];
-            if(strlen(T->sName)!=(size_t)(End-M->sContent-7) ||
-               strncmp(T->sName,M->sContent+7,strlen(T->sName)) ||
+            if(strlen(T->sName)!=(size_t)(End-Report-7) ||
+               strncmp(T->sName,Report+7,strlen(T->sName)) ||
                !T->sParametersJson || strcmp(T->sParametersJson,Schema+14))continue;
             char* Receipt=xrtStrDupN(M->sContent,Schema-M->sContent);
             if(Receipt)(void)xllmMessageSetContent(M,Receipt);

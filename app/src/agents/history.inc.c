@@ -11,6 +11,18 @@ static const xllm_tool_call* MdoHistoryCall(const xllm_message* Batch,const xllm
     return NULL;
 }
 
+/* xwork journals execution status and the tool name ahead of the payload.
+ * Keep that envelope in the request and never reuse a failed result. */
+static const char* MdoHistoryPayload(const char* Text,const char* Tool)
+{
+    static const char Prefix[]="status: success\ntool: ";
+    if(!Text || strncmp(Text,"status: ",8))return Text;
+    if(strncmp(Text,Prefix,sizeof(Prefix)-1))return NULL;
+    Text+=sizeof(Prefix)-1;
+    size_t N=strlen(Tool);
+    return !strncmp(Text,Tool,N) && Text[N]=='\n'?Text+N+1:NULL;
+}
+
 static bool MdoHistoryExcerpt(xllm_message* Message,size_t Limit)
 {
     const char* Text=Message->sContent;
@@ -30,7 +42,7 @@ static bool MdoHistoryReducible(const xllm_message* Batch,const xllm_message* M)
 {
     if(M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || !M->sContent || M->sNative)return false;
     const xllm_tool_call* C=MdoHistoryCall(Batch,M);
-    return C && (!strcmp(C->sName,"read") || !strcmp(C->sName,"grep") ||
+    return C && MdoHistoryPayload(M->sContent,C->sName) && (!strcmp(C->sName,"read") || !strcmp(C->sName,"grep") ||
         !strcmp(C->sName,"glob") || !strcmp(C->sName,"exec") ||
         !strcmp(C->sName,"list") || !strcmp(C->sName,"search"));
 }
@@ -208,6 +220,7 @@ typedef struct MdoReadVersion {
 
 static const char* MdoHistoryReadBody(const char* Text)
 {
+    Text=MdoHistoryPayload(Text,"read");
     if(!Text || strncmp(Text,"file: ",6) || strstr(Text,"older tool output pruned"))return NULL;
     const char* Body=strchr(Text,'\n');
     size_t N=strlen(Text);
@@ -251,6 +264,7 @@ static bool MdoHistoryReadDelta(xllm_message* M,const MdoReadVersion* Base)
     char* Header=xrtStrDupN(Text,(size_t)(Now-Text));
     char* Lines=End?xrtStrDupN(Now+First,End-First):NULL;
     char* Delta=Header && (!End || Lines) ? xrtFormat(
+        End==N?"%s[Compared to full read call %s for this path: replace the tail through EOF as shown below.]\n%s":
         End?"%s[Compared to full read call %s for this path: replacement lines below; other numbered lines unchanged.]\n%s":
             "%s[Unchanged since full read call %s for this path; use its contents.]\n%s",
         Header,Base->CallId,Lines?Lines:""):NULL;

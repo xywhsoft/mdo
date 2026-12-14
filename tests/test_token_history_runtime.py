@@ -86,11 +86,14 @@ void ServiceInit(XS_HostInfo* Host)
             !strcmp(Ledger.pTools[0].sDescription,"Read file");
         xllmRequestUnit(&Batch);
     }
+    Ok=Ok&&!MdoHistoryPayload("status: error\ntool: read\ninvalid","read")&&
+        !MdoHistoryPayload("status: success\ntool: load\nok","read")&&
+        !strcmp(MdoHistoryPayload("status: success\ntool: read\nok","read"),"ok");
     xllm_request Pages;
     xllmRequestInit(&Pages);
     for(unsigned I=0;I<5;I++){
         char File[4096];
-        snprintf(File,sizeof(File),"file: source (3000 bytes)\n1: %s\n2: %s\n3: %s\n\n[complete: end of file at line 3; eof=true]\n",
+        snprintf(File,sizeof(File),"status: success\ntool: read\nfile: source (3000 bytes)\n1: %s\n2: %s\n3: %s\n\n[complete: end of file at line 3; eof=true]\n",
             "start",I==2?"changed":"original",Text);
         char Key[20];snprintf(Key,sizeof(Key),"page_%u",I);
         xllm_message Answer;xllmMessageInit(&Answer,XLLM_ROLE_ASSISTANT);
@@ -119,11 +122,11 @@ void ServiceInit(XS_HostInfo* Host)
             !strcmp(ToolView.pTools[2].sName,"mcp__qa__small");
         xllmRequestUnit(&ToolView);
     }
-    char* Report=xrtFormat("loaded=mcp__qa__large\nserver=qa\nremote_tool=large\ninput_schema=%s",Large);
+    char* Report=xrtFormat("status: success\ntool: load\nloaded=mcp__qa__large\nserver=qa\nremote_tool=large\ninput_schema=%s",Large);
     if(Ok&&AddBatch(&Schemas,45,"load",Report)&&MdoAgentsPrepareCopy(&Schemas,&ToolView,0,true)){
         MdoAgentsSchemaReceipts(&ToolView);
         Ok=ToolView.iToolCount==4&&!strcmp(ToolView.pTools[2].sName,"mcp__qa__large")&&
-            !strcmp(ToolView.pMessages[1].sContent,"loaded=mcp__qa__large\nserver=qa\nremote_tool=large")&&
+            !strcmp(ToolView.pMessages[1].sContent,"status: success\ntool: load\nloaded=mcp__qa__large\nserver=qa\nremote_tool=large")&&
             strstr(Schemas.pMessages[1].sContent,"input_schema=");
         xllmRequestUnit(&ToolView);
     }else Ok=false;
