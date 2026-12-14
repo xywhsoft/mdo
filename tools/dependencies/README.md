@@ -1,25 +1,24 @@
 # Locked xs host source
 
-The current lock uses `xs-xrt-mainline.bundle`. Both the native XRT core and
-the xllm, xllm-session and
-xwork sources are mechanically exported from one committed XRT mainline
-revision, recorded in each `UPSTREAM.txt` and in `deps.lock.libraries`.
-`tools/export_agent_libraries.py --check` and the XS vendoring verifier check
-the export. Production-tree hashes also cover the host-owned bridge headers.
-xllm is 3.2.0; rebuild all consumers for the changed public request layout.
-Session schema 4 and xwork ABI 10/event schema 3 retain the product contract.
-The core implementation and declaration headers are pinned together. Existing
-process-tree/ConPTY compatibility fixes stay in the reviewed native overlay;
-the regex fix is already in mainline and needs no separate backport.
-See `docs/build-records/2026-11-05-xrt-core-mainline.md` and the preceding
-`docs/build-records/2026-11-05-xrt-agent-mainline.md`.
+## Windows 紧凑宿主，2026-12-15
 
-`xwork-mcp.patch` now contains only native host/core compatibility and host-owned
-bridge changes. The agent-library implementations live in the bundled XS
-snapshot. Keeping this real overlay preserves the native patch maintenance
-workflow and its verified build receipts; it does not retain a dependency on
-the deleted mdo branches. The preceding `xs-agent-mainline.bundle` retains the
-earlier agent-only integration as historical source evidence.
+`deps.lock` 使用 `xs-stability-20261215.bundle`。增量包要求本机 xs 仓库已有
+`3906503ae8229b841e51b8061b88fb7d7acb9350`。包内 `aaa014d9` 保存本次构建时
+本机 xs 工作区尚未提交的稳定性修复，`a49be2f3` 是 mdo 的适配提交。
+这两个提交仅用于固定源码，均未发布到 xs 上游。
+
+- 沿用 `tools/host-profile.json` 中的 `mdo-compact`，由扩展依赖自动补齐
+  xllm 与 xllm-session。保留 mdo 的 XRTPACK、应用与 SDK 双 VFS、TCC、
+  原生窗口与浏览器接口。HTTP 收发、连接回收、重载和限额使用新版 xs 实现。
+- XRT 2.0.0 和 XRUDP 同步到 `cfeac8be`。新版 XRUDP 改动了原生结构体布局，
+  必须同时重编原生实现并嵌入配套头文件。构建时按 `lib/xrt_sources.lock.json`
+  校验 XRUDP 源码、头文件和 TCC 导出。该清单记录上游快照，
+  mdo 的 Agent 库仍使用 `deps.lock.libraries` 中的独立版本和生产树校验。
+- `xwork-mcp.patch` 保留产品专用的进程树与 ConPTY、模型、工具、MCP、
+  浏览器和平台适配。上游已包含的 TCP 就绪事件和系统证书兼容修复已从补丁移除。
+- 在 mdo 根目录执行 `python tools/build_mdo.py --edition gui` 可生成
+  `.build/host/xs.exe`、`.build/host/xsw.exe`、对应的构建回执和桌面程序。
+  提供独立宿主时只将这两个可执行文件复制到项目根目录。
 
 ## 上游维护约定
 
