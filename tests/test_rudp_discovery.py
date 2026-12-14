@@ -11,8 +11,7 @@ import tempfile
 import threading
 import time
 
-from runtime_sources import copy_app_source
-from test_rudp_transport import native_lower
+from test_rudp_transport import native_lower, stage_socket_fixture
 
 SOURCE = r'''
 #include <xsbase.h>
@@ -387,7 +386,7 @@ def main():
             return result
         with tempfile.TemporaryDirectory(prefix='mdo-rudp-probes-') as raw:
             root=Path(raw); (root/'web').mkdir()
-            copy_app_source('src/storage/home.c',root); copy_app_source('src/remote/websocket.c',root)
+            stage_socket_fixture(root)
             (root/'main.c').write_text(fixture,encoding='utf-8')
             with socket.socket() as listener:
                 listener.bind(('127.0.0.1',0)); port=listener.getsockname()[1]

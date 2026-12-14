@@ -278,6 +278,15 @@ static bool MdoRemoteSocketPeerClosed(MdoRemoteSocket* R) { MdoRudpInfo I; MdoRu
     return 0
 
 
+def stage_socket_fixture(root: Path) -> None:
+    """Build the socket adapter without the unrelated full-app download service."""
+    copy_app_source('src/storage/home.c', root)
+    copy_app_source('src/remote/websocket.c', root)
+    websocket = root / 'src/remote/websocket.c'
+    source = websocket.read_text(encoding='utf-8')
+    websocket.write_text(source.replace('#include "transfer.inc.c"\n', ''), encoding='utf-8')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group(required=True)
@@ -289,13 +298,7 @@ def main():
         return native_lower(args.native_lower.resolve(),args.cc)
     with tempfile.TemporaryDirectory(prefix='mdo-rudp-') as raw:
         root=Path(raw); (root/'web').mkdir()
-        copy_app_source('src/storage/home.c',root)
-        copy_app_source('src/remote/websocket.c',root)
-        # The socket fixture drives the transport directly. Native download
-        # helpers depend on the full application and run in product fixtures.
-        websocket=root/'src/remote/websocket.c'
-        source=websocket.read_text(encoding='utf-8')
-        websocket.write_text(source.replace('#include "transfer.inc.c"\n',''),encoding='utf-8')
+        stage_socket_fixture(root)
         (root/'main.c').write_text(SOURCE,encoding='utf-8')
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0)); port=listener.getsockname()[1]
