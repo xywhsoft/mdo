@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import base64
 import copy
+import gzip
 import hashlib
 import json
 import os
@@ -253,6 +254,23 @@ class Probe(UploadProbe):
         # for the malformed-document cases below.
         replace(small, ARTIFACT, b"fixture artifact\x00\xff\n")
         raw_small = dump(small)
+        compressed = copy.deepcopy(small)
+        item = next(f for f in compressed["files"] if f["path"] == "ui-events.jsonl")
+        encoded = gzip.compress(base64.b64decode(item["data"]), mtime=0)
+        assert len(encoded) < item["bytes"]
+        item.update(encoding="gzip+base64", data=base64.b64encode(encoded).decode())
+        value = self.validate(dump(compressed))
+        assert value["ok"], value
+        receipt = next(f for f in value["files"] if f["path"] == item["path"])
+        assert receipt["bytes"] == item["bytes"] and receipt["sha256"] == item["sha256"]
+        for field, invalid in (("bytes", item["bytes"] - 1), ("bytes", item["bytes"] + 1),
+                               ("data", base64.b64encode(encoded[:-4]).decode()),
+                               ("sha256", "0" * 64), ("encoding", "unknown+base64")):
+            original = item[field]
+            item[field] = invalid
+            compressed["total_bytes"] = sum(f["bytes"] for f in compressed["files"])
+            assert not self.validate(dump(compressed))["ok"], field
+            item[field] = original
         real_snapshot = base64.b64decode(next(f for f in small["files"]
                                              if f["path"] == "snapshot.json")["data"])
         snapshot_root = json.loads(real_snapshot)
