@@ -109,7 +109,7 @@ static char* McpDirectoryResolveDocument(MdoMcpSource* Source,const xvalue* Conn
     cstr Approved=MdoExtensionText(Connection,"approval_digest",64),Project=MdoExtensionText(Connection,"project_id",64);
     const xvalue* Values=xrtValueObjectGet(Connection,XRT_STR_LITERAL("values"));bool Enabled=false;
     bool Ok=Connection&&MdoMcpTemplateKeys(Connection,"|id||extension_id||directory_id||variant||values||enabled||name||project_id||approval_digest||managed_default||credential_identity|")&&Id&&!strcmp(Id,Source->Id)&&DirectoryId&&MdoExtensionRefKind(DirectoryId)&&!strcmp(MdoExtensionRefKind(DirectoryId),"mcp")&&VariantId&&
-        xrtValueType(Values)==XVALUE_OBJECT&&xrtValueCount(Values)<=32&&xrtValueGetBool(xrtValueObjectGet(Connection,XRT_STR_LITERAL("enabled")),&Enabled)&&(!Project||!Project[0]||MdoExtensionIdValid(Project));
+        xrtValueType(Values)==XVALUE_OBJECT&&xrtValueCount(Values)<=292&&xrtValueGetBool(xrtValueObjectGet(Connection,XRT_STR_LITERAL("enabled")),&Enabled)&&(!Project||!Project[0]||MdoExtensionIdValid(Project));
     xvalue* Meta=Ok?MdoExtensionsRead("mcp",DirectoryId,Why):NULL;bool ExtensionEnabled=false;
     xrtValueGetBool(xrtValueObjectGet(Meta,XRT_STR_LITERAL("enabled")),&ExtensionEnabled);Enabled=Enabled&&ExtensionEnabled;
     cstr Root=MdoExtensionText(Meta,"root",MDO_EXTENSION_PATH_BYTES),Entry=MdoExtensionText(Meta,"entry",MDO_EXTENSION_PATH_BYTES),Alias=MdoExtensionText(Meta,"alias",64);

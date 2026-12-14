@@ -61,7 +61,7 @@ static bool MdoMcpTemplateValidate(const xvalue* T,cstr Id,char* Error,size_t Ca
     if(xrtValueObjectHas(T,XRT_STR_LITERAL("operator"))&&!MdoExtensionText(T,"operator",256))goto bad;
     const xvalue* Inputs=xrtValueObjectGet(T,XRT_STR_LITERAL("inputs"));
     Why="Invalid MCP input declaration, sensitive default, or duplicate input ID";
-    if(xrtValueType(Inputs)!=XVALUE_ARRAY||xrtValueCount(Inputs)>32)goto bad;
+    if(xrtValueType(Inputs)!=XVALUE_ARRAY||xrtValueCount(Inputs)>292)goto bad;
     for(size_t i=0;i<xrtValueCount(Inputs);i++){
         const xvalue* I=xrtValueArrayGet(Inputs,i);cstr Name=MdoExtensionText(I,"id",64),Type=MdoExtensionText(I,"type",16),Label=MdoExtensionText(I,"label",256);
         if(!MdoMcpTemplateKeys(I,"|id||type||label||description||required||secret||default||options||min||max|")||!MdoExtensionAlias(Name)||!Type||!Label||!*Label||!MdoExtensionText(I,"description",1000))goto bad;

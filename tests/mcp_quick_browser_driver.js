@@ -39,11 +39,11 @@
     mode.dispatchEvent(new Event("change", { bubbles: true }));
     dialog().querySelector("textarea").value = JSON.stringify({ mcpServers: {
       "Browser MCP fixture": { url },
-      "Legacy": { type: "sse", url }
+      "Unknown": { type: "unsupported", url }
     } });
     button(dialog(), "mcpQuick.review").click();
     await until(() => dialog().textContent.includes(t("mcpQuick.conflict")) &&
-      dialog().textContent.includes(t("mcpQuick.transportInvalid")), "batch review reported conflicts and legacy SSE");
+      dialog().textContent.includes(t("mcpQuick.transportInvalid")), "batch review reported conflicts and unsupported transports");
     button(dialog(), "context.close").click();
     location.hash = "#/projects/default/new";
     const prompt = await until(() => {

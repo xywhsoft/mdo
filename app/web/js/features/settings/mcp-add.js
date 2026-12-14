@@ -4,6 +4,7 @@ import { targetState, subscribeTarget } from "../../api/target.js";
 import { openLayer } from "../../components/layers.js";
 import { element, errorMessage } from "../../utils/dom.js";
 import { directoryManifest, directoryPath, readDirectoryEntry, saveDirectory } from "./directory-documents.js";
+import { parseMcpEnv } from "./mcp-import.js";
 import { mcpConnectionDraft, parseMcpConnectionImport } from "./mcp-quick-config.js";
 
 const label = (key, fallback, args = {}) => uiMessage(`mcpQuick.${key}`, args, fallback);
@@ -37,7 +38,8 @@ export function createMcpAdd({ onChange, onStore }) {
     for (const [value, text] of [
       ["url", label("pasteAddress", "粘贴地址")],
       ["json", label("pasteConfig", "粘贴或导入配置")],
-      ["stdio", label("localProgram", "添加本地程序")]
+      ["stdio", label("localProgram", "添加本地程序")],
+      ["command", label("pasteCommand", "粘贴启动命令")]
     ]) mode.append(element("option", { text, attrs: { value } }));
     const form = element("div", { className: "extension-form" });
     const results = element("div", { className: "extension-form" });
@@ -66,9 +68,14 @@ export function createMcpAdd({ onChange, onStore }) {
 
     function drawForm() {
       form.replaceChildren();
+      if (mode.value === "command") {
+        const line = field(form, label("pasteCommand", "粘贴启动命令"), { placeholder: "uvx example-mcp", maxlength: 16384 });
+        getInput = () => parseMcpConnectionImport(line.value);
+        return;
+      }
       if (mode.value === "json") {
         const json = field(form, label("configuration", "MCP JSON 配置"), { rows: 8, maxlength: 131072 }, "textarea");
-        const file = field(form, label("jsonFile", "选择 JSON 文件"), { type: "file", accept: ".json,application/json" });
+        const file = field(form, label("jsonFile", "选择 JSON 文件"), { type: "file", accept: ".json,.jsonc,.toml,application/json" });
         file.addEventListener("change", async () => {
           const selected = file.files?.[0];
           if (!selected) return;
@@ -78,7 +85,25 @@ export function createMcpAdd({ onChange, onStore }) {
             if (live() && mode.value === "json" && json.isConnected) { json.value = text; resetReview(); }
           } catch (error) { if (live()) status.textContent = errorMessage(error); }
         });
-        getInput = () => parseMcpConnectionImport(json.value);
+        const advanced = element("details", {}, [element("summary", { text: label("importBindings", "导入变量和环境文件") })]);
+        const vars = field(advanced, label("importVars", "变量值（JSON 对象，按变量名称填写）"), { type: "password" });
+        const env = field(advanced, label("envFile", "为单个 envFile 配置选择 .env 文件"), { type: "file" });
+        form.append(advanced);
+        getInput = async () => {
+          const inputs = parseMcpConnectionImport(json.value);
+          const variables = vars.value.trim() ? JSON.parse(vars.value) : {};
+          if (!variables || typeof variables !== "object" || Array.isArray(variables) ||
+              Object.values(variables).some(value => typeof value !== "string"))
+            throw Error(label("importVars", "变量值（JSON 对象，按变量名称填写）"));
+          let envFile;
+          const file = env.files?.[0];
+          if (file) {
+            if (file.size > 131072 || inputs.length !== 1 || !inputs[0].source?.envFile)
+              throw Error(label("envFile", "为单个 envFile 配置选择 .env 文件"));
+            envFile = parseMcpEnv(await file.text());
+          }
+          return inputs.map(entry => ({ ...entry, variables, envFile }));
+        };
         return;
       }
       const name = field(form, label("name", "名称（选填）"), { maxlength: 128 });
@@ -113,7 +138,7 @@ export function createMcpAdd({ onChange, onStore }) {
       entries = [];
       results.replaceChildren();
       status.textContent = "";
-      submit.textContent = mode.value === "json" ? label("review", "检查配置") : label("connect", "保存并连接");
+      submit.textContent = ["json", "command"].includes(mode.value) ? label("review", "检查配置") : label("connect", "保存并连接");
       submit.disabled = false;
     }
     form.addEventListener("input", resetReview);
@@ -143,7 +168,8 @@ export function createMcpAdd({ onChange, onStore }) {
     }
 
     async function review() {
-      const inputs = getInput();
+      const inputs = await getInput();
+      assertCurrent();
       const catalog = (await api.get("/mcp/templates", options)).data.items;
       assertCurrent();
       const names = new Set(catalog.map(item => canonicalName(item.name)));
@@ -152,17 +178,17 @@ export function createMcpAdd({ onChange, onStore }) {
       assertCurrent();
       for (const connection of connections)
         if (connection.values?.endpoint && !connection.project_id) endpoints.add(connection.values.endpoint);
-      entries = inputs.map(({ name, source }) => {
+      entries = inputs.map(({ name, source, variables, envFile }) => {
         const seed = directoryManifest("mcp", "mcp");
         const id = seed.id.replace("mcp:local.", "connection-");
         try {
-          const draft = mcpConnectionDraft(name, source, id);
+          const draft = mcpConnectionDraft(name, source, id, variables, envFile);
           const key = canonicalName(draft.name);
           const duplicate = names.has(key) || (draft.values.endpoint && endpoints.has(draft.values.endpoint));
           names.add(key);
           if (draft.values.endpoint) endpoints.add(draft.values.endpoint);
           const error = duplicate ? label("conflict", "已有同名服务或相同地址，已保留现有连接。") : "";
-          return { ...draft, id, manifest: { ...seed, name: draft.name, alias: id }, error, conflict: !!duplicate, selected: !duplicate };
+          return { ...draft, id, manifest: { ...seed, name: draft.name, alias: id }, error, conflict: !!duplicate, selected: !duplicate && source.disabled !== true && source.enabled !== false };
         } catch (error) {
           return { name, error: errorMessage(error) };
         }
@@ -225,7 +251,7 @@ export function createMcpAdd({ onChange, onStore }) {
       try {
         if (!entries.length) {
           await review();
-          if (mode.value === "json") { status.textContent = ""; return; }
+          if (["json", "command"].includes(mode.value)) { status.textContent = ""; return; }
         }
         const selected = entries.filter(entry => entry.selected && !entry.saved);
         for (const entry of selected) {
@@ -248,7 +274,7 @@ export function createMcpAdd({ onChange, onStore }) {
           mode.disabled = store.disabled = dismiss.disabled = false;
           form.querySelectorAll("input, textarea").forEach(node => { node.disabled = false; });
           submit.textContent = entries.length ? label("connectSelection", "连接所选服务") :
-            mode.value === "json" ? label("review", "检查配置") : label("connect", "保存并连接");
+            ["json", "command"].includes(mode.value) ? label("review", "检查配置") : label("connect", "保存并连接");
           submit.disabled = entries.length > 0 && !entries.some(entry => entry.template && !entry.saved && !entry.conflict);
           if (entries.length) showResults();
         }

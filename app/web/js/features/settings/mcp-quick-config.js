@@ -1,3 +1,4 @@
+import { readMcpDocument, normalizeMcpSource } from "./mcp-import.js";
 import { t } from "../../i18n.js";
 import { newMcpTemplate } from "./mcp-template.js";
 
@@ -21,14 +22,15 @@ export function mcpEndpoint(address) {
   return url;
 }
 
-export function mcpConnectionDraft(name, source, id) {
+export function mcpConnectionDraft(name, source, id, variables = {}, envFile) {
+  source = normalizeMcpSource(source, variables, envFile);
   if (!object(source)) throw Error(t("mcpQuick.objectRequired", {}, "服务配置必须是 JSON 对象。"));
-  const unknown = Object.keys(source).find(key => !["name", "type", "url", "command", "args", "cwd", "headers", "env", "timeoutMs", "oauth", "auth"].includes(key));
+  const unknown = Object.keys(source).find(key => !["name", "type", "url", "command", "args", "cwd", "headers", "env", "timeoutMs", "startupMs", "requestMs", "enabled_tools", "disabled_tools", "oauth", "auth"].includes(key));
   if (unknown) throw Error(t("mcpQuick.unknownField", { field: unknown }, "不支持配置项 {field}。"));
   const http = Object.hasOwn(source, "url");
   if (http === Object.hasOwn(source, "command") ||
       (source.type != null && !(http ? ["http", "streamable-http", "sse"] : ["stdio"]).includes(source.type)))
-    throw Error(t("mcpQuick.transportInvalid", {}, "请选择 Streamable HTTP 或本地程序，旧版 SSE 地址需换成服务方提供的 Streamable HTTP 地址。"));
+    throw Error(t("mcpQuick.transportInvalid", {}, "请选择 Streamable HTTP、SSE 或本地程序，并检查对应的连接参数。"));
 
   const endpoint = http ? mcpEndpoint(String(source.url ?? "")) : null;
   name = String(name || source.name || endpoint?.hostname || source.command || "").trim();
@@ -41,8 +43,8 @@ export function mcpConnectionDraft(name, source, id) {
   const values = {};
   const secrets = {};
   function input(id, value, label, secret = false) {
-    if (!validText(value) || (secret && !value) || template.inputs.length >= 32)
-      throw Error(t("mcpQuick.inputInvalid", { field: label }, "参数 {field} 无效，单值最多 4 KiB，每项连接最多 32 个参数。"));
+    if (!validText(value) || (secret && !value) || template.inputs.length >= 292)
+      throw Error(t("mcpQuick.inputInvalid", { field: label }, "参数 {field} 无效，单值最多 4 KiB，每项连接最多 292 个输入。"));
     // Device values never become template defaults or appear in a distributable ZIP.
     template.inputs.push({ id, type: "text", label, description: "", required: value !== "", secret });
     (secret ? secrets : values)[id] = value;
@@ -51,6 +53,9 @@ export function mcpConnectionDraft(name, source, id) {
   function pairs(sourcePairs, prefix, header) {
     if (sourcePairs === undefined) return [];
     if (!object(sourcePairs)) throw Error(t("mcpQuick.objectRequired", {}, "请求头和环境变量必须是 JSON 对象。"));
+    const keys = Object.keys(sourcePairs);
+    if (keys.length > 32 || header && new Set(keys.map(key => key.toLowerCase())).size !== keys.length)
+      throw Error(t("mcpQuick.pairLimit", {}, "最多 32 个请求头或环境变量，请求头名称不能重复。"));
     return Object.entries(sourcePairs).map(([key, value], index) => {
       if (!(header ? /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/ : /^[A-Za-z_][A-Za-z0-9_]{0,127}$/).test(key) ||
           (header && reservedHeader.test(key)) ||
@@ -95,6 +100,7 @@ export function mcpConnectionDraft(name, source, id) {
       throw Error(t("mcpQuick.mixedTransport", {}, "请将本地程序参数和 HTTP 服务分开配置。"));
     if (!validText(source.command) || !source.command.trim() || !Array.isArray(source.args ?? []))
       throw Error(t("mcpQuick.programInvalid", {}, "请填写可执行程序，参数按顺序逐项填写。"));
+    if (source.args?.length > 256) throw Error(t("mcpQuick.argvLimit", {}, "启动参数最多 256 项。"));
     const argumentsList = (source.args ?? []).map((argument, index) =>
       input(`argument-${index+1}`, argument, t("mcpQuick.argumentN", { number: index+1 }, "参数 {number}")));
     config.transport = { type: "stdio", program: input("program", source.command.trim(), t("mcpQuick.program", {}, "可执行程序")),
@@ -109,12 +115,25 @@ export function mcpConnectionDraft(name, source, id) {
     config.startup_timeout_ms = source.timeoutMs;
     config.request_timeout_ms = source.timeoutMs;
   }
+  for (const [from, to] of [["startupMs", "startup_timeout_ms"], ["requestMs", "request_timeout_ms"]]) {
+    if (source[from] === undefined) continue;
+    if (!Number.isInteger(source[from]) || source[from] < 100 || source[from] > 300000)
+      throw Error(t("mcpQuick.timeoutInvalid", {}, "连接超时必须是 100 至 300000 毫秒的整数。"));
+    config[to] = source[from];
+  }
+  for (const [from, to] of [["enabled_tools", "allow"], ["disabled_tools", "deny"]]) {
+    const list = source[from];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || list.length > 256 || list.some(v => !validText(v) || !v || textSize(v) > 256) || (to === "allow" && !list.length))
+      throw Error(t("mcpQuick.toolsInvalid", {}, "请检查工具列表，允许列表不能为空。"));
+    config.tools[to] = list;
+  }
   return { name, template, values, secrets, transport: config.transport.type };
 }
 
 export function parseMcpConnectionImport(text) {
   if (textSize(text) > 131072) throw Error(t("mcpQuick.importSize", {}, "单次导入的配置最多 128 KiB。"));
-  const raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+  const raw = readMcpDocument(text);
   if (!object(raw)) throw Error(t("mcpQuick.objectRequired", {}, "服务配置必须是 JSON 对象。"));
   const group = raw.mcpServers ?? raw.servers ??
     (Object.hasOwn(raw, "url") || Object.hasOwn(raw, "command") ? { [raw.name || ""]: raw } : raw);
