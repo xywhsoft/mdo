@@ -2461,7 +2461,7 @@ static void MdoHistoryFork(MdoAgentOwner* Owner,xllm_session* Fork,cstr ForkId)
     }
 }
 
-bool MdoAgentSessionSaveFork(MdoAgentSession* Session,
+static bool MdoAgentSessionSaveForkInternal(MdoAgentSession* Session,
     uint64 ThroughSequence, const char* SnapshotPath, const char* ForkId, uint64* SavedThrough,
     xwork_error* Error)
 {
@@ -2488,6 +2488,12 @@ bool MdoAgentSessionSaveFork(MdoAgentSession* Session,
     if ( !Ok ) MdoAgentsModelError(Error, &ModelError,
         "cannot save the Agent session fork");
     return Ok;
+}
+
+bool MdoAgentSessionSaveFork(MdoAgentSession* Session,uint64 ThroughSequence,
+    const char* SnapshotPath,uint64* SavedThrough,xwork_error* Error)
+{
+    return MdoAgentSessionSaveForkInternal(Session,ThroughSequence,SnapshotPath,NULL,SavedThrough,Error);
 }
 
 void MdoAgentRunOptionsInit(MdoAgentRunOptions* Options)

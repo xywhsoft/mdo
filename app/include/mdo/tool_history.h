@@ -21,5 +21,4 @@ static inline char* MdoToolHistoryPath(cstr Project,cstr Session,cstr Key)
     return xrtFormat("sessions/%s/%s/tool-context/%s.json",Project,Session,Key);
 }
 
-char* MdoToolHistoryMerge(const mdo_tool_context_policy_v1*,cstr,const xvalue*,cstr,const xvalue*);
 #endif

@@ -1579,7 +1579,7 @@ static MdoModuleToolBinding* MdoModulesFindTool(
     return NULL;
 }
 
-const xvalue* MdoModuleToolHistoryDefaults(const MdoModuleCatalog* Catalog,cstr Id)
+static const xvalue* MdoModuleToolHistoryDefaults(const MdoModuleCatalog* Catalog,cstr Id)
 {
     MdoModuleToolBinding* Tool=Catalog && Id?MdoModulesFindTool(Catalog,Id):NULL;
     if(!Tool || Tool->Builtin)return NULL;
@@ -1587,7 +1587,7 @@ const xvalue* MdoModuleToolHistoryDefaults(const MdoModuleCatalog* Catalog,cstr 
     return Policies?xrtValueObjectGet(Policies,xrtStrView(Id)):NULL;
 }
 
-const mdo_tool_context_policy_v1* MdoModuleToolPolicy(const MdoModuleCatalog* Catalog,cstr Id,cstr* Source)
+static const mdo_tool_context_policy_v1* MdoModuleToolPolicy(const MdoModuleCatalog* Catalog,cstr Id,cstr* Source)
 {
     MdoModuleToolBinding* Tool=Catalog && Id?MdoModulesFindTool(Catalog,Id):NULL;
     if(!Tool || !Tool->History.Size)return NULL;

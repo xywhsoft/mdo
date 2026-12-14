@@ -62,7 +62,7 @@ static mdo_context_record_v1 MdoCaptureRecord(cstr Id,cstr Call,const xvalue* Da
     return R;
 }
 
-char* MdoToolHistoryMerge(const mdo_tool_context_policy_v1* Policy,cstr Older,const xvalue* A,cstr Newer,const xvalue* B)
+static char* MdoToolHistoryMerge(const mdo_tool_context_policy_v1* Policy,cstr Older,const xvalue* A,cstr Newer,const xvalue* B)
 {
     mdo_context_record_v1 Left=MdoCaptureRecord(Policy->ToolId,Older,A),Right=MdoCaptureRecord(Policy->ToolId,Newer,B);
     int Match=Policy->Compare?Policy->Compare(Policy->UserData,&Left,&Right):1;
