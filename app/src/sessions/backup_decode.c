@@ -43,7 +43,7 @@ typedef struct MdoDecode {
     uint8 Hash[XRT_SHA256_SIZE];
     size_t LegacyStart;
     const char* LegacyPath;
-    bool Began, Ended;
+    bool Began, Ended, Gzip;
 } MdoDecode;
 
 static bool MdoDecodeEqual(xstrview Text, const char* Literal)
@@ -190,10 +190,38 @@ static bool MdoDecodeCanonicalPath(const char* Path)
     return MdoBackupPathLimit(Path, false) != 0u && (Number == NULL || Number[0] != '0');
 }
 
+static bool MdoDecodeInflate(MdoDecode* Decode)
+{
+    MdoBackupOwnedFile* File = &Decode->File;
+    if (Decode->Declared <= File->Bytes || Decode->Declared > MdoBackupPathLimit(File->Path, false) ||
+        (strcmp(File->Path, "ui-events.jsonl") && strcmp(File->Path, "snapshot.json") &&
+         strcmp(File->Path, "journal.jsonl")))
+        return MdoDecodeInvalid(Decode, "invalid compressed session file", File->Path);
+    if (!MdoDecodeBudget(Decode, (size_t)Decode->Declared)) return false;
+    xinflateconfig Config;
+    xrtInflateConfigInit(&Config);
+    Config.Format = XINFLATE_GZIP;
+    Config.OutputLimit = Decode->Declared;
+    size_t Size = 0;
+    bytes Raw = xrtInflateAll((xbytesview){(const uint8*)File->Data, File->Bytes}, &Config, &Size);
+    if (!Raw || Size != Decode->Declared) {
+        xrtFree(Raw);
+        return MdoDecodeInvalid(Decode, "invalid compressed history", File->Path);
+    }
+    char* Text = (char*)xrtRealloc(Raw, Size+1u);
+    if (!Text) { xrtFree(Raw); return MdoDecodeMemory(Decode); }
+    Text[Size] = 0;
+    xrtFree(File->Data);
+    File->Data = Text;
+    File->Bytes = Size;
+    return MdoBackupCheck(&Decode->Backup->Limits, Decode->Cancel, &Decode->Error);
+}
+
 static bool MdoDecodeFileDone(MdoDecode* Decode)
 {
     uint8 Digest[XRT_SHA256_SIZE];
     size_t Limit;
+    if (Decode->Gzip && Decode->FileKeys == 31u && !MdoDecodeInflate(Decode)) return false;
     if ( Decode->FileKeys != 31u || !MdoDecodeCanonicalPath(Decode->File.Path) ||
          Decode->Declared != Decode->File.Bytes )
         return MdoDecodeInvalid(Decode, "invalid session backup file declaration", Decode->File.Path);
@@ -237,7 +265,8 @@ static bool MdoDecodeFileValue(MdoDecode* Decode, const xjsonevent* Event)
              !xrtHexDecode(Event->Value.String, Decode->Hash, sizeof(Decode->Hash), &HashBytes, 0u) ||
              HashBytes != sizeof(Decode->Hash) ) goto invalid;
     } else if ( Key == 3 ) {
-        if ( !MdoDecodeEqual(Event->Value.String, "base64") ) goto invalid;
+        Decode->Gzip = MdoDecodeEqual(Event->Value.String, "gzip+base64");
+        if ( !Decode->Gzip && !MdoDecodeEqual(Event->Value.String, "base64") ) goto invalid;
     } else return MdoDecodeBase64(Decode, Event->Value.String);
     return true;
 invalid:
@@ -310,7 +339,7 @@ static xjsonvisitaction MdoDecodeVisit(const xjsonevent* Event, void* UserData)
             Decode->Mode = MDO_DECODE_ROOT; Ok = true;
         } else if ( Event->Depth == 2u && Event->Type == XJSON_EVENT_OBJECT_BEGIN ) {
             if ( !MdoDecodeBudget(Decode, 0u) ) return XJSON_VISIT_FAIL;
-            Decode->Mode = MDO_DECODE_FILE; Decode->FileKeys = 0u; Decode->Declared = 0u; Ok = true;
+            Decode->Mode = MDO_DECODE_FILE; Decode->FileKeys = 0u; Decode->Declared = 0u; Decode->Gzip = false; Ok = true;
         } else goto invalid;
     } else if ( Decode->Mode == MDO_DECODE_ABSENT ) {
         if ( Event->Depth == 1u && Event->Type == XJSON_EVENT_ARRAY_END ) {

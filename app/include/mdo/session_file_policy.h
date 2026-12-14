@@ -4,6 +4,12 @@
 #include <xsbase.h>
 #include <string.h>
 
+/* Capture, restore staging and private recovery must agree on these budgets.
+ * These refer to uncompressed bytes. The transport has a separate limit. */
+#define MDO_SESSION_PORTABLE_FILES 8192u
+#define MDO_SESSION_PORTABLE_NODES (MDO_SESSION_PORTABLE_FILES * 2u + 64u)
+#define MDO_SESSION_PORTABLE_BYTES (512u * 1024u * 1024u)
+#define MDO_SESSION_PORTABLE_HISTORY (320u * 1024u * 1024u)
 #define MDO_GOAL_FILE_LIMIT (128u * 1024u)
 
 /* Shared portable backup/private-restore inventory policy. No filesystem or
@@ -73,9 +79,8 @@ static inline size_t MdoSessionFileLimit(const char* Path, bool Directory)
     /* Private rollback must retain the declaration. Portable capture/decoding
      * explicitly rejects it instead of treating these files as a full backup. */
     if ( strcmp(Path, "external-state.json") == 0 ) return 1024u;
-    if ( strcmp(Path, "snapshot.json") == 0 || strcmp(Path, "journal.jsonl") == 0 )
-        return (32u * 1024u * 1024u);
-    if ( strcmp(Path, "ui-events.jsonl") == 0 ) return 16u * 1024u * 1024u;
+    if ( strcmp(Path, "snapshot.json") == 0 || strcmp(Path, "journal.jsonl") == 0 ||
+         strcmp(Path, "ui-events.jsonl") == 0 ) return MDO_SESSION_PORTABLE_HISTORY;
     if ( strcmp(Path, "goal.json") == 0 ) return MDO_GOAL_FILE_LIMIT;
     if ( strcmp(Path, "todo.json") == 0 ) return 16u * 1024u;
     if ( strcmp(Path, "draft.json") == 0 || strcmp(Path, "queue.json") == 0 )

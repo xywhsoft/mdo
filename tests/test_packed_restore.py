@@ -22,7 +22,7 @@ def inventory(directory):
     return {p.relative_to(directory).as_posix(): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
 
 
-def restore(port, home):
+def restore(port, home, large=False):
     from test_packed_home_lease import configure_offline_model
     configure_offline_model(port)
     status, value = request(port, "POST", "/api/v1/sessions", {
@@ -60,11 +60,25 @@ def restore(port, home):
     goal_file.write_text(json.dumps({**goal, "status": "none", "objective": ""}), encoding="utf8")
     assert raw_request(port, "GET", path + "/backup")[0] == 200
     goal_file.write_text(json.dumps(goal), encoding="utf8")
+    if large:
+        from test_conversation_groups_runtime import records
+        event = next(e for e in records(source)[0] if e["kind"] == 2 and not e["agent_depth"])
+        with (original / "ui-events.jsonl").open("wb") as stream:
+            for i in range(1, 2901):
+                row = dict(event, event_id=i, source_event_id=i, text=f"step {i} " + "x"*6100)
+                stream.write(json.dumps(row).encode() + b"\n")
     status, _, data = raw_request(port, "GET", path + "/backup")
     assert status == 200, data[:512]
     manifest = json.loads(data)
     assert manifest["export_schema"] == 2 and manifest["restore_ready"] is False
     before = inventory(original)
+    if large:
+        import base64, gzip
+        ui = next(item for item in manifest["files"] if item["path"] == "ui-events.jsonl")
+        assert ui["encoding"] == "gzip+base64" and ui["bytes"] > 16*1024**2
+        assert gzip.decompress(base64.b64decode(ui["data"])) == before[ui["path"]]
+        print("archive bytes",len(data),"history",ui["bytes"],"encoded",len(ui["data"]))
+        assert len(ui["data"]) < ui["bytes"]
     upload = "/api/v1/session-backups/uploads/" + "e" * 32
     digest = hashlib.sha256(data).hexdigest()
     assert request(port, "POST", "/api/v1/session-backups/uploads", {
@@ -108,6 +122,9 @@ def restore(port, home):
         if name in before:
             assert actual[name] == before[name]
     assert json.loads(actual["queue.json"])["items"][0]["state"] == "staged"
+    if large:
+        rows = actual["ui-events.jsonl"].splitlines()
+        assert len(rows) == 2900 and json.loads(rows[-1])["session_id"] == target_id
     copied = json.loads(actual["goal.json"])
     for key in ("objective", "criteria", "evidence", "next_step", "rounds", "tokens", "token_budget"):
         assert copied[key] == goal[key]
@@ -129,7 +146,9 @@ def restore(port, home):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packed", type=Path, required=True)
-    packed = parser.parse_args().packed.resolve()
+    parser.add_argument("--large-history", action="store_true")
+    args = parser.parse_args()
+    packed = args.packed.resolve()
     with tempfile.TemporaryDirectory(prefix="packed-restore-", dir=ROOT / ".build") as raw:
         base = Path(raw)
         first_site, first_port = site(base, "first", packed)
@@ -141,7 +160,7 @@ def main():
         try:
             assert wait_bootstrap(first, first_port, first_site / "packed.log")[1]["data"]["ready"]
             assert not (first_site / "app").exists() and not (first_site / "src").exists()
-            target_id, actual = restore(first_port, home)
+            target_id, actual = restore(first_port, home, large=args.large_history)
             stop(first)
             second = start(second_site, packed, home, env)
             assert wait_bootstrap(second, second_port, second_site / "packed.log")[1]["data"]["ready"]

@@ -6,8 +6,8 @@
 #define MDO_HOME_RESTORE_DIR ".mdo-session-restore"
 #define MDO_HOME_RESTORE_GC ".mdo-session-restore-cleanup"
 #define MDO_HOME_RESTORE_RECORD_BYTES 2048u
-#define MDO_HOME_RESTORE_NODES 4096u
-#define MDO_HOME_RESTORE_BYTES (64u * 1024u * 1024u)
+#define MDO_HOME_RESTORE_NODES MDO_SESSION_PORTABLE_NODES
+#define MDO_HOME_RESTORE_BYTES MDO_SESSION_PORTABLE_BYTES
 
 typedef struct MdoHomeRestoreRecord {
     char Project[65], Session[33], Name[41];
@@ -207,7 +207,7 @@ static bool MdoHomeRestoreTree(cstr Base, cstr Relative, unsigned Depth,
     if ( Info.Type == XFILE_TYPE_FILE ) {
         if ( (Info.Available & XFILE_INFO_SIZE) == 0u || Info.Size > Limit ||
              Info.Size > MDO_HOME_RESTORE_BYTES - Budget->Bytes ) return false;
-        if ( ++Budget->Files > 1024u ) return false;
+        if ( ++Budget->Files > MDO_SESSION_PORTABLE_FILES ) return false;
         Budget->Bytes += Info.Size;
         return !Remove || (xrtRootStat(g_MdoHome.Root, Path, false, &Current) &&
             MdoHomePurgeSame(&Current, &Info) && xrtRootRemove(g_MdoHome.Root, Path));

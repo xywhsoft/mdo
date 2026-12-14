@@ -12,7 +12,7 @@
 #include "backup_internal.h"
 #include "sidecars/goal.h"
 
-#define MDO_BACKUP_SCAN_NODES 4096u
+#define MDO_BACKUP_SCAN_NODES MDO_SESSION_PORTABLE_NODES
 #define MDO_BACKUP_READ_CHUNK 65536u
 #define MDO_BACKUP_EVENT_BYTES (96u * 1024u)
 
@@ -676,6 +676,63 @@ static bool MdoBackupString(xvalue* Object, const char* Key, const char* Value)
     return MdoBackupSet(Object, Key, xrtValueString(xrtStrView(Value)));
 }
 
+typedef struct MdoBackupBuffer {
+    char* Data;
+    size_t Used, Capacity, Limit;
+} MdoBackupBuffer;
+
+static bool MdoBackupReserve(MdoBackupBuffer* Buf, size_t Extra)
+{
+    if (Extra > Buf->Limit - Buf->Used) return false;
+    size_t Need = Buf->Used + Extra;
+    if (Need <= Buf->Capacity) return true;
+    size_t Cap = Buf->Capacity ? Buf->Capacity : 65536u;
+    while (Cap < Need) Cap += Cap / 2u;
+    if (Cap > Buf->Limit) Cap = Buf->Limit;
+    char* Data = (char*)xrtRealloc(Buf->Data, Cap + 1u);
+    if (!Data) return false;
+    Buf->Data = Data;
+    Buf->Capacity = Cap;
+    return true;
+}
+
+static bool MdoBackupCompressed(xbytesview Part, ptr User)
+{
+    MdoBackupBuffer* Buf = (MdoBackupBuffer*)User;
+    if (!MdoBackupReserve(Buf, Part.Size)) return false;
+    if (Part.Size) memcpy(Buf->Data + Buf->Used, Part.Data, Part.Size);
+    Buf->Used += Part.Size;
+    return true;
+}
+
+/* Only the active file needs compression scratch. Never reserve the size of
+ * the expanded history as a base64 output buffer. Stored checksums and size
+ * declarations continue to describe exact uncompressed file bytes. */
+static bool MdoBackupCompress(const MdoBackupOwnedFile* File, MdoBackupBuffer* Out,
+    const MdoSessionBackupLimits* Budget)
+{
+    xdeflateconfig Config;
+    xrtDeflateConfigInit(&Config);
+    Config.Format = XDEFLATE_GZIP;
+    Config.Level = 1;
+    Config.OutputLimit = Out->Limit;
+    xdeflate* Stream = xrtDeflateCreate(&Config);
+    if (!Stream) return false;
+    bool Ok = true;
+    for (size_t i=0; Ok && i<File->Bytes;) {
+        size_t N = File->Bytes-i;
+        if (N > 65536u) N = 65536u;
+        Ok = !MdoDeadlineExpired(Budget->Deadline) && xrtDeflateWrite(Stream,
+            (xbytesview){ (const uint8*)File->Data+i, N },
+            i+N == File->Bytes ? XDEFLATE_FLUSH_FINISH : XDEFLATE_FLUSH_NONE,
+            MdoBackupCompressed, Out);
+        i += N;
+    }
+    Ok = Ok && xrtDeflateDone(Stream);
+    xrtDeflateDestroy(Stream);
+    return Ok;
+}
+
 /* A small manifest is stringified once. File payloads are written directly into
  * the final allocation, avoiding a second base64-sized value tree. Paths are
  * whitelisted ASCII, so this manual JSON fragment needs no arbitrary escaping. */
@@ -687,8 +744,8 @@ str MdoSessionBackupEncode(const MdoSessionBackup* Backup,
     xvalue* Root = NULL;
     xvalue* Absent = NULL;
     char* Manifest = NULL;
-    char* Output = NULL;
-    size_t ManifestBytes = 0u, Total, Used, i;
+    MdoBackupBuffer Output = {0}, Scratch = {0};
+    size_t ManifestBytes = 0u, i;
     bool Ok = false;
     xworkErrorInit(Error);
     if ( Size != NULL ) *Size = 0u;
@@ -732,50 +789,64 @@ str MdoSessionBackupEncode(const MdoSessionBackup* Backup,
     if ( !MdoPathField(Root, "source_workspace", false) ) goto memory;
     Manifest = xrtJsonStringify(Root, false, &ManifestBytes);
     if ( Manifest == NULL || ManifestBytes == 0u || Manifest[ManifestBytes - 1u] != '}' ) goto memory;
-    /* Header + each bounded path/hash/length/encoding fragment + encoded bytes
-     * + tail. Budget is checked before allocating the expanded JSON. */
-    Total = ManifestBytes + 16u;
-    for ( i = 0u; i < Backup->Count; ++i ) {
-        size_t Encoded, Extra = strlen(Backup->Files[i].Path) + 192u;
-        if ( Backup->Files[i].Bytes > Budget.FileBytes ||
-             !xrtBase64Encode(Backup->Files[i].Data, Backup->Files[i].Bytes, NULL, 0u, &Encoded, NULL) ||
-             Total > Budget.DocumentBytes || Extra > Budget.DocumentBytes - Total ||
-             Encoded > Budget.DocumentBytes - Total - Extra ) goto limit;
-        Total += Extra + Encoded;
-    }
-    if ( Total > Budget.DocumentBytes ) goto limit;
-    Output = (char*)xrtMalloc(Total + 1u);
-    if ( Output == NULL ) goto memory;
-    memcpy(Output, Manifest, ManifestBytes - 1u); Used = ManifestBytes - 1u;
-    memcpy(Output + Used, ",\"files\":[", 10u); Used += 10u;
+    Output.Limit = Budget.DocumentBytes;
+    if (ManifestBytes + 12u > Output.Limit) goto limit;
+    if (!MdoBackupReserve(&Output, ManifestBytes + 12u)) goto memory;
+    memcpy(Output.Data, Manifest, ManifestBytes - 1u);
+    Output.Used = ManifestBytes - 1u;
+    memcpy(Output.Data + Output.Used, ",\"files\":[", 10u); Output.Used += 10u;
     for ( i = 0u; i < Backup->Count; ++i ) {
         const MdoBackupOwnedFile* File = &Backup->Files[i];
         static const char Hex[] = "0123456789abcdef";
-        uint8 Digest[XRT_SHA256_SIZE]; char Hash[65];
-        size_t j, Encoded;
-        int Written;
-        if ( !MdoBackupTime(&Budget, Error) ) goto done;
-        if ( !xrtSha256(File->Data, File->Bytes, Digest) ) {
-            (void)MdoBackupError(Error, XWORK_ERROR_IO, "cannot hash session backup file", File->Path);
+        uint8 Digest[XRT_SHA256_SIZE]; char Hash[65], Header[MDO_SESSION_BACKUP_PATH_CAPACITY + 192u];
+        if (File->Bytes > Budget.FileBytes) goto limit;
+        if (!MdoBackupTime(&Budget, Error)) goto done;
+        if (!xrtSha256(File->Data, File->Bytes, Digest)) {
+            MdoBackupError(Error, XWORK_ERROR_IO, "cannot hash session backup file", File->Path);
             goto done;
         }
-        for ( j = 0u; j < sizeof(Digest); ++j ) {
-            Hash[j * 2u] = Hex[Digest[j] >> 4u]; Hash[j * 2u + 1u] = Hex[Digest[j] & 15u];
+        for (size_t j=0; j<sizeof(Digest); ++j) {
+            Hash[j*2u] = Hex[Digest[j] >> 4u]; Hash[j*2u+1u] = Hex[Digest[j] & 15u];
         }
-        Hash[64] = '\0';
-        Written = snprintf(Output + Used, Total + 1u - Used,
-            "%s{\"path\":\"%s\",\"bytes\":%llu,\"sha256\":\"%s\",\"encoding\":\"base64\",\"data\":\"",
-            i != 0u ? "," : "", File->Path, (unsigned long long)File->Bytes, Hash);
-        if ( Written <= 0 || (size_t)Written >= Total + 1u - Used ) goto limit;
-        Used += (size_t)Written;
-        if ( !xrtBase64Encode(File->Data, File->Bytes, Output + Used,
-                Total + 1u - Used, &Encoded, NULL) ) goto memory;
-        Used += Encoded;
-        memcpy(Output + Used, "\"}", 2u); Used += 2u;
+        Hash[64] = 0;
+        const char* Data = File->Data;
+        size_t SizeRaw = File->Bytes;
+        const char* Encoding = "base64";
+        if (SizeRaw >= 1024u*1024u && (Backup->Bytes > 16u*1024u*1024u) &&
+            (!strcmp(File->Path,"snapshot.json") || !strcmp(File->Path,"ui-events.jsonl") ||
+             !strcmp(File->Path,"journal.jsonl"))) {
+            Scratch.Used = 0;
+            Scratch.Limit = SizeRaw - 1u;
+            if (Scratch.Limit > Output.Limit - Output.Used) Scratch.Limit = Output.Limit - Output.Used;
+            if (!Scratch.Limit) goto limit;
+            if (MdoBackupCompress(File, &Scratch, &Budget)) {
+                Encoding = "gzip+base64"; Data = Scratch.Data; SizeRaw = Scratch.Used;
+            } else {
+                xrtClearError();
+                if (!MdoBackupTime(&Budget, Error)) goto done;
+            }
+        }
+        int Written = snprintf(Header, sizeof(Header),
+            "%s{\"path\":\"%s\",\"bytes\":%llu,\"sha256\":\"%s\",\"encoding\":\"%s\",\"data\":\"",
+            i ? "," : "", File->Path, (unsigned long long)File->Bytes, Hash, Encoding);
+        size_t Encoded = ((SizeRaw + 2u) / 3u)*4u;
+        if (Written <= 0 || (size_t)Written >= sizeof(Header) ||
+            (size_t)Written + Encoded + 5u > Output.Limit - Output.Used) goto limit;
+        if (!MdoBackupReserve(&Output, Written + Encoded + 5u)) goto memory;
+        memcpy(Output.Data + Output.Used, Header, Written); Output.Used += Written;
+        for (size_t Offset=0; Offset<SizeRaw;) {
+            size_t N = SizeRaw - Offset, Count = 0;
+            if (N > 49152u) N = 49152u; /* whole base64 triples */
+            if (!MdoBackupTime(&Budget, Error)) goto done;
+            if (!xrtBase64Encode(Data+Offset, N, Output.Data + Output.Used,
+                Output.Capacity - Output.Used, &Count, NULL)) goto memory;
+            Offset += N; Output.Used += Count;
+        }
+        memcpy(Output.Data + Output.Used, "\"}", 2u); Output.Used += 2u;
     }
-    memcpy(Output + Used, "]}\n", 3u); Used += 3u; Output[Used] = '\0';
-    if ( !MdoBackupTime(&Budget, Error) ) goto done;
-    *Size = Used; Ok = true;
+    memcpy(Output.Data + Output.Used, "]}\n", 3u); Output.Used += 3u; Output.Data[Output.Used] = 0;
+    if (!MdoBackupTime(&Budget, Error)) goto done;
+    *Size = Output.Used; Ok = true;
     goto done;
 limit:
     (void)MdoBackupError(Error, XWORK_ERROR_LIMIT, "session backup document budget exceeded", NULL);
@@ -784,6 +855,7 @@ memory:
     (void)MdoBackupError(Error, XWORK_ERROR_OUT_OF_MEMORY, "cannot encode session backup", NULL);
 done:
     xrtValueRelease(Absent); xrtValueRelease(Root); xrtFree(Manifest);
-    if ( !Ok ) { xrtFree(Output); Output = NULL; }
-    return Output;
+    xrtFree(Scratch.Data);
+    if (!Ok) { xrtFree(Output.Data); return NULL; }
+    return Output.Data;
 }
