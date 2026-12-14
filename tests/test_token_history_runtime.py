@@ -54,7 +54,7 @@ void ServiceInit(XS_HostInfo* Host)
     xrtValueRelease(Role.Configuration);
     xllm_request Batch;
     if(!xllmRequestAddTool(&Ledger,"read","Read file","{}",false) ||
-       !MdoAgentsPrepareCopy(&Ledger,&Batch,4))Ok=false;
+       !MdoAgentsPrepareCopy(&Ledger,&Batch,4,true))Ok=false;
     else {
         Ok=Ok&&strstr(Batch.pTools[0].sDescription,"up to 4 read calls")&&
             !strcmp(Ledger.pTools[0].sDescription,"Read file");
@@ -80,6 +80,28 @@ void ServiceInit(XS_HostInfo* Host)
         strstr(Pages.pMessages[5].sContent,"2: changed")&&!strstr(Pages.pMessages[5].sContent,"3: HEAD-")&&
         strstr(Pages.pMessages[7].sContent,"3: HEAD-")&&strstr(Pages.pMessages[9].sContent,"3: HEAD-");
     xllmRequestUnit(&Pages);
+    char Large[5200];memset(Large,' ',5000);strcpy(Large+5000,"{}");
+    xllm_request Schemas,ToolView;
+    xllmRequestInit(&Schemas);
+    xllmRequestAddTool(&Schemas,"tools","Find","{}",false);
+    xllmRequestAddTool(&Schemas,"mcp__qa__large","QA",Large,false);
+    xllmRequestAddTool(&Schemas,"load","Load","{}",false);
+    xllmRequestAddTool(&Schemas,"mcp__qa__small","Small","{}",false);
+    Ok=Ok&&MdoAgentsPrepareCopy(&Schemas,&ToolView,0,true);
+    if(Ok){
+        Ok=ToolView.iToolCount==3&&!strcmp(ToolView.pTools[0].sName,"load")&&
+            !strcmp(ToolView.pTools[2].sName,"mcp__qa__small");
+        xllmRequestUnit(&ToolView);
+    }
+    char* Report=xrtFormat("loaded=mcp__qa__large\nserver=qa\nremote_tool=large\ninput_schema=%s",Large);
+    if(Ok&&AddBatch(&Schemas,45,"load",Report)&&MdoAgentsPrepareCopy(&Schemas,&ToolView,0,true)){
+        MdoAgentsSchemaReceipts(&ToolView);
+        Ok=ToolView.iToolCount==4&&!strcmp(ToolView.pTools[2].sName,"mcp__qa__large")&&
+            !strcmp(ToolView.pMessages[1].sContent,"loaded=mcp__qa__large\nserver=qa\nremote_tool=large")&&
+            strstr(Schemas.pMessages[1].sContent,"input_schema=");
+        xllmRequestUnit(&ToolView);
+    }else Ok=false;
+    xrtFree(Report);xllmRequestUnit(&Schemas);
     printf("history=%d reduced=%u\n",Ok,Reduced);
     xllmRequestUnit(&View);xllmRequestUnit(&Ledger);
     printf("probe_done=1\n");

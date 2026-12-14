@@ -188,7 +188,63 @@ static uint32 MdoAgentsReadBatch(const MdoAgentOwner* Owner,const MdoAgentInstan
     return Owner->ReadBatchWidth;
 }
 
-static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch)
+/* Discovery tools are always retained. The active ledger, including load
+ * receipts, is authoritative after restart. Never filter a forced tool or
+ * the catalog used for execution, permissions and dependency resolution. */
+static bool MdoAgentsMcpReferenced(const xllm_request* Source,const char* Name)
+{
+    const xllm_message* Batch=NULL;
+    size_t N=strlen(Name);
+    for(size_t I=0;I<Source->iMessageCount;I++){
+        const xllm_message* M=&Source->pMessages[I];
+        if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
+        if(M->eRole==XLLM_ROLE_USER && M->sContent && strstr(M->sContent,Name))return true;
+        for(size_t J=0;J<M->iToolCallCount;J++)
+            if(M->pToolCalls[J].sName && !strcmp(M->pToolCalls[J].sName,Name))return true;
+        if(M->eRole!=XLLM_ROLE_TOOL || !M->sContent || strncmp(M->sContent,"loaded=",7))continue;
+        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
+        if(Call && !strcmp(Call->sName,"load") && !strncmp(M->sContent+7,Name,N) &&
+           (M->sContent[7+N]=='\n' || M->sContent[7+N]==0))return true;
+    }
+    return false;
+}
+
+static int MdoAgentsSchemaOrder(const void* Left,const void* Right)
+{
+    const xllm_tool* A=Left;
+    const xllm_tool* B=Right;
+    bool DynamicA=!strncmp(A->sName,"mcp__",5),DynamicB=!strncmp(B->sName,"mcp__",5);
+    if(DynamicA!=DynamicB)return DynamicA?1:-1;
+    return strcmp(A->sName,B->sName);
+}
+
+static void MdoAgentsSchemaReceipts(xllm_request* Copy)
+{
+    const xllm_message* Batch=NULL;
+    for(size_t I=0;I<Copy->iMessageCount;I++){
+        xllm_message* M=&Copy->pMessages[I];
+        if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
+        if((Copy->pbMessageBorrowed && Copy->pbMessageBorrowed[I]) ||
+           M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || M->sNative || !M->sContent ||
+           strncmp(M->sContent,"loaded=mcp__",12))continue;
+        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
+        if(!Call || strcmp(Call->sName,"load"))continue;
+        const char* End=strchr(M->sContent,'\n');
+        const char* Schema=strstr(M->sContent,"\ninput_schema=");
+        if(!End || !Schema)continue;
+        for(size_t J=0;J<Copy->iToolCount;J++){
+            const xllm_tool* T=&Copy->pTools[J];
+            if(strlen(T->sName)!=(size_t)(End-M->sContent-7) ||
+               strncmp(T->sName,M->sContent+7,strlen(T->sName)) ||
+               !T->sParametersJson || strcmp(T->sParametersJson,Schema+14))continue;
+            char* Receipt=xrtStrDupN(M->sContent,Schema-M->sContent);
+            if(Receipt)(void)xllmMessageSetContent(M,Receipt);
+            xrtFree(Receipt);break;
+        }
+    }
+}
+
+static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,bool PlanTools)
 {
     *Copy=*Source;Copy->pMessages=NULL;Copy->iMessageCount=Copy->iMessageCap=0;
     Copy->pTools=NULL;Copy->iToolCount=Copy->iToolCap=0;
@@ -201,8 +257,18 @@ static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,u
         (Source->sStop&&!xllmRequestSetStop(Copy,Source->sStop)) ||
         (Source->sExtraBodyJson&&!xllmRequestSetExtraBody(Copy,Source->sExtraBodyJson)))return false;
     for(size_t I=0;I<Source->iMessageCount;I++)if(!xllmRequestAddMessage(Copy,&Source->pMessages[I]))return false;
+    bool Discover=false,Load=false;
+    if(PlanTools && Source->eToolChoice==XLLM_TOOL_CHOICE_AUTO){
+        for(size_t I=0;I<Source->iToolCount;I++){
+            if(!strcmp(Source->pTools[I].sName,"tools"))Discover=true;
+            if(!strcmp(Source->pTools[I].sName,"load"))Load=true;
+        }
+    }
     for(size_t I=0;I<Source->iToolCount;I++){
         const xllm_tool* Tool=&Source->pTools[I];
+        if(Discover && Load && !strncmp(Tool->sName,"mcp__",5) &&
+           Tool->sParametersJson && strlen(Tool->sParametersJson)>4096u &&
+           !MdoAgentsMcpReferenced(Source,Tool->sName))continue;
         /* Pin this guidance to the existing read schema. The native batch
          * executor still approves and records each call independently. */
         char* Hint=NULL;
@@ -215,11 +281,13 @@ static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,u
         xrtFree(Hint);
         if(!Added)return false;
     }
+    if(PlanTools && Copy->iToolCount>1)
+        qsort(Copy->pTools,Copy->iToolCount,sizeof(*Copy->pTools),MdoAgentsSchemaOrder);
     return true;
 }
 static bool MdoAgentsRequestCopy(const xllm_request* Source,xllm_request* Copy)
 {
-    return MdoAgentsPrepareCopy(Source,Copy,0);
+    return MdoAgentsPrepareCopy(Source,Copy,0,false);
 }
 static bool MdoAgentsRequestContext(MdoAgentInstance* Instance,xllm_request* Request,xwork_error* Error)
 {
@@ -390,7 +458,9 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         }
         xllm_request Copy;uint32 PrepareAttempt=0;
         uint32 ReadBatch=MdoAgentsReadBatch(Owner,Instance,Native->pRequest);
-        while(!MdoAgentsPrepareCopy(Native->pRequest,&Copy,ReadBatch)){
+        const xvalue* ModelOptions=MdoAgentConfigGet(Instance->Configuration,"model_options");
+        bool PlanTools=!MdoAgentConfigText(ModelOptions,"tool_choice") && !Instance->Definition.HasDriver;
+        while(!MdoAgentsPrepareCopy(Native->pRequest,&Copy,ReadBatch,PlanTools)){
             xllmRequestUnit(&Copy);MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot copy the role request");
             if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
         }
@@ -444,6 +514,9 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             }
         }
         xworkToolCatalogRelease(Catalog);
+        /* A role may remove or replace a schema. Only collapse the exact
+         * receipt when the final owned request still contains that schema. */
+        if(PlanTools)MdoAgentsSchemaReceipts(Native->pRequest);
         xvalue* Preview=NULL;PrepareAttempt=0;
         MdoModelInputEstimate Estimate;
         while(!(Preview=MdoAgentsMeasuredPreview(Native->pRequest,&Estimate))){
