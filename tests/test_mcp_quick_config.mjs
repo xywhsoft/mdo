@@ -32,3 +32,17 @@ test("stdio preserves argv and reports unsupported input on the affected entry",
   assert.equal(draft.secrets["env-1"], "fixture-token");
   assert.equal(mcpConnectionDraft("Old", { type: "sse", url: "https://example.invalid/events" }, "old").transport, "sse");
 });
+
+test("advanced protocol pin survives JSON import while ambiguous or mismatched pins fail early", () => {
+  const config = fields => mcpConnectionDraft("fixture", fields, "fixture").template.variants[0].config;
+  assert.equal(config({ command: "local" }).protocol_version, "auto");
+  for (const key of ["protocolVersion", "protocol_version"]) {
+    const raw = JSON.stringify({ mcpServers: { demo: { command: "local", [key]: "2026-07-28" } } });
+    const [entry] = parseMcpConnectionImport(raw);
+    assert.equal(config(entry.source).protocol_version, "2026-07-28");
+  }
+  assert.throws(() => config({ command: "local", protocolVersion: "latest" }));
+  assert.throws(() => config({ command: "local", protocolVersion: "auto", protocol_version: "2025-06-18" }));
+  assert.throws(() => config({ url: "http://localhost/sse", protocolVersion: "2026-07-28" }));
+  assert.equal(config({ url: "http://localhost/sse", protocolVersion: "2024-11-05" }).protocol_version, "2024-11-05");
+});

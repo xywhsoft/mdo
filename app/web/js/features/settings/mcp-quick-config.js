@@ -29,10 +29,14 @@ export function mcpEndpoint(address, allowLan = false) {
   return url;
 }
 
+export const protocolRevisions = Object.freeze([
+  "auto", "2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05",
+]);
+
 export function mcpConnectionDraft(name, source, id, variables = {}, envFile, allowLan = false) {
   source = normalizeMcpSource(source, variables, envFile);
   if (!object(source)) throw Error(t("mcpQuick.objectRequired", {}, "服务配置必须是 JSON 对象。"));
-  const unknown = Object.keys(source).find(key => !["name", "type", "url", "command", "args", "cwd", "headers", "env", "timeoutMs", "startupMs", "requestMs", "enabled_tools", "disabled_tools", "oauth", "auth"].includes(key));
+  const unknown = Object.keys(source).find(key => !["name", "type", "url", "command", "args", "cwd", "headers", "env", "timeoutMs", "startupMs", "requestMs", "protocolVersion", "protocol_version", "enabled_tools", "disabled_tools", "oauth", "auth"].includes(key));
   if (unknown) throw Error(t("mcpQuick.unknownField", { field: unknown }, "不支持配置项 {field}。"));
   const http = Object.hasOwn(source, "url");
   if (http === Object.hasOwn(source, "command") ||
@@ -119,6 +123,14 @@ export function mcpConnectionDraft(name, source, id, variables = {}, envFile, al
     template.variants[0].label = t("mcpQuick.localProgram", {}, "本地程序");
     if (source.cwd) config.transport.working_directory = input("working-directory", source.cwd, t("mcpQuick.workingDirectory", {}, "工作目录"));
     config.security.default_effects = ["process"];
+  }
+  const revisions = ["protocolVersion", "protocol_version"].filter(key => Object.hasOwn(source, key));
+  if (revisions.length) {
+    const value = source[revisions[0]];
+    if (!protocolRevisions.includes(value) || revisions.some(key => source[key] !== value) ||
+        (config.transport.type === "sse" && !["auto", "2024-11-05"].includes(value)))
+      throw Error(t("mcpQuick.invalidRevision"));
+    config.protocol_version = value;
   }
   if (source.timeoutMs !== undefined) {
     if (!Number.isInteger(source.timeoutMs) || source.timeoutMs < 100 || source.timeoutMs > 300000)

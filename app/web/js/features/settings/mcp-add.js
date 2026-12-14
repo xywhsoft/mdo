@@ -5,7 +5,7 @@ import { openLayer } from "../../components/layers.js";
 import { element, errorMessage } from "../../utils/dom.js";
 import { directoryManifest, directoryPath, readDirectoryEntry, saveDirectory } from "./directory-documents.js";
 import { parseMcpEnv } from "./mcp-import.js";
-import { mcpConnectionDraft, parseMcpConnectionImport } from "./mcp-quick-config.js";
+import { mcpConnectionDraft, parseMcpConnectionImport, protocolRevisions } from "./mcp-quick-config.js";
 
 const label = (key, fallback, args = {}) => uiMessage(`mcpQuick.${key}`, args, fallback);
 const target = () => targetState().selected?.id || "local";
@@ -116,6 +116,9 @@ export function createMcpAdd({ onChange, onStore }) {
       const protocol = http ? field(advanced, label("connectionType", "连接方式"), {}, "select") : null;
       if (http) for (const [value, text] of [["", label("auto", "自动识别")], ["http", "Streamable HTTP"], ["sse", "SSE"]])
         protocol.append(element("option", { text, attrs: { value } }));
+      const revision = field(advanced, label("revision", "MCP 协议版本"), {}, "select");
+      for (const value of protocolRevisions)
+        revision.append(element("option", { text: value === "auto" ? label("auto", "自动识别") : value, attrs: { value } }));
       const startup = field(advanced, label("startup", "启动超时（秒）"), { type: "number", min: "0.1", max: "300", step: "0.1", placeholder: "60" });
       const timeout = field(advanced, label("toolTimeout", "工具调用超时（秒）"), { type: "number", min: "0.1", max: "600", step: "0.1", placeholder: "120" });
       const lan = http ? field(advanced, label("lanOptIn", "允许内网明文 HTTP（仅私有 IPv4，不发送凭据，请确保网络可信）"), { type: "checkbox" }) : null;
@@ -137,6 +140,7 @@ export function createMcpAdd({ onChange, onStore }) {
           cwd: cwd.value || undefined, env: pairs
         };
         if (http && protocol.value) source.type = protocol.value;
+        if (revision.value && revision.value !== "auto") source.protocolVersion = revision.value;
         if (startup.value) source.startup_timeout_sec = Number(startup.value);
         if (timeout.value) source.tool_timeout_sec = Number(timeout.value);
         return [{ name: name.value, source, allowLan: lan?.checked }];
@@ -173,7 +177,7 @@ export function createMcpAdd({ onChange, onStore }) {
           const cfg = entry.template.variants[0].config;
           row.append(element("small", { text: destination }),
             element("small", { text: label("preview", "{transport} · 启动 {start} 秒 · 调用 {call} 秒", {
-              transport: entry.transport, start: cfg.startup_timeout_ms / 1000, call: cfg.request_timeout_ms / 1000 }) }));
+              transport: entry.transport + (cfg.protocol_version === "auto" ? "" : " · " + cfg.protocol_version), start: cfg.startup_timeout_ms / 1000, call: cfg.request_timeout_ms / 1000 }) }));
           if (entry.transport === "stdio" && cfg.transport.arguments.length)
             row.append(element("small", { text: label("argumentsCount", "启动参数共 {count} 项，请核对原始命令后再保存。", { count: cfg.transport.arguments.length }) }));
         }

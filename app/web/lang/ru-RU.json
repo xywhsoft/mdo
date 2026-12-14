@@ -1,4 +1,6 @@
 {
+  "mcpQuick.revision": "Версия протокола MCP",
+  "mcpQuick.invalidRevision": "Версия не поддерживается или задана неоднозначно. Для SSE выберите авто или 2024-11-05.",
   "modelSetup.probeDescriptors": "Ошибка подготовки инструментов",
   "modelSetup.probeReply": "Ошибка потокового ответа",
   "modelSetup.probeCall": "Не получен корректный вызов инструмента",

@@ -155,6 +155,9 @@ New connections default to `auto`. The client probes `server/discover` for
 `2026-07-28` and uses `initialize` when an older peer rejects discovery.
 Supported initialization revisions are `2025-11-25`, `2025-06-18`,
 `2025-03-26` and `2024-11-05`. The server selects the supported revision.
+The advanced connection form accepts an explicit revision. Quick JSON imports
+accept either `protocolVersion` or `protocol_version`. When both appear they
+must agree. Legacy SSE accepts `auto` or `2024-11-05`.
 Explicit versions select the corresponding codec. An explicit codec does not
 silently downgrade to another codec on authentication failure. The modern
 codec takes cache metadata from the server. The actual transport and negotiated

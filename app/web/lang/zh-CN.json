@@ -1,4 +1,6 @@
 {
+  "mcpQuick.revision": "MCP 协议版本",
+  "mcpQuick.invalidRevision": "协议版本不支持或配置冲突。旧版 SSE 请选择自动识别或 2024-11-05。",
   "modelSetup.probeDescriptors": "准备工具定义失败",
   "modelSetup.probeReply": "流式回复未通过",
   "modelSetup.probeCall": "未收到有效的工具调用",

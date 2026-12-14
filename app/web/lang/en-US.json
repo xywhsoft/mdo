@@ -1,4 +1,6 @@
 {
+  "mcpQuick.revision": "MCP protocol revision",
+  "mcpQuick.invalidRevision": "Unsupported or conflicting revisions. For legacy SSE choose automatic or 2024-11-05.",
   "modelSetup.probeDescriptors": "Tool setup failed",
   "modelSetup.probeReply": "Streaming reply failed",
   "modelSetup.probeCall": "No valid tool call received",
