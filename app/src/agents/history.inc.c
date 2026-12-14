@@ -66,6 +66,103 @@ static void MdoHistoryWorkingSet(xllm_request* Request,uint64 Budget)
     }
 }
 
+/* A baseline is a complete, unmodified read still visible in THIS request.
+ * No process cache, disk freshness assumptions or skipped permission checks.
+ * Partial reads, artifacts, rich results and unknown arguments stay verbatim. */
+typedef struct MdoReadVersion {
+    const char* Arguments;
+    const char* Text;
+    const char* CallId;
+} MdoReadVersion;
+
+static const char* MdoHistoryReadBody(const char* Text)
+{
+    if(!Text || strncmp(Text,"file: ",6) || strstr(Text,"older tool output pruned"))return NULL;
+    const char* Body=strchr(Text,'\n');
+    size_t N=strlen(Text);
+    static const char End[]="; eof=true]\n";
+    if(!Body || N<512u || strcmp(Text+N-(sizeof(End)-1),End) || strncmp(Body+1,"1: ",3))return NULL;
+    return Body+1;
+}
+
+/* Reuse unchanged numbered lines from a full version. If the common
+ * suffix begins inside a line, include that whole line in the replacement.
+ * The footer remains visible even for insertions/deletions. */
+static bool MdoHistoryReadDelta(xllm_message* M,const MdoReadVersion* Base)
+{
+    const char* Text=M->sContent;
+    const char* Now=MdoHistoryReadBody(Text);
+    const char* Was=MdoHistoryReadBody(Base->Text);
+    if(!Now || !Was)return false;
+    size_t N=strlen(Now),Old=strlen(Was),First=0,End=N;
+    if(!strcmp(Was,Now)){
+        End=0;
+    }else{
+        size_t I=0;
+        while(I<N && I<Old && Now[I]==Was[I]){
+            if(Now[I++]=='\n')First=I;
+        }
+        size_t Matching=0;
+        while(Matching<N-First && Matching<Old-First &&
+              Now[N-Matching-1]==Was[Old-Matching-1])++Matching;
+        /* Equal numbered suffix lines can only be shared if neither file
+         * changed line count. Preserve the EOF marker in all other cases. */
+        const char* Last=strrchr(Now,'[');
+        if(Last && Matching>(size_t)(Now+N-Last)+1u){
+            size_t At=N-Matching;
+            while(At<N && At && Now[At-1]!='\n')++At;
+            size_t Other=Old-(N-At);
+            if(At>First && At<N && Other && Was[Other-1]=='\n' &&
+               Now[At]>='0' && Now[At]<='9')End=At;
+        }
+        if(End<=First || End-First+192u>=N)return false;
+    }
+    char* Header=xrtStrDupN(Text,(size_t)(Now-Text));
+    char* Lines=End?xrtStrDupN(Now+First,End-First):NULL;
+    char* Delta=Header && (!End || Lines) ? xrtFormat(
+        End?"%s[Compared to full read call %s for this path: replacement lines below; other numbered lines unchanged.]\n%s":
+            "%s[Unchanged since full read call %s for this path; use its contents.]\n%s",
+        Header,Base->CallId,Lines?Lines:""):NULL;
+    bool Changed=Delta && strlen(Delta)<strlen(Text) && xllmMessageSetContent(M,Delta);
+    xrtFree(Header);xrtFree(Lines);xrtFree(Delta);
+    return Changed;
+}
+
+static void MdoHistoryReadVersions(xllm_request* Request)
+{
+    MdoReadVersion Versions[64];
+    size_t Size=0,Next=0;
+    const xllm_message* Batch=NULL;
+    for(size_t I=0;I<Request->iMessageCount;I++){
+        xllm_message* M=&Request->pMessages[I];
+        if(M->eRole!=XLLM_ROLE_TOOL){
+            Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
+            continue;
+        }
+        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
+        if(!Call || strcmp(Call->sName,"read") || !Call->sArgumentsJson ||
+           M->iPartCount || M->sNative || !MdoHistoryReadBody(M->sContent))continue;
+        const char* Args=Call->sArgumentsJson;
+        if(strlen(Args)>4096u || strlen(Call->sId)>128u ||
+           strspn(Call->sId,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")!=strlen(Call->sId))continue;
+        xvalue* Value=xrtJsonParse(xrtStrView(Args));
+        const char* Path=Value?MdoAgentConfigText(Value,"path"):NULL;
+        bool Plain=Path && xrtValueCount(Value)==1 && strncmp(Path,"@results/",9);
+        xrtValueRelease(Value);
+        if(!Plain)continue;
+        size_t Index=0;
+        while(Index<Size && strcmp(Args,Versions[Index].Arguments))++Index;
+        if(Index<Size && MdoHistoryReadDelta(M,&Versions[Index]))continue;
+        if(Index==Size){
+            if(Size<64)++Size;
+            else {Index=Next;Next=(Next+1)%64u;}
+        }
+        Versions[Index].Text=M->sContent;
+        Versions[Index].Arguments=Args;
+        Versions[Index].CallId=Call->sId;
+    }
+}
+
 static xllm_render_action MdoAgentsHistoryMessage(xllm_session* Session,uint64 Sequence,
     uint64 Turn,uint32 Flags,xllm_message* Message,void* Data)
 {

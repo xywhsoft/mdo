@@ -60,6 +60,26 @@ void ServiceInit(XS_HostInfo* Host)
             !strcmp(Ledger.pTools[0].sDescription,"Read file");
         xllmRequestUnit(&Batch);
     }
+    xllm_request Pages;
+    xllmRequestInit(&Pages);
+    for(unsigned I=0;I<5;I++){
+        char File[4096];
+        snprintf(File,sizeof(File),"file: source (3000 bytes)\n1: %s\n2: %s\n3: %s\n\n[complete: end of file at line 3; eof=true]\n",
+            "start",I==2?"changed":"original",Text);
+        char Key[20];snprintf(Key,sizeof(Key),"page_%u",I);
+        xllm_message Answer;xllmMessageInit(&Answer,XLLM_ROLE_ASSISTANT);
+        bool Added=xllmMessageAddToolCall(&Answer,Key,"read",I==3?"{\"path\":\"source\",\"offset\":0}":
+            I==4?"{\"path\":\"different\"}":"{\"path\":\"source\"}") &&
+            xllmRequestAddMessage(&Pages,&Answer)&&xllmRequestAddToolResult(&Pages,Key,File);
+        xllmMessageUnit(&Answer);
+        if(!Added){printf("fixture_error\nprobe_done=1\n");return;}
+    }
+    MdoHistoryReadVersions(&Pages);
+    Ok=Ok&&strstr(Pages.pMessages[1].sContent,"3: HEAD-")&&
+        strstr(Pages.pMessages[3].sContent,"Unchanged since full read call page_0")&&
+        strstr(Pages.pMessages[5].sContent,"2: changed")&&!strstr(Pages.pMessages[5].sContent,"3: HEAD-")&&
+        strstr(Pages.pMessages[7].sContent,"3: HEAD-")&&strstr(Pages.pMessages[9].sContent,"3: HEAD-");
+    xllmRequestUnit(&Pages);
     printf("history=%d reduced=%u\n",Ok,Reduced);
     xllmRequestUnit(&View);xllmRequestUnit(&Ledger);
     printf("probe_done=1\n");
