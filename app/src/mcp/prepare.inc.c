@@ -37,6 +37,8 @@ cstr MdoMcpErrorCode(const xwork_error* Error,
         return "mcp_io";
     }
     if ( Error->eCode == XWORK_ERROR_TOOL ) {
+        if (strstr(Message,"MCP SSE endpoint is missing or outside"))return "mcp_sse_endpoint";
+        if (strstr(Message,"startup noise limit"))return "mcp_stdio_preamble";
         if ( strcmp(Message, "MCP server selected an unsupported protocol version") == 0 ||
              strcmp(Message, "modern MCP server does not support the configured revision") == 0 )
             return "mcp_protocol_version";
@@ -262,6 +264,9 @@ static xvalue* McpConnectionActivation(const MdoMcpCatalog* Catalog,const MdoMcp
     const xvalue* Missing=xrtValueObjectGet(Row,XRT_STR_LITERAL("missing_inputs"));
     uint64 Interval=RetryAt?MdoDeadlineRemainingUs(RetryAt):0;
     bool Ok=Out&&McpDirectoryPut(Out,"state",State?State:"failed")&&McpDirectoryPut(Out,"error_code",Code?Code:"")&&
+        McpDirectoryPut(Out,"negotiated_protocol",Status.NegotiatedProtocol)&&
+        McpDirectoryPut(Out,"active_transport",Status.ActiveTransport)&&
+        xrtValueObjectSetNew(Out,XRT_STR_LITERAL("catalog_at_limit"),xrtValueBool(Status.CatalogAtLimit))&&
         McpDirectoryPut(Out,"activation_error",Message?Message:"")&&McpDirectoryPut(Out,"default_connection_id",Key?Key:"")&&
         (Missing?xrtValueObjectSet(Out,XRT_STR_LITERAL("missing_inputs"),Missing):xrtValueObjectSetNew(Out,XRT_STR_LITERAL("missing_inputs"),xrtValueArray()))&&
         xrtValueObjectSetNew(Out,XRT_STR_LITERAL("tool_count"),xrtValueUInt(Tools))&&

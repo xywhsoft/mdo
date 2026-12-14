@@ -74,8 +74,8 @@ export function createMcpAdd({ onChange, onStore }) {
         return;
       }
       if (mode.value === "json") {
-        const json = field(form, label("configuration", "MCP JSON 配置"), { rows: 8, maxlength: 131072 }, "textarea");
-        const file = field(form, label("jsonFile", "选择 JSON 文件"), { type: "file", accept: ".json,.jsonc,.toml,application/json" });
+        const json = field(form, label("configuration", "MCP 配置（JSON、JSONC 或 Codex TOML）"), { rows: 8, maxlength: 131072 }, "textarea");
+        const file = field(form, label("jsonFile", "选择配置文件"), { type: "file", accept: ".json,.jsonc,.toml,application/json" });
         file.addEventListener("change", async () => {
           const selected = file.files?.[0];
           if (!selected) return;
@@ -113,6 +113,11 @@ export function createMcpAdd({ onChange, onStore }) {
       const advanced = element("details", {}, [element("summary", { text: label("advanced", "高级设置") })]);
       const args = http ? null : field(form, label("arguments", "参数（每行一个，路径中的空格保留）"), { rows: 3 }, "textarea");
       const cwd = http ? null : field(advanced, label("workingDirectory", "工作目录"), { maxlength: 4096 });
+      const protocol = http ? field(advanced, label("connectionType", "连接方式"), {}, "select") : null;
+      if (http) for (const [value, text] of [["", label("auto", "自动识别")], ["http", "Streamable HTTP"], ["sse", "SSE"]])
+        protocol.append(element("option", { text, attrs: { value } }));
+      const startup = field(advanced, label("startup", "启动超时（秒）"), { type: "number", min: "0.1", max: "300", step: "0.1", placeholder: "60" });
+      const timeout = field(advanced, label("toolTimeout", "工具调用超时（秒）"), { type: "number", min: "0.1", max: "600", step: "0.1", placeholder: "120" });
       const lan = http ? field(advanced, label("lanOptIn", "允许内网明文 HTTP（仅私有 IPv4，不发送凭据，请确保网络可信）"), { type: "checkbox" }) : null;
       const token = http ? field(advanced, label("bearerToken", "API Key（Bearer）"), { type: "password", maxlength: 4096 }) : null;
       const vars = field(advanced, http ? label("headers", "请求头（JSON 对象）") : label("environment", "环境变量（JSON 对象）"), { rows: 3, maxlength: 65536 }, "textarea");
@@ -131,6 +136,9 @@ export function createMcpAdd({ onChange, onStore }) {
           command: address.value, args: args.value.replaceAll("\r\n", "\n").split("\n").filter(line => line !== ""),
           cwd: cwd.value || undefined, env: pairs
         };
+        if (http && protocol.value) source.type = protocol.value;
+        if (startup.value) source.startup_timeout_sec = Number(startup.value);
+        if (timeout.value) source.tool_timeout_sec = Number(timeout.value);
         return [{ name: name.value, source, allowLan: lan?.checked }];
       };
     }
@@ -162,7 +170,12 @@ export function createMcpAdd({ onChange, onStore }) {
         if (entry.template && !entry.saved && !entry.conflict) {
           // Show destination or executable before authorizing. Avoid showing URL query and secrets.
           const destination = entry.transport === "stdio" ? entry.values.program : new URL(entry.values.endpoint).origin;
-          row.append(element("small", { text: destination }));
+          const cfg = entry.template.variants[0].config;
+          row.append(element("small", { text: destination }),
+            element("small", { text: label("preview", "{transport} · 启动 {start} 秒 · 调用 {call} 秒", {
+              transport: entry.transport, start: cfg.startup_timeout_ms / 1000, call: cfg.request_timeout_ms / 1000 }) }));
+          if (entry.transport === "stdio" && cfg.transport.arguments.length)
+            row.append(element("small", { text: label("argumentsCount", "启动参数共 {count} 项，请核对原始命令后再保存。", { count: cfg.transport.arguments.length }) }));
         }
         results.append(row);
       }
@@ -247,7 +260,7 @@ export function createMcpAdd({ onChange, onStore }) {
       if (state.busy || !live()) return;
       state.busy = true;
       mode.disabled = store.disabled = dismiss.disabled = submit.disabled = true;
-      form.querySelectorAll("input, textarea").forEach(node => { node.disabled = true; });
+      form.querySelectorAll("input, textarea, select").forEach(node => { node.disabled = true; });
       status.textContent = label("working", "正在处理…");
       try {
         if (!entries.length) {
@@ -273,7 +286,7 @@ export function createMcpAdd({ onChange, onStore }) {
         state.busy = false;
         if (live()) {
           mode.disabled = store.disabled = dismiss.disabled = false;
-          form.querySelectorAll("input, textarea").forEach(node => { node.disabled = false; });
+          form.querySelectorAll("input, textarea, select").forEach(node => { node.disabled = false; });
           submit.textContent = entries.length ? label("connectSelection", "连接所选服务") :
             ["json", "command"].includes(mode.value) ? label("review", "检查配置") : label("connect", "保存并连接");
           submit.disabled = entries.length > 0 && !entries.some(entry => entry.template && !entry.saved && !entry.conflict);

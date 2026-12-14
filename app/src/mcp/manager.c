@@ -1893,6 +1893,16 @@ bool MdoMcpManagerGetStatus(cstr ServerId, MdoMcpServerStatus* pStatus)
         pStatus->SchemaGeneration = RuntimeInfo.uSchemaGeneration;
         pStatus->SchemaExpiresMicroseconds = RuntimeInfo.uSchemaExpiresUs;
         pStatus->DiscoveredToolCount = RuntimeInfo.iDiscoveredToolCount;
+        pStatus->CatalogAtLimit = RuntimeInfo.bToolsDiscovered &&
+            RuntimeInfo.iDiscoveredToolCount >= CatalogInfo.MaxTools;
+        if (RuntimeInfo.bConnected && RuntimeInfo.sProtocolVersion)
+            snprintf(pStatus->NegotiatedProtocol, sizeof(pStatus->NegotiatedProtocol),
+                "%s",RuntimeInfo.sProtocolVersion);
+        else pStatus->NegotiatedProtocol[0]=0;
+        snprintf(pStatus->ActiveTransport, sizeof(pStatus->ActiveTransport), "%s",
+            RuntimeInfo.eTransport==XWORK_MCP_TRANSPORT_STDIO ? "stdio" :
+            RuntimeInfo.eTransport==XWORK_MCP_TRANSPORT_SSE ? "SSE" :
+            RuntimeInfo.eTransport==XWORK_MCP_TRANSPORT_LAN_HTTP ? "LAN HTTP" : "Streamable HTTP");
         pStatus->RequestsCompleted = RuntimeInfo.uRequestsCompleted;
         pStatus->Enabled = RuntimeInfo.bEnabled;
         pStatus->Connected = RuntimeInfo.bConnected;

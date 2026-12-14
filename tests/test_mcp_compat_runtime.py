@@ -126,6 +126,13 @@ def run(host):
                 if row["state"] in ("ready", "failed", "needs_authorization", "needs_configuration"):
                     print(identity, row["state"], row["error_code"], row["tool_count"], flush=True)
                     assert row["state"] == expected, (identity, row["state"], row["error_code"])
+                    if expected == "ready":
+                        assert row["active_transport"] and row["negotiated_protocol"] not in ("", "auto")
+                    if identity in ("qa-events","qa-fallback"):
+                        assert (row["active_transport"],row["negotiated_protocol"]) == ("SSE","2024-11-05")
+                    if identity == "qa-large": assert row["catalog_at_limit"]
+                    if identity == "qa-noise": assert row["error_code"] == "mcp_stdio_preamble"
+                    if identity == "qa-foreign": assert row["error_code"] == "mcp_sse_endpoint"
                     return row
                 time.sleep(.08)
             raise AssertionError((identity, row["state"], row["error_code"]))

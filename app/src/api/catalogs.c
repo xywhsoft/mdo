@@ -504,6 +504,9 @@ bool MdoApiMcpRoute(MdoApiContext* Context)
             MdoApiValueSetBool(Item, "status_available", HasStatus);
         if ( Ok && HasStatus ) Ok =
             MdoApiValueSetString(Item, "state", MdoApiMcpStateText(Status.State)) &&
+            MdoApiValueSetString(Item, "negotiated_protocol", Status.NegotiatedProtocol) &&
+            MdoApiValueSetString(Item, "active_transport", Status.ActiveTransport) &&
+            MdoApiValueSetBool(Item, "catalog_at_limit", Status.CatalogAtLimit) &&
             MdoApiValueSetUInt(Item, "schema_generation",
                 Status.SchemaGeneration) &&
             MdoApiValueSetUInt(Item, "discovered_tool_count",

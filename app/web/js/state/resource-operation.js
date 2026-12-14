@@ -10,6 +10,8 @@ const invalid = () => new ApiError(t("resource.operationInvalid", {}, "操作状
 const aborted = () => new DOMException("Operation observation cancelled", "AbortError");
 const mcpFailures = Object.freeze({
   mcp_authorization_required: ["mcpAuthorizationRequired", uiText("ui.resourceOperation.completeServerAuthorizationInMcpSettingsAndCheckPermissions", {}, "请在 MCP 设置中完成该服务器授权，并检查权限配置。")],
+  mcp_sse_endpoint: ["mcpSseEndpoint", "请检查 SSE 地址，服务返回的消息地址必须与原服务同源。"],
+  mcp_stdio_preamble: ["mcpStdioPreamble", "程序启动时输出了过多日志，请将日志改为写入 stderr。"],
   mcp_start_failed: ["mcpStartFailed", uiText("resource.mcpStartFailed", {}, "无法启动 MCP 程序，请检查程序路径、工作目录和环境配置。")],
   mcp_program_unavailable: ["mcpProgramUnavailable", "运行设备上找不到指定的 MCP 程序，请修改程序路径。"],
   mcp_directory_unavailable: ["mcpDirectoryUnavailable", "运行设备上找不到 MCP 工作目录，请修改目录。"],

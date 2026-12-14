@@ -70,6 +70,9 @@ typedef struct MdoMcpServerStatus {
     bool Connected;
     bool ToolsDiscovered;
     bool SupportsToolListChanges;
+    char NegotiatedProtocol[32];
+    char ActiveTransport[24];
+    bool CatalogAtLimit;
 } MdoMcpServerStatus;
 
 typedef struct MdoMcpDiagnosticInfo {

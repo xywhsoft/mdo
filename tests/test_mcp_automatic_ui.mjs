@@ -21,6 +21,15 @@ test("retrying and ready connections display authoritative status", () => {
   assert.match(String(mcpActivationLabel({enabled:true,state:"ready",tool_count:0})),/0/);
 });
 
+test("active protocol and corrective actions are visible without exposing raw server output", () => {
+  assert.match(mcpActivationDetails({state:"ready",active_transport:"SSE",negotiated_protocol:"2024-11-05"}),/SSE · MCP 2024-11-05/);
+  for (const error_code of ["mcp_sse_endpoint","mcp_stdio_preamble","mcp_dependency_missing"]) {
+    const item = {state:"failed",enabled:true,error_code,activation_error:"untrusted raw data"};
+    assert.equal(mcpActivationAction(item),"configure");
+    assert(!mcpActivationDetails(item).includes("untrusted raw data"));
+  }
+});
+
 test("a default service asks only for business inputs and saves with one action",async t=>{
   const doc=testDocument(),previous={document:globalThis.document,window:globalThis.window};globalThis.document=doc;globalThis.window=new EventTarget();t.after(()=>{globalThis.document=previous.document;globalThis.window=previous.window;});
   let view;globalThis.__mcpAutoLayer=()=>view={body:new TestElement("div"),footer:new TestElement("div"),element:new TestElement("div"),signal:new AbortController().signal,dispose(){},close(){}};
