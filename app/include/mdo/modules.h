@@ -5,8 +5,10 @@
 #include <xwork.h>
 
 #include "../../generated/module-sdk/mdo/module.h"
+#include "../../generated/module-sdk/mdo/tool_context.h"
 
 typedef struct MdoModuleCatalog MdoModuleCatalog;
+const mdo_tool_context_policy_v1* MdoModuleToolPolicy(const MdoModuleCatalog*,cstr,cstr*);
 xvalue* MdoModuleAgentSettings(xwork_agent* Agent,uint64 AgentId,uint64 RunId,const char* ExtensionId,char Error[512]);
 void MdoModuleAgentSettingsBegin(xwork_agent* Agent);
 struct mdo_application_v1;

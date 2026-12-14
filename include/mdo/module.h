@@ -38,6 +38,8 @@ typedef enum mdo_result {
 typedef uint64_t mdo_capabilities;
 struct mdo_sdk_context_v1;
 struct mdo_service_v1;
+struct mdo_context_writer_v1;
+struct mdo_tool_context_policy_v1;
 struct mdo_hook_v1;
 typedef enum mdo_capability_flag {
     MDO_CAPABILITY_LOG = UINT64_C(1) << 0,
@@ -114,6 +116,7 @@ typedef struct mdo_result_writer_v1 {
     bool (*SetImage)(void* Context, const unsigned char* Data,
         size_t Size, const char* Mime);
     bool (*SetSuccess)(void* Context, bool Success);
+    struct mdo_context_writer_v1* History; /* Optional, see tool_context.h */
 } mdo_result_writer_v1;
 
 typedef mdo_result (*mdo_tool_describe_permissions_v1)(
@@ -358,6 +361,8 @@ typedef struct mdo_registrar_v1 {
     /* Optional ABI tail: check Size before using with an older host. */
     mdo_result (*AddPromptContribution)(void* Context,
         const mdo_prompt_contribution_v1*, char*, size_t);
+    mdo_result (*AddToolContextPolicy)(void* Context,
+        const struct mdo_tool_context_policy_v1*, char*, size_t);
 } mdo_registrar_v1;
 
 typedef mdo_result (*mdo_module_register_v1)(

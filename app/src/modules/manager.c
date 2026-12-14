@@ -54,6 +54,7 @@ typedef struct MdoModuleToolBinding {
     mdo_tool_describe_permissions_v1 DescribePermissions;
     mdo_tool_execute_v1 Execute;
     mdo_tool_cancel_v1 Cancel;
+    mdo_tool_context_policy_v1 History;
 } MdoModuleToolBinding;
 
 typedef struct MdoModuleAgentBinding {
@@ -1355,6 +1356,29 @@ failed:
     return MDO_RESULT_ERROR;
 }
 
+static mdo_result MdoModulesRegistrarAddToolPolicy(void* Context,
+    const mdo_tool_context_policy_v1* Policy,char* Error,size_t Capacity)
+{
+    MdoModuleRegistrarContext* R=Context;
+    if(!R || !R->Generation || R->Failed)return MDO_RESULT_ERROR;
+    if(Policy && Policy->Size>=sizeof(*Policy) && Policy->AbiVersion==MDO_MODULE_ABI_VERSION &&
+       Policy->ToolId && (unsigned)Policy->Strategy<=MDO_CONTEXT_CUSTOM &&
+       Policy->KeepRecent<=256 && Policy->CompactAfterTokens<=1000000 && Policy->Importance<=100){
+        for(size_t I=0;I<R->Generation->ToolCount;I++){
+            MdoModuleToolBinding* Tool=&R->Generation->Tools[I];
+            if(strcmp(Tool->Id,Policy->ToolId))continue;
+            if(Tool->Builtin || Tool->History.Size)break;
+            Tool->History=*Policy;
+            Tool->History.ToolId=Tool->Id;
+            return MDO_RESULT_OK;
+        }
+    }
+    R->Failed=true;
+    MdoModulesCopyError(R->Message,sizeof(R->Message),"invalid, duplicate or unowned tool context policy");
+    MdoModulesCopyError(Error,Capacity,R->Message);
+    return MDO_RESULT_ERROR;
+}
+
 static mdo_result MdoModulesRegistrarAddAgent(void* pContext,
     const mdo_agent_v1* pAgent, char* Error, size_t ErrorCapacity)
 {
@@ -1425,6 +1449,7 @@ static bool MdoModulesRegister(MdoModuleGeneration* pGeneration,
     Registrar.AddLifecycle = MdoModulesRegistrarAddLifecycle;
     Registrar.AddBuiltinTool = MdoModulesRegistrarAddBuiltinTool;
     Registrar.AddPromptContribution = MdoModulesRegistrarAddPrompt;
+    Registrar.AddToolContextPolicy = MdoModulesRegistrarAddToolPolicy;
     memset(sError, 0, sizeof(sError));
     Result = Register(&pGeneration->HostServices, &Registrar,
         &pGeneration->ModuleData, sError, sizeof(sError));
@@ -1536,6 +1561,14 @@ static MdoModuleToolBinding* MdoModulesFindTool(
             return pCatalog->Tools[i];
     }
     return NULL;
+}
+
+const mdo_tool_context_policy_v1* MdoModuleToolPolicy(const MdoModuleCatalog* Catalog,cstr Id,cstr* Source)
+{
+    MdoModuleToolBinding* Tool=Catalog && Id?MdoModulesFindTool(Catalog,Id):NULL;
+    if(!Tool || !Tool->History.Size)return NULL;
+    if(Source)*Source=Tool->Owner->SourceHash;
+    return &Tool->History;
 }
 
 static bool MdoModulesRuntimeTool(cstr Id, xwork_tool_effects* pEffects)
