@@ -10686,3 +10686,127 @@ diff --git a/tools/extensions.json b/tools/extensions.json
          xwork__mcp_unlock(pClient);
          return false;
      }
+diff --git a/lib/xwork/src/xwork_tools.c b/lib/xwork/src/xwork_tools.c
+--- a/lib/xwork/src/xwork_tools.c
++++ b/lib/xwork/src/xwork_tools.c
+@@ -1275,12 +1275,12 @@
+     char *RecoveredPath = NULL;
+     char *Resolved = NULL;
+     unsigned char *Image = NULL;
+-    unsigned char Buffer[8196];
++    unsigned char Buffer[12288 + 4];
+     xfile File = NULL;
+     xfileoptions Options;
+     uint64_t Size = 0u, Position = 0u, StartLine, MaxLines, MaxBytes, Line = 1u;
+     size_t Read = 0u, i = 0u, Lines = 0u;
+-    bool Valid, HasOffset, AtLineStart = true;
++    bool Valid, HasOffset, AtLineStart = true, AbsoluteLines = true;
+     const char *Mime;
+     xwork_buf Text = {0};
+     xwork_result Result = XWORK_RESULT_ERROR;
+@@ -1339,8 +1339,8 @@
+         goto invalid;
+     if (MaxBytes < 256u)
+         MaxBytes = 256u;
+-    if (MaxBytes > 8192u)
+-        MaxBytes = 8192u;
++    if (MaxBytes > 12288u)
++        MaxBytes = 12288u;
+     HasOffset = xwork__json_get(Args, "offset") != NULL;
+     Position = xwork__json_u64(Args, "offset", 0u, &Valid);
+     if (!Valid)
+@@ -1420,6 +1420,12 @@
+         Result = XWORK_RESULT_OK;
+         goto done;
+     }
++    /* Whole source files often fit with their line numbers in the inline
++     * tool budget. Keep targeted reads, artifacts and huge logs compact. */
++    if (!xwork__json_get(Args, "max_bytes") && !xwork__json_get(Args, "max_lines") &&
++        (StartLine == 1u || HasOffset) && strncmp(Path, "@results/", 9u) &&
++        Size <= 256u * 1024u)
++        MaxBytes = Size <= 12288u ? 12288u : 8192u;
+     /* Skip to a requested line with bounded IO rather than a whole-file copy. */
+     while (!HasOffset && Line < StartLine && Position < Size)
+     {
+@@ -1466,13 +1472,33 @@
+                 }
+             }
+         }
+-        AtLineStart = false;
++        /* An arbitrary byte cursor does not carry its absolute line.
++         * Bound the prefix scan; for distant cursors use byte labels. */
++        AbsoluteLines = Position <= 1024u * 1024u;
++        AtLineStart = true;
++        if (AbsoluteLines)
++        {
++            uint64_t Cursor = 0;
++            while (Cursor < Position)
++            {
++                size_t Want = Position-Cursor < sizeof(Buffer) ? (size_t)(Position-Cursor) : sizeof(Buffer);
++                if (xwork__is_cancelled(Agent))
++                    goto cancelled;
++                if (!xrtReadAt(File, Cursor, Buffer, Want, &Read) || !Read)
++                    goto io;
++                for (i = 0; i < Read; ++i)
++                    if (Buffer[i] == '\n')
++                        ++Line;
++                Cursor += Read;
++                AtLineStart = Buffer[Read-1] == '\n';
++            }
++        }
+     }
+     if (!xwork__buf_appendf(&Text, "file: %s (%llu bytes)\n", Path, (unsigned long long)Size))
+         goto memory;
+     if (Text.iLen + 256u > MaxBytes)
+         MaxBytes = Text.iLen + 256u;
+-    if (MaxBytes > 8192u)
++    if (MaxBytes > 12288u)
+     {
+         Result = xwork__tool_fail(Output, "file locator exceeds the read page limit");
+         goto done;
+@@ -1490,7 +1516,8 @@
+         {
+             if (Text.iLen + 224u >= MaxBytes)
+                 break;
+-            if (!xwork__buf_appendf(&Text, "%6llu | ", (unsigned long long)Line))
++            if (!xwork__buf_appendf(&Text, AbsoluteLines ? "%llu: " : "@%llu: ",
++                                    (unsigned long long)(AbsoluteLines ? Line : Position+i)))
+                 goto memory;
+             AtLineStart = false;
+         }
+@@ -1531,6 +1558,11 @@
+                 &Text,
+                 "\n[truncated: more content remains; continue with offset=%llu, max_bytes=%llu]\n",
+                 (unsigned long long)Position, (unsigned long long)MaxBytes))
++            goto memory;
++    }
++    else if (!AbsoluteLines)
++    {
++        if (!xwork__buf_append_cstr(&Text, "\n[complete: end of file; eof=true]\n"))
+             goto memory;
+     }
+     else if (!xwork__buf_appendf(&Text, "\n[complete: end of file at line %llu; eof=true]\n",
+@@ -1543,7 +1575,7 @@
+ invalid:
+     Result = xwork__tool_fail(
+         Output,
+-        "read needs path, start_line/max_lines, max_bytes (256-8192), or an exclusive byte offset");
++        "read needs path, start_line/max_lines, max_bytes (256-12288), or an exclusive byte offset");
+     goto done;
+ cancelled:
+     (void)Context;
+@@ -4292,12 +4324,12 @@
+          "relative path resolves under the workspace. Use mounted memory paths exactly as supplied "
+          "in the system prompt. Common path formatting mistakes and uniquely matching missing "
+          "memory topics are corrected only after verifying the target exists. Text is paged by "
+-         "start_line/max_lines and max_bytes (default 4096, clamped to 256-8192). Continue from "
++         "start_line/max_lines and max_bytes (adaptive 4096-12288; @N labels mark byte offsets). Continue from "
+          "the exact offset in a truncated result; offset takes precedence over start_line. Images "
+          "are attached for viewing. Never assume a partial page is the whole file.",
+          "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{"
+          "\"type\":\"integer\",\"minimum\":1},\"max_lines\":{\"type\":\"integer\",\"minimum\":1,"
+-         "\"maximum\":10000},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256,\"maximum\":8192},"
++         "\"maximum\":10000},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256,\"maximum\":12288},"
+          "\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"path\"],"
+          "\"additionalProperties\":false}",
+          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_read, NULL, NULL, NULL, NULL, 0u, NULL,

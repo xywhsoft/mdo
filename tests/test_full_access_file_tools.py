@@ -155,6 +155,8 @@ def run(host):
         (site / 'utf8.txt').write_text('慕晴🙂文本\nEND\n', encoding='utf-8')
         (site / 'invalid-encoding.txt').write_bytes(b'\xffBAD')
         (site / 'binary.dat').write_bytes(b'\0BINARY')
+        (site / 'lines.txt').write_bytes(b'0123456789abcdefghi\n' * 300)
+        (site / 'far.txt').write_bytes(b'X' * 1048576 + b'\nabc\n')
         (base / 'sibling.txt').write_text('RELATIVE_EXTERNAL_CONTENT\n', encoding='utf-8')
         (site / "'literal'").write_text('EXACT_FILENAME_CONTENT\n', encoding='utf-8')
         novel = external / '慕晴.txt'
@@ -234,6 +236,12 @@ def run(host):
         for offset, effective in [(1,0),(2,0),(4,3),(5,3),(7,6),(8,6),(9,6)]:
             check('align-utf8-' + str(offset), 'read', {'path': 'utf8.txt', 'offset': offset},
                   text='effective_offset=' + str(effective))
+        check('read-source-whole', 'read', {'path': 'lines.txt'}, text='300: 0123456789abcdefghi')
+        check('read-source-bounded', 'read', {'path': 'lines.txt', 'max_bytes': 4096}, text='continue with offset=')
+        check('read-absolute-lines', 'read', {'path': 'lines.txt', 'offset': 5000}, text='251: 0123456789abcdefghi')
+        check('read-inside-line', 'read', {'path': 'lines.txt', 'offset': 5007}, text='252: 0123456789abcdefghi')
+        check('read-offset-eof', 'read', {'path': 'lines.txt', 'offset': 5007}, text='end of file at line 300')
+        check('read-far-offset', 'read', {'path': 'far.txt', 'offset': 1048577}, text='@1048577: abc')
         check('binary-is-distinct', 'read', {'path': 'binary.dat'}, False, 'reason=binary_data')
         check('bad-encoding-is-distinct', 'read', {'path': 'invalid-encoding.txt'}, False, 'reason=invalid_encoding')
         # A tool callback's context error is recoverable. Uncertain receipts,
