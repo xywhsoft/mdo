@@ -1,4 +1,5 @@
 {
+  "toolContent.openFile": "Open in workbench",
   "mcpQuick.revision": "MCP protocol revision",
   "mcpQuick.invalidRevision": "Unsupported or conflicting revisions. For legacy SSE choose automatic or 2024-11-05.",
   "modelSetup.probeDescriptors": "Tool setup failed",

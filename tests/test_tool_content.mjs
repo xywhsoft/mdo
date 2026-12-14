@@ -93,3 +93,16 @@ test("spilled tool output reads its session artifact on demand, not the model-fa
     assert.deepEqual(await resolveToolSectionText(item,"output",owner,()=>null,read),
       {text:item.outputText,complete:false});
 });
+
+test("only a complete single-file tool target opens in the workbench", async () => {
+  const { toolFileTarget } = await import("../app/web/js/features/chat/tool-content.js");
+  const target = (path, extra = {}) => toolFileTarget("read", JSON.stringify({ path, ...extra }), true);
+  assert.deepEqual(target("C:\\my folder\\demo.js", { start_line: 42 }),
+    { kind: "file", path: "C:/my folder/demo.js", line: 42 });
+  assert.equal(target("demo.txt", { start_line: 32, cursor: "offset" }).line, 1);
+  for (const path of ["@memory-project/note", "https://example.com", "//share/file", "a\nb", "", "dir/"])
+    assert.equal(target(path), null);
+  assert.equal(toolFileTarget("write", '{"path":"demo"}', false), null);
+  assert.equal(toolFileTarget("exec", '{"path":"demo"}', true), null);
+  assert.equal(toolFileTarget("edit", '{"path":"demo"}', true).line, 1);
+});

@@ -1,6 +1,8 @@
 import { setUiText as writeUiText, uiMessage, t } from "../../i18n.js";
 
-import { element, toast } from "../../utils/dom.js";
+import { openMarkdownFile } from "./markdown-assets.js";
+import { subscribeTarget, targetState } from "../../api/target.js";
+import { element, toast, errorMessage } from "../../utils/dom.js";
 import { copyText } from "../../utils/clipboard.js";
 import { readCompleteSessionEventText } from "../../state/sessions.js";
 import { api, resourceId } from "../../api/client.js";
@@ -11,6 +13,20 @@ function argumentsObject(text) {
     const value = JSON.parse(text);
     return value && typeof value === "object" && !Array.isArray(value) ? value : null;
   } catch { return null; }
+}
+
+// Only a complete, single-file input can identify a target. Resolve it
+// through the same session-scoped endpoint as user-clicked Markdown links.
+export function toolFileTarget(name, text, complete) {
+  if (!complete || !["read", "write", "edit"].includes(name)) return null;
+  const args = argumentsObject(text);
+  if (typeof args?.path !== "string" || args.paths || args.path.length > 1024 ||
+      !args.path.trim() || /[\x00-\x1f\x7f]/.test(args.path)) return null;
+  const path = args.path.replaceAll("\\", "/");
+  if (/^(?:@|\/\/)|\/$/.test(path) || (path.includes(":") && !/^[a-z]:\/[^:]+$/i.test(path))) return null;
+  const line = name === "read" && args.cursor == null && args.offset == null &&
+    Number.isSafeInteger(args.start_line) && args.start_line > 0 ? args.start_line : 1;
+  return { kind: "file", path, line };
 }
 
 function shortLine(value) {
@@ -146,11 +162,33 @@ export function toolSectionNode(label, item, part, owner, actionRef, cache, onCo
     text: uiMessage("toolContent.loadFull", {}, "读取完整内容"), attrs: {
       type: "button", "data-timeline-action": `${actionRef}/full`,
     } });
+  const buttons = element("span", {}, [copy]);
   const section = element("div", { className: "timeline-fold-section" }, [
-    element("div", { className: "timeline-fold-section-heading" }, [element("span", { text: label }), copy]),
+    element("div", { className: "timeline-fold-section-heading" }, [element("span", { text: label }), buttons]),
     content, note, more,
   ]);
   function paint() {
+    const address = part === "input" && toolFileTarget(item.role, value, complete);
+    if (address) {
+      const open = element("button", { text: uiMessage("toolContent.openFile"), attrs: {
+        type: "button", title: address.path, "data-timeline-action": actionRef + "/file",
+      } });
+      const device = targetState().selected;
+      open.onclick = async () => {
+        if (open.disabled || targetState().selected !== device) return;
+        const controller = new AbortController();
+        const unsubscribe = subscribeTarget(state => { if (state.selected !== device) controller.abort(); });
+        open.disabled = true;
+        try { await openMarkdownFile(address, owner, { signal: controller.signal }); }
+        catch (error) {
+          if (!controller.signal.aborted && open.isConnected) {
+            note.hidden = false;
+            writeUiText(note, errorMessage(error));
+          }
+        } finally { unsubscribe(); open.disabled = false; }
+      };
+      buttons.replaceChildren(open, copy);
+    }
     const oldScroll = content.querySelector("pre")?.scrollTop ?? 0;
     const rawOpen = content.querySelector("details")?.open ?? false;
     const preview = part === "input" ? toolInputPreview(item.role, value, !complete) : null;
