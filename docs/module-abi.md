@@ -4,6 +4,11 @@ Each C source below `tools`, `modules/tools`, `modules/agents`, or `modules/suba
 one independently compiled module. It includes `mdo/module.h` and exports the
 fixed `mdoModuleEntry` function. The entry returns a static `mdo_module_v1`.
 
+The optional [Tool Context SDK](tool-context.md) adds per-tool historical
+views through `mdo/tool_context.h`. Check the registrar tail with
+`MDO_HAS_TOOL_CONTEXT` and use `MDO_TOOL_HISTORY` for execution-local hints.
+The layout of `mdo_tool_v1` stays unchanged.
+
 The user-facing local tool editor manages `tools/<id>.c`; legacy module paths
 continue to work. Built-in tool IDs cannot be replaced by managed C tools.
 Ordinary Agent/SubAgent Markdown profiles use the same descriptor catalog and
