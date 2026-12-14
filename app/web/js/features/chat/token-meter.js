@@ -56,6 +56,58 @@ export function executionCheckpoint(events, execution, running = false) {
   return current;
 }
 
+// Only this exact call can supply its input distribution. Older checkpoints
+// and providers without a reported cache split must not imply a zero hit rate.
+export function tokenBreakdown(call) {
+  const usage = call?.model_usage;
+  if (!usage || typeof usage !== "object") return null;
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const input = call.input_tokens, cached = usage.cached_input_tokens;
+  const split = count(input) && input > 0 && count(cached) && cached <= input &&
+    (usage.non_cached_input_tokens === undefined || usage.non_cached_input_tokens === input - cached);
+  const sources = ["system", "user", "assistant", "results", "tools"].map(key =>
+    ({ key, value: usage[key + "_estimate"] }));
+  const total = sources.reduce((sum, part) => sum + (count(part.value) ? part.value : 0), 0);
+  return {
+    cached: split ? cached : null,
+    uncached: split ? input - cached : null,
+    written: count(usage.cache_write_tokens) ? usage.cache_write_tokens : null,
+    reasoning: count(usage.reasoning_tokens) ? usage.reasoning_tokens : null,
+    sources: total > 0 && count(total) && sources.every(part => count(part.value))
+      ? sources.map(part => ({ ...part, fraction: part.value / total })) : [],
+  };
+}
+
+function appendBreakdown(panel, call, number) {
+  const usage = tokenBreakdown(call);
+  if (!usage) return;
+  const group = element("section", { className: "context-meter-breakdown" });
+  const actual = element("dl");
+  const row = (label, value) => actual.append(element("dt", { text: label }), element("dd", { text: value }));
+  row(t("token.cached"), usage.cached === null ? t("token.unreported") : number(usage.cached));
+  if (usage.uncached !== null) row(t("token.uncached"), number(usage.uncached));
+  if (usage.written !== null) row(t("token.written"), number(usage.written));
+  if (usage.reasoning !== null) row(t("token.reasoning"), number(usage.reasoning));
+  group.append(element("h4", { text: t("token.callUsage") }), actual);
+  if (usage.sources.length) {
+    const parts = element("dl", { className: "context-meter-sources" });
+    const labels = {
+      system: t("token.source.system"), user: t("token.source.user"),
+      assistant: t("token.source.assistant"), results: t("token.source.results"), tools: t("token.source.tools"),
+    };
+    for (const { key, value, fraction } of usage.sources) {
+      parts.append(element("dt", { text: labels[key] }),
+        element("dd", {}, [
+          element("meter", { attrs: { min: 0, max: 1, value: fraction, "aria-hidden": "true" } }),
+          element("span", { text: "~" + number(value) }),
+        ]));
+    }
+    group.append(element("h4", { text: t("token.inputSources") }), parts,
+      element("p", { text: t("token.sourceNote") }));
+  }
+  panel.append(group);
+}
+
 export function createTokenMeter({ root, trigger, ring, panel, estimate, prompt,
   modelSelect, sessionStore, timelineStore, modelsStore, runsStore,
   attachments = () => [], attachmentSize = () => undefined, text = () => prompt.value }) {
@@ -169,8 +221,9 @@ export function createTokenMeter({ root, trigger, ring, panel, estimate, prompt,
     ];
     for (const [label, value] of rows)
       details.append(element("dt", { text: label }), element("dd", { text: value }));
-    panel.append(heading, details,
-      element("p", { text: uiMessage("token.note", {},
+    panel.append(heading, details);
+    if (open) appendBreakdown(panel, latestCall, number);
+    panel.append(element("p", { text: uiMessage("token.note", {},
         "预计输入与自动压缩共用上下文检查点：上次服务端输入与输出，加上此后新增内容及草稿估算。输出预留与安全余量已计入压缩阈值；累计用量只包含可见调用。") }));
     if (compactSoon) panel.append(element("p", { text: t("token.compactSoon") }));
     if (hasImages || bytes > 1024 * 64) panel.append(element("p", { text: t("token.bytesNote") }));

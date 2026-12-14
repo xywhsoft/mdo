@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createTokenMeter, contextCheckpoint, executionCheckpoint, estimateInputTokens } from "../app/web/js/features/chat/token-meter.js";
+import { createTokenMeter, contextCheckpoint, executionCheckpoint, estimateInputTokens, tokenBreakdown } from "../app/web/js/features/chat/token-meter.js";
 import { createKeyboardShortcuts } from
   "../app/web/js/features/shell/keyboard-shortcuts.js";
 
@@ -321,4 +321,60 @@ test("draft wire subtotal counts escaped UTF-8 and pads each known image indepen
   assert.equal(estimate.bytes, Buffer.byteLength(JSON.stringify(text)) - 2 + 4 + 4 + 4 + 8);
   assert.equal(estimate.unknown, 1);
   assert.equal(estimate.input, 5);
+});
+
+test("input sources stay separate from provider totals and missing cache data", () => {
+  const usage = { system_estimate: 200, user_estimate: 20, assistant_estimate: 0,
+    results_estimate: 500, tools_estimate: 280, cache_write_tokens: 50, reasoning_tokens: 72 };
+  const call = { kind: "model_done", input_tokens: 1400, output_tokens: 100, model_usage: usage };
+  assert.equal(tokenBreakdown({ input_tokens: 12 }), null);
+  assert.equal(tokenBreakdown(call).cached, null);
+  assert.equal(tokenBreakdown(call).uncached, null);
+  assert.equal(tokenBreakdown(call).written, 50);
+  assert.equal(tokenBreakdown(call).reasoning, 72);
+  assert.deepEqual(tokenBreakdown(call).sources.map(s => s.fraction), [.2, .02, 0, .5, .28]);
+  usage.cached_input_tokens = 1000;
+  assert.equal(tokenBreakdown(call).uncached, 400);
+  usage.non_cached_input_tokens = 1400;
+  assert.equal(tokenBreakdown(call).cached, null);
+  delete usage.non_cached_input_tokens;
+  usage.cached_input_tokens = 2000;
+  assert.equal(tokenBreakdown(call).cached, null);
+  usage.results_estimate = -1;
+  assert.deepEqual(tokenBreakdown(call).sources, []);
+  assert.equal(contextCheckpoint([call, { kind: "history_truncated" }]).latestCall, undefined);
+});
+
+test("the open context meter renders only the selected call, preserving a cache hit without double counting", () => {
+  const original = globalThis.document;
+  const document = new EventTarget();
+  document.createElement = () => new Node(document);
+  document.querySelector = () => null;
+  const [root, trigger, panel, prompt, estimate, ring] = Array.from({length: 6}, () => new Node(document));
+  root.append(trigger, panel);
+  const session = { project_id: "p", id: "s" };
+  const call = { kind: "model_done", input_tokens: 800, output_tokens: 91, model_usage: {
+    cached_input_tokens: 650, non_cached_input_tokens: 150, cache_write_tokens: 12, reasoning_tokens: 51,
+    system_estimate: 210, user_estimate: 20, assistant_estimate: 50, results_estimate: 300, tools_estimate: 20 } };
+  const events = [call, { ...call, agent_depth: 1, model_usage: { cached_input_tokens: 111 } }];
+  globalThis.document = document;
+  let meter;
+  try {
+    meter = createTokenMeter({ root, trigger, panel, prompt, estimate, ring,
+      modelSelect: { value: "" }, sessionStore: resource(session),
+      timelineStore: resource({ projectId: "p", sessionId: "s", events }),
+      modelsStore: resource({ models: [] }) });
+    trigger.dispatchEvent(new Event("click"));
+    const section = () => panel.children.find(child => child.className === "context-meter-breakdown");
+    const details = section().children;
+    assert.deepEqual(details[1].children.filter((_, index) => index % 2).map(node => node.textContent),
+      ["650", "150", "12", "51"]);
+    assert.equal(details[3].children[7].children[0].getAttribute("value"), "0.5");
+    events.push({ kind: "model_done", input_tokens: 120 });
+    meter.refresh();
+    assert.equal(section(), undefined, "a legacy call must not borrow earlier source estimates");
+  } finally {
+    meter?.destroy();
+    globalThis.document = original;
+  }
 });
