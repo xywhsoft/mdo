@@ -261,9 +261,12 @@ static bool MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
         Recover = MdoRunRestartRead(Project, Session, Saved, &Stopped, &Shutdown) &&
             Shutdown && !Stopped && !strcmp(Saved, Goal->Run);
     }
-    if (Recover) snprintf(Goal->InterruptedRun, sizeof(Goal->InterruptedRun), "%s", Goal->Run);
-    else if (!StoppedRound) Goal->InterruptedRun[0] = 0;
-    if (Recover) Goal->RecoveryChecked = false;
+    /* Retain the owner even when a failed round requires a manual continue.
+     * This must not opt that round into automatic restart. */
+    if (Recover || (Goal->Status == MDO_GOAL_WAITING && !Success)) {
+        snprintf(Goal->InterruptedRun, sizeof(Goal->InterruptedRun), "%s", Goal->Run);
+        Goal->RecoveryChecked = !Recover;
+    } else if (!StoppedRound) Goal->InterruptedRun[0] = 0;
     if (Goal->Status == MDO_GOAL_ACTIVE && Goal->Budget && Goal->Tokens >= Goal->Budget)
         MdoGoalStatusSet(Goal, MDO_GOAL_BUDGET, "budget");
     MdoGoalReleaseRound(Goal);
@@ -412,7 +415,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     Run.Project = Session->ProjectId;
     Run.Session = Session->Id;
     Run.QueueWaitRun = QueueWaitRun;
-    bool Changed = false, Start = false;
+    bool Changed = false, Start = false, VerifyPredecessor = false;
     bool Idle = AllowStart && !MdoSessionRuntimeOpen(Run.Project, Run.Session);
     xrtMutexLock(g_MdoQueueLock);
     if (MdoGoalRead(Run.Project, Run.Session, &Goal)) {
@@ -445,7 +448,10 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
             if (Goal.Status == MDO_GOAL_ACTIVE && !Run.ManualResume && !Goal.InterruptedRun[0])
                 Run.RestartRun = RestartRun;
             Run.Generation = Goal.Generation;
-            Start = (Goal.Status == MDO_GOAL_ACTIVE && !QueueWaitRun) ||
+            // Older goals lack the stopped run id. Only a manual request may
+            // reconstruct it, and only after matching the held queue to history.
+            VerifyPredecessor = Run.ManualResume && QueueWaitRun && !Goal.InterruptedRun[0];
+            Start = VerifyPredecessor || (Goal.Status == MDO_GOAL_ACTIVE && !QueueWaitRun) ||
                 ((Run.Recover || Run.ManualResume) &&
                  (!QueueWaitRun || !strcmp(Goal.InterruptedRun, QueueWaitRun)));
         }
@@ -487,6 +493,11 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
                 if (Run.RestartRun) *RetryRestart = true;
             } else
                 MdoGoalRecoveryNeedsReview(&Run, "start_unavailable");
+            return;
+        }
+        if (VerifyPredecessor && (!View.Required || strcmp(View.GoalRun, QueueWaitRun))) {
+            MdoApiRecoveryUnit(&View);
+            MdoGoalRecoveryNeedsReview(&Run, "review_run");
             return;
         }
         if (View.Required) {

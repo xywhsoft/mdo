@@ -406,6 +406,23 @@ def check(host):
 
                     info = call("GET", stopped + "/recovery")[0]["data"]
                     assert info["user_stopped"] and info["goal_owned"] and info["resume_required"], info
+                    # A previous client could save the stop without the goal's run reference.
+                    # The held queue and the latest goal turn still name the same run.
+                    goal_file = folder / "home/sessions/default" / stopped.rsplit("/", 1)[-1] / "goal.json"
+                    stored = json.loads(goal_file.read_text(encoding="utf-8"))
+                    assert stored["interrupted_run"] == run["id"]
+                    stored["interrupted_run"] = ""
+                    goal_file.write_text(json.dumps(stored), encoding="utf-8")
+                    queue_file = goal_file.parent / "queue.json"
+                    held = json.loads(queue_file.read_text(encoding="utf-8"))
+                    assert held["last_run_id"] == run["id"]
+                    wrong = run["id"][:-1] + ("0" if run["id"][-1] != "0" else "1")
+                    queue_file.write_text(json.dumps({**held, "last_run_id": wrong}), encoding="utf-8")
+                    resume(stopped)
+                    review = wait_for(lambda: state(stopped, "waiting"), "Mismatched predecessor was accepted")
+                    assert review["reason"] == "review_run" and len(calls) == before + 1
+                    assert call("GET", stopped + "/queue")[0]["data"]["paused"]
+                    queue_file.write_text(json.dumps(held), encoding="utf-8")
                     resume(stopped)
                     wait_for(lambda: state(stopped, "budget_limited"), "Goal did not continue the stopped model request")
                     wait_for(lambda: any(text == pending_text for text, _ in calls[before:]),
