@@ -111,7 +111,7 @@ def run(host, mib):
         # even when the OS page cache makes repeated scans look fast.
         reader = site / "src/sessions/event_reader.inc.c"
         source = reader.read_text(encoding="utf-8")
-        mark = "if (!xrtSeek(Reader->File,"
+        mark = "if (xrtSeek(Reader->File,"
         assert source.count(mark) == 1
         reader.write_text(source.replace(mark, "ProbeBytes += Reader->CacheSize;\n            " + mark), encoding="utf-8")
         (site / "probe.c").write_text(PROBE, encoding="utf-8")
