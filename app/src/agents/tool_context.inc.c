@@ -128,7 +128,8 @@ static bool MdoProjectionInit(MdoProjection* P,MdoAgentOwner* Owner,MdoAgentInst
     P->Policy=MdoModuleToolPolicy(Owner->Modules,Name,&Source);
     P->Settings[0]=MdoModuleToolHistoryDefaults(Owner->Modules,Name);
     P->Strategy=P->Policy?P->Policy->Strategy:MdoContextBuiltin(Name);
-    if(!P->Settings[2] && !P->Policy && !P->Settings[0] && P->Strategy==MDO_CONTEXT_DEFAULT)return false;
+    if(!P->Settings[2] && !P->Policy && !P->Settings[0] && P->Strategy==MDO_CONTEXT_DEFAULT &&
+       strcmp(Name,"write") && strcmp(Name,"edit"))return false;
     P->Settings[1]=MdoAgentConfigGet(H,"tool_context");
     if(!P->Policy && !P->Settings[0] && !P->Settings[1] && !P->Settings[2])return false;
     P->Mode="adaptive";P->Summary=true;P->Reference=true;
@@ -157,14 +158,17 @@ static bool MdoProjectionInit(MdoProjection* P,MdoAgentOwner* Owner,MdoAgentInst
         P->Revision=MdoAgentConfigText(P->Fields,"revision");
     }
     if(P->Importance==100)return false;
+    if(P->Strategy==MDO_CONTEXT_DEFAULT && !P->Policy && !P->Arguments && strcmp(P->Mode,"reference"))return false;
     cstr Resource=MdoAgentConfigText(MdoProjectionOption(P,"resource_field"),"resource_field");
     cstr Revision=MdoAgentConfigText(MdoProjectionOption(P,"revision_field"),"revision_field");
-    if((Resource || Revision || P->Strategy==MDO_CONTEXT_STRUCTURED) && strlen(P->Body)<=65536){
+    if((Resource || Revision || P->Strategy==MDO_CONTEXT_STRUCTURED ||
+        (*P->Body=='{' && !strncmp(Name,"mcp__",5))) && strlen(P->Body)<=65536){
         P->Json=xrtJsonParse(xrtStrView(P->Body));
         if(!P->Json){xrtClearError();return false;}
         if(Resource)P->Key=MdoAgentConfigText(P->Json,Resource);
         if(Revision)P->Revision=MdoAgentConfigText(P->Json,Revision);
-        if(MdoAgentConfigBool(P->Json,"isError",false) || MdoAgentConfigGet(P->Json,"error"))return false;
+        if(MdoAgentConfigBool(P->Json,"isError",false) || !MdoAgentConfigBool(P->Json,"ok",true) ||
+           !MdoAgentConfigBool(P->Json,"success",true) || MdoAgentConfigGet(P->Json,"error"))return false;
     }
     return true;
 }
@@ -283,6 +287,29 @@ static bool MdoContextArguments(const xllm_tool* Tool,cstr Original,cstr Short)
     return Ok;
 }
 
+static char* MdoProjectionArgumentFields(const MdoProjection* P)
+{
+    const xvalue* Fields=MdoAgentConfigGet(MdoProjectionOption(P,"argument_fields"),"argument_fields");
+    if(!xrtValueCount(Fields) || strlen(P->Call->sArgumentsJson)>1024*1024)return NULL;
+    xvalue* Args=xrtJsonParse(xrtStrView(P->Call->sArgumentsJson));
+    bool Changed=false;
+    for(size_t I=0;Args && I<xrtValueCount(Fields);I++){
+        xstrview Key;
+        if(!xrtValueGetString(xrtValueArrayGet(Fields,I),&Key))continue;
+        cstr Value=MdoAgentConfigText(Args,Key.Data);
+        if(Value && strlen(Value)>512){
+            char Mark[96];
+            snprintf(Mark,sizeof(Mark),"[omitted %u bytes; see original arguments in tool result]",(unsigned)strlen(Value));
+            if(!MdoAgentConfigSetText(Args,Key.Data,Mark)){Changed=false;break;}
+            Changed=true;
+        }
+    }
+    char* Short=Changed?xrtJsonStringify(Args,false,NULL):NULL;
+    xrtValueRelease(Args);
+    if(Short && strlen(Short)>4096){xrtFree(Short);return NULL;}
+    return Short;
+}
+
 static void MdoProjectionRender(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xllm_request* Q,
     MdoProjection* P,MdoProjection* New,mdo_context_level Level,bool CanRead)
 {
@@ -300,8 +327,12 @@ static void MdoProjectionRender(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
     if(!Candidate)Candidate=Summary;
     if(Level==MDO_CONTEXT_REFERENCE && CanReference)Candidate="Earlier tool result";
     if(Candidate && strlen(Candidate)+64>=strlen(P->Body))Candidate=NULL;
-    cstr Args=P->Arguments && CanReference && Instance->Model.Protocol==MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS?
-        MdoAgentConfigText(P->Fields,"arguments"):NULL;
+    cstr Args=NULL;
+    char* Derived=NULL;
+    if(P->Arguments && CanReference && Instance->Model.Protocol==MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS){
+        Args=MdoAgentConfigText(P->Fields,"arguments");
+        if(!Args)Args=Derived=MdoProjectionArgumentFields(P);
+    }
     xllm_message Staged;xllmMessageInit(&Staged,XLLM_ROLE_ASSISTANT);
     char *ArgPath=NULL,*BodyPath=NULL;
     if(Args && MdoContextArguments(MdoContextTool(Q,P->Call->sName),P->Call->sArgumentsJson,Args) &&
@@ -327,7 +358,7 @@ static void MdoProjectionRender(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
         }
         xrtFree(Text);
     }
-    xrtFree(Alternative);xrtFree(ArgPath);xrtFree(BodyPath);xllmMessageUnit(&Staged);
+    xrtFree(Derived);xrtFree(Alternative);xrtFree(ArgPath);xrtFree(BodyPath);xllmMessageUnit(&Staged);
 }
 
 static void MdoContextPrepare(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xllm_request* Q,uint64 Budget)

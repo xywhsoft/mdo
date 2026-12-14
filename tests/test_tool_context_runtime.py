@@ -102,6 +102,21 @@ static bool Run(void)
     CHECK(!MdoCaptureMetadata(&Invalid,"[]") && Invalid.Disabled);xrtValueRelease(Invalid.Fields);
     CHECK(!MdoContextArguments(MdoContextTool(&Q,"qa"),Args,"{\"missing\":1}"));
     xrtValueRelease(I.Configuration);xllmRequestUnit(&Q);
+    I.Configuration=xrtJsonParse(xrtStrView("{\"history\":{\"tool_context_overrides\":{\"write\":{\"mode\":\"compact\",\"allow_arguments\":true,\"argument_fields\":[\"body\"]}}}}"));
+    CHECK(MdoAgentConfigValidate(I.Configuration,Error,sizeof(Error)));
+    xllmRequestInit(&Q);
+    CHECK(xllmRequestAddTool(&Q,"write","Write","{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\"}}}",false));
+    CHECK(xllmRequestAddTool(&Q,"read","Read","{}",false));
+    CHECK(Add(&Q,"write1","write",Args,"status: success\ntool: write\nOK"));
+    for(int J=0;J<4;J++)CHECK(xllmRequestAddTextMessage(&Q,XLLM_ROLE_ASSISTANT,"later"));
+    I.Model.Protocol=MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;
+    MdoContextPrepare(&Owner,&I,&Q,24576);
+    CHECK(!strcmp(Q.pMessages[0].pToolCalls[0].sArgumentsJson,Args));
+    I.Model.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;
+    MdoContextPrepare(&Owner,&I,&Q,24576);
+    CHECK(strstr(Q.pMessages[0].pToolCalls[0].sArgumentsJson,"omitted 3000 bytes") &&
+        strstr(Q.pMessages[1].sContent,"Original arguments: read @results/"));
+    xrtValueRelease(I.Configuration);xllmRequestUnit(&Q);
     I.Configuration=xrtJsonParse(xrtStrView("{\"history\":{\"tool_context_overrides\":{\"mcp__*\":{\"strategy\":\"structured\",\"fields\":[\"total\"],\"mode\":\"compact\"}}}}"));
     CHECK(MdoAgentConfigValidate(I.Configuration,Error,sizeof(Error)));
     xllmRequestInit(&Q);

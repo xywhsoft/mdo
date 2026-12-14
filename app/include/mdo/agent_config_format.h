@@ -182,7 +182,7 @@ static inline bool MdoAgentToolContextValid(const xvalue* V)
     uint64 N;
     if(!V)return true;
     if(xrtValueType(V)!=XVALUE_OBJECT ||
-       !MdoAgentConfigKeys(V,"|mode||strategy||keep_recent||compact_after_tokens||importance||allow_summary||allow_reference||allow_arguments||fields||resource_field||revision_field|") ||
+       !MdoAgentConfigKeys(V,"|mode||strategy||keep_recent||compact_after_tokens||importance||allow_summary||allow_reference||allow_arguments||argument_fields||fields||resource_field||revision_field|") ||
        !MdoAgentConfigChoice(V,"mode","|adaptive||full||compact||summary||reference|") ||
        !MdoAgentConfigChoice(V,"strategy","|default||excerpt||structured||dedup||latest||delta||progress||custom|") ||
        !MdoAgentConfigNumber(V,"keep_recent",4,256,&N) ||
@@ -191,11 +191,14 @@ static inline bool MdoAgentToolContextValid(const xvalue* V)
        !MdoAgentConfigBooleanValid(V,"allow_summary") ||
        !MdoAgentConfigBooleanValid(V,"allow_reference") ||
        !MdoAgentConfigBooleanValid(V,"allow_arguments"))return false;
-    const xvalue* Fields=MdoAgentConfigGet(V,"fields");
-    if(Fields && (xrtValueType(Fields)!=XVALUE_ARRAY || xrtValueCount(Fields)>32))return false;
-    for(size_t I=0;I<xrtValueCount(Fields);I++){
-        xstrview Key;
-        if(!xrtValueGetString(xrtValueArrayGet(Fields,I),&Key) || !Key.Size || Key.Size>128 || memchr(Key.Data,0,Key.Size))return false;
+    cstr Lists[]={"fields","argument_fields"};
+    for(size_t J=0;J<2;J++){
+        const xvalue* Fields=MdoAgentConfigGet(V,Lists[J]);
+        if(Fields && (xrtValueType(Fields)!=XVALUE_ARRAY || xrtValueCount(Fields)>32))return false;
+        for(size_t I=0;I<xrtValueCount(Fields);I++){
+            xstrview Key;
+            if(!xrtValueGetString(xrtValueArrayGet(Fields,I),&Key) || !Key.Size || Key.Size>128 || memchr(Key.Data,0,Key.Size))return false;
+        }
     }
     cstr Names[]={"resource_field","revision_field"};
     for(size_t I=0;I<2;I++)if(MdoAgentConfigGet(V,Names[I])){

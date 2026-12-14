@@ -332,7 +332,9 @@ static xllm_render_action MdoAgentsHistoryMessage(xllm_session* Session,uint64 S
         return XLLM_RENDER_SKIP;
     const xvalue* Policy=MdoAgentConfigGet(Instance->Configuration,"history");uint64 Limit=0;
     bool Changed=false;
-    if(Message->eRole==XLLM_ROLE_TOOL && MdoAgentConfigNumber(Policy,"tool_result_max_bytes",0,1024u*1024u,&Limit) && Limit){
+    if(Message->eRole==XLLM_ROLE_TOOL && !(Flags&XLLM_SESSION_ENTRY_PINNED) && !Message->sNative &&
+       Message->sContent && strncmp(Message->sContent,"status: error",13) &&
+       MdoAgentConfigNumber(Policy,"tool_result_max_bytes",0,1024u*1024u,&Limit) && Limit){
         if(!Message->iPartCount && Message->sContent && strlen(Message->sContent)>Limit){
             size_t N=(size_t)Limit;while(N&&((unsigned char)Message->sContent[N]&0xc0)==0x80)--N;
             char* Prefix=xrtStrDupN(Message->sContent,N);char* Text=Prefix?xrtFormat("%s\n[Tool result shortened by this role's history policy. The original remains in the conversation.]",Prefix):NULL;
