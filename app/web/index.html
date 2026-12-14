@@ -510,6 +510,10 @@
                   <input id="setting-recovery-retries" name="recovery_retries" type="number" min="0" max="100" step="1" required>
                 </div>
                 <label class="setting-switch"><span><strong data-i18n="settings.webSearchEnabled">允许联机搜索</strong><small data-i18n="settings.webSearchEnabledDescription">Agent 按权限策略调用「网络搜索」所选的服务。</small></span><input name="web_search" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
+                <label class="setting-switch" id="settings-browser-use" hidden>
+                  <span><strong data-i18n="settings.browserUse">启用 Browser Use</strong><small data-i18n="settings.browserUseDescription">允许 Agent 按权限操作内置浏览器。默认关闭，关闭时不向模型提供浏览器工具和提示词。</small><small role="status"></small></span>
+                  <input type="checkbox" disabled><span class="switch-control" aria-hidden="true"></span>
+                </label>
                 <label class="setting-switch"><span><strong data-i18n="settings.memoryEnabled">启用记忆</strong><small data-i18n="settings.memoryEnabledDescription">新会话固定当前全局和项目记忆快照。</small></span><input name="memory" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch"><span><strong data-i18n="settings.schedulesEnabled">启用计划任务</strong><small data-i18n="settings.schedulesEnabledDescription">允许宿主恢复并执行已配置的计划。</small></span><input name="schedules" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
               </section>

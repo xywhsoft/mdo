@@ -5,6 +5,7 @@ import { applyAppearance, applySettings, loadSettings, restoreSettings } from ".
 import { errorMessage, toast } from "../../utils/dom.js";
 
 import { createSettingsAutosave, changedSettingsValues } from "./settings-autosave.js";
+import { createBrowserUseSetting } from "./browser-use-setting.js";
 import { createSettingsPages } from "./settings-pages.js";
 
 function number(form, name) {
@@ -80,6 +81,7 @@ export function validateSettingsProxy(form, snapshot) {
 
 export function createSettingsView({ form, store, navigation, onApplied }) {
   const lifetime = new AbortController();
+  const browserUse = createBrowserUseSetting(document.querySelector("#settings-browser-use"));
   const revision = document.querySelector("#settings-revision");
   const feedback = document.querySelector("#settings-feedback");
   const actions = document.querySelector("#settings-actions");
@@ -554,11 +556,13 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
     },
     selectSection(section) {
       selectedSection = pages.selectSection(section);
+      browserUse?.selectSection(selectedSection);
       syncPendingLink();
       return selectedSection;
     },
     destroy() {
       lifetime.abort();
+      browserUse?.destroy();
       autosave.destroy();
       unsubscribe();
       pages.destroy();

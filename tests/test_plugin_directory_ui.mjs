@@ -49,3 +49,72 @@ test("an optional empty plugin description does not imply an obsolete format",as
  const detail=document.body.querySelector("dialog");assert(detail.textContent.includes("暂无说明"));assert(detail.textContent.includes("runtime/main.js"));
  assert(!root.textContent.includes("旧格式插件"));assert(!detail.textContent.includes("旧格式插件"));
 });
+
+test("Browser Use follows the builtin activation plan, cancellation, and restart state", async t => {
+  const restore = environment(), calls = [];
+  const item = { id: "plugin:mdo.browser-use", kind: "plugins", source: "builtin", enabled: false, effective_enabled: false, name: "Browser Use" };
+  const plan = { id: "a".repeat(32), revision: "b".repeat(64), ready: true, items: [{ ...item, operation: "flags", desired_enabled: true }] };
+  let present = true;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url === "/api/v1/application/call") {
+      assert.equal(body.method, "plugin.list");
+      return Response.json({ ok: true, data: { items: present ? [item] : [] } });
+    }
+    calls.push(body);
+    if (body.action === "apply_plan") item.enabled = true;
+    return Response.json({ ok: true, data: body.action === "dependency_plan" ? plan : {} });
+  });
+  const { createBrowserUseSetting } = await import("../app/web/js/features/settings/browser-use-setting.js");
+  const row = document.createElement("label"), input = document.createElement("input"), status = document.createElement("small");
+  status.setAttribute("role", "status");
+  row.append(input, status);
+  const setting = createBrowserUseSetting(row);
+  t.after(() => { setting.destroy(); restore(); });
+  setting.selectSection("agent"); await flush();
+  assert.equal(row.hidden, false);
+  assert.equal(input.checked, false);
+  const enable = async () => {
+    input.checked = true;
+    input.dispatchEvent(new Event("change"));
+    await flush();
+    return document.body.querySelector("dialog");
+  };
+  button(await enable(), "取消").click(); await flush();
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, false);
+  assert.deepEqual(calls[0], { action: "dependency_plan", operation: "enable", ref: item.id, cascade: true });
+  const dialog = await enable();
+  dialog.querySelector("input").checked = true;
+  button(dialog, "应用此计划").click(); await flush();
+  assert.equal(calls.at(-1).action, "apply_plan");
+  assert.equal(input.checked, true);
+  assert.match(status.textContent, /重启/);
+  item.effective_enabled = true;
+  window.dispatchEvent(new Event("mdo-plugin-runtime-state")); await flush();
+  assert.equal(status.hidden, true);
+  item.source = "manual";
+  window.dispatchEvent(new Event("mdo-plugins-changed")); await flush();
+  assert.equal(row.hidden, true);
+  present = false;
+  setting.selectSection("agent"); await flush();
+  assert.equal(row.hidden, true);
+});
+
+test("bundled Browser Use is managed with its switch and has no store or uninstall actions", async t => {
+  const restore = environment();
+  const item = { id: "plugin:mdo.browser-use", directory_id: "mdo.browser-use", kind: "plugins", source: "builtin",
+    enabled: false, effective_enabled: false, state: "disabled", name: "Browser Use", author: "mdo", version: "0.1.3" };
+  t.mock.method(globalThis, "fetch", async url => Response.json({
+    ok: true, data: url === "/api/v1/application/call" ? { items: [item] } : { "plugins:mdo.browser-use": item },
+  }));
+  const { createPluginWorkbench } = await import("../app/web/js/features/settings/plugin-workbench.js");
+  const root = document.createElement("div"), panel = createPluginWorkbench(root);
+  t.after(() => { panel.destroy(); restore(); });
+  panel.selectSection("extensions");
+  await flush();
+  assert.match(root.querySelector(".eb-name").textContent, /Browser Use/);
+  assert.match(root.textContent, /内置/);
+  assert(root.querySelector('[role="switch"]'));
+  for (const name of ["卸载", "编辑", "分享到创作中心", "检查更新"]) assert(!button(root, name));
+});
