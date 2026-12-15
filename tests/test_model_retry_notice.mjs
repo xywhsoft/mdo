@@ -164,6 +164,13 @@ test("waiting preserves the original diagnosis and the exact recovery stage", ()
   assert.match(cooldown.detail, /2/);
 });
 
+test("invalid responses show the automatic retry countdown", () => {
+  const copy = modelRetryCopy({ errorKind: "invalid_response", waitKind: "waiting_response",
+    retryWaiting: true, attempts: 1, retryAt: 7000 }, 2000);
+  assert.match(copy.detail, /5/);
+  assert.doesNotMatch(copy.detail, /配置|condition/);
+});
+
 test("tool failures count down to model continuation without configuration changes", () => {
   const item = { retryWaiting: true, errorKind: "waiting_tools", retryAt: 8500, attempts: 10 };
   const copy = modelRetryCopy(item, 2000);

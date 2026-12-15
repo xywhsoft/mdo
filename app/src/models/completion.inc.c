@@ -534,9 +534,14 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
              !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
         if(!Retryable&&!ExternalWait)break;
+        /* A failed draft can be regenerated without executing its tools. Keep
+         * retrying it at the retained-run interval after short retries expire. */
+        bool RetryResponse = Restartable && Retryable &&
+            (!strcmp(Kind, "invalid_response") || !strcmp(Kind, "empty_response") ||
+             Error.eCode == XLLM_ERROR_OUTPUT_LIMIT);
         bool Waiting = Retain && (Exhausted || ExternalWait);
         bool NeedsRouteChange = WaitRoute || (Exhausted && !Resource && !RenewAuthentication && !RetryForbidden &&
-            !MdoModelsRetryable(&Error) && !WaitAllowance && !WaitAccount && !WaitReset);
+            !RetryResponse && !MdoModelsRetryable(&Error) && !WaitAllowance && !WaitAccount && !WaitReset);
         if (NeedsRouteChange && !Route) Waiting = false;
         if(Exhausted&&!Waiting)break;
         if ((Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
@@ -612,6 +617,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             WaitAllowance ? "waiting_allowance" :
             MdoModelsRateLimited(Kind) ? "waiting_rate_limit" :
             RetryForbidden ? "waiting_forbidden" :
+            RetryResponse ? "waiting_response" :
             MdoModelsRetryable(&Error) ? "waiting_network" : "waiting_model";
         if (Observer && Observer->Notify && !Observer->Notify(Observer->UserData,
                 &Error, WaitKind, Attempt == UINT32_MAX ? Attempt : Attempt + 1u, Delay)) {

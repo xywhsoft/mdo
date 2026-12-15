@@ -56,6 +56,7 @@ static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 Next,
   if(Mode==3||Mode==5)++Revision;
  }
  if(WaitKind&&!strcmp(WaitKind,"waiting_network")){++Waiting;if(StopWaiting)xrtCancelRequest(Cancel);}
+ if(Mode==4&&Delay&&WaitKind&&!strcmp(WaitKind,"waiting_response"))xrtCancelRequest(Cancel);
  if(Mode>=7&&Delay){
   QuotaScheduleOk=QuotaScheduleOk&&WaitKind&&!strcmp(WaitKind,"waiting_quota_reset")&&
     !strcmp(MdoModelErrorKind(E),"service_quota_exceeded")&&
@@ -95,7 +96,8 @@ void ServiceInit(XS_HostInfo* H){
   Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,Mode==4,Attempt,NULL,&Observer,NULL,1);
   if(Stopper){xrtThreadWait(Stopper);xrtThreadDestroy(Stopper);}
   printf("condition_case=%u result=%d calls=%u changes=%u base_ok=%d\n",Mode,Result,Calls,Changes,Ok);
-  if(Mode==1||Mode==4)Ok=Ok&&Changes==0&&Result==XLLM_RESULT_ERROR&&Calls==(Mode==1?1:3);
+  if(Mode==1)Ok=Ok&&Changes==0&&Result==XLLM_RESULT_ERROR&&Calls==1;
+  else if(Mode==4)Ok=Ok&&Changes==0&&Result==XLLM_RESULT_CANCELLED&&Calls==3;
   else if(Mode==2)Ok=Ok&&Changes==1&&Result==XLLM_RESULT_OK&&Calls==2;
   else Ok=Ok&&Changes==1&&Result==XLLM_RESULT_CANCELLED&&Calls==(Mode==3?1:3);
   xrtCancelDestroy(Cancel);

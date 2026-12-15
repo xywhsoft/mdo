@@ -2526,6 +2526,7 @@
   "model.retry.timeout": "Время ожидания модели истекло. Повторяем…",
   "model.retry.network": "Соединение с моделью прервано. Повторяем…",
   "model.retry.temporary": "Запрос к модели временно не выполнен. Повторяем…",
+  "recovery.waiting.response": "Ответ модели некорректен. Задача сохранена и будет повторена автоматически.",
   "model.retry.waiting": "Выполнено попыток: {attempts}. Повтор через {seconds} с",
   "model.retry.scheduled": "Выполнено попыток: {attempts}. Следующая попытка запланирована…",
   "model.retry.connecting": "Выполняется попытка {attempt}…",

@@ -6,7 +6,7 @@ const waitTitles = {
   waiting_network: "network", waiting_resource: "resource", recovering_resource: "resource",
   waiting_account: "account", waiting_allowance: "allowance", waiting_rate_limit: "rateLimit",
   waiting_quota_reset: "quotaReset", waiting_request_limit: "requestLimit",
-  waiting_model: "model", waiting_forbidden: "forbidden", waiting_storage: "storage", waiting_context: "context",
+  waiting_model: "model", waiting_response: "response", waiting_forbidden: "forbidden", waiting_storage: "storage", waiting_context: "context",
   waiting_compaction: "compaction", waiting_callback: "callback",
   waiting_verification: "verification", waiting_tools: "tools",
 };

@@ -20,6 +20,7 @@ PROBE=r'''
 #include "src/models/catalog.c"
 static unsigned Retries, Waits;
 static xthread* Repair;
+static xcancel* Cancel;
 static char* Case;
 static uint64 ExpectedRetryAt;
 static bool IsCase(const char* Name){return Case&&!strcmp(Case,Name);}
@@ -43,10 +44,16 @@ static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 N,uin
   ExpectedRetryAt=0;
   return true;
  }
- const char* Kind=IsCase("transient-403")?"permission_denied":"authentication_failed";
+ bool ResponseCase=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("output-zero");
+ const char* Kind=ResponseCase?(IsCase("empty-zero")?"empty_response":IsCase("output-zero")?"output_limit":"invalid_response"):
+     IsCase("transient-403")?"permission_denied":"authentication_failed";
  if(strcmp(MdoModelErrorKind(E),Kind))return false;
  if(!WaitKind){
-  if(E->iHttpStatus!=403 || N!=++Retries+1u || Retries>MdoRecoveryRetryLimit())return false;
+  if((!ResponseCase && E->iHttpStatus!=403) || N!=++Retries+1u || Retries>MdoRecoveryRetryLimit())return false;
+ }else if(!strcmp(WaitKind,"waiting_response")){
+  if(!ResponseCase || N!=MdoRecoveryRetryLimit()+ ++Waits+1u || Delay<MDO_RECOVERY_WAIT_MS)return false;
+  if(IsCase("invalid-cancel"))xrtCancelRequest(Cancel);
+  ExpectedRetryAt=MdoMonotonicUs()+(uint64)(Delay-5u)*1000u;
  }else if(!strcmp(WaitKind,"waiting_model")){
   return E->iHttpStatus==401 && ++Waits==1 && N==2u && StartRepair();
  }else if(!strcmp(WaitKind,"waiting_forbidden")){
@@ -68,16 +75,20 @@ void ServiceInit(XS_HostInfo* H){
  MdoModelCatalog* Pinned=MdoModelCatalogSnapshot();
  MdoModelClientOptions O;MdoModelClientOptionsInit(&O);
  O.ModelId="fixture-model";O.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;O.MaxOutputTokens=64;
+ O.RestartableStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("output-zero");
  MdoModelRetryObserver Observer={Notify,NULL,true};O.RetryObserver=&Observer;
  xllm_error E;xllm_client* Old=MdoModelClientCreate(Pinned,&O,NULL,&E);
  xllm_request R;xllmRequestInit(&R);R.uMaxOutputTokens=64;R.bStream=false;
+ R.bStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("output-zero");
+ if(IsCase("invalid-cancel")){Cancel=xrtCancelCreate();xllmRequestSetCancel(&R,Cancel);}
  R.uDeadline=MdoDeadlineAfterUs(8000000u);
  xllmRequestAddTextMessage(&R,XLLM_ROLE_USER,"Fixture greeting");
  for(unsigned I=0;I<2;I++){
   xllm_response* Out=NULL;
   uint64 Start=MdoMonotonicUs();
   xllm_result Code=MdoModelConfiguredComplete(Pinned,Old,&O,&R,NULL,&Out,&E);
-  if(Membership)Ok=Ok&&Code!=XLLM_RESULT_OK&&E.iHttpStatus==403&&
+  if(IsCase("invalid-cancel"))Ok=Ok&&Code==XLLM_RESULT_CANCELLED&&!Out;
+  else if(Membership)Ok=Ok&&Code!=XLLM_RESULT_OK&&E.iHttpStatus==403&&
       !strcmp(MdoModelErrorKind(&E),"membership_required");
   else Ok=Ok&&Code==XLLM_RESULT_OK&&Out&&Out->sContent&&!strcmp(Out->sContent,"fixture ok");
   if(RouteChange&&I==0)Ok=Ok&&MdoMonotonicUs()-Start<4000000u;
@@ -86,7 +97,7 @@ void ServiceInit(XS_HostInfo* H){
  }
  if(Repair){xrtThreadWait(Repair);xrtThreadDestroy(Repair);}
  xrtFree(Case);
- xllmRequestUnit(&R);xllmClientDestroy(Old);MdoModelCatalogRelease(Pinned);
+ xllmRequestUnit(&R);if(Cancel)xrtCancelDestroy(Cancel);xllmClientDestroy(Old);MdoModelCatalogRelease(Pinned);
  MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
  printf("configured_recovery_passed=%d retries=%u waits=%u\nprobe_done=1\n",Ok,Retries,Waits);
 }
@@ -99,18 +110,31 @@ class Service(BaseHTTPRequestHandler):
         fixed=self.headers.get('Authorization')=='Bearer fixed-fixture-only'
         self.server.calls.append(fixed)
         status=self.server.status
-        recover_after={'transient-403':2,'persistent-403':4,'zero-403':1,'retry-after-403':1}
+        recover_after={'transient-403':2,'persistent-403':4,'zero-403':1,'retry-after-403':1,
+                       'invalid-zero':1,'invalid-exhausted':4,'invalid-cancel':1,'empty-zero':1,'output-zero':1}
         if self.server.case in recover_after:
             fixed=len(self.server.calls)>recover_after[self.server.case]
         code='membership_required' if self.server.case == 'membership-403' else 'invalid_api_key'
         data=({'id':'fixture','model':'fixture-model','choices':[{'index':0,'message':{'role':'assistant','content':'fixture ok'},'finish_reason':'stop'}]}
               if fixed else {'error':{'code':code,'message':'Fixture rejection'}})
         html_denial = not fixed and self.server.case == 'transient-403'
-        payload=b'<html><title>Access denied</title></html>' if html_denial else json.dumps(data).encode()
+        if self.server.case.startswith(('invalid-','output-')):
+            if fixed:
+                event={'choices':[{'index':0,'delta':{'content':'fixture ok'},'finish_reason':None}]}
+                end={'choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}
+                payload=('data: '+json.dumps(event)+'\n\ndata: '+json.dumps(end)+'\n\ndata: [DONE]\n\n').encode()
+            else:
+                event={'choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'draft',
+                    'function':{'name':'write','arguments':'{"content":"unfinished'}}]},'finish_reason':'length' if self.server.case=='output-zero' else 'tool_calls'}]}
+                payload=('data: '+json.dumps(event)+'\n\ndata: [DONE]\n\n').encode()
+        elif not fixed and self.server.case=='empty-zero':
+            payload=json.dumps({'id':'fixture','model':'fixture-model','choices':[{'index':0,'message':{'role':'assistant','content':''},'finish_reason':'stop'}]}).encode()
+        else:
+            payload=b'<html><title>Access denied</title></html>' if html_denial else json.dumps(data).encode()
         self.send_response(200 if fixed else status)
         if not fixed and self.server.case in ('route-403','retry-after-403'):
             self.send_header('Retry-After', '4' if self.server.case=='route-403' else '1')
-        self.send_header('Content-Type','text/html' if html_denial else 'application/json')
+        self.send_header('Content-Type','text/event-stream' if self.server.case.startswith(('invalid-','output-')) else 'text/html' if html_denial else 'application/json')
         self.send_header('Content-Length',str(len(payload)))
         self.end_headers();self.wfile.write(payload)
 
@@ -134,6 +158,11 @@ def main():
                 ('retry-after-403', 403, 0, 0, 1, [False, False]),
                 ('route-403', 403, 0, 0, 1, [False, True, True]),
                 ('membership-403', 403, 2, 0, 0, [False]),
+                ('invalid-zero', 200, 0, 0, 1, [False, False]),
+                ('invalid-exhausted', 200, 2, 2, 2, [False, False, False, False, False]),
+                ('invalid-cancel', 200, 0, 0, 1, [False]),
+                ('empty-zero', 200, 0, 0, 1, [False, False]),
+                ('output-zero', 200, 0, 0, 1, [False, False]),
             ):
                 server.case,server.status,server.calls=case,status,[]
                 settings={'schema_version':1,'patch':{'agent':{'recovery_retries':limit}}}

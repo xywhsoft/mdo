@@ -2526,6 +2526,7 @@
   "model.retry.timeout": "模型请求超时，正在重试…",
   "model.retry.network": "模型连接暂时中断，正在重试…",
   "model.retry.temporary": "模型请求暂时失败，正在重试…",
+  "recovery.waiting.response": "模型回复异常，任务已保留，将自动重试",
   "model.retry.waiting": "已尝试 {attempts} 次，{seconds} 秒后再次尝试",
   "model.retry.scheduled": "已尝试 {attempts} 次，即将再次尝试…",
   "model.retry.connecting": "正在进行第 {attempt} 次尝试…",
