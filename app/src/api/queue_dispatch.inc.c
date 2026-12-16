@@ -191,6 +191,10 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     Active.Size = sizeof(Active);
     (void)MdoRunGetActive(Session->ProjectId, Session->Id, &Active);
     if (Continue) {
+        /* A user turn can adopt a goal mid-run. Settle it before consuming a
+         * saved Continue, even when the request arrived during cancellation. */
+        if (!Active.Id[0] && GoalExists)
+            MdoGoalDispatch(Session, false, "", NULL, NULL, RetryRestart, Retry);
         RetryQueue = Active.Id[0] || MdoQueueTryRecovery(Session, Requested);
         /* Re-evaluate queued input after the continuation has changed its predecessor. */
         if (!RetryQueue && (QueueExists || GoalExists)) MdoApiQueueSchedule(Session->ProjectId, Session->Id, false);

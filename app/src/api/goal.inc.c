@@ -10,7 +10,9 @@ typedef struct MdoGoalRun {
     const char* RestartRun;
     uint64 Generation;
     uint64 Anchor;
-    bool Recover, ManualResume;
+    bool Recover, ManualResume, PreviousRecoveryChecked;
+    MdoGoalStatus PreviousStatus;
+    char PreviousReason[48];
     char Epoch[65];
     char Run[MDO_RUN_ID_CAPACITY];
 } MdoGoalRun;
@@ -309,6 +311,9 @@ static bool MdoGoalReserve(void* Value, const char* RunId, xwork_error* Error)
     bool Ok = MdoGoalRead(Run->Project, Run->Session, &Goal) && !Goal.Run[0] &&
         MdoGoalCanStart(&Goal, Run);
     if (Ok) {
+        Run->PreviousStatus = Goal.Status;
+        Run->PreviousRecoveryChecked = Goal.RecoveryChecked;
+        snprintf(Run->PreviousReason, sizeof(Run->PreviousReason), "%s", Goal.Reason);
         if (Run->Recover && !Run->ManualResume) {
             MdoGoalStatusSet(&Goal, MDO_GOAL_ACTIVE, "");
             Goal.RecoveryChecked = true;
@@ -540,11 +545,17 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     Changed = MdoGoalRead(Run.Project, Run.Session, &Goal) && !strcmp(Goal.Run, Run.Run);
     if (Changed) {
         MdoGoalReleaseRound(&Goal);
-        if (Goal.Status == MDO_GOAL_ACTIVE && Goal.Generation == Run.Generation &&
-            (!Goal.Member || Goal.Member == MdoAccountMemberIdentity()) &&
-            !MdoApiRecoveryRetryable(&Error) && !MdoGoalQueueBlock(&Run)) {
-            MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING,
-                Run.Recover || !strcmp(Error.sMessage, "goal_recovery_required") ? "interrupted" : "start_unavailable");
+        if (Goal.Status == MDO_GOAL_ACTIVE && Goal.Generation == Run.Generation) {
+            /* Admission may have consumed the one automatic recovery attempt.
+             * With no worker started, a transient failure must restore it. */
+            if (MdoApiRecoveryRetryable(&Error) || MdoGoalQueueBlock(&Run)) {
+                MdoGoalStatusSet(&Goal, Run.PreviousStatus, Run.PreviousReason);
+                Goal.RecoveryChecked = Run.PreviousRecoveryChecked;
+            } else if (!Goal.Member || Goal.Member == MdoAccountMemberIdentity()) {
+                MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING,
+                    Run.Recover || !strcmp(Error.sMessage, "goal_recovery_required") ? "interrupted" : "start_unavailable");
+                Goal.RecoveryChecked = true;
+            }
         }
         Changed = MdoGoalWrite(Run.Project, Run.Session, &Goal);
     }
@@ -921,7 +932,9 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         if (!Owned || Goal.Run[0]) {
             if (Error) {
                 Error->eCode = XWORK_ERROR_CONTEXT;
-                snprintf(Error->sMessage, sizeof(Error->sMessage), "%s", "goal_recovery_owner_changed");
+                snprintf(Error->sMessage, sizeof(Error->sMessage), "%s",
+                    Owned && !strcmp(Recovery->Previous, Goal.Run) ?
+                        "goal_settlement_pending" : "goal_recovery_owner_changed");
             }
             return false;
         }

@@ -214,6 +214,7 @@ bool MdoApiRecoveryRetryable(const xwork_error* Error)
         (Error->eCode == XWORK_ERROR_CONTEXT &&
          (!strcmp(Error->sMessage, MDO_SESSION_RUNTIME_BUSY_ERROR) ||
           !strcmp(Error->sMessage, MDO_SESSION_RUNTIME_CLAIMED_ERROR) ||
+          !strcmp(Error->sMessage, "goal_settlement_pending") ||
           !strcmp(Error->sMessage, "recovery state changed after it was inspected"))) ||
         (Error->eCode == XWORK_ERROR_MODEL &&
          (!strcmp(MdoModelErrorKind(&Error->tModelError), "profile_login_pending") ||

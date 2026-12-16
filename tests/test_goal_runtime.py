@@ -149,6 +149,19 @@ def check(host):
     if (++reads == 1u) return false;
     if (reads == 2u) { *Done = *Success = false; *Tokens = 0u; return true; }
     """ + marker), encoding="utf-8")
+            # Fail one read *after* an automatic goal reservation. The next
+            # attempt must reuse the same recovery, including pending calls.
+            marker = "    if (!Read) goto unavailable;"
+            source = goal_source.read_text(encoding="utf-8")
+            assert source.count(marker) == 1
+            goal_source.write_text(source.replace(marker, """
+    static bool injected = false;
+    if (Continuation && !UserPrompt && !injected && getenv("MDO_GOAL_FAIL_INSTALL_ONCE")) {
+        injected = true;
+        (void)MdoHomeAtomicWrite("goal-install-retried", "1", 1u, false);
+        Read = false;
+    }
+""" + marker), encoding="utf-8")
             unity = folder / "generated/mdo_unity.c"
             unity.write_text("#define MDO_MODEL_RETRY_BASE_MS 5u\n#define MDO_MODEL_RETRY_MAX_MS 50u\n"
                              "#define MDO_RECOVERY_WAIT_MS 150u\n" + unity.read_text(encoding="utf-8"),
@@ -581,9 +594,11 @@ def check(host):
                     wait_for(lambda: (folder / "home/goal-probe-read-started").is_file(),
                              "Safe read was not interrupted")
                     env.pop("MDO_GOAL_PROBE_HOLD_READ")
+                    env["MDO_GOAL_FAIL_INSTALL_ONCE"] = "1"
                     process = restart(process, log)
                     recovered = wait_for(lambda: state(safe, "budget_limited"),
                                          "Safe read did not automatically recover")
+                    assert (folder / "home/goal-install-retried").is_file()
                     assert len(calls) == before + 2 and recovered["tokens"] == 30, (recovered, calls[before:])
                 finally:
                     release.set()
