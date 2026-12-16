@@ -218,6 +218,9 @@ void ServiceInit(XS_HostInfo *host) {
         printf("cancel_error=%s\n", error.sMessage); goto done;
     }
     UpdateRequired = true;
+    /* Match the updater: close admission, then suspend existing reservations. */
+    bool starting = false;
+    if (!MdoRunManagerSuspendForUpdate(&starting) || starting) goto done;
     if (!WaitForTerminal(second.Id, &found)) {
         printf("wait_error=second\n"); goto done;
     }
