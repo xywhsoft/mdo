@@ -789,6 +789,27 @@ def session_events(port: int, session_path: str) -> list[dict]:
     raise AssertionError("session event probe exceeded its bounded pages")
 
 
+def check_extension_editor_paths(port: int) -> None:
+    # The editor encodes the logical ID returned by the catalog. Physical
+    # directories and typed references must reach the same installed files.
+    base = "/api/v1/extensions/subagents/"
+    revision = None
+    for key in ("general", "subagent:general", "subagent%3Ageneral", "subagent%3ageneral"):
+        status, _, body = request(port, "GET", base + key)
+        assert status == 200, (key, status, body)
+        item = json.loads(body)["data"]
+        assert item["directory_id"] == "general" and item["id"] == "subagent:general"
+        revision = revision or item["revision"]
+        assert revision and revision == item["revision"]
+    status, _, body = request(port, "GET", base + "subagent%3Ageneral/file?path=agent.md")
+    assert status == 200 and "model: inherit" in json.loads(body)["data"]["text"], (status, body)
+    status, _, body = request(port, "GET", base + "subagent%3Ageneral/plan")
+    assert status == 200, (status, body)
+    for key in ("agent%3Ageneral", "general%2Fother", "general%00"):
+        assert request(port, "GET", base + key)[0] == 400, key
+    assert request(port, "GET", base + "subagent%253Ageneral")[0] == 404
+
+
 def wait_ready(port: int, process: subprocess.Popen[bytes]) -> None:
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
@@ -3950,6 +3971,7 @@ def run_probe(host: Path) -> None:
                     ask_recovered_run)
                 assert ask_recovered_run["resume"] is True, ask_recovered_run
 
+                check_extension_editor_paths(port)
                 status, _, body = request(port, "GET", "/api/v1/extensions/tools/todo")
                 assert status == 200, (status, body)
                 status, _, body = request(port, "POST", run_path,

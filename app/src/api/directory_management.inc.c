@@ -9,17 +9,23 @@ static bool MdoDirectoryApiParams(MdoApiContext* C,char Kind[33],char Id[97]){
  Kind[C->Params[0].Size]=0;
  Id[0]=0;
  if(!MdoExtensionDirectoryKind(Kind))return false;
- if(C->ParamCount>=2){if(C->Params[1].Size>MDO_EXTENSION_REF_BYTES)return false;
- if(memchr(C->Params[1].Data,':',C->Params[1].Size)){
-  char Ref[MDO_EXTENSION_REF_BYTES+1],Why[512];memcpy(Ref,C->Params[1].Data,C->Params[1].Size);Ref[C->Params[1].Size]=0;
-  cstr RefKind=MdoExtensionRefKind(Ref);if(!RefKind||strcmp(RefKind,Kind))return false;
-  xvalue* Row=MdoExtensionsResolve(Ref,Why);cstr Dir=MdoExtensionText(Row,"directory_id",96);bool Ok=Dir&&MdoExtensionDirectoryId(Dir);if(Ok)snprintf(Id,97,"%s",Dir);xrtValueRelease(Row);return Ok;
+ if(C->ParamCount<2)return true;
+ /* Route parameters are raw URL segments. Decode once before distinguishing
+  * a typed reference (subagent%3Ageneral) from an installed directory. */
+ char Key[MDO_EXTENSION_REF_BYTES+1];size_t Size=0;
+ if(C->Params[1].Size>3u*MDO_EXTENSION_REF_BYTES||
+    !xrtPercentDecode(C->Params[1],Key,sizeof(Key)-1u,&Size)||
+    !Size||Size>=sizeof(Key)||memchr(Key,0,Size))return false;
+ Key[Size]=0;
+ if(strchr(Key,':')){
+  cstr RefKind=MdoExtensionRefKind(Key);if(!RefKind||strcmp(RefKind,Kind))return false;
+  char Why[512]={0};xvalue* Row=MdoExtensionsResolve(Key,Why);
+  cstr Dir=MdoExtensionText(Row,"directory_id",96);bool Ok=Dir&&MdoExtensionDirectoryId(Dir);
+  if(Ok)snprintf(Id,97,"%s",Dir);
+  xrtValueRelease(Row);return Ok;
  }
- if(C->Params[1].Size>96)return false;
- memcpy(Id,C->Params[1].Data,C->Params[1].Size);
- Id[C->Params[1].Size]=0;
- if(!MdoExtensionDirectoryId(Id))return false;
- }
+ if(!MdoExtensionDirectoryId(Key))return false;
+ memcpy(Id,Key,Size+1u);
  return true;
 }
 static xvalue* MdoDirectoryApiQuery(MdoApiContext* C){
