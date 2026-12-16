@@ -61,6 +61,45 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("unavailable_mcp_warns_and_retains_enabled_setting"),xrtValueBool(WarnRecovery&&MdoMcpManagerGetStatus(LimitId,&Retained)&&Retained.Enabled));xrtValueRelease(RecoveryWarnings);
  bool Recovered=Continues&&MdoMcpManagerRefresh(LimitId,NULL,MdoDeadlineAfterUs(3000000),&E)&&xworkAgentLoadMcpTool(Agent,LimitId,"echo",&E);
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("reconnected_identity_is_available_without_replacing_the_agent"),xrtValueBool(Recovered));
+ /* Rebuild the catalog without the chat ledger, using only an explicitly
+    loaded native descriptor and its non-authoritative session receipt. */
+ MdoAgentOwner Memory={0};Memory.RootAgent=Agent;Memory.LifecycleLock=xrtMutexCreate();
+ Memory.Workspace=(char*)SdkField(P,"root");strcpy(Memory.ProductProject,"default");
+ strcpy(Memory.ProductSession,"00000000000000000000000000000001");
+ MdoModuleAgentInfo Role={.Size=sizeof(Role)};
+ xwork_tool_catalog* Registered=xworkAgentToolCatalogSnapshot(Agent);
+ char Wire[129]={0},Args[256],Receipt[512];
+ for(size_t I=0;I<xworkToolCatalogCount(Registered);I++){
+    xwork_tool_info T={0};
+    if(xworkToolCatalogToolAt(Registered,I,&T)&&!strncmp(T.sName,"mcp__",5)&&strstr(T.sName,"echo"))
+       snprintf(Wire,sizeof(Wire),"%s",T.sName);
+ }
+ xworkToolCatalogRelease(Registered);
+ snprintf(Args,sizeof(Args),"{\"server\":\"%s\",\"tool\":\"echo\"}",LimitId);
+ snprintf(Receipt,sizeof(Receipt),"loaded=%s\nserver=%s\nremote_tool=echo\n",Wire,LimitId);
+ xwork_hook_event Event={.sToolName="load",.sArgumentsJson=Args,.sOutput=Receipt,.bSuccess=true};
+ if(Recovered&&Wire[0])MdoAgentsRememberMcp(&Memory,&Event);
+ bool Pinned=xrtValueCount(Memory.McpActive)==1 && xworkAgentUnregisterTool(Agent,Wire,&E);
+ xrtValueRelease(Memory.McpPins);Memory.McpPins=NULL;xrtValueRelease(Memory.McpActive);Memory.McpActive=NULL;
+ MdoAgentsRestoreMcp(&Memory,Agent,&Role,XWORK_TOOL_EFFECT_ALL);
+ Pinned=Pinned && xrtValueCount(Memory.McpActive)==1;
+ xrtValueObjectSetNew(R,XRT_STR_LITERAL("explicit_load_restores_after_history_loss"),xrtValueBool(Pinned));
+ Role.Flags=MDO_AGENT_EXPLICIT_TOOLS;
+ if(Pinned)xworkAgentUnregisterTool(Agent,Wire,&E);
+ MdoAgentsRestoreMcp(&Memory,Agent,&Role,XWORK_TOOL_EFFECT_ALL);
+ bool Excluded=Pinned && !xrtValueCount(Memory.McpActive);
+ Role.Flags=0;
+ char* File=MdoAgentsMcpPinPath(&Memory);
+ xvalue* Row=xrtValueObjectGet(Memory.McpPins,xrtStrView(Wire));
+ if(Row)SdkPut(Row,"schema","stale");
+ char* Json=Row?xrtJsonStringify(Memory.McpPins,false,NULL):NULL;
+ if(Json&&File)MdoHomeAtomicWrite(File,Json,strlen(Json),false);
+ MdoAgentsRestoreMcp(&Memory,Agent,&Role,XWORK_TOOL_EFFECT_ALL);
+ Registered=xworkAgentToolCatalogSnapshot(Agent);xwork_tool_info Stale={0};
+ Excluded=Excluded && Json && !xrtValueCount(Memory.McpActive) && !MdoAgentsMcpDescriptor(Registered,Wire,&Stale);
+ xrtValueObjectSetNew(R,XRT_STR_LITERAL("restore_refuses_revoked_role_and_changed_schema"),xrtValueBool(Excluded));
+ xworkToolCatalogRelease(Registered);xrtFree(Json);xrtFree(File);
+ xrtValueRelease(Memory.McpPins);xrtValueRelease(Memory.McpActive);xrtMutexDestroy(Memory.LifecycleLock);
  RecoveryWarnings=xrtValueArray();bool GoneWarning=MdoMcpWarnings(RecoveryWarnings);for(size_t I=0;I<xrtValueCount(RecoveryWarnings);I++){cstr Name=SdkField(xrtValueArrayGet(RecoveryWarnings,I),"subject_id");if(Name&&!strcmp(Name,LimitId))GoneWarning=false;}
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("recovered_connection_clears_its_warning"),xrtValueBool(Recovered&&GoneWarning));xrtValueRelease(RecoveryWarnings);
  if(Agent)xworkAgentDestroy(Agent);xllmSessionDestroy(Session);xworkAgentDefinitionRelease(Definition);

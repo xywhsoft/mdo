@@ -130,6 +130,7 @@ str MdoMcpRolePrompt(const char* Workspace,const char* const* Ids,size_t Count,b
 /* Idle-boundary metadata warmup; never executes a remote operation. */
 void MdoMcpPreloadAgentTools(xwork_agent* Agent,cstr Workspace,cstr Scope);
 bool MdoMcpRead(const char* Server,const char* Method,const char* Params,xcancel* Cancel,uint64 Deadline,char** Result,xwork_error* Error);
+bool MdoMcpReadyIdentity(cstr Server,cstr Workspace,cstr Source,char Digest[65]);
 bool MdoMcpCheckTool(xwork_agent* Agent,cstr Tool,cstr Arguments,cstr Workspace,cstr Scope,char Error[512]);
 xvalue* MdoMcpDescribe(const char* Server);
 xvalue* MdoMcpAuthorizationStatus(const char* ServerId);

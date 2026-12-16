@@ -211,10 +211,36 @@ void MdoMcpPreloadAgentTools(xwork_agent* Agent,cstr Workspace,cstr Scope)
     }
     MdoMcpCatalogRelease(Catalog);
 }
+/* Only metadata from an already discovered, currently enabled connection.
+ * Inspecting a pin must never start a disconnected MCP process. */
+bool MdoMcpReadyIdentity(cstr Server,cstr Workspace,cstr Source,char Digest[65])
+{
+    if(!Server || !g_MdoMcp.Initialized || !g_MdoMcp.ReloadLock ||
+       !xrtMutexLock(g_MdoMcp.ReloadLock))return false;
+    MdoMcpCatalog* Catalog=MdoMcpCatalogSnapshot();
+    bool Ready=false;
+    for(size_t i=0;Catalog&&i<Catalog->Count;i++){
+        const MdoMcpServerEntry* Entry=&Catalog->Entries[i];
+        if(strcmp(Server,Entry->Id))continue;
+        xwork_mcp_server_info Info;
+        xworkMcpServerInfoInit(&Info);
+        Ready=Entry->Enabled && McpDirectoryProjectMatches(Entry,Workspace) &&
+            xworkRuntimeMcpServerGetInfo(g_MdoMcp.Runtime,Entry->Id,&Info) &&
+            Info.bConnected && Info.bToolsDiscovered && Info.sToolSource &&
+            (!Source || !strcmp(Source,Info.sToolSource)) && Entry->SourceHash[0] &&
+            MdoExtensionHash(Entry->SourceHash,Digest);
+        break;
+    }
+    MdoMcpCatalogRelease(Catalog);
+    xrtMutexUnlock(g_MdoMcp.ReloadLock);
+    return Ready;
+}
+
 bool MdoMcpCheckTool(xwork_agent* Agent,cstr Tool,cstr Arguments,cstr Workspace,cstr Scope,char Error[512]){
     if(!Tool||(strncmp(Tool,"mcp__",5)&&strcmp(Tool,"load")&&strcmp(Tool,"tools")))return true;
     xvalue* Args=Arguments?xrtJsonParse(xrtStrView(Arguments)):NULL;cstr Server=MdoExtensionText(Args,"server",96);char Found[97]={0};
-    if(Server)snprintf(Found,sizeof(Found),"%s",Server);
+    /* On an actual MCP call, "server" can be a normal business argument. */
+    if(Server && strncmp(Tool,"mcp__",5))snprintf(Found,sizeof(Found),"%s",Server);
     MdoMcpCatalog* Catalog=MdoMcpCatalogSnapshot();xwork_tool_catalog* Tools=Agent?xworkAgentToolCatalogSnapshot(Agent):NULL;cstr Source=NULL;
     for(size_t I=0;!Found[0]&&I<xworkToolCatalogCount(Tools);I++){xwork_tool_info Info={0};if(xworkToolCatalogToolAt(Tools,I,&Info)&&!strcmp(Info.sName,Tool)){Source=Info.sSource;break;}}
     bool Locked=Source&&g_MdoMcp.ReloadLock&&xrtMutexLock(g_MdoMcp.ReloadLock);

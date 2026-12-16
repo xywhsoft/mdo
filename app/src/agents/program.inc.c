@@ -188,9 +188,10 @@ static uint32 MdoAgentsReadBatch(const MdoAgentOwner* Owner,const MdoAgentInstan
     return Owner->ReadBatchWidth;
 }
 
-/* Discovery tools are always retained. The active ledger, including load
- * receipts, is authoritative after restart. Never filter a forced tool or
- * the catalog used for execution, permissions and dependency resolution. */
+#include "mcp_pins.inc.c"
+
+/* History remains useful for direct references and old sessions, but a
+ * verified load also survives a summary replacing the original receipt. */
 static bool MdoAgentsMcpReferenced(const xllm_request* Source,const char* Name)
 {
     const xllm_message* Batch=NULL;
@@ -254,7 +255,7 @@ static bool MdoAgentsRefreshRevocations(MdoAgentOwner* Owner,MdoAgentInstance* I
     MdoModuleCatalog* Live=MdoModuleCatalogSnapshot();
     xvalue* Revoked=xrtValueObject();
     xvalue* Selections=xrtValueObject();
-    bool Ok=Live&&Revoked&&Selections;
+    bool Ok=Live&&Revoked&&Selections&&MdoAgentsMcpRevocations(Owner,Instance,Revoked);
     char Why[512]={0};
     for(size_t i=0;Ok&&i<MdoModuleCatalogToolCount(Owner->Modules);i++){
         MdoModuleToolInfo T={.Size=sizeof(T)};
@@ -301,7 +302,7 @@ static bool MdoAgentsRefreshRevocations(MdoAgentOwner* Owner,MdoAgentInstance* I
 }
 
 static bool MdoAgentsPrepareToolView(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,
-    bool PlanTools,const MdoAgentInstance* Instance)
+    bool PlanTools,const MdoAgentInstance* Instance,const xvalue* Loaded)
 {
     *Copy=*Source;Copy->pMessages=NULL;Copy->iMessageCount=Copy->iMessageCap=0;
     Copy->pTools=NULL;Copy->iToolCount=Copy->iToolCap=0;
@@ -327,7 +328,7 @@ static bool MdoAgentsPrepareToolView(const xllm_request* Source,xllm_request* Co
         if(Instance && xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Tool->sName)))continue;
         if(Discover && Load && !strncmp(Tool->sName,"mcp__",5) &&
            Tool->sParametersJson && strlen(Tool->sParametersJson)>4096u &&
-           !MdoAgentsMcpReferenced(Source,Tool->sName))continue;
+           !MdoAgentsMcpPinned(Loaded,Tool) && !MdoAgentsMcpReferenced(Source,Tool->sName))continue;
         /* Pin this guidance to the existing read schema. The native batch
          * executor still approves and records each call independently. */
         char* Hint=NULL;
@@ -346,7 +347,7 @@ static bool MdoAgentsPrepareToolView(const xllm_request* Source,xllm_request* Co
 }
 static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,bool PlanTools)
 {
-    return MdoAgentsPrepareToolView(Source,Copy,ReadBatch,PlanTools,NULL);
+    return MdoAgentsPrepareToolView(Source,Copy,ReadBatch,PlanTools,NULL,NULL);
 }
 static bool MdoAgentsRequestCopy(const xllm_request* Source,xllm_request* Copy)
 {
@@ -594,7 +595,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         const xvalue* ModelOptions=MdoAgentConfigGet(Instance->Configuration,"model_options");
         bool PlanTools=!MdoAgentConfigText(ModelOptions,"tool_choice") && !Instance->Definition.HasDriver;
         if(!MdoAgentsRefreshRevocations(Owner,Instance,Error))return XWORK_RESULT_ERROR;
-        while(!MdoAgentsPrepareToolView(Native->pRequest,&Copy,ReadBatch,PlanTools,Instance)){
+        const xvalue* Loaded=Native->pAgent==Owner->RootAgent?Owner->McpActive:NULL;
+        while(!MdoAgentsPrepareToolView(Native->pRequest,&Copy,ReadBatch,PlanTools,Instance,Loaded)){
             xllmRequestUnit(&Copy);MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot copy the role request");
             if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
         }
@@ -672,6 +674,9 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_AFTER_RESPONSE,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
     if(Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL || Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL){
         bool Before=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL;
+        if(!Before && Native->pAgent==Owner->RootAgent && Native->pToolEvent &&
+            !strcmp(Native->pToolEvent->sToolName,"load") && Native->pToolEvent->bSuccess)
+            MdoAgentsRememberMcp(Owner,Native->pToolEvent);
         if(!MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,Before?MDO_AGENT_BEFORE_TOOL:MDO_AGENT_AFTER_TOOL,Error))return XWORK_RESULT_ERROR;
         if(Before){char Why[512]={0};if(!MdoAgentsCheckDependencies(Owner,&Instance->Definition,Native->pAgent,Error))return XWORK_RESULT_ERROR;if(Native->pToolEvent&&!MdoMcpCheckTool(Native->pAgent,Native->pToolEvent->sToolName,Native->pToolEvent->sArgumentsJson,Owner->Workspace,Owner->ProductProject,Why)){MdoAgentsError(Error,XWORK_ERROR_TOOL,Why);return XWORK_RESULT_ERROR;}}
         if(Native->pToolEvent && !strcmp(Native->pToolEvent->sToolName,"agent")){

@@ -135,6 +135,7 @@ typedef struct MdoAgentOwner {
     MdoAgentActiveFrame* ActiveFrames;
     xwork_tool_catalog* DelegationTools;
     xwork_agent* RootAgent;
+    xvalue *McpPins, *McpActive;
     MdoAgentResolvedModel RootModel;
     MdoAgentResolvedModel NextModel;
     bool ModelChangePending;
@@ -469,6 +470,8 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);MdoContextCacheFree(I->ContextCache);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
     if(Owner->InstanceLock)xrtMutexDestroy(Owner->InstanceLock);
     if(Owner->LifecycleLock)xrtMutexDestroy(Owner->LifecycleLock);
+    xrtValueRelease(Owner->McpPins);
+    xrtValueRelease(Owner->McpActive);
     xrtFree(Owner->Workspace);xworkToolCatalogRelease(Owner->DelegationTools);
     if ( Owner->LlmSession != NULL ) {
         xllmSessionDisableJournal(Owner->LlmSession);
@@ -2569,6 +2572,8 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
         Effects&=XWORK_TOOL_EFFECT_READ|XWORK_TOOL_EFFECT_AGENT_DELEGATION;
     if(MdoAgentsToolSelected(&Definition,"tools")&&(Effects&XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)){
         if(!MdoAgentsApplyMcpSelection(Session->Owner,Session->Agent,&Definition,Error))return NULL;
+        if(MdoAgentsToolSelected(&Definition,"load"))
+            MdoAgentsRestoreMcp(Session->Owner,Session->Agent,&Definition,Effects);
         MdoMcpPreloadAgentTools(Session->Agent,Session->Owner->Workspace,Session->Owner->ProductProject);
     }
     /* Always account for interactive additions, including roles without MCP. */

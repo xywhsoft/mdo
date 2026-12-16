@@ -156,7 +156,7 @@ void ServiceInit(XS_HostInfo* Host)
     MdoAgentInstance Scoped={0};
     Scoped.RevokedTools=xrtValueObject();
     Ok=Ok&&xrtValueObjectSetNew(Scoped.RevokedTools,XRT_STR_LITERAL("load"),xrtValueBool(true))&&
-        MdoAgentsPrepareToolView(&Schemas,&ToolView,0,true,&Scoped);
+        MdoAgentsPrepareToolView(&Schemas,&ToolView,0,true,&Scoped,NULL);
     if(Ok){
         Ok=ToolView.iToolCount==3 && !strcmp(ToolView.pTools[0].sName,"tools") &&
             !strcmp(ToolView.pTools[1].sName,"mcp__qa__large") && Schemas.iToolCount==4;
@@ -171,6 +171,20 @@ void ServiceInit(XS_HostInfo* Host)
             strstr(Schemas.pMessages[1].sContent,"input_schema=");
         xllmRequestUnit(&ToolView);
     }else Ok=false;
+    xvalue* Loaded=xrtValueObject(),*Row=xrtValueObject();
+    char Fingerprint[65];
+    Ok=Ok&&MdoExtensionHash(Large,Fingerprint)&&
+        xrtValueObjectSetNew(Row,XRT_STR_LITERAL("schema"),xrtValueString(xrtStrView(Fingerprint)))&&
+        xrtValueObjectSetNew(Loaded,XRT_STR_LITERAL("mcp__qa__large"),Row);
+    xllm_request Summary;xllmRequestInit(&Summary);
+    xllmRequestAddTool(&Summary,"tools","Find","{}",false);
+    xllmRequestAddTool(&Summary,"load","Load","{}",false);
+    xllmRequestAddTool(&Summary,"mcp__qa__large","QA",Large,false);
+    Ok=Ok&&MdoAgentsPrepareToolView(&Summary,&ToolView,0,true,NULL,Loaded)&&ToolView.iToolCount==3;
+    xllmRequestUnit(&ToolView);
+    Summary.pTools[2].sParametersJson[0]='\t';
+    Ok=Ok&&MdoAgentsPrepareToolView(&Summary,&ToolView,0,true,NULL,Loaded)&&ToolView.iToolCount==2;
+    xllmRequestUnit(&ToolView);xllmRequestUnit(&Summary);xrtValueRelease(Loaded);
     xrtFree(Report);xllmRequestUnit(&Schemas);
     printf("history=%d reduced=%u\n",Ok,Reduced);
     xllmRequestUnit(&View);xllmRequestUnit(&Ledger);
