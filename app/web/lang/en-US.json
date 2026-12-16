@@ -173,6 +173,7 @@
   "goal.reason.stopped": "The current turn was stopped.",
   "goal.reason.resume_requested": "Continuing the previous turn was requested.",
   "goal.reason.interrupted": "Continue the interrupted reply.",
+  "goal.reason.tool_conflict": "This goal needs the built-in goal tool. Check that the model supports tool calls and the agent allows goal, then resume.",
   "goal.reason.start_unavailable": "Check the model or settings for this conversation.",
   "goal.reason.review_run": "Review the previous run before continuing.",
   "goal.reason.no_progress": "Three turns passed without new evidence of progress.",

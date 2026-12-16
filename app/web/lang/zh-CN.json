@@ -173,6 +173,7 @@
   "goal.reason.stopped": "已停止当前轮。",
   "goal.reason.resume_requested": "已请求续接上一轮。",
   "goal.reason.interrupted": "请继续上次中断的回复。",
+  "goal.reason.tool_conflict": "长期任务需要内置 goal 工具。请确认模型支持工具调用、Agent 允许使用 goal，再点击“继续”。",
   "goal.reason.start_unavailable": "请检查当前会话的模型或配置。",
   "goal.reason.review_run": "请核对上次运行的记录，再决定如何继续。",
   "goal.reason.no_progress": "连续三轮没有记录新的进展证据。",

@@ -529,7 +529,10 @@ static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instan
         cstr Name = Request->pTools[i].sName;
         if (!Name || !Name[0]) { Reason = "invalid_tool_name"; break; }
         for (size_t j = 0; j < i; ++j)
-            if (!strcmp(Name, Request->pTools[j].sName)) { Reason = "duplicate_model_tool"; break; }
+            if (!strcmp(Name, Request->pTools[j].sName)) {
+                Reason = !strcmp(Name, "goal") ? "duplicate_goal_tool" : "duplicate_model_tool";
+                break;
+            }
         if (Request->sNamedTool && !strcmp(Name, Request->sNamedTool)) Named = true;
         if (xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Name))) {
             Reason = "role request includes a revoked tool";

@@ -162,8 +162,16 @@ static uint64 MdoGoalTokenSum(uint64 Left, uint64 Right)
     return Left > UINT64_MAX - Right ? UINT64_MAX : Left + Right;
 }
 
+static bool MdoGoalToolConflict(cstr Reason)
+{
+    return Reason && (!strcmp(Reason, "goal_tool_disallowed_by_role") ||
+        !strcmp(Reason, "goal_tool_choice_conflict") || !strcmp(Reason, "goal_requires_tool_capable_model") ||
+        !strcmp(Reason, "goal_schema_changed") || !strcmp(Reason, "goal_missing_from_model_request") ||
+        !strcmp(Reason, "goal_native_binding_missing") || !strcmp(Reason, "duplicate_goal_tool"));
+}
+
 static bool MdoGoalRoundEvents(const char* Project, const char* Session,
-    const MdoGoal* Goal, bool* Done, bool* Success, uint64* Tokens)
+    const MdoGoal* Goal, bool* Done, bool* Success, uint64* Tokens, bool* ToolConflict)
 {
     uint64 Cursor = Goal->EventAnchor;
     bool Start = false;
@@ -184,7 +192,10 @@ static bool MdoGoalRoundEvents(const char* Project, const char* Session,
             if (!Event.AgentDepth && Event.Kind == XWORK_EVENT_AGENT_START)
                 Start = !strcmp(Goal->Run, Event.GoalHostRunId);
             if (!Start) continue;
+            if (!Event.AgentDepth && Event.Kind == XWORK_EVENT_ERROR && MdoGoalToolConflict(Event.Text))
+                *ToolConflict = true;
             if (Event.Kind == XWORK_EVENT_MODEL_DONE && Event.Success) {
+                if (!Event.AgentDepth) *ToolConflict = false;
                 uint64 Usage = Event.TotalTokens ? Event.TotalTokens :
                     MdoGoalTokenSum(Event.InputTokens, Event.OutputTokens);
                 *Tokens = MdoGoalTokenSum(*Tokens, Usage);
@@ -216,9 +227,9 @@ static bool MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
         snprintf(Retry->Settling, sizeof(Retry->Settling), "%s", Goal->Run);
         Retry->SettlementReads = 0u;
     } else if (Retry->SettlementReads && !MdoDeadlineExpired(Retry->ReadAfter)) return false;
-    bool Done, Success = false;
+    bool Done, Success = false, ToolConflict = false;
     uint64 Tokens;
-    bool Read = MdoGoalRoundEvents(Project, Session, Goal, &Done, &Success, &Tokens);
+    bool Read = MdoGoalRoundEvents(Project, Session, Goal, &Done, &Success, &Tokens, &ToolConflict);
     /* A terminal run may be visible before its final event. Leave the
      * original binding intact while re-reading; never start another model
      * turn or charge the round twice to repair a missing snapshot. */
@@ -243,7 +254,8 @@ static bool MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
         if (Goal->Budget && MdoGoalTokenSum(Goal->Tokens, Tokens) >= Goal->Budget)
             MdoGoalStatusSet(Goal, MDO_GOAL_BUDGET, "budget");
         else if (!Done || !Success)
-            MdoGoalStatusSet(Goal, MDO_GOAL_WAITING, Interrupted ? "interrupted" : "review_run");
+            MdoGoalStatusSet(Goal, MDO_GOAL_WAITING, ToolConflict ? "tool_conflict" :
+                Interrupted ? "interrupted" : "review_run");
         else if (Goal->FinishRequested)
             MdoGoalStatusSet(Goal, MDO_GOAL_COMPLETE, "");
         else if (Goal->BlockRequested)
@@ -256,8 +268,8 @@ static bool MdoGoalSettle(const char* Project, const char* Session, MdoGoal* Goa
     if (Done) ++Goal->Rounds;
     Goal->Tokens = MdoGoalTokenSum(Goal->Tokens, Tokens);
     if (Done && Success) Goal->RecoveryChecked = false;
-    bool Recover = Read && Goal->Status == MDO_GOAL_WAITING && Interrupted && !Done;
-    if (Goal->Status == MDO_GOAL_WAITING && Interrupted && Done && !Success) {
+    bool Recover = Read && !ToolConflict && Goal->Status == MDO_GOAL_WAITING && Interrupted && !Done;
+    if (!ToolConflict && Goal->Status == MDO_GOAL_WAITING && Interrupted && Done && !Success) {
         char Saved[MDO_RUN_ID_CAPACITY];
         bool Stopped, Shutdown;
         Recover = MdoRunRestartRead(Project, Session, Saved, &Stopped, &Shutdown) &&
@@ -553,6 +565,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
                 Goal.RecoveryChecked = Run.PreviousRecoveryChecked;
             } else if (!Goal.Member || Goal.Member == MdoAccountMemberIdentity()) {
                 MdoGoalStatusSet(&Goal, MDO_GOAL_WAITING,
+                    MdoGoalToolConflict(Error.sMessage) ? "tool_conflict" :
                     Run.Recover || !strcmp(Error.sMessage, "goal_recovery_required") ? "interrupted" : "start_unavailable");
                 Goal.RecoveryChecked = true;
             }

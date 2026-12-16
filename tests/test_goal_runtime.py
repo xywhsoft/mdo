@@ -139,6 +139,21 @@ def check(host):
             folder = Path(raw)
             port = free_port()
             config = write_site(folder, port)
+            # Simulate a role hook suppressing all tool calls on the first attempt.
+            program = folder / "src/agents/program.inc.c"
+            source = program.read_text(encoding="utf-8")
+            marker = "        while(!MdoAgentsValidateTools("
+            assert source.count(marker) == 1
+            program.write_text(source.replace(marker, """
+        if (Native->pRequest->iMessageCount) {
+            cstr text = Native->pRequest->pMessages[Native->pRequest->iMessageCount - 1u].sContent;
+            if (text && strstr(text, "choice conflict fixture")) {
+                static bool blocked = false;
+                if (!blocked) Native->pRequest->eToolChoice = XLLM_TOOL_CHOICE_NONE;
+                blocked = true;
+            }
+        }
+""" + marker), encoding="utf-8")
             # First completed round: a failed read, then a lagging snapshot.
             # Completion, usage and model request counts below must not change.
             goal_source = folder / "src/api/goal.inc.c"
@@ -418,6 +433,15 @@ def check(host):
                         events = call("GET", path + "/events")[0]["data"]["items"]
                         tools = [event for event in events if event["kind"] == "tool_done"]
                         assert len(tools) == 1 and tools[0]["tool_name"] == "goal" and tools[0]["success"], tools
+
+                    conflict = session("Goal tool choice conflict")
+                    before = len(calls)
+                    create(conflict, "choice conflict fixture", token_budget=15)
+                    blocked = wait_for(lambda: state(conflict, "waiting"), "Goal did not report the tool conflict")
+                    assert blocked["reason"] == "tool_conflict" and len(calls) == before, blocked
+                    resume(conflict)
+                    fixed = wait_for(lambda: state(conflict, "budget_limited"), "Goal did not resume after tool repair")
+                    assert len(calls) == before + 1 and calls[-1][1] and fixed["tokens"] == 15, fixed
 
                     generic = session("Generic resume retains goal ownership")
                     before = len(calls)
