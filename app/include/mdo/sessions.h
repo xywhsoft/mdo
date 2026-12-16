@@ -11,6 +11,9 @@ bool MdoSessionEventSinkRetrySafe(xwork_event_fn Sink);
 /* Components of the same local preflight estimate, never billed usage. */
 typedef struct MdoModelInputEstimate {
     uint64 System, User, Assistant, Results, Tools;
+    uint64 ToolCount, McpCount;
+    char ToolHash[17], SystemHash[17], McpHash[17], ToolChange[16];
+    bool GoalPresent, GoalBound;
 } MdoModelInputEstimate;
 bool MdoSessionEventBridgeMeasured(void* Data, const xwork_event* Event,
     const MdoModelInputEstimate* Estimate);

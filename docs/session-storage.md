@@ -72,7 +72,7 @@ UI 事件中的可选 `context` 仅投影基准、增长、预计输入、预算
 
 ## UI event replay
 
-每条新事件是单行 schema v13 JSON，读取时仍支持 v1 至 v12。事件包含 session-local `event_id`、xwork 原始事件
+每条新事件是单行 schema v14 JSON，读取时仍支持 v1 至 v13。事件包含 session-local `event_id`、xwork 原始事件
 ID、Unix 微秒时间、project/session、kind、Agent/run/task/artifact 血缘、tool
 元数据、effect、终态和有界文本。文本最大 64 KiB，单条记录最大 96 KiB。
 事件先完成持久化，再调用产品注入的 event callback；写盘失败会让 callback
@@ -83,6 +83,16 @@ v13 的 `model_done` 增加 `model_usage`，保存模型报告的缓存读取、
 不增加消息正文副本。历史记录没有的分项不从其他调用补齐。SDK 将缺省计数
 与零合并，所以 API 只在明确获得有效的正缓存读取数时返回命中与未命中拆分。
 缓存命中仍占上下文，写入量已在输入统计内。分支沿用原事件的计数。
+v14 在取得请求预览时把以下诊断字段写入 `model_usage`，分支和回放保留这些字段。
+`tool_count` 和 `mcp_count` 统计请求中的工具总数和 MCP 工具数。
+`goal_present` 表示请求声明了内置工具，`goal_bound` 表示请求发出前已经绑定长期任务。
+普通对话可以有前者而没有后者。创建目标的请求成功后，后续请求才显示绑定。
+
+`tool_fingerprint` 取有序工具名、描述、参数定义与严格模式，`system_fingerprint`
+取系统消息文本及其文本分段。两个字段均使用长度分隔的 SHA-256 前 64 位，
+不保存原文。它们用于本机前后比较。实际缓存命中量以供应商返回的计数为准。
+`tool_change` 是同一运行实例内的变化线索。首次记录为 `initial`，工具清单相同为
+`stable`，其他提示包括模型切换、权限筛选、MCP 变化、角色或配置变化。
 新记录不保证可由旧版客户端回读。
 
 事件文件不再有自动裁剪上限。历史保存在 `ui-events.jsonl`，仅用户明确清空、

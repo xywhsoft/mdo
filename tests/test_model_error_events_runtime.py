@@ -126,6 +126,12 @@ void ServiceInit(XS_HostInfo* Host) {
         Parsed.Info.InputEstimate.Assistant==9 && Parsed.Info.InputEstimate.Results==101 && Parsed.Info.InputEstimate.Tools==44);
     MdoEventsOwnedUnit(&Parsed);
     Root=xrtJsonParse(xrtStrViewN(Json,Size)); xrtFree(Json);
+    xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(13));
+    Json=xrtJsonStringify(Root,false,&Size);
+    Good=MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
+    printf("v13_usage=%u\n",Good && Parsed.Info.InputEstimate.Tools==44 &&
+        !Parsed.Info.InputEstimate.ToolHash[0] && Parsed.Info.CachedInputTokens==143);
+    MdoEventsOwnedUnit(&Parsed);xrtFree(Json);
     xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(6));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_request_id"));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_finish_reason"));
@@ -153,7 +159,7 @@ def main():
         write_site(site)
         (site / 'probe.c').write_text(PROBE, encoding='utf-8')
         output = run_probe(host, site, base / 'home')
-        for expected in ('current=1 schema=13 kind=daily_token_limit status=429 attempts=1',
+        for expected in ('current=1 schema=14 kind=daily_token_limit status=429 attempts=1',
                          'local_profile=1 kind=profile_credential_unavailable',
                          'image_profile=1 kind=profile_image_unsupported',
                          'upstream_profile_code=1 kind=authentication_failed',
@@ -162,7 +168,7 @@ def main():
                          'child_isolation=1', 'unrelated_run=1',
                          'compaction=1 kind=context_compaction',
                          'compaction_provider=1 kind=daily_token_limit', 'closed_phase=1',
-                         'cancelled_phase=1', 'reused_run=1', 'model_done_metadata=1', 'legacy_model_done=1'):
+                         'cancelled_phase=1', 'reused_run=1', 'model_done_metadata=1', 'v13_usage=1', 'legacy_model_done=1'):
             assert expected in output, output
     print('Structured model error replay, old event compatibility and strict validation: PASS')
 

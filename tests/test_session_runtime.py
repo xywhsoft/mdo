@@ -1080,7 +1080,10 @@ def main() -> int:
             assert row["model_usage"]["cached_input_tokens"] == 23
             assert row["model_usage"]["user_estimate"] > 0
             assert row["model_usage"]["tools_estimate"] > 0
-        assert all(event["schema_version"] == 13 and event["model_id"] and
+            assert row["model_usage"]["tool_count"] > 0
+            assert len(row["model_usage"]["tool_fingerprint"]) == 16
+            assert len(row["model_usage"]["system_fingerprint"]) == 16
+        assert all(event["schema_version"] == 14 and event["model_id"] and
                    event["context_window_tokens"] > 0
                    for event in full_fork_calls.values())
         assert all((event["model_id"], event["context_window_tokens"]) ==
@@ -1100,7 +1103,7 @@ def main() -> int:
         assert invalid_events == 0
         assert all(event["session_id"] == source_path.parent.name for event in events)
         model_events = [event for event in events if event.get("input_tokens")]
-        assert model_events and all(event["schema_version"] == 13 and
+        assert model_events and all(event["schema_version"] == 14 and
                                     event["model_id"] and
                                     event["context_window_tokens"] > 0
                                     for event in model_events)

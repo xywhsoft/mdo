@@ -9,7 +9,7 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/models.h"
 
-#define MDO_SESSION_EVENT_SCHEMA 13u
+#define MDO_SESSION_EVENT_SCHEMA 14u
 #define MDO_SESSION_EVENT_RECORD_LIMIT (96u * 1024u)
 #define MDO_SESSION_EVENT_TEXT_LIMIT (64u * 1024u)
 #define MDO_SESSION_EVENT_METADATA_LIMIT 4096u
@@ -363,6 +363,16 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
             !MdoEventsObjectTake(Usage, "tools_estimate", xrtValueUInt(Parts->Tools))) {
             xrtValueRelease(Usage); goto done;
         }
+        if (Parts->ToolHash[0] && (
+            !MdoEventsObjectTake(Usage, "tool_count", xrtValueUInt(Parts->ToolCount)) ||
+            !MdoEventsObjectTake(Usage, "mcp_count", xrtValueUInt(Parts->McpCount)) ||
+            !MdoEventsObjectString(Usage, "tool_fingerprint", Parts->ToolHash, strlen(Parts->ToolHash)) ||
+            !MdoEventsObjectString(Usage, "system_fingerprint", Parts->SystemHash, strlen(Parts->SystemHash)) ||
+            !MdoEventsObjectString(Usage, "tool_change", Parts->ToolChange, strlen(Parts->ToolChange)) ||
+            !MdoEventsObjectTake(Usage, "goal_present", xrtValueBool(Parts->GoalPresent)) ||
+            !MdoEventsObjectTake(Usage, "goal_bound", xrtValueBool(Parts->GoalBound)))) {
+            xrtValueRelease(Usage); goto done;
+        }
         if (!MdoEventsObjectTake(Object, "model_usage", Usage)) goto done;
         xvalue* Timing = xrtValueObject();
         if (!Timing || !MdoEventsObjectTake(Timing, "first_byte_ms", xrtValueUInt(Event->tDiagnostics.uTimeToFirstByteMs)) ||
@@ -603,8 +613,9 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = MDO_SESSION_EVENT_RECORD_LIMIT;
     Config.MaxDepth = 6u;
-    Config.MaxValues = 64u;
-    Config.MaxContainerItems = 40u;
+    /* Full model usage, timing, context and speaker metadata can coexist. */
+    Config.MaxValues = 96u;
+    Config.MaxContainerItems = 48u;
     Root = xrtJsonRead(Json, &Config);
     FieldCount = Root ? xrtValueCount(Root) : 0u;
     if (Root && xrtValueObjectGet(Root, xrtStrView("context"))) --FieldCount;
@@ -747,8 +758,20 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     if ((UsageDetails != NULL) != (Schema >= 13u && Kind == (uint64)XWORK_EVENT_MODEL_DONE)) goto done;
     if (UsageDetails) {
         MdoModelInputEstimate* Parts = &Result->Info.InputEstimate;
-        if (xrtValueCount(UsageDetails) != 8u ||
-            !MdoEventsValueUInt(UsageDetails,"cached_input_tokens",&Result->Info.CachedInputTokens) ||
+        if (Schema>=14u && xrtValueCount(UsageDetails)==15u) {
+            xstrview Tools,System,Change;
+            if (!MdoEventsValueUInt(UsageDetails,"tool_count",&Parts->ToolCount) ||
+                !MdoEventsValueUInt(UsageDetails,"mcp_count",&Parts->McpCount) || Parts->McpCount>Parts->ToolCount ||
+                !MdoEventsValueString(UsageDetails,"tool_fingerprint",&Tools) || Tools.Size!=16 ||
+                !MdoEventsValueString(UsageDetails,"system_fingerprint",&System) || System.Size!=16 ||
+                !MdoEventsValueString(UsageDetails,"tool_change",&Change) || !Change.Size || Change.Size>=sizeof(Parts->ToolChange) ||
+                !MdoEventsValueBool(UsageDetails,"goal_present",&Parts->GoalPresent) ||
+                !MdoEventsValueBool(UsageDetails,"goal_bound",&Parts->GoalBound)) goto done;
+            memcpy(Parts->ToolHash,Tools.Data,Tools.Size);
+            memcpy(Parts->SystemHash,System.Data,System.Size);
+            memcpy(Parts->ToolChange,Change.Data,Change.Size);
+        } else if (xrtValueCount(UsageDetails)!=8u) goto done;
+        if (!MdoEventsValueUInt(UsageDetails,"cached_input_tokens",&Result->Info.CachedInputTokens) ||
             !MdoEventsValueUInt(UsageDetails,"cache_write_tokens",&Result->Info.CacheWriteTokens) ||
             !MdoEventsValueUInt(UsageDetails,"reasoning_tokens",&Result->Info.ReasoningTokens) ||
             !MdoEventsValueUInt(UsageDetails,"system_estimate",&Parts->System) ||

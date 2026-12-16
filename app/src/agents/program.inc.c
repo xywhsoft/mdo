@@ -388,6 +388,61 @@ static bool MdoAgentsRequestOptions(MdoAgentInstance* Instance,xllm_request* Req
     return true;
 invalid:MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"invalid model_options in role configuration");return false;
 }
+static bool MdoAgentsShortHash(xsha256* Hash,char Text[17])
+{
+    uint8 Bytes[32];
+    static const char Hex[]="0123456789abcdef";
+    if(!xrtSha256Final(Hash,Bytes))return false;
+    for(size_t i=0;i<8;i++){
+        Text[i*2]=Hex[Bytes[i]>>4];
+        Text[i*2+1]=Hex[Bytes[i]&15];
+    }
+    Text[16]=0;
+    return true;
+}
+
+/* Compare the actual ordered model input, without retaining prompts, tool
+ * parameters or results. These local digests are not provider cache keys. */
+static void MdoAgentsMeasureCatalog(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
+    const xllm_request* Request,MdoModelInputEstimate* Result,bool Replacement)
+{
+    xsha256 Tools,System,Mcp;
+    xrtSha256Init(&Tools);xrtSha256Init(&System);xrtSha256Init(&Mcp);
+    Result->ToolCount=Request->iToolCount;
+    for(size_t i=0;i<Request->iToolCount;i++){
+        const xllm_tool* T=&Request->pTools[i];
+        if(!strcmp(T->sName,"goal"))Result->GoalPresent=true;
+        if(!MdoAgentRecoveryHashString(&Tools,T->sName) ||
+           !MdoAgentRecoveryHashString(&Tools,T->sDescription?T->sDescription:"") ||
+           !MdoAgentRecoveryHashString(&Tools,T->sParametersJson?T->sParametersJson:"") ||
+           !MdoAgentRecoveryHashUInt64(&Tools,T->bStrict))return;
+        if(!strncmp(T->sName,"mcp__",5)){
+            Result->McpCount++;
+            if(!MdoAgentRecoveryHashString(&Mcp,T->sName) ||
+               !MdoAgentRecoveryHashString(&Mcp,T->sParametersJson?T->sParametersJson:""))return;
+        }
+    }
+    for(size_t i=0;i<Request->iMessageCount;i++){
+        const xllm_message* M=&Request->pMessages[i];
+        if(M->eRole!=XLLM_ROLE_SYSTEM)continue;
+        if(!MdoAgentRecoveryHashString(&System,M->sContent?M->sContent:"") ||
+           !MdoAgentRecoveryHashUInt64(&System,M->iPartCount))return;
+        for(size_t j=0;j<M->iPartCount;j++)
+            if(!MdoAgentRecoveryHashString(&System,M->pParts[j].sText?M->pParts[j].sText:""))return;
+    }
+    if(!MdoAgentsShortHash(&System,Result->SystemHash) || !MdoAgentsShortHash(&Mcp,Result->McpHash) ||
+       !MdoAgentsShortHash(&Tools,Result->ToolHash))return;
+    xrtMutexLock(Owner->InstanceLock);
+    Result->GoalBound=Instance->Agent==Owner->RootAgent && Owner->GoalBound;
+    const MdoModelInputEstimate* Last=&Instance->InputEstimate;
+    cstr Change=Replacement?"model_switch":!Last->ToolHash[0]?"initial":
+        !strcmp(Last->ToolHash,Result->ToolHash)?"stable":
+        xrtValueCount(Instance->RevokedTools)?"scope":
+        strcmp(Last->McpHash,Result->McpHash)?"mcp":"role_or_config";
+    snprintf(Result->ToolChange,sizeof(Result->ToolChange),"%s",Change);
+    xrtMutexUnlock(Owner->InstanceLock);
+}
+
 static xvalue* MdoAgentsMeasuredPreview(const xllm_request* Request,MdoModelInputEstimate* Estimate)
 {
     memset(Estimate,0,sizeof(*Estimate));
@@ -667,6 +722,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(Input>Budget.uInputBudgetTokens){
             Native->bCompactAndRetry=true;xrtValueRelease(Preview);return XWORK_RESULT_OK;
         }
+        MdoAgentsMeasureCatalog(Owner,Instance,Native->pRequest,&Estimate,false);
         xrtMutexLock(Owner->InstanceLock);xvalue* Old=Instance->RequestPreview;Instance->RequestPreview=Preview;Instance->InputEstimate=Estimate;Instance->CurrentRequest=Native->pRequest;++Instance->ModelCalls;++Instance->RunModelCalls;xrtMutexUnlock(Owner->InstanceLock);xrtValueRelease(Old);
         return XWORK_RESULT_OK;
     }

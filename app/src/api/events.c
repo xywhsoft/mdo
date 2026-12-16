@@ -241,6 +241,14 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetUInt(Usage,"assistant_estimate",Parts->Assistant) &&
             MdoApiValueSetUInt(Usage,"results_estimate",Parts->Results) &&
             MdoApiValueSetUInt(Usage,"tools_estimate",Parts->Tools);
+        if (Ok && Parts->ToolHash[0])
+            Ok = MdoApiValueSetUInt(Usage,"tool_count",Parts->ToolCount) &&
+                 MdoApiValueSetUInt(Usage,"mcp_count",Parts->McpCount) &&
+                 MdoApiValueSetString(Usage,"tool_fingerprint",Parts->ToolHash) &&
+                 MdoApiValueSetString(Usage,"system_fingerprint",Parts->SystemHash) &&
+                 MdoApiValueSetString(Usage,"tool_change",Parts->ToolChange) &&
+                 MdoApiValueSetBool(Usage,"goal_present",Parts->GoalPresent) &&
+                 MdoApiValueSetBool(Usage,"goal_bound",Parts->GoalBound);
         if (Ok && Event->CachedInputTokens && Event->CachedInputTokens <= Event->InputTokens)
             Ok = MdoApiValueSetUInt(Usage,"cached_input_tokens",Event->CachedInputTokens) &&
                  MdoApiValueSetUInt(Usage,"non_cached_input_tokens",Event->InputTokens - Event->CachedInputTokens);

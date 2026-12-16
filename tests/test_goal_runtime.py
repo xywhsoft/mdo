@@ -110,11 +110,13 @@ def check(host):
                     return
             message = {"role": "assistant", "content": "Fixture reply."}
             safe_read = current["role"] == "user" and "safe read restart fixture" in content
-            if arguments or safe_read:
+            pending_exec = current["role"] == "user" and "pending exec fixture" in content
+            if arguments or safe_read or pending_exec:
                 message.update(content=None, tool_calls=[{
                     "id": f"call_{len(calls)}", "type": "function",
-                    "function": {"name": "read" if safe_read else "goal",
-                                 "arguments": json.dumps({"path": "fixture.txt"} if safe_read else arguments)},
+                    "function": {"name": "exec" if pending_exec else "read" if safe_read else "goal",
+                                 "arguments": json.dumps({"argv": ["python", "-c", "print(42)"]} if pending_exec
+                                                         else {"path": "fixture.txt"} if safe_read else arguments)},
                 }])
             data = json.dumps({"id": "goal-fixture", "object": "chat.completion",
                 "choices": [{"index": 0, "message": message,
@@ -170,6 +172,10 @@ def check(host):
             !strcmp(Event->sToolName, "read") && getenv("MDO_GOAL_PROBE_HOLD_READ")) {
         (void)MdoHomeAtomicWrite("goal-probe-read-started", "1", 1u, false);
         (void)xrtSleep(30000u);
+    }
+    if (Event->eKind == XWORK_EVENT_TOOL_START && Event->sToolName && !strcmp(Event->sToolName, "exec")) {
+        (void)MdoHomeAtomicWrite("goal-probe-exec-started", "1", 1u, false);
+        (void)xrtSleep(2200u);
     }
 """
             assert source.count("    UserEvent = *Event;") == 1
@@ -320,6 +326,10 @@ def check(host):
                     denied = wait_for(lambda: tool_result(ordinary), "Ordinary goal.create was not checked")
                     assert not denied["success"] and "explicit" in denied["text"], denied
                     assert state(ordinary, "none")["tokens"] == 0
+                    audit = [e["model_usage"] for e in call("GET", ordinary + "/events")[0]["data"]["items"]
+                             if e.get("model_usage")]
+                    assert audit and audit[0]["goal_present"] and not audit[0]["goal_bound"], audit
+                    assert len(audit[0]["tool_fingerprint"]) == len(audit[0]["system_fingerprint"]) == 16
                     assert all(schema == goal_schemas[0] for schema in goal_schemas) and goal_schemas[0]
 
                     staged = session("Wait for a staged input")
@@ -413,6 +423,10 @@ def check(host):
                     wait_for(lambda: len(calls) >= before + 2, "generic resume did not send")
                     assert calls[before + 1][1], "generic resume lost the goal tool"
                     wait_for(lambda: state(generic, "budget_limited"), "generic resume escaped goal accounting")
+                    resumed = [e["model_usage"] for e in call("GET", generic + "/events")[0]["data"]["items"]
+                               if e.get("model_usage")]
+                    assert resumed and resumed[-1]["goal_present"] and resumed[-1]["goal_bound"], resumed
+                    assert resumed[-1]["tool_fingerprint"] == audit[0]["tool_fingerprint"], resumed
 
                     stopped = session("Explicit stop")
                     before = len(calls)
@@ -534,6 +548,30 @@ def check(host):
                     wait_for(lambda: len(calls) == before + 3, "Queued input did not follow the restored Goal")
                     assert calls[before] == calls[before + 1] and calls[before + 1][1], calls[before:]
                     assert calls[before + 2][0] == "Queued after goal", calls[before:]
+
+                    uncertain = session("Generic resume of interrupted exec")
+                    before = len(calls)
+                    create(uncertain, "pending exec fixture", token_budget=30)
+                    wait_for(lambda: (folder / "home/goal-probe-exec-started").is_file(),
+                             "Pending exec never reached the execution boundary")
+                    run = next(item for item in call("GET", "/runs")[0]["data"]["items"]
+                               if item["session_id"] == uncertain.split("/")[-1] and not item["terminal"])
+                    call("DELETE", "/runs/" + run["id"])
+                    wait_for(lambda: state(uncertain, "paused"), "Interrupted exec did not settle")
+                    process = restart(process, log)
+                    recovery = call("GET", uncertain + "/recovery")[0]["data"]
+                    assert recovery["goal_owned"] and len(recovery["items"]) == 1, recovery
+                    pending = recovery["items"][0]
+                    assert pending["tool"] == "exec", pending
+                    call("POST", uncertain + "/resume", {
+                        "recovery_token": recovery["recovery_token"],
+                        "decisions": [{"tool_call_id": pending["tool_call_id"], "action": "record_uncertain"}],
+                    }, 202)
+                    charged = wait_for(lambda: state(uncertain, "budget_limited"), "Lost resumed tool budget")
+                    assert len(calls) == before + 2 and charged["tokens"] == 30, charged
+                    trace = call("GET", uncertain + "/events")[0]["data"]["items"]
+                    assert sum(e["kind"] == "tool_start" and e["tool_name"] == "exec" for e in trace) == 1
+                    assert all(e["model_usage"]["goal_bound"] for e in trace if e.get("model_usage"))
 
                     safe = session("Safe tool recovery after restart")
                     env["MDO_GOAL_PROBE_HOLD_READ"] = "1"

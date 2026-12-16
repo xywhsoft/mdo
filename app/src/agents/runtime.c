@@ -141,7 +141,8 @@ typedef struct MdoAgentOwner {
     bool ModelChangePending;
     MdoAgentRoute* LiveRoute;
     uint64 GoalAgentId;
-    uint64 GoalRemaining;
+    uint64 GoalRemaining, GoalUsed;
+    bool GoalBound;
     bool GoalEligible, GoalToolInstalled, GoalRequired;
     cstr GoalSchema, GoalDescription; /* Static native definition, never a hook-owned buffer. */
     xwork_approval_mode DelegationApproval;
@@ -203,13 +204,15 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         xrtMutexLock(Owner->InstanceLock);
         if (Event->eKind == XWORK_EVENT_AGENT_START && !Event->uAgentDepth)
             Owner->GoalAgentId = Event->uAgentId;
-        if (Event->eKind == XWORK_EVENT_MODEL_DONE && Event->bSuccess && Owner->GoalRemaining != UINT64_MAX) {
+        if (Event->eKind == XWORK_EVENT_MODEL_DONE && Event->bSuccess) {
             uint64 Used = Event->tUsage.uTotalTokens;
             if (!Used) {
                 uint64 Input = Event->tUsage.uInputTokens, Output = Event->tUsage.uOutputTokens;
                 Used = Input <= UINT64_MAX - Output ? Input + Output : UINT64_MAX;
             }
-            Owner->GoalRemaining = Used >= Owner->GoalRemaining ? 0u : Owner->GoalRemaining - Used;
+            Owner->GoalUsed = Used > UINT64_MAX - Owner->GoalUsed ? UINT64_MAX : Owner->GoalUsed + Used;
+            if (Owner->GoalRemaining != UINT64_MAX)
+                Owner->GoalRemaining = Used >= Owner->GoalRemaining ? 0u : Owner->GoalRemaining - Used;
         }
         xrtMutexUnlock(Owner->InstanceLock);
     }
@@ -515,6 +518,9 @@ static void MdoAgentsOwnerReleaseCallback(void* UserData)
 
 static bool MdoAgentsApplyPendingModel(MdoAgentOwner*, MdoAgentInstance*, xllm_session*, xwork_error*);
 static xvalue* MdoAgentsMeasuredPreview(const xllm_request*,MdoModelInputEstimate*);
+static void MdoAgentsMeasureCatalog(MdoAgentOwner*,MdoAgentInstance*,const xllm_request*,MdoModelInputEstimate*,bool);
+static bool MdoAgentRecoveryHashString(xsha256*, const char*);
+static bool MdoAgentRecoveryHashUInt64(xsha256*, uint64);
 
 static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
     MdoAgentRoute* Match, const xllm_request* Request,
@@ -693,6 +699,7 @@ static xllm_result MdoAgentsComplete(void* UserData,
         uint64 Input = 0;
         MdoModelInputEstimate Estimate = {0};
         xvalue* Preview = MdoAgentsMeasuredPreview(&RetryRequest,&Estimate);
+        if (Preview && Callbacks) MdoAgentsMeasureCatalog(Owner,Instance,&RetryRequest,&Estimate,true);
         bool Measured = Preview && xllmSessionGetBudget(Owner->LlmSession, &Budget) &&
             MdoAgentConfigNumber(Preview, "estimated_input_tokens", 0, UINT64_MAX, &Input);
         if (!Measured || Input > Budget.uInputBudgetTokens) {
@@ -2314,6 +2321,19 @@ bool MdoAgentSessionDriveNative(MdoAgentSession* Session,MdoAgentNativeDriveFn D
         if(!MdoAgentLedgerCheckpoint(Session,&ModelError)){Ok=false;MdoAgentsModelError(Error,&ModelError,"Native Agent driver could not checkpoint its history");}}
     xworkAgentRunEnd(Session->Agent);
 done:MdoAgentSessionRelease(Session);return Ok;
+}
+
+void MdoAgentSessionBindGoal(MdoAgentSession* Session, uint64 Budget, uint64 Tokens)
+{
+    MdoAgentOwner* Owner=Session->Owner;
+    xrtMutexLock(Owner->InstanceLock);
+    Owner->GoalBound=true;
+    Owner->GoalRequired=true;
+    if (Budget) {
+        uint64 Left=Budget>Tokens?Budget-Tokens:0;
+        Owner->GoalRemaining=Left>Owner->GoalUsed?Left-Owner->GoalUsed:0;
+    }
+    xrtMutexUnlock(Owner->InstanceLock);
 }
 
 bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session)

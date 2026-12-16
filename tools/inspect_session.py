@@ -16,7 +16,7 @@ from pathlib import Path
 import sys
 
 
-# Stable xwork event codes used by mdo UI schemas 1 through 13. Preserve unknown
+# Stable xwork event codes used by mdo UI schemas 1 through 14. Preserve unknown
 # codes rather than interpreting a newer schema with an older vocabulary.
 KINDS = (
     "agent_start", "model_start", "model_text_delta", "model_reasoning_delta",

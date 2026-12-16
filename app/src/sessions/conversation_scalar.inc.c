@@ -97,7 +97,7 @@ static bool MdoConversationScalarRead(const char* Project,const char* Session,xs
     memset(S,0,sizeof(*S));S->Project=Project;S->Session=Session;S->Info.Text=S->Text;
     if(MdoConversationReasoningHeader(Json,S))return true;
     xjsonreadconfig C;xrtJsonReadConfigInit(&C);C.MaxDepth=6u;C.MaxInputBytes=MDO_SESSION_EVENT_RECORD_LIMIT;
-    C.MaxValues=64u;C.MaxContainerItems=40u;
+    C.MaxValues=96u;C.MaxContainerItems=48u;
     if(xrtJsonVisit(Json,&C,MdoConversationScalarVisit,S)!=XJSON_VISIT_DONE)return false;
     uint32 Required=(1u<<12u)-1u;
     if(S->Info.SchemaVersion<3u)Required&=~(1u<<7u);

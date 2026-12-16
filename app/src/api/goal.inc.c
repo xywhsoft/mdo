@@ -690,6 +690,7 @@ bool MdoApiGoalRoute(MdoApiContext* Context)
 typedef struct MdoGoalToolBinding {
     MdoGoalRun Run;
     xwork_agent* Owner;
+    MdoAgentSession* SessionOwner; /* The session owns this binding. */
     bool UserCreate;
     char Project[MDO_PROJECT_ID_CAPACITY], Session[MDO_SESSION_ID_CAPACITY];
 } MdoGoalToolBinding;
@@ -849,7 +850,10 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
     } else Failure = "Choose get, create, or update";
     xrtMutexUnlock(g_MdoQueueLock);
     xrtValueRelease(Input);
-    if (Changed) MdoGoalChanged();
+    if (Changed) {
+        MdoAgentSessionBindGoal(Binding->SessionOwner,Goal.Budget,Goal.Tokens);
+        MdoGoalChanged();
+    }
     xvalue* View = Failure ? NULL : MdoGoalPublicValue(&Goal, Run->Project, Run->Session);
     char* Json = View ? xrtJsonStringify(View, false, NULL) : NULL;
     bool Ok = xworkToolOutputSet(Output, Json != NULL, Json ? Json : Failure ? Failure : "The goal result could not be encoded");
@@ -898,7 +902,13 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
     MdoGoalRecovery* Recovery, bool* MarkRound, xwork_error* Error)
 {
     *MarkRound = false;
-    if (!g_MdoQueueLock) goto unavailable;
+    if (!g_MdoQueueLock) {
+        /* The standalone run-manager SDK can be initialized without the
+         * product dispatcher. It cannot own or create a product goal. */
+        if (!Continuation && !Recovery->Required && !Recovery->Previous[0] &&
+            !(UserOrigin && MdoGoalExplicitPrompt(UserPrompt))) return true;
+        goto unavailable;
+    }
     MdoGoal Goal;
     xrtMutexLock(g_MdoQueueLock);
     bool Read = MdoGoalRead(Project, Session, &Goal);
@@ -939,6 +949,7 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         return false;
     }
     Binding->UserCreate = Create;
+    Binding->SessionOwner = Agent;
     Binding->Run.Generation = Goal.Generation;
     Binding->Run.Project = Binding->Project;
     Binding->Run.Session = Binding->Session;
@@ -976,6 +987,7 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         xrtFree(Binding);
         return false;
     }
+    if (Continuation) MdoAgentSessionBindGoal(Agent,Goal.Budget,Goal.Tokens);
     *MarkRound = Candidate;
     return true;
 unavailable:
