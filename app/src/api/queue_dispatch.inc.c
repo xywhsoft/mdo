@@ -61,6 +61,7 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested)
         Options.ProjectId = Session->ProjectId;
         Options.SessionId = Session->Id;
         Options.Resume = true;
+        Options.AutomaticRecovery = !Requested;
         Options.RecoveryToken = View.Token;
         Options.ResumeOptions = &Resume;
         Options.Origin = MDO_ORIGIN_USER;

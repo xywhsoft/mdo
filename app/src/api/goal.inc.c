@@ -861,18 +861,61 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
     "\"next_step\":{\"type\":\"string\",\"description\":\"Optional step for create or update, up to 4096 UTF-8 bytes.\"}," \
     "\"result\":{\"enum\":[\"progress\",\"complete\",\"blocked\"],\"description\":\"Optional for update. Omit on create.\"}"
 
+/* Generic /resume and queue recovery still use their original decisions and
+ * idempotency token. Bind only at the execution boundary, after validation. */
+bool MdoGoalPrepareRecovery(const MdoGoalRecovery* Recovery, const char* Project,
+    const char* Session, const char* Run, uint64 AgentRun)
+{
+    MdoGoalRun Admission = {.Project = Project, .Session = Session,
+        .QueueWaitRun = Recovery->Previous, .Recover = true, .ManualResume = !Recovery->Automatic};
+    if (!MdoGoalAnchor(&Admission)) return false;
+    snprintf(Admission.Run, sizeof(Admission.Run), "%s", Run);
+    MdoGoal Goal;
+    xrtMutexLock(g_MdoQueueLock);
+    bool Ok = MdoGoalRead(Project, Session, &Goal) && Goal.Revision == Recovery->Revision &&
+        !Goal.Run[0] && !strcmp(Goal.InterruptedRun, Recovery->Previous) &&
+        (MdoGoalRecoverable(&Goal) || MdoGoalResumeRequested(&Goal) ||
+            (!Recovery->Automatic && (Goal.Status == MDO_GOAL_PAUSED || Goal.Status == MDO_GOAL_WAITING)));
+    if (Ok) {
+        Admission.Generation = Goal.Generation;
+        MdoGoalStatusSet(&Goal, MDO_GOAL_ACTIVE, "");
+        Goal.RecoveryChecked = true;
+        if (!Recovery->Automatic) Goal.IdleRounds = 0u;
+        if (!Goal.Member) Goal.Member = MdoAccountMemberIdentity();
+        MdoGoalBind(&Goal, &Admission, AgentRun);
+        Ok = MdoGoalCanStart(&Goal, &Admission) && MdoGoalWrite(Project, Session, &Goal);
+    }
+    xrtMutexUnlock(g_MdoQueueLock);
+    if (Ok) MdoGoalChanged();
+    return Ok;
+}
+
 bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char* Session,
     const char* Run, const char* UserPrompt, bool UserOrigin, bool Continuation,
-    bool* Installed, xwork_error* Error)
+    MdoGoalRecovery* Recovery, bool* Installed, xwork_error* Error)
 {
     *Installed = false;
-    if (!g_MdoQueueLock) return !Continuation;
+    if (!g_MdoQueueLock) return !Continuation && !Recovery->Required && !Recovery->Previous[0];
     MdoGoal Goal;
     xrtMutexLock(g_MdoQueueLock);
     bool Read = MdoGoalRead(Project, Session, &Goal);
     xrtMutexUnlock(g_MdoQueueLock);
     bool Create = !Continuation && UserOrigin && MdoGoalExplicitPrompt(UserPrompt);
-    if (!Read) return !Continuation;
+    if (!Read) return !Continuation && !Recovery->Required && !Recovery->Previous[0];
+    bool Owned = Recovery->Previous[0] && (!strcmp(Recovery->Previous, Goal.InterruptedRun) ||
+        !strcmp(Recovery->Previous, Goal.Run));
+    if (Recovery->Required || Owned) {
+        if (!Owned || Goal.Run[0]) {
+            if (Error) {
+                Error->eCode = XWORK_ERROR_CONTEXT;
+                snprintf(Error->sMessage, sizeof(Error->sMessage), "%s", "goal_recovery_owner_changed");
+            }
+            return false;
+        }
+        Recovery->Bind = true;
+        Recovery->Revision = Goal.Revision;
+        Continuation = true;
+    }
     if (!Continuation && !Create && Goal.Status != MDO_GOAL_ACTIVE) return true;
     MdoGoalToolBinding* Binding = (MdoGoalToolBinding*)xrtCalloc(1u, sizeof(*Binding));
     if (!Binding) return !Continuation;

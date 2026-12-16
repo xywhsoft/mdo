@@ -252,7 +252,7 @@ static bool MdoRunsClientResumeIdValid(const char* Id)
 }
 
 static bool MdoRunsRecoveryTokenValid(MdoAgentSession* Agent,
-    const MdoRunStartOptions* Options, xwork_error* Error)
+    const MdoRunStartOptions* Options, MdoGoalRecovery* Recovery, xwork_error* Error)
 {
     xwork_recovery_snapshot* Snapshot;
     char CurrentToken[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
@@ -264,6 +264,23 @@ static bool MdoRunsRecoveryTokenValid(MdoAgentSession* Agent,
     Events = MdoSessionConversationPage(Options->ProjectId, Options->SessionId,
         0u, 0u, NULL, 1u, &Page, Error);
     if (Events == NULL) return false;
+    /* Use the same durable turn and epoch as the token. A session can also
+     * contain ordinary turns interleaved with its long-running goal. */
+    if (!Options->GoalContinuation) {
+        Recovery->Automatic = Options->AutomaticRecovery;
+        for (size_t i = MdoSessionEventSnapshotCount(Events); i > 0u; --i) {
+            MdoSessionEventInfo Event = {.Size = sizeof(Event)};
+            if (!MdoSessionEventSnapshotAt(Events, i - 1u, &Event)) {
+                MdoSessionEventSnapshotRelease(Events);
+                MdoRunsError(Error, XWORK_ERROR_IO, "cannot identify the interrupted turn");
+                return false;
+            }
+            if (Event.AgentDepth || Event.Source.Member[0] || Event.Kind != XWORK_EVENT_AGENT_START) continue;
+            Recovery->Required = Event.GoalContinuation;
+            snprintf(Recovery->Previous, sizeof(Recovery->Previous), "%s", Event.GoalHostRunId);
+            break;
+        }
+    }
     MdoSessionEventSnapshotRelease(Events);
 
     Snapshot = MdoAgentSessionRecoverySnapshot(Agent, Error);
@@ -946,8 +963,9 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             "managed session has no active Agent runtime");
         goto publish;
     }
+    MdoGoalRecovery GoalRecovery = {0};
     if ( Options->Resume && !MdoApplicationRunRouteMember(Route) && !MdoRunsRecoveryTokenValid(Agent,
-            Options, Error) ) goto publish;
+            Options, &GoalRecovery, Error) ) goto publish;
     if ( Options->Resume && Options->ProfileModelId != NULL ) {
         MdoAgentSessionInfo Profile = {0};
         Profile.Size = sizeof(Profile);
@@ -976,7 +994,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     if (!Options->MemberRoute &&
         !MdoGoalInstallTool(Agent, Options->ProjectId, Options->SessionId, Reserved.Id,
             Options->Prompt, Options->Origin == MDO_ORIGIN_USER && !Options->Resume,
-            Options->GoalContinuation, &GoalToolInstalled, Error)) goto publish;
+            Options->GoalContinuation, &GoalRecovery, &GoalToolInstalled, Error)) goto publish;
+    if (GoalRecovery.Bind) Reserved.GoalContinuation = true;
     MdoAgentRunOptionsInit(&RunOptions);
     RunOptions.Prompt = Options->Prompt;
     RunOptions.UserMessage = Options->UserMessage;
@@ -1005,8 +1024,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             "cannot register image references before starting the run");
         goto publish;
     }
-    if (GoalToolInstalled || Options->GoalContinuation)
-        MdoSessionGoalMark(Session, ImageRunId, Reserved.Id, Options->GoalContinuation);
+    if (GoalToolInstalled || Reserved.GoalContinuation)
+        MdoSessionGoalMark(Session, ImageRunId, Reserved.Id, Reserved.GoalContinuation);
     if ( Options->OnPrepared != NULL &&
          !Options->OnPrepared(Options->PreparedUserData, Reserved.Id,
             ImageRunId) ) {
@@ -1020,12 +1039,19 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         MdoRunsError(Error, XWORK_ERROR_CONTEXT, "application update required before starting work");
         goto publish;
     }
+    if (GoalRecovery.Bind && !MdoGoalPrepareRecovery(&GoalRecovery, Options->ProjectId,
+            Options->SessionId, Reserved.Id, ImageRunId)) {
+        MdoSessionAttachmentPendingClear(Session, ImageRunId);
+        MdoRunsError(Error, XWORK_ERROR_CONTEXT, "goal_admission_changed");
+        goto publish;
+    }
     if (!Member && (Options->Origin == MDO_ORIGIN_USER || Options->Resume || Options->GoalContinuation)) {
         /* Record ownership before the worker can persist or execute input.
          * The reservation serializes this write with an explicit Stop. */
         xrtMutexLock(g_MdoRuns.Lock);
         Index = MdoRunsFindLocked(Reserved.Id);
         if (Index != SIZE_MAX) {
+            g_MdoRuns.Entries[Index].Info.GoalContinuation = Reserved.GoalContinuation;
             g_MdoRuns.Entries[Index].RestartTracked = true;
             if (!MdoRunsRestartWrite(&Reserved, g_MdoRuns.Entries[Index].Info.CancelRequested ?
                     MDO_RUN_RESTART_STOPPED : MDO_RUN_RESTART_ACTIVE)) xrtClearError();

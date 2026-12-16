@@ -385,6 +385,24 @@ def check(host):
                         tools = [event for event in events if event["kind"] == "tool_done"]
                         assert len(tools) == 1 and tools[0]["tool_name"] == "goal" and tools[0]["success"], tools
 
+                    generic = session("Generic resume retains goal ownership")
+                    before = len(calls)
+                    release.clear()
+                    create(generic, "generic continuation fixture", token_budget=15)
+                    wait_for(lambda: len(calls) > before, "generic goal did not start")
+                    job = next(item for item in call("GET", "/runs")[0]["data"]["items"]
+                               if item["session_id"] == generic.split("/")[-1] and not item["terminal"])
+                    call("DELETE", "/runs/" + job["id"])
+                    release.set()
+                    wait_for(lambda: state(generic, "paused"), "generic goal did not stop")
+                    info = call("GET", generic + "/recovery")[0]["data"]
+                    assert info["goal_owned"] and info["resume_required"] and not info["items"]
+                    call("POST", generic + "/resume", {"recovery_token": info["recovery_token"],
+                         "decisions": []}, 202)
+                    wait_for(lambda: len(calls) >= before + 2, "generic resume did not send")
+                    assert calls[before + 1][1], "generic resume lost the goal tool"
+                    wait_for(lambda: state(generic, "budget_limited"), "generic resume escaped goal accounting")
+
                     stopped = session("Explicit stop")
                     before = len(calls)
                     release.clear()
