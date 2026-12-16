@@ -247,7 +247,61 @@ static void MdoAgentsSchemaReceipts(xllm_request* Copy)
     }
 }
 
-static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,bool PlanTools)
+/* Keep new code out of a running role. Revocation takes effect at the next
+ * request and is checked independently at execution by the tool provider. */
+static bool MdoAgentsRefreshRevocations(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_error* Error)
+{
+    MdoModuleCatalog* Live=MdoModuleCatalogSnapshot();
+    xvalue* Revoked=xrtValueObject();
+    xvalue* Selections=xrtValueObject();
+    bool Ok=Live&&Revoked&&Selections;
+    char Why[512]={0};
+    for(size_t i=0;Ok&&i<MdoModuleCatalogToolCount(Owner->Modules);i++){
+        MdoModuleToolInfo T={.Size=sizeof(T)};
+        if(!MdoModuleCatalogToolAt(Owner->Modules,i,&T)||!T.ExtensionId)continue;
+        cstr Kind=MdoExtensionRefKind(T.ExtensionId);
+        if(!Kind)continue;
+        const xvalue* Flags=xrtValueObjectGet(Selections,xrtStrView(Kind));
+        if(!Flags){
+            xvalue* Loaded=NULL;
+            if(!MdoExtensionsProjectFlags(Owner->Workspace,Kind,&Loaded,Why)){
+                Ok=false;
+                break;
+            }
+            Ok=xrtValueObjectSetNew(Selections,xrtStrView(Kind),Loaded?Loaded:xrtValueObject());
+            if(!Ok)break;
+            Flags=xrtValueObjectGet(Selections,xrtStrView(Kind));
+        }
+        bool Enabled=true;
+        const xvalue* Setting=xrtValueObjectGet(Flags,xrtStrView(T.ExtensionId));
+        if(Setting&&!xrtValueGetBool(Setting,&Enabled))Enabled=false;
+        if(Enabled&&MdoModuleCatalogGeneration(Owner->Modules)!=MdoModuleCatalogGeneration(Live)){
+            Enabled=false;
+            for(size_t j=0;j<MdoModuleCatalogToolCount(Live);j++){
+                MdoModuleToolInfo Current={.Size=sizeof(Current)};
+                if(MdoModuleCatalogToolAt(Live,j,&Current)&&Current.ExtensionId&&
+                   !strcmp(Current.Id,T.Id)&&!strcmp(Current.ExtensionId,T.ExtensionId)){
+                    Enabled=true;
+                    break;
+                }
+            }
+        }
+        if(!Enabled)Ok=xrtValueObjectSetNew(Revoked,xrtStrView(T.Id),xrtValueBool(true));
+    }
+    MdoModuleCatalogRelease(Live);
+    xrtValueRelease(Selections);
+    if(!Ok){
+        xrtValueRelease(Revoked);
+        MdoAgentsError(Error,XWORK_ERROR_IO,Why[0]?Why:"cannot refresh project tool permissions");
+        return false;
+    }
+    xrtValueRelease(Instance->RevokedTools);
+    Instance->RevokedTools=Revoked;
+    return true;
+}
+
+static bool MdoAgentsPrepareToolView(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,
+    bool PlanTools,const MdoAgentInstance* Instance)
 {
     *Copy=*Source;Copy->pMessages=NULL;Copy->iMessageCount=Copy->iMessageCap=0;
     Copy->pTools=NULL;Copy->iToolCount=Copy->iToolCap=0;
@@ -263,12 +317,14 @@ static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,u
     bool Discover=false,Load=false;
     if(PlanTools && Source->eToolChoice==XLLM_TOOL_CHOICE_AUTO){
         for(size_t I=0;I<Source->iToolCount;I++){
+            if(Instance && xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Source->pTools[I].sName)))continue;
             if(!strcmp(Source->pTools[I].sName,"tools"))Discover=true;
             if(!strcmp(Source->pTools[I].sName,"load"))Load=true;
         }
     }
     for(size_t I=0;I<Source->iToolCount;I++){
         const xllm_tool* Tool=&Source->pTools[I];
+        if(Instance && xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Tool->sName)))continue;
         if(Discover && Load && !strncmp(Tool->sName,"mcp__",5) &&
            Tool->sParametersJson && strlen(Tool->sParametersJson)>4096u &&
            !MdoAgentsMcpReferenced(Source,Tool->sName))continue;
@@ -287,6 +343,10 @@ static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,u
     if(PlanTools && Copy->iToolCount>1)
         qsort(Copy->pTools,Copy->iToolCount,sizeof(*Copy->pTools),MdoAgentsSchemaOrder);
     return true;
+}
+static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,bool PlanTools)
+{
+    return MdoAgentsPrepareToolView(Source,Copy,ReadBatch,PlanTools,NULL);
 }
 static bool MdoAgentsRequestCopy(const xllm_request* Source,xllm_request* Copy)
 {
@@ -415,6 +475,10 @@ static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instan
         for (size_t j = 0; j < i; ++j)
             if (!strcmp(Name, Request->pTools[j].sName)) { Reason = "duplicate_model_tool"; break; }
         if (Request->sNamedTool && !strcmp(Name, Request->sNamedTool)) Named = true;
+        if (xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Name))) {
+            Reason = "role request includes a revoked tool";
+            break;
+        }
         if (strcmp(Name, "goal")) {
             if (!MdoAgentsCatalogHasTool(Catalog,Name,XWORK_TOOL_EFFECT_ALL))
                 Reason = "role request names an unavailable managed tool";
@@ -515,7 +579,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(*At)*At=Instance->Next;
         xrtMutexUnlock(Owner->InstanceLock);
         MdoModuleAgentUnbindContext(Native->pAgent);
-        xrtValueRelease(Instance->ExtensionSettings);xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->Plan);xrtValueRelease(Instance->SourcePlan);xrtValueRelease(Instance->State);xrtValueRelease(Instance->RequestPreview);xrtFree(Instance->LegacyPrompt);xrtFree(Instance);
+        xrtValueRelease(Instance->ExtensionSettings);xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->Plan);xrtValueRelease(Instance->SourcePlan);xrtValueRelease(Instance->State);xrtValueRelease(Instance->RequestPreview);xrtValueRelease(Instance->RevokedTools);xrtFree(Instance->LegacyPrompt);xrtFree(Instance);
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN)return MdoAgentsLifecycleRun(Owner,Instance,Native,Error);
@@ -529,7 +593,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         uint32 ReadBatch=MdoAgentsReadBatch(Owner,Instance,Native->pRequest);
         const xvalue* ModelOptions=MdoAgentConfigGet(Instance->Configuration,"model_options");
         bool PlanTools=!MdoAgentConfigText(ModelOptions,"tool_choice") && !Instance->Definition.HasDriver;
-        while(!MdoAgentsPrepareCopy(Native->pRequest,&Copy,ReadBatch,PlanTools)){
+        if(!MdoAgentsRefreshRevocations(Owner,Instance,Error))return XWORK_RESULT_ERROR;
+        while(!MdoAgentsPrepareToolView(Native->pRequest,&Copy,ReadBatch,PlanTools,Instance)){
             xllmRequestUnit(&Copy);MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot copy the role request");
             if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
         }

@@ -7,10 +7,13 @@
 #include "../../include/mdo/skills.h"
 #include "../../include/mdo/knowledge.h"
 
-static bool MdoDependencyProjectAllows(cstr Workspace,const xvalue* Row,char Error[512])
+/* Read each project selection file once per model request, regardless of
+ * how many tools a package exports. An absent file has no overrides. */
+bool MdoExtensionsProjectFlags(cstr Workspace,cstr Kind,xvalue** Result,char Error[512])
 {
+    *Result=NULL;
     if(!Workspace||!Workspace[0])return true;
-    cstr Kind=MdoExtensionText(Row,"kind",32),Id=MdoExtensionText(Row,"id",MDO_EXTENSION_REF_BYTES);if(!Kind||!Id)return false;
+    if(!MdoExtensionRefPrefix(Kind))return false;
     xrtClearError();xroot Root=xrtRootOpen(Workspace);if(!Root){const xerror* E=xrtGetError();if(E&&xrtErrorKind(E)==XERR_NOT_FOUND){xrtClearError();return true;}if(Error)snprintf(Error,512,"Cannot inspect dependency project scope");return false;}
     char Path[96];snprintf(Path,sizeof(Path),".mdo/%s.json",Kind);xfileoptions O;xrtFileOptionsInit(&O);O.Flags=XFILE_READ|XFILE_NOFOLLOW;xfile F=xrtRootFileOpen(Root,Path,&O);xrtRootClose(Root);
     if(!F){const xerror* E=xrtGetError();if(E&&xrtErrorKind(E)==XERR_NOT_FOUND){xrtClearError();return true;}if(Error)snprintf(Error,512,"Cannot read project extension selection");return false;}
@@ -19,8 +22,25 @@ static bool MdoDependencyProjectAllows(cstr Workspace,const xvalue* Row,char Err
     bool Commands=!strcmp(Kind,"commands");const xvalue* Flags=Commands?xrtValueObjectGet(Settings,XRT_STR_LITERAL("disabled")):Settings;
     Ok=Ok&&xrtValueType(Flags)==XVALUE_OBJECT;
     for(size_t I=0;Ok&&I<xrtValueCount(Flags);I++){xstrview Key;const xvalue* Value=xrtValueObjectAt(Flags,I,&Key);bool B;cstr Type;Ok=Key.Size<=MDO_EXTENSION_REF_BYTES&&!memchr(Key.Data,0,Key.Size)&&(Type=MdoExtensionRefKind(Key.Data))&&!strcmp(Type,Kind)&&xrtValueGetBool(Value,&B);}
-    bool Selected=true;const xvalue* Flag=xrtValueObjectGet(Flags,xrtStrView(Id));if(Ok&&Flag){bool B;Ok=xrtValueGetBool(Flag,&B);Selected=Commands?!B:B;}
-    xrtValueRelease(Settings);if((!Ok||!Selected)&&Error)snprintf(Error,512,"%.160s: %s",Id,Ok?"disabled by this project":"project extension selections require valid typed IDs; migrate the existing selections");return Ok&&Selected;
+    if(Ok)*Result=Settings;
+    else {xrtValueRelease(Settings);if(Error)snprintf(Error,512,"Invalid project extension selections");}
+    return Ok;
+}
+static bool MdoDependencyProjectAllows(cstr Workspace,const xvalue* Row,char Error[512])
+{
+    if(!Workspace||!Workspace[0])return true;
+    cstr Kind=MdoExtensionText(Row,"kind",32),Id=MdoExtensionText(Row,"id",MDO_EXTENSION_REF_BYTES);
+    if(!Kind||!Id)return false;
+    xvalue* Settings=NULL;
+    if(!MdoExtensionsProjectFlags(Workspace,Kind,&Settings,Error))return false;
+    if(!Settings)return true;
+    bool Commands=!strcmp(Kind,"commands");
+    const xvalue* Flags=Commands?xrtValueObjectGet(Settings,XRT_STR_LITERAL("disabled")):Settings;
+    bool Enabled=true,B;
+    if(xrtValueGetBool(xrtValueObjectGet(Flags,xrtStrView(Id)),&B))Enabled=Commands?!B:B;
+    xrtValueRelease(Settings);
+    if(!Enabled&&Error)snprintf(Error,512,"%.160s: disabled by this project",Id);
+    return Enabled;
 }
 static bool MdoDependencyToolAvailable(cstr Ref,xwork_agent* Agent)
 {

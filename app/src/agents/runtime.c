@@ -66,6 +66,7 @@ typedef struct MdoAgentInstance {
     MdoAgentResolvedModel Model;
     const xllm_request* CurrentRequest;
     MdoModelInputEstimate InputEstimate;
+    xvalue* RevokedTools;
     MdoHistoryDigestCache* HistoryDigests;
     MdoContextCache* ContextCache;
     xvalue* Configuration;
@@ -465,7 +466,7 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     if ( Previous == 0u ) abort();
     MdoModuleAgentIdentityEnd(Owner,0);
     MdoAgentsProgressUnit(Owner);
-    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);MdoContextCacheFree(I->ContextCache);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtFree(I->LegacyPrompt);xrtFree(I);}
+    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);MdoContextCacheFree(I->ContextCache);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
     if(Owner->InstanceLock)xrtMutexDestroy(Owner->InstanceLock);
     if(Owner->LifecycleLock)xrtMutexDestroy(Owner->LifecycleLock);
     xrtFree(Owner->Workspace);xworkToolCatalogRelease(Owner->DelegationTools);
@@ -2559,15 +2560,20 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
      * role policy afterwards keeps schema warmup within the same capability
      * boundary as explicit discovery and load. */
     MdoModuleAgentInfo Definition={0};Definition.Size=sizeof(Definition);
-    if(MdoModuleCatalogAgentFind(Session->Owner->Modules,Session->AgentId,&Definition)&&
-        MdoAgentsToolSelected(&Definition,"tools")&&
-        (Definition.AllowedEffects&XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)&&strcmp(Session->PermissionProfile,"read-only")){
+    if(!MdoModuleCatalogAgentFind(Session->Owner->Modules,Session->AgentId,&Definition)){
+        MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"cannot resolve the active role tool policy");
+        return NULL;
+    }
+    xwork_tool_effects Effects=Definition.AllowedEffects;
+    if(!strcmp(Session->PermissionProfile,"read-only"))
+        Effects&=XWORK_TOOL_EFFECT_READ|XWORK_TOOL_EFFECT_AGENT_DELEGATION;
+    if(MdoAgentsToolSelected(&Definition,"tools")&&(Effects&XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)){
         if(!MdoAgentsApplyMcpSelection(Session->Owner,Session->Agent,&Definition,Error))return NULL;
         MdoMcpPreloadAgentTools(Session->Agent,Session->Owner->Workspace,Session->Owner->ProductProject);
-        size_t Count=0;uint64 Generation=0;
-        if(!MdoAgentsApplyToolPolicy(Session->Agent,&Definition,Definition.AllowedEffects,
-            Session->Owner->Workspace,&Count,&Generation,Error))return NULL;
     }
+    /* Always account for interactive additions, including roles without MCP. */
+    if(!MdoAgentsApplyToolPolicy(Session->Agent,&Definition,Effects,Session->Owner->Workspace,
+        &Session->ToolCount,&Session->ToolCatalogGeneration,Error))return NULL;
     Result = (MdoAgentRun*)xrtCalloc(1u, sizeof(*Result));
     if ( Result == NULL ) {
         MdoAgentsError(Error, XWORK_ERROR_OUT_OF_MEMORY,

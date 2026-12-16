@@ -153,6 +153,16 @@ void ServiceInit(XS_HostInfo* Host)
             !strcmp(ToolView.pTools[2].sName,"mcp__qa__small");
         xllmRequestUnit(&ToolView);
     }
+    MdoAgentInstance Scoped={0};
+    Scoped.RevokedTools=xrtValueObject();
+    Ok=Ok&&xrtValueObjectSetNew(Scoped.RevokedTools,XRT_STR_LITERAL("load"),xrtValueBool(true))&&
+        MdoAgentsPrepareToolView(&Schemas,&ToolView,0,true,&Scoped);
+    if(Ok){
+        Ok=ToolView.iToolCount==3 && !strcmp(ToolView.pTools[0].sName,"tools") &&
+            !strcmp(ToolView.pTools[1].sName,"mcp__qa__large") && Schemas.iToolCount==4;
+        xllmRequestUnit(&ToolView);
+    }
+    xrtValueRelease(Scoped.RevokedTools);
     char* Report=xrtFormat("status: success\ntool: load\nloaded=mcp__qa__large\nserver=qa\nremote_tool=large\ninput_schema=%s",Large);
     if(Ok&&AddBatch(&Schemas,45,"load",Report)&&MdoAgentsPrepareCopy(&Schemas,&ToolView,0,true)){
         MdoAgentsSchemaReceipts(&ToolView);
