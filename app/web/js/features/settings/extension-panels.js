@@ -436,7 +436,9 @@ export function createExtensionPanels() {
       onClosed() { if (editing === editor) { reads.cancel("tool-picker"); editing = null; } } });
     const dialog = layer.element; dialog.classList.add("extension-authoring");
     const id = element("input", { attrs: { name: "extension_id", maxlength: 96, autocomplete: "off", spellcheck: "false", required: "", placeholder: "my-resource", "data-field-label": label("id", "文件 ID") } });
-    id.value = imported?.id ?? item?.id ?? ""; id.disabled = Boolean(item);
+    // The manifest keeps its typed identity. Preview and save target the
+    // installed directory, which can differ from both the ID and alias.
+    id.value = imported?.id ?? item?.directory_id ?? item?.id ?? ""; id.disabled = Boolean(item);
     const manifest=element("textarea",{attrs:{"aria-label":"extension.json",maxlength:"65536",rows:"8"}});
     manifest.value=JSON.stringify(item?.manifest||directoryManifest(kind,id.value||"my-extension"),null,2);
     const manifestBaseline=manifest.value;
