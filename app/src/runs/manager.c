@@ -990,11 +990,11 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             goto publish;
         }
     }
-    bool GoalToolInstalled = false;
+    bool MarkGoalRound = false;
     if (!Options->MemberRoute &&
         !MdoGoalInstallTool(Agent, Options->ProjectId, Options->SessionId, Reserved.Id,
             Options->Prompt, Options->Origin == MDO_ORIGIN_USER && !Options->Resume,
-            Options->GoalContinuation, &GoalRecovery, &GoalToolInstalled, Error)) goto publish;
+            Options->GoalContinuation, &GoalRecovery, &MarkGoalRound, Error)) goto publish;
     if (GoalRecovery.Bind) Reserved.GoalContinuation = true;
     MdoAgentRunOptionsInit(&RunOptions);
     RunOptions.Prompt = Options->Prompt;
@@ -1024,7 +1024,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             "cannot register image references before starting the run");
         goto publish;
     }
-    if (GoalToolInstalled || Reserved.GoalContinuation)
+    if (MarkGoalRound || Reserved.GoalContinuation)
         MdoSessionGoalMark(Session, ImageRunId, Reserved.Id, Reserved.GoalContinuation);
     if ( Options->OnPrepared != NULL &&
          !Options->OnPrepared(Options->PreparedUserData, Reserved.Id,

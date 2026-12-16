@@ -16,7 +16,7 @@ bool MdoGoalPrepareRecovery(const MdoGoalRecovery* Recovery, const char* Project
 /* The tool is installed only on an admitted, top-level interactive run. */
 bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project,
     const char* Session, const char* Run, const char* UserPrompt,
-    bool UserOrigin, bool Continuation, MdoGoalRecovery* Recovery, bool* Installed, xwork_error* Error);
+    bool UserOrigin, bool Continuation, MdoGoalRecovery* Recovery, bool* MarkRound, xwork_error* Error);
 bool MdoGoalOwnsTurn(const char* Project, const char* Session, const char* RunId);
 bool MdoGoalPauseForStop(const char* Project, const char* Session, const char* RunId);
 void MdoSessionGoalMark(MdoSession* Session, uint64 AgentRunId,

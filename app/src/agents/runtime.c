@@ -140,7 +140,7 @@ typedef struct MdoAgentOwner {
     MdoAgentRoute* LiveRoute;
     uint64 GoalAgentId;
     uint64 GoalRemaining;
-    bool GoalToolInstalled;
+    bool GoalEligible, GoalToolInstalled;
     xwork_approval_mode DelegationApproval;
     xwork_tool_effects DelegationEffects;
     bool IndependentDelegation;
@@ -1811,6 +1811,8 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     if ( Approval == XWORK_APPROVAL_READ_ONLY )
         AllowedEffects &= XWORK_TOOL_EFFECT_READ |
             XWORK_TOOL_EFFECT_AGENT_DELEGATION;
+    Owner->GoalEligible = (AllowedEffects & XWORK_TOOL_EFFECT_SCHEDULE) &&
+        MdoAgentsToolSelected(&AgentInfo, "goal");
     xworkAgentDefinitionConfigInit(&DefinitionConfig);
     DefinitionConfig.sId = AgentInfo.Id;
     DefinitionConfig.sSystemPrompt = Prompt;
@@ -2299,6 +2301,11 @@ bool MdoAgentSessionDriveNative(MdoAgentSession* Session,MdoAgentNativeDriveFn D
         if(!MdoAgentLedgerCheckpoint(Session,&ModelError)){Ok=false;MdoAgentsModelError(Error,&ModelError,"Native Agent driver could not checkpoint its history");}}
     xworkAgentRunEnd(Session->Agent);
 done:MdoAgentSessionRelease(Session);return Ok;
+}
+
+bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session)
+{
+    return Session && Session->Owner && Session->Owner->GoalEligible;
 }
 
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,

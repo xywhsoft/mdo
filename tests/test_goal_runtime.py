@@ -26,6 +26,7 @@ def check(host):
     calls = []
     wire_models = []
     goal_actions = {}
+    goal_schemas = []
     natural_prompt = "开启一项长期任务，"
     invalid_creates = {
         "invalid result": ({"result": "complete"}, "Use goal.update with evidence"),
@@ -63,6 +64,8 @@ def check(host):
                     case = invalid_creates.get(content.removeprefix(natural_prompt))
                     if case:
                         arguments.update(case[0])
+                elif content == "ordinary fixture":
+                    arguments = dict(action="create", objective="Must not start")
                 elif "same proof fixture" in content and goal_tool:
                     n = sum("same proof fixture" in text for text, _ in calls)
                     arguments = dict(action="update", generation=1, result="progress",
@@ -72,6 +75,7 @@ def check(host):
                                      evidence="Fixture test exited with code 0.", result="complete")
                 elif forbidden_fixture and goal_tool:
                     arguments = dict(action="get")
+            goal_schemas.append(goal_tool)
             calls.append((content, bool(goal_tool)))
             wire_models.append(payload["model"])
             release.wait(20)
@@ -301,7 +305,7 @@ def check(host):
                     assert "create: objective" in goal_actions[prompt]["description"], goal_actions[prompt]
                     continuation_actions = next(action for content, action in goal_actions.items()
                                                 if "finish fixture" in content)
-                    assert continuation_actions["enum"] == ["get", "update"], continuation_actions
+                    assert continuation_actions == goal_actions[prompt], continuation_actions
 
                     for case, (_, message) in invalid_creates.items():
                         invalid = session(case)
@@ -310,6 +314,13 @@ def check(host):
                         assert not rejected["success"] and message in rejected["text"], rejected
                         absent = state(invalid, "none")
                         assert absent and absent["generation"] == 0, absent
+
+                    ordinary = session("Ordinary message cannot create a goal")
+                    call("POST", ordinary + "/runs", {"prompt": "ordinary fixture"}, 202)
+                    denied = wait_for(lambda: tool_result(ordinary), "Ordinary goal.create was not checked")
+                    assert not denied["success"] and "explicit" in denied["text"], denied
+                    assert state(ordinary, "none")["tokens"] == 0
+                    assert all(schema == goal_schemas[0] for schema in goal_schemas) and goal_schemas[0]
 
                     staged = session("Wait for a staged input")
                     before = len(calls)
@@ -445,7 +456,7 @@ def check(host):
                     wait_for(lambda: state(stopped, "budget_limited"), "Goal did not continue the stopped model request")
                     wait_for(lambda: any(text == pending_text for text, _ in calls[before:]),
                              "Queue did not follow the resumed goal")
-                    assert calls[before:] == [calls[before], calls[before], (pending_text, False)], calls[before:]
+                    assert calls[before:] == [calls[before], calls[before], (pending_text, True)], calls[before:]
 
                     stopped_forbidden = session("Stop during 403 recovery")
                     allow_forbidden_fixture.clear()

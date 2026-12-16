@@ -191,6 +191,7 @@ typedef struct MdoAgentNativeContext {
 } MdoAgentNativeContext;
 typedef bool (*MdoAgentNativeDriveFn)(void*,const MdoAgentNativeContext*,xwork_error*);
 bool MdoAgentSessionDriveNative(MdoAgentSession*,MdoAgentNativeDriveFn,void*,xwork_error*);
+bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session);
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
     const xwork_tool_definition* Tool, xwork_agent** Owner, uint64 GoalRemaining, xwork_error* Error);
 /* SDK UI lifecycle only: record one observed failed call after its driver drains. */
