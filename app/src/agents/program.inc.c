@@ -369,6 +369,70 @@ static xvalue* MdoAgentsRequestPreview(const xllm_request* Request)
     MdoModelInputEstimate Estimate;
     return MdoAgentsMeasuredPreview(Request,&Estimate);
 }
+/* Check the delivered request after the driver and role hooks, separately
+ * from execution-time permissions. Compaction meta-requests have no tools. */
+static cstr MdoAgentsGoalContract(const MdoAgentOwner* Owner, const xllm_request* Request,
+    const xwork_tool_info* Native, bool Capable)
+{
+    const xllm_tool* Goal = NULL;
+    for (size_t i = 0; i < Request->iToolCount; ++i) {
+        const xllm_tool* Tool = &Request->pTools[i];
+        if (!Tool->sName || !Tool->sName[0]) return "invalid_tool_name";
+        if (strcmp(Tool->sName, "goal")) continue;
+        if (Goal) return "duplicate_goal_tool";
+        Goal = Tool;
+    }
+    if (Owner->GoalRequired && !Capable) return "goal_requires_tool_capable_model";
+    if (Owner->GoalRequired && (Request->eToolChoice == XLLM_TOOL_CHOICE_NONE ||
+        (Request->eToolChoice == XLLM_TOOL_CHOICE_NAMED &&
+         (!Request->sNamedTool || strcmp(Request->sNamedTool, "goal"))))) return "goal_tool_choice_conflict";
+    if (!Goal) return Owner->GoalRequired ? "goal_missing_from_model_request" : NULL;
+    if (!Owner->GoalToolInstalled || !Native || !Native->sSource || strcmp(Native->sSource, "mdo-goals") ||
+        Native->uEffects != XWORK_TOOL_EFFECT_SCHEDULE || !Native->sSerialGroup ||
+        strcmp(Native->sSerialGroup, "mdo.goal")) return "goal_native_binding_missing";
+    if (!Goal->sParametersJson || !Goal->sDescription || !Native->sParametersJson || !Native->sDescription ||
+        strcmp(Native->sParametersJson, Owner->GoalSchema) || strcmp(Native->sDescription, Owner->GoalDescription) ||
+        strcmp(Goal->sParametersJson, Owner->GoalSchema) || strcmp(Goal->sDescription, Owner->GoalDescription) ||
+        Goal->bStrict != Native->bStrict) return "goal_schema_changed";
+    return NULL;
+}
+
+static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
+    const xllm_request* Request,xwork_error* Error)
+{
+    xwork_tool_catalog* Catalog = xworkAgentToolCatalogSnapshot(Instance->Agent);
+    if (!Catalog) {
+        MdoAgentsError(Error, XWORK_ERROR_OUT_OF_MEMORY, "cannot inspect managed tool catalog");
+        return false;
+    }
+    cstr Reason = NULL;
+    xwork_tool_info Goal = {0};
+    bool Main = Instance->Agent == Owner->RootAgent;
+    bool Named = Request->eToolChoice != XLLM_TOOL_CHOICE_NAMED;
+    for (size_t i = 0; !Reason && i < Request->iToolCount; ++i) {
+        cstr Name = Request->pTools[i].sName;
+        if (!Name || !Name[0]) { Reason = "invalid_tool_name"; break; }
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(Name, Request->pTools[j].sName)) { Reason = "duplicate_model_tool"; break; }
+        if (Request->sNamedTool && !strcmp(Name, Request->sNamedTool)) Named = true;
+        if (strcmp(Name, "goal")) {
+            if (!MdoAgentsCatalogHasTool(Catalog,Name,XWORK_TOOL_EFFECT_ALL))
+                Reason = "role request names an unavailable managed tool";
+        } else if (!Main) Reason = "goal_is_main_only";
+        else for (size_t j = 0; j < xworkToolCatalogCount(Catalog); ++j) {
+            xwork_tool_info Info = {0};
+            if (xworkToolCatalogToolAt(Catalog,j,&Info) && !strcmp(Info.sName,Name)) { Goal = Info; break; }
+        }
+    }
+    if (!Reason && Main) Reason = MdoAgentsGoalContract(Owner, Request, &Goal,
+        (Instance->Model.Info.Capabilities & XLLM_CAP_TOOL_CALL_OUT) != 0);
+    if (!Reason && (!Named || (!Request->iToolCount && Request->eToolChoice == XLLM_TOOL_CHOICE_REQUIRED)))
+        Reason = "model_tool_choice_unavailable";
+    xworkToolCatalogRelease(Catalog);
+    if (Reason) MdoAgentsError(Error,XWORK_ERROR_POLICY,Reason);
+    return !Reason;
+}
+
 #include "recovery.inc.c"
 static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
 {
@@ -509,15 +573,12 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             xllmRequestSetToolChoice(Native->pRequest,XLLM_TOOL_CHOICE_NONE,NULL);
             Native->pRequest->bParallelToolCalls=false;
         }
-        /* Tool schemas may be customized, but executing a name still requires
-         * its real managed descriptor and live permission checks. */
-        xwork_tool_catalog* Catalog=xworkAgentToolCatalogSnapshot(Native->pAgent);
-        for(size_t I=0;I<Native->pRequest->iToolCount;I++){
-            if(!MdoAgentsCatalogHasTool(Catalog,Native->pRequest->pTools[I].sName,XWORK_TOOL_EFFECT_ALL)){
-                xworkToolCatalogRelease(Catalog);MdoAgentsError(Error,XWORK_ERROR_POLICY,"role request names an unavailable managed tool");return XWORK_RESULT_ERROR;
-            }
+        PrepareAttempt=0;
+        while(!MdoAgentsValidateTools(Owner,Instance,Native->pRequest,Error)){
+            if(!Error || Error->eCode!=XWORK_ERROR_OUT_OF_MEMORY ||
+               !xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
+            xworkErrorInit(Error);
         }
-        xworkToolCatalogRelease(Catalog);
         /* A role may remove or replace a schema. Only collapse the exact
          * receipt when the final owned request still contains that schema. */
         if(PlanTools)MdoAgentsSchemaReceipts(Native->pRequest);

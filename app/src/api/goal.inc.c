@@ -972,7 +972,7 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         xrtFree(Binding);
         goto unavailable;
     }
-    if (!MdoAgentSessionInstallInteractiveTool(Agent, &Tool, &Binding->Owner, Remaining, Error)) {
+    if (!MdoAgentSessionInstallInteractiveTool(Agent, &Tool, &Binding->Owner, Continuation || Create, Remaining, Error)) {
         xrtFree(Binding);
         return false;
     }

@@ -123,6 +123,23 @@ void ServiceInit(XS_HostInfo* Host)
         strstr(Pages.pMessages[5].sContent,"2: changed")&&!strstr(Pages.pMessages[5].sContent,"3: HEAD-")&&
         strstr(Pages.pMessages[7].sContent,"3: HEAD-")&&strstr(Pages.pMessages[9].sContent,"3: HEAD-");
     xllmRequestUnit(&Pages);
+    MdoAgentOwner GoalOwner={.GoalRequired=true,.GoalToolInstalled=true,.GoalSchema="{}",.GoalDescription="native"};
+    xwork_tool_info Definition={.sSource="mdo-goals",.sSerialGroup="mdo.goal",.uEffects=XWORK_TOOL_EFFECT_SCHEDULE,
+        .sDescription="native",.sParametersJson="{}"};
+    xllm_request GoalRequest;xllmRequestInit(&GoalRequest);
+    Ok=Ok&&MdoAgentsGoalContract(&GoalOwner,&GoalRequest,&Definition,true)&&
+        xllmRequestAddTool(&GoalRequest,"goal","native","{}",false)&&
+        !MdoAgentsGoalContract(&GoalOwner,&GoalRequest,&Definition,true)&&
+        MdoAgentsGoalContract(&GoalOwner,&GoalRequest,&Definition,false);
+    Definition.sSource="other";Ok=Ok&&MdoAgentsGoalContract(&GoalOwner,&GoalRequest,&Definition,true);
+    Definition.sSource="mdo-goals";GoalRequest.pTools[0].sParametersJson[0]='[';
+    Ok=Ok&&MdoAgentsGoalContract(&GoalOwner,&GoalRequest,&Definition,true);
+    GoalRequest.pTools[0].sParametersJson[0]='{';GoalRequest.eToolChoice=XLLM_TOOL_CHOICE_NONE;
+    Ok=Ok&&MdoAgentsGoalContract(&GoalOwner,&GoalRequest,&Definition,true);
+    GoalRequest.eToolChoice=XLLM_TOOL_CHOICE_AUTO;
+    Ok=Ok&&xllmRequestAddTool(&GoalRequest,"goal","native","{}",false)&&
+        MdoAgentsGoalContract(&GoalOwner,&GoalRequest,&Definition,true);
+    xllmRequestUnit(&GoalRequest);
     char Large[5200];memset(Large,' ',5000);strcpy(Large+5000,"{}");
     xllm_request Schemas,ToolView;
     xllmRequestInit(&Schemas);

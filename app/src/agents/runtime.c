@@ -140,7 +140,8 @@ typedef struct MdoAgentOwner {
     MdoAgentRoute* LiveRoute;
     uint64 GoalAgentId;
     uint64 GoalRemaining;
-    bool GoalEligible, GoalToolInstalled;
+    bool GoalEligible, GoalToolInstalled, GoalRequired;
+    cstr GoalSchema, GoalDescription; /* Static native definition, never a hook-owned buffer. */
     xwork_approval_mode DelegationApproval;
     xwork_tool_effects DelegationEffects;
     bool IndependentDelegation;
@@ -668,6 +669,14 @@ static xllm_result MdoAgentsComplete(void* UserData,
         if (!Callbacks && Request->uMaxOutputTokens < RetryRequest.uMaxOutputTokens)
             RetryRequest.uMaxOutputTokens = Request->uMaxOutputTokens;
         if (!(Instance->Model.Info.Capabilities & XLLM_CAP_TOOL_CALL_OUT)) {
+            if (Owner->GoalRequired && Request->iToolCount) {
+                if (Error) {
+                    xllmErrorInit(Error);
+                    Error->eCode = XLLM_ERROR_INVALID_ARGUMENT;
+                    snprintf(Error->sMessage, sizeof(Error->sMessage), "%s", "goal_requires_tool_capable_model");
+                }
+                return XLLM_RESULT_ERROR;
+            }
             RetryRequest.pTools = NULL;
             RetryRequest.iToolCount = RetryRequest.iToolCap = 0u;
             RetryRequest.pbToolBorrowed = NULL;
@@ -2309,12 +2318,15 @@ bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session)
 }
 
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
-    const xwork_tool_definition* Tool, xwork_agent** Owner, uint64 GoalRemaining, xwork_error* Error)
+    const xwork_tool_definition* Tool, xwork_agent** Owner, bool Required, uint64 GoalRemaining, xwork_error* Error)
 {
     if (!Session || !Tool || !Owner || Session->InteractiveToolData ||
         !xworkAgentRegisterTool(Session->Agent, Tool, Error)) return false;
     Session->InteractiveToolData = Tool->pUserData;
     Session->Owner->GoalToolInstalled = true;
+    Session->Owner->GoalRequired = Required;
+    Session->Owner->GoalSchema = Tool->sParametersJson;
+    Session->Owner->GoalDescription = Tool->sDescription;
     Session->Owner->GoalRemaining = GoalRemaining;
     *Owner = Session->Agent;
     return true;
