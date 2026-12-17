@@ -2275,6 +2275,10 @@ select:focus-visible,
 .turn-changes-file { display: flex; gap: 12px; align-items: center; width: 100%; padding: 9px 12px; }
 .turn-changes-files { border-top: 1px solid var(--border); max-height: 260px; overflow-y: auto; }
 .turn-changes-path { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-changes-status { flex: none; font-size: .82em; font-weight: 500; color: var(--muted); }
+.turn-changes-status.status-A { color: var(--success, #39b875); }
+.turn-changes-status.status-D { color: var(--danger, #ef7067); }
+.turn-changes-note { padding: 4px 12px 8px; color: var(--muted); font-size: .83em; line-height: 1.5; }
 .turn-changes-stats, .turn-changes-file-stats { display: inline-flex; gap: 6px; flex-shrink: 0; font-size: .85em; }
 .turn-changes-added { color: var(--success, #39b875); }
 .turn-changes-removed { color: var(--danger, #ef7067); }

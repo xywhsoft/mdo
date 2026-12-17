@@ -1,4 +1,4 @@
-import { t as uiText } from "../../i18n.js";
+import { t as uiText, uiMessage } from "../../i18n.js";
 /** Keep source rows intact; pairing changes presentation, never line identity. */
 export function pairDiffRows(rows) {
   const result = [];
@@ -35,4 +35,50 @@ export function changesTree(files, collapsed = new Set(), query = "") {
   visit(root, 0); return result;
 }
 
-export const changeStats = file => file.binary ? uiText("ui.changesModel.binary", {}, "二进制") : !file.stats_available ? uiText("ui.changesModel.notCounted", {}, "未统计") : `+${file.additions} −${file.deletions}`;
+export function changeStats(file) {
+  if (file.notice === "private") return uiText("turnChanges.private", {}, "敏感文件");
+  if (file.notice === "limit" || file.notice === "storage") return uiText("turnChanges.summaryOnly", {}, "仅摘要");
+  if (file.binary) return uiText("ui.changesModel.binary", {}, "二进制");
+  return file.stats_available ? `+${file.additions} −${file.deletions}` : uiText("ui.changesModel.notCounted", {}, "未统计");
+}
+
+export function changeLabel(file) {
+  switch (file.status) {
+    case "A": return uiMessage("turnChanges.added", {}, "新增");
+    case "D": return uiMessage("turnChanges.deleted", {}, "删除");
+    case "R": return uiMessage("turnChanges.renamed", {}, "重命名");
+    default: return uiMessage("turnChanges.modified", {}, "修改");
+  }
+}
+
+export function changePath(file) {
+  if (file.external) return uiText("turnChanges.external", { name: file.path.split("/").at(-1) }, "工作区外 · {name}");
+  return file.old_path ? `${file.old_path} → ${file.path}` : file.path;
+}
+
+export function changeOrigin(file) {
+  if (file?.source === "tool") return uiMessage("turnChanges.tool", {}, "墨斗直接编辑了此文件");
+  return uiMessage("turnChanges.scope", {}, "本轮运行前后的工作区净变化，可能包含同期外部修改。");
+}
+
+export const canOpenChange = file => Boolean(file && !file.directory && !file.external &&
+  (!file.status.includes("D") || file.worktree_recreated));
+
+export function emptyDiffMessage(file) {
+  if (file?.notice === "private") return uiMessage("turnChanges.privateDetail", {}, "为保护敏感信息，未保存文件内容。");
+  if (file?.notice === "limit") return uiMessage("turnChanges.limitDetail", {}, "文件或差异超过处理上限，仅保留变更摘要。");
+  if (file?.notice === "storage") return uiMessage("turnChanges.storageDetail", {}, "未能保存文件版本，仅保留变更摘要。");
+  if (file?.binary) return uiMessage("ui.continuousChanges.binaryFilesHaveNoTextDiff", {}, "二进制文件无法显示文本差异");
+  if (file?.source && file.status === "R") return uiMessage("turnChanges.renameDetail", {}, "文件已重命名，内容未变。");
+  if (file?.source && !file.before_size && !file.after_size) return uiMessage("turnChanges.empty", {}, "空文件，没有文本差异。");
+  return uiMessage("ui.changesView.noDisplayableTextDifferencesInThisScopePossiblyOnly", {}, "此范围没有可显示的文本差异（可能只有文件模式或索引状态变化）。");
+}
+
+export function changeDetails(file) {
+  if (!file.source) return changePath(file);
+  const size = n => `${n.toLocaleString()} B`;
+  return `${changeLabel(file)} · ${changePath(file)}\n${changeOrigin(file)}\n${size(file.before_size)} → ${size(file.after_size)}`;
+}
+
+export const changeSource = (state, path) => state.representation === "native-turn-v2"
+  ? `turn:${state.turn}/${path}` : `git:${state.repository}/${path}`;

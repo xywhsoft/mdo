@@ -2,6 +2,7 @@ import { element } from "../../utils/dom.js";
 import { setUiText, setUiAttribute, uiMessage } from "../../i18n.js";
 import { createApplicationClient } from "../../api/application.js";
 import { readOperation } from "../workbench/read-operation.js";
+import { changeDetails, changeLabel, changeOrigin, changePath, changeStats } from "../workbench/changes-model.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 
 // Stable start-event identity, never a native run ID (which can be reused).
@@ -54,13 +55,17 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
       element("span", { className: "turn-changes-removed", text: `−${data.deletions}` }),
     ]);
     const view = button(uiMessage("turnChanges.view", {}, "查看变更"), () => go());
-    heading.append(total, stats, view);
+    heading.append(total);
+    if (data.unmeasured_files !== data.files.length) heading.append(stats);
+    heading.append(view);
     const list = element("div", { className: "turn-changes-files" });
     for (const file of data.files.slice(0, entry.expanded ? undefined : 3)) {
       const row = button(file.path, () => go(file.path), "turn-changes-file");
-      row.replaceChildren(element("span", { className: "turn-changes-path", text: file.path }));
-      setUiAttribute(row, "title", file.old_path ? `${file.old_path} → ${file.path}` : file.path);
-      if (file.binary) row.append(element("span", { className: "turn-changes-file-stats", text: uiMessage("turnChanges.binary", {}, "二进制") }));
+      row.replaceChildren();
+      if (file.source) row.append(element("span", { className: `turn-changes-status status-${file.status}`, text: changeLabel(file) }));
+      row.append(element("span", { className: "turn-changes-path", text: changePath(file) }));
+      setUiAttribute(row, "title", changeDetails(file));
+      if (file.binary || file.notice) row.append(element("span", { className: "turn-changes-file-stats", text: changeStats(file) }));
       else if (file.stats_available) row.append(element("span", { className: "turn-changes-file-stats" }, [
         element("span", { className: "turn-changes-added", text: `+${file.additions}` }),
         element("span", { className: "turn-changes-removed", text: `−${file.deletions}` }),
@@ -68,11 +73,16 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
       list.append(row);
     }
     root.replaceChildren(heading, list);
+    if (data.partial) root.append(element("div", { className: "turn-changes-note",
+      text: uiMessage("turnChanges.partial", {}, "部分文件未能完整记录，行数仅统计可比较的文件。") }));
+    if (data.files.some(file => file.source === "workspace")) root.append(element("div", {
+      className: "turn-changes-note", text: changeOrigin() }));
     if (data.files.length > 3) root.append(button(entry.expanded ? uiMessage("turnChanges.less", {}, "收起文件") :
       uiMessage("turnChanges.more", { count: data.files.length - 3 }, "再显示 {count} 个文件"),
     () => change(() => { entry.expanded = !entry.expanded; render(entry, data); })));
     setUiAttribute(root, "aria-label", uiMessage("turnChanges.label", {}, "本轮文件变更"));
-    setUiAttribute(root, "title", uiMessage("turnChanges.scope", {}, "本轮运行前后的工作区净变化，可能包含同期外部修改。"));
+    setUiAttribute(root, "title", data.representation === "native-turn-v2"
+      ? uiMessage("turnChanges.label", {}, "本轮文件变更") : changeOrigin());
   }
   async function load(entry) {
     const { root, controller, item } = entry;

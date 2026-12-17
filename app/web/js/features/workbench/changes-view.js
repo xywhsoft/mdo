@@ -1,7 +1,7 @@
 import { currentLocale, setUiAttribute as writeUiAttribute, setUiText as writeUiText, uiMessage, t as uiText } from "../../i18n.js";
 
 import { element as make, icon, iconButton, popupMenu } from "./controls.js";
-import { changesTree, changeStats } from "./changes-model.js";
+import { changesTree, changeStats, changePath, changeDetails, canOpenChange, emptyDiffMessage, changeSource } from "./changes-model.js";
 import { renderDiffRows, diffLabels, diffProvenance } from "./diff-render.js";
 import { mountContinuousChanges } from "./continuous-changes.js";
 import { readOperation } from "./read-operation.js";
@@ -31,7 +31,7 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
   writeUiAttribute(search, "placeholder", uiMessage("ui.changesView.filterChangedFiles", {}, "筛选变更文件…")); writeUiAttribute(search, "aria-label", uiMessage("ui.changesView.filterChangedFiles769", {}, "筛选变更文件"));
   treeList.setAttribute("role", "tree"); writeUiAttribute(treeList, "aria-label", uiMessage("ui.changesView.changedFiles", {}, "变更文件")); treeList.tabIndex = 0; treeList.append(treeCanvas);
   const open = action("file", uiMessage("ui.changesView.openWorkspaceFile", {}, "打开工作区文件"), () => {
-    const file = state?.files.find(file => file.path === selected); if (!file || file.directory) return;
+    const file = state?.files.find(file => file.path === selected); if (!canOpenChange(file)) return;
     const chosen = page?.rows.find(row => row.new_line && (!selectedRows || row.offset >= selectedRows[0]));
     return openFile(`${state.repository.replace(/[\\/]$/, "")}/${file.path}`, chosen?.new_line || 1);
   });
@@ -60,12 +60,13 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
   };
   const controls = () => {
     const file = state?.files.find(file => file.path === selected);
-    fileBar.hidden = continuous; writeUiText(fileName, file ? file.path : uiMessage("ui.startView.changes", {}, "变更")); writeUiAttribute(fileName, "title", file?.old_path ? `${file.old_path} → ${file.path}` : selected);
+    fileBar.hidden = continuous; writeUiText(fileName, file ? changePath(file) : uiMessage("ui.startView.changes", {}, "变更")); writeUiAttribute(fileName, "title", file ? changeDetails(file) : selected);
     writeUiText(fileStats, file ? changeStats(file) : "");
-    open.disabled = !file || Boolean(file.directory) || file.status.includes("D") && !file.worktree_recreated;
+    open.disabled = !canOpenChange(file);
     quote.disabled = !page?.rows.length; previous.disabled = !previousPages.length; next.disabled = !page?.more;
     writeUiText(summary, state ? uiMessage("ui.changesView.value1FilesValue2Value3Value4", { value1: state.files.length, value2: state.additions, value3: state.deletions, value4: state.unmeasured_files ? uiMessage("ui.changesView.value1NotCounted", { value1: state.unmeasured_files }, " · {value1} 未统计") : "" }, "{value1} 文件 · +{value2} −{value3}{value4}") : "");
-    writeUiAttribute(summary, "title", state ? `${state.repository}\n${state.branch || uiMessage("ui.changesView.detachedHead", {}, "分离 HEAD")}${state.unborn ? uiMessage("ui.changesView.noInitialCommit", {}, " · 尚无首次提交") : ""}${scope.value === "branch" ? uiMessage("ui.changesView.value1Value2BetweenCommits", { value1: state.base, value2: state.head }, "\n{value1} → {value2}（提交之间）") : ""}` : "");
+    if (state?.scope === "turn") writeUiAttribute(summary, "title", state.repository);
+    else writeUiAttribute(summary, "title", state ? `${state.repository}\n${state.branch || uiMessage("ui.changesView.detachedHead", {}, "分离 HEAD")}${state.unborn ? uiMessage("ui.changesView.noInitialCommit", {}, " · 尚无首次提交") : ""}${scope.value === "branch" ? uiMessage("ui.changesView.value1Value2BetweenCommits", { value1: state.base, value2: state.head }, "\n{value1} → {value2}（提交之间）") : ""}` : "");
     if (state?.scope === "session") summary.title += uiMessage("ui.changesView.baselineValue1OriginalWorkspaceBytesShowsNetChangesSince", { value1: new Date(state.baseline_captured_at_us / 1000).toLocaleString(currentLocale()) }, "\n基线：{value1}\n原始工作区字节；显示会话启动后的净变化，也包含其他程序的修改。");
   };
   const selectRow = (row, extend) => {
@@ -82,12 +83,13 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
     if (split) {
       const labels = make("div", "wb-change-labels"); diffLabels(scope.value).forEach(label => labels.append(make("span", "", label))); diff.append(labels);
     }
-    if (!page.rows.length) diff.append(make("p", "wb-change-message", uiMessage("ui.changesView.noDisplayableTextDifferencesInThisScopePossiblyOnly", {}, "此范围没有可显示的文本差异（可能只有文件模式或索引状态变化）。")));
+    const file = state.files.find(file => file.path === selected);
+    if (!page.rows.length) diff.append(make("p", "wb-change-message", emptyDiffMessage(file)));
     renderDiffRows(diff, page, { split, path: selected, select: selectRow });
     diff.scrollTop = scrollTop;
     info.replaceChildren(previous, make("span", "", uiMessage("ui.changesView.diffLinesValue1Value2Value3Value4Value5", { value1: page.total ? page.offset + 1 : 0, value2: page.next, value3: page.total.toLocaleString(currentLocale()), value4: page.additions, value5: page.deletions }, "差异行 {value1}–{value2} / {value3} · +{value4} −{value5}")), next);
-    if (page.binary) info.append(make("span", "", uiMessage("ui.continuousChanges.binaryFilesHaveNoTextDiff", {}, "二进制文件无法显示文本差异")));
-    if (state.files.find(file => file.path === selected)?.worktree_recreated) info.append(make("span", "", uiMessage("ui.changesView.stagedDeletionFollowedByRecreationAtTheSamePath", {}, "暂存删除后在原路径重建；显示 HEAD → 当前文件")));
+    if (file?.notice) info.replaceChildren(make("span", "", changeDetails(file)));
+    if (file?.worktree_recreated) info.append(make("span", "", uiMessage("ui.changesView.stagedDeletionFollowedByRecreationAtTheSamePath", {}, "暂存删除后在原路径重建；显示 HEAD → 当前文件")));
     if (scope.value === "branch") info.append(make("span", "", uiMessage("ui.changesView.selectedCommitHeadOpeningTheFileShowsCurrentWorkspace", {}, "选定提交 → HEAD；打开文件显示当前工作区内容")));
     controls();
   };
@@ -98,7 +100,7 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
     const text = selectedText && diff.contains(selection.anchorNode) && diff.contains(selection.focusNode) ? selectedText : rows.map(row => row.text ?? `[Base64: ${row.base64}]`).join("\n");
     const range = scope.options[scope.selectedIndex].text;
     const provenance = diffProvenance(state, selected, page, rows, range);
-    addContext({ title: `${selected} · ${range}`, content: `${provenance}\n\n${text}`, source: `git:${state.repository}/${selected}`, context });
+    addContext({ title: `${selected} · ${range}`, content: `${provenance}\n\n${text}`, source: changeSource(state, selected), context });
   };
   const showContinuous = () => {
     cancel(); page = null; info.replaceChildren(); controls(); if (!state?.files.length) return;
@@ -130,10 +132,10 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
       button.tabIndex = -1; button.setAttribute("role", "treeitem"); button.setAttribute("aria-level", String(item.depth + 1)); button.setAttribute("aria-selected", String(item.path === selected));
       if (item.directory) button.setAttribute("aria-expanded", String(!collapsed.has(item.path) || Boolean(search.value.trim())));
       button.append(icon(item.directory ? "folder" : "file"), label);
-      if (item.file) { const stats = make("span", "wb-change-tree-stats", changeStats(item.file)); button.append(stats); writeUiAttribute(button, "title", `${item.path}\n${item.file.status} · ${stats.textContent}${item.file.old_path ? uiMessage("ui.changesView.originalPathValue1", { value1: item.file.old_path }, "\n原路径：{value1}") : ""}`); }
+      if (item.file) { const stats = make("span", "wb-change-tree-stats", changeStats(item.file)); button.append(stats); writeUiAttribute(button, "title", item.file.source ? changeDetails(item.file) : `${item.path}\n${item.file.status} · ${stats.textContent}${item.file.old_path ? uiMessage("ui.changesView.originalPathValue1", { value1: item.file.old_path }, "\n原路径：{value1}") : ""}`); }
       else writeUiAttribute(button, "title", item.path);
       button.onclick = () => { focused = at; treeList.focus(); activate(item); };
-      button.ondblclick = () => { if (item.file && !item.file.directory && (!item.file.status.includes("D") || item.file.worktree_recreated)) void openFile(`${state.repository}/${item.path}`, 1).catch(errorToast); };
+      button.ondblclick = () => { if (canOpenChange(item.file)) void openFile(`${state.repository}/${item.path}`, 1).catch(errorToast); };
       treeCanvas.append(button); if (at === focused) treeList.setAttribute("aria-activedescendant", button.id);
     }
   };
@@ -190,7 +192,7 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
       const value = prompt(uiMessage("ui.changesView.enterDiffLine1Value1IncludingFileHeaders", { value1: page.total }, "输入差异行（1–{value1}，包括文件头）"), String(targetOffset + 1)); if (value === null) return;
       const line = Number(value); if (!Number.isSafeInteger(line) || line < 1 || line > page.total) throw new Error(uiText("ui.changesView.enterAnIntegerLineNumberWithinRange", {}, "请输入范围内的整数行号。")); return loadDiff(line - 1);
     } },
-    { label: uiText("ui.changesView.chooseRepositoryDirectory", {}, "选择仓库目录…"), icon: "folder", execute: () => {
+    { label: uiText("ui.changesView.chooseRepositoryDirectory", {}, "选择仓库目录…"), icon: "folder", disabled: scope.value === "turn", execute: () => {
       const value = prompt(uiMessage("ui.changesView.repositoryDirectoryOnTheOwningDevice", {}, "仓库目录（所属设备）"), repository); if (!value?.trim()) return; repository = value.trim(); selected = ""; return refreshChanges();
     } },
   ], { signal, onError: errorToast });

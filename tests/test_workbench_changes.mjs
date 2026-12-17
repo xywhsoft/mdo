@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { changesTree, pairDiffRows } from "../app/web/js/features/workbench/changes-model.js";
+import { changesTree, pairDiffRows, changePath, changeStats, changeDetails, canOpenChange,
+  emptyDiffMessage, changeSource } from "../app/web/js/features/workbench/changes-model.js";
+import { diffProvenance } from "../app/web/js/features/workbench/diff-render.js";
 import { readOperation } from "../app/web/js/features/workbench/read-operation.js";
 
 test("paired differences retain exact identities for unequal blocks and mid-block pages", () => {
@@ -16,6 +18,25 @@ test("change tree filters by old rename path and can reveal collapsed ancestors"
   const files=[{path:"src/new.js",old_path:"old.js"},{path:"root.txt"},{path:"src/deep/a.txt"}];
   assert.deepEqual(changesTree(files,new Set(["src"])).map(row=>row.path),["src","root.txt"]);
   assert.deepEqual(changesTree(files,new Set(["src"]),"old.js").map(row=>row.path),["src","src/new.js"]);
+});
+
+test("native reviews distinguish direct edits, workspace changes and unavailable content", () => {
+  const edit = { path: "new.txt", status: "M", source: "tool", before_size: 4, after_size: 8 };
+  const rename = { ...edit, status: "R", old_path: "old.txt", source: "workspace" };
+  const state = { representation: "native-turn-v2", scope: "turn", turn: 42, repository: "/repo", files: [edit] };
+  assert.equal(changePath(rename), "old.txt → new.txt");
+  assert.match(changeDetails(rename), /同期外部修改/);
+  assert.match(changeDetails(edit), /直接编辑/);
+  assert.equal(changeStats({ notice: "private" }), "敏感文件");
+  assert.match(String(emptyDiffMessage({ notice: "limit" })), /上限/);
+  assert.match(String(emptyDiffMessage(rename)), /内容未变/);
+  assert.equal(canOpenChange({ ...edit, external: true }), false);
+  assert.equal(canOpenChange({ ...edit, status: "D" }), false);
+  assert.equal(canOpenChange(edit), true);
+  assert.equal(changeSource(state, edit.path), "turn:42/new.txt");
+  const source = diffProvenance(state, edit.path, { revision: "frozen" }, [], "turn");
+  assert.doesNotMatch(source, /undefined|HEAD/);
+  assert.match(source, /frozen/);
 });
 
 test("read operations release results and cancel only their own admitted job on disposal", async () => {

@@ -29,6 +29,16 @@ const assert=require('node:assert/strict');
   await page.evaluate(()=>document.documentElement.dataset.theme='dark');await page.screenshot({path:process.argv[3]+'/review-dark.png',fullPage:true});
   await page.reload();await page.waitForFunction(()=>Boolean(window.mdo));
   await cards.nth(2).waitFor();assert.equal(await cards.count(),3);
+  const partial=cards.nth(2);
+  await partial.getByRole('button',{name:'再显示 1 个文件',exact:true}).click();
+  assert.match(await partial.innerText(),/部分文件未能完整记录/);
+  assert.match(await partial.innerText(),/third.txt → renamed.txt/);
+  for(const [file,message] of [['.env','未保存文件内容'],['too-large.bin','超过处理上限'],['renamed.txt','内容未变']]){
+    await partial.locator('.turn-changes-file').filter({hasText:file}).click();
+    await view.locator('.wb-change-message').filter({hasText:message}).waitFor({timeout:8000});
+    assert.doesNotMatch(await page.locator('.wb-changes-view:visible').innerText(),/fake-test-secret|undefined/);
+  }
+  await partial.screenshot({path:process.argv[3]+'/partial.png'});
   const concurrency=await page.evaluate(async()=>{
     const {createTurnChanges}=await import('/js/features/chat/turn-changes.js');
     let reading=0,peak=0,completed=0;
