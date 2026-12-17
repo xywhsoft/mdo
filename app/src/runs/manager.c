@@ -1060,7 +1060,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     }
     /* From this call onward a worker may have crossed the execution
      * boundary, including when Start itself reports failure. */
-    MdoApplicationRunRouteCaptureChanges(Route,ImageRunId);
+    MdoApplicationRunRouteCaptureChanges(Route,ImageRunId,Agent,RuntimeOptions.OnModelComplete!=NULL);
     if ( MayHaveExecuted != NULL ) *MayHaveExecuted = true;
     Entered = true;
     if ( !MdoAgentRunStart(Run, Error) ) {

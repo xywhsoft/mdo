@@ -1,0 +1,141 @@
+"""Drive real tool hooks through an offline chat-completions endpoint, without Git."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from test_api_runtime import ROOT, free_port, request, wait_ready, write_site
+from test_packed_queue_start_recovery import configure_model
+
+
+def check(host, folder):
+    port = free_port()
+    config = write_site(folder, port)
+    workspace = folder / "plain"
+    workspace.mkdir()
+    original = workspace / "dirty.txt"
+    original.write_bytes(b"unsaved baseline\n")
+    other = workspace / "unrelated.txt"
+    other.write_bytes(b"unrelated\n")
+    calls, results = [], []
+
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            current = payload["messages"][-1]
+            if current["role"] == "tool":
+                results.append(current["content"])
+            message = {"role": "assistant", "content": "Done."}
+            if calls:
+                name, arguments = calls.pop(0)
+                message.update(content=None, tool_calls=[{
+                    "id": f"call_{len(results)}", "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments)},
+                }])
+            else:
+                # A concurrent editor must not show up on a direct-only turn.
+                other.write_bytes(f"concurrent {len(results)}\n".encode())
+            data = json.dumps({"id": "turn-test", "object": "chat.completion",
+                "choices": [{"index": 0, "message": message,
+                             "finish_reason": "tool_calls" if "tool_calls" in message else "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    def api(method, path, body=None):
+        status, _, response = request(port, method, "/api/v1" + path,
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(body).encode() if body else None)
+        assert 200 <= status < 300, (status, response[:800])
+        return json.loads(response)["data"]
+
+    home = folder / "home"
+    peer = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=peer.serve_forever, daemon=True).start()
+    with (folder / "runtime.log").open("wb") as log:
+        process = subprocess.Popen([str(host), str(config)], cwd=folder,
+            env=dict(os.environ, MDO_HOME=str(home), USE_WEBVIEW="0", MDO_QUEUE_FIXTURE_KEY="fixture",
+                     PATH=str(folder)), stdout=log, stderr=log,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        wait_ready(port, process)
+        configure_model(port, f"http://127.0.0.1:{peer.server_port}/v1/chat/completions")
+        api("POST", "/projects", dict(id="plain", name="Plain", workspace_root=str(workspace),
+                                     default_model_id="queue-fixture"))
+        sid = api("POST", "/sessions", dict(project_id="plain", title="Review", model_id="queue-fixture",
+            reasoning_effort="none", permission_profile="full-access"))["id"]
+        receipts = home / "workbench-baselines/plain/sessions" / sid / "turns"
+
+        def run(*actions):
+            seen = set(receipts.glob("*.json"))
+            calls.extend(actions)
+            api("POST", f"/projects/plain/sessions/{sid}/queue",
+                dict(id=f"{len(seen)+1:032x}", text="Test tools", first=False, managed=True))
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                paths = set(receipts.glob("*.json")) - seen
+                if paths:
+                    assert not calls, (calls, results)
+                    return json.loads(paths.pop().read_text(encoding="utf-8"))
+                time.sleep(.1)
+            raise AssertionError((calls, results, (folder / "runtime.log").read_bytes()[-800:]))
+
+        def write(path, content):
+            return "write", dict(path=str(path), content=content, mode="overwrite")
+
+        first = run(write("dirty.txt", "intermediate\n"),
+                    ("edit", dict(path="dirty.txt", edits=[dict(old_text="intermediate", new_text="final")])),
+                    write("added.txt", "new\n"))
+        files = {f["path"]: f for f in first["files"]}
+        assert set(files) == {"dirty.txt", "added.txt"}, (first, results)
+        assert all(f["source"] == "tool" for f in files.values()), (files, results)
+        assert first["additions"] == 2 and first["deletions"] == 1
+        assert not run(write("added.txt", "changed\n"), write("added.txt", "new\n"))["files"]
+        assert not run(("read", dict(path="added.txt")))["files"]
+        script = ("from pathlib import Path; Path('added.txt').unlink(); "
+                  "Path('binary.dat').write_bytes(bytes([0,1,2])); Path('dirty.txt').write_bytes(b'shell\\n')")
+        mixed = run(write("dirty.txt", "before command\n"), ("exec", dict(argv=[sys.executable, "-c", script])))
+        files = {f["path"]: f for f in mixed["files"]}
+        assert files.get("binary.dat", {}).get("binary"), (files, results)
+        assert files["added.txt"]["status"] == "D" and files["added.txt"]["source"] == "workspace"
+        assert files["unrelated.txt"]["source"] == "workspace"
+
+        def diff(review):
+            response = api("POST", "/application/call", dict(method="changes.diff",
+                params=dict(scope="turn", turn=review["turn"], path="dirty.txt", revision=review["revision"]),
+                context=dict(project="plain", session=sid)))
+            return [row["text"] for row in response["rows"] if row["text"].startswith(("+", "-"))]
+
+        assert diff(first) == ["-unsaved baseline", "+final"], (diff(first), results)
+        assert diff(mixed) == ["-final", "+shell"], (diff(mixed), results)
+        outside = folder / "outside.txt"
+        external = run(write(outside, "external\n"))
+        assert len(external["files"]) == 1 and external["files"][0]["external"], (external, results)
+        assert external["files"][0]["path"].endswith("/outside.txt")
+        assert str(outside) not in external["files"][0]["path"]
+        assert not (workspace / ".git").exists()
+        print("PASS direct edit, repeat/revert, read only, command, mixed origins, binary, immutable review")
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+        peer.shutdown()
+        peer.server_close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", type=Path, default=ROOT / ".build/host/xs.exe")
+    with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="turn-tools-") as raw:
+        check(parser.parse_args().host.resolve(), Path(raw))

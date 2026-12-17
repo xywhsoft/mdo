@@ -744,6 +744,13 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             Current.pToolEvent=&Event;
             if(!MdoAgentsProgramEvent(Owner,Instance,&Current,Instance->Plan,Before?MDO_AGENT_BEFORE_DELEGATE:MDO_AGENT_AFTER_DELEGATE,Error))return XWORK_RESULT_ERROR;
         }
+        if(Owner->ReviewLock && Native->pToolEvent){
+            bool External=Owner->ApprovalScope ? xworkFileScopeExternal(Owner->ApprovalScope->Files) :
+                Owner->DelegationApproval==XWORK_APPROVAL_AUTO;
+            xrtMutexLock(Owner->ReviewLock);
+            MdoTurnObserve(Owner->Review,Native->pToolEvent,External);
+            xrtMutexUnlock(Owner->ReviewLock);
+        }
     }
     return XWORK_RESULT_OK;
 }

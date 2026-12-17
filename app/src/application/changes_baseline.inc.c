@@ -6,8 +6,6 @@
 #define GIT_SNAPSHOT_BUFFER (GIT_SNAPSHOT_BYTES+GIT_METADATA_LIMIT*2u)
 #define GIT_SNAPSHOT_STORE_KIB (128u*1024u)
 static xmutex* SdkGitBaselineLock;
-bool MdoApplicationChangesInit(void){SdkGitBaselineLock=xrtMutexCreate();return SdkGitBaselineLock!=NULL;}
-void MdoApplicationChangesUnit(void){if(SdkGitBaselineLock)xrtMutexDestroy(SdkGitBaselineLock);SdkGitBaselineLock=NULL;}
 static bool SdkGitBaselineEnter(const mdo_sdk_context_v1* C,mdo_error_v1* E){
     if(!SdkGitBaselineLock)return SdkGitFail(E,"git_baseline_unavailable","Baseline service is unavailable",503);
     while(!xrtMutexTryLock(SdkGitBaselineLock)){

@@ -8,8 +8,8 @@ const assert=require('node:assert/strict');
   await page.goto(process.argv[2]+'/#/projects/qa/sessions/turn-review');await page.waitForFunction(()=>Boolean(window.mdo));
   // Open the actual persisted session through ordinary navigation.
   await page.locator('.turn-changes:not([hidden])').first().waitFor({timeout:25000});
-  const cards=page.locator('.turn-changes').filter({has:page.locator('.turn-changes-files')});await cards.nth(1).waitFor();assert.equal(await cards.count(),2);
-  assert.equal(await page.locator('.turn-changes:not([hidden])').count(),2,'empty and unavailable captures do not add error-like cards to successful replies');
+  const cards=page.locator('.turn-changes').filter({has:page.locator('.turn-changes-files')});await cards.nth(2).waitFor();assert.equal(await cards.count(),3);
+  assert.equal(await page.locator('.turn-changes:not([hidden])').count(),3,'empty turns stay hidden, partial turns remain readable');
   const first=cards.first();await first.getByRole('button',{name:'已修改 5 个文件',exact:true}).waitFor();
   assert.equal(await first.locator('.turn-changes-file').count(),3);
   await first.getByRole('button',{name:'再显示 2 个文件',exact:true}).click();assert.equal(await first.locator('.turn-changes-file').count(),5);
@@ -28,7 +28,7 @@ const assert=require('node:assert/strict');
   await page.screenshot({path:process.argv[3]+'/review.png',fullPage:true});
   await page.evaluate(()=>document.documentElement.dataset.theme='dark');await page.screenshot({path:process.argv[3]+'/review-dark.png',fullPage:true});
   await page.reload();await page.waitForFunction(()=>Boolean(window.mdo));
-  await cards.nth(1).waitFor();assert.equal(await cards.count(),2);
+  await cards.nth(2).waitFor();assert.equal(await cards.count(),3);
   const concurrency=await page.evaluate(async()=>{
     const {createTurnChanges}=await import('/js/features/chat/turn-changes.js');
     let reading=0,peak=0,completed=0;

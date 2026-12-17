@@ -45,7 +45,7 @@ struct MdoApplicationRunRoute {
     MdoModuleCatalog* Modules;
     MdoApplicationMemberTurn* Member;
     xvalue* Facts;
-    xvalue* Changes;
+    MdoTurnCapture* Changes;
     char Project[65],Session[129],Run[49],Workspace[2049];
 };
 void MdoApplicationRunRouteRelease(MdoApplicationRunRoute* Route){
@@ -53,12 +53,12 @@ void MdoApplicationRunRouteRelease(MdoApplicationRunRoute* Route){
     MdoApplicationMemberTurnRelease(Route->Member);
     MdoModuleCatalogRelease(Route->Modules);
     xrtValueRelease(Route->Facts);
-    xrtValueRelease(Route->Changes);
+    MdoTurnCaptureFree(Route->Changes);
     xrtFree(Route);
 }
 MdoApplicationMemberTurn* MdoApplicationRunRouteMember(MdoApplicationRunRoute* Route){return Route?Route->Member:NULL;}
-void MdoApplicationRunRouteCaptureChanges(MdoApplicationRunRoute* R,uint64 NativeRun){
-    if(R&&!R->Changes)R->Changes=MdoApplicationTurnChangesBegin(&R->Context,NativeRun);
+void MdoApplicationRunRouteCaptureChanges(MdoApplicationRunRoute* R,uint64 NativeRun,MdoAgentSession* Agent,bool CustomModel){
+    if(R&&!R->Changes)R->Changes=MdoApplicationTurnChangesBegin(&R->Context,NativeRun,Agent,CustomModel);
 }
 bool MdoApplicationRunRoutePrepare(const MdoRunStartOptions* O,cstr Id,MdoSession* View,xcancel* Cancel,uint64 Deadline,
     MdoApplicationRunRoute** Out,xwork_error* Error){

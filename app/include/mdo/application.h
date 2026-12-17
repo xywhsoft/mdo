@@ -14,9 +14,13 @@ typedef struct MdoApplicationInvocation {
 } MdoApplicationInvocation;
 typedef struct MdoApplicationMemberTurn MdoApplicationMemberTurn;
 /* Best-effort review receipts never decide whether an Agent may execute. */
-xvalue* MdoApplicationTurnChangesBegin(const mdo_sdk_context_v1*,uint64);
-void MdoApplicationTurnChangesFinish(const mdo_sdk_context_v1*,xvalue*,bool);
 typedef struct MdoAgentSession MdoAgentSession;
+typedef struct MdoTurnCapture MdoTurnCapture;
+MdoTurnCapture* MdoApplicationTurnChangesBegin(const mdo_sdk_context_v1*,uint64,MdoAgentSession*,bool);
+void MdoApplicationTurnChangesFinish(const mdo_sdk_context_v1*,MdoTurnCapture*,bool);
+void MdoTurnCaptureFree(MdoTurnCapture*);
+void MdoTurnObserve(MdoTurnCapture*,const xwork_hook_event*,bool);
+void MdoAgentTrackChanges(MdoAgentSession*,MdoTurnCapture*);
 typedef struct MdoSession MdoSession;
 typedef struct MdoSessionInfo MdoSessionInfo;
 bool MdoApplicationSessionExecution(const mdo_sdk_context_v1*,const MdoSessionInfo*,xvalue**,mdo_error_v1*);
@@ -30,7 +34,7 @@ xcancel* MdoApplicationMemberTurnCancelRef(MdoApplicationMemberTurn*);
 bool MdoApplicationMemberTurnFinish(MdoApplicationMemberTurn*,xwork_result,const xwork_run_result*,const xwork_error*,xvalue**,mdo_error_v1*);
 void MdoApplicationMemberTurnRelease(MdoApplicationMemberTurn*);
 typedef struct MdoApplicationRunRoute MdoApplicationRunRoute;
-void MdoApplicationRunRouteCaptureChanges(MdoApplicationRunRoute*,uint64);
+void MdoApplicationRunRouteCaptureChanges(MdoApplicationRunRoute*,uint64,MdoAgentSession*,bool);
 typedef struct MdoRunStartOptions MdoRunStartOptions;
 bool MdoApplicationRunRoutePrepare(const MdoRunStartOptions*,cstr,MdoSession*,xcancel*,uint64,MdoApplicationRunRoute**,xwork_error*);
 MdoApplicationMemberTurn* MdoApplicationRunRouteMember(MdoApplicationRunRoute*);

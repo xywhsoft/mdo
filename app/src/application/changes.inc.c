@@ -260,6 +260,8 @@ done:SdkGitPrivateIndexUnit(&Private);xrtProcessResultUnit(&Result);xrtValueRele
 }
 #include "changes_diff.inc.c"
 #include "turn_store.inc.c"
+#include "turn_capture.inc.c"
+#include "turn_summary.inc.c"
 static bool SdkChangesCall(const mdo_sdk_context_v1* C,cstr Method,const xvalue* P,xvalue** R,mdo_error_v1* E){
     mdo_sdk_context_v1 Bound=*C;uint64 End=MdoDeadlineAfterUs(15000000);if(!Bound.Deadline||Bound.Deadline>End)Bound.Deadline=End;C=&Bound;
     cstr Scope=SdkField(P,"scope");

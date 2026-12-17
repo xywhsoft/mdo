@@ -6,6 +6,7 @@ static char* Workspace;
 #define CHECK(X) do{if(!(X)){Failed++;printf("FAIL %u %s\n",__LINE__,#X);fflush(stdout);}}while(0)
 static void Write(cstr Name,cstr Text){char* Path=xrtPathJoin(Workspace,Name);xfile F=xrtOpen(Path,XFILE_WRITE|XFILE_CREATE|XFILE_TRUNCATE);CHECK(F&&xrtWriteAtFull(F,0,Text,strlen(Text),NULL));xrtClose(F);xrtFree(Path);}
 static void Git(const cstr* Args,size_t Count){
+    char* Flag=xrtEnvGet("MDO_TEST_NO_GIT");if(Flag){xrtFree(Flag);return;}
     xprocessconfig C;xrtProcessConfigInit(&C);C.Program="git";C.Args=Args;C.ArgCount=Count;C.WorkDir=Workspace;C.HideWindow=true;
     xprocessrunoptions O;xrtProcessRunOptionsInit(&O);O.Timeout=5000;xprocessresult R={0};CHECK(xrtProcessRun(&C,&O,&R)&&R.Status.Code==0);xrtProcessResultUnit(&R);
 }
@@ -17,6 +18,13 @@ static xllm_result Model(void* User,const xllm_request* Request,const xllm_strea
         const cstr Add[]={"add","--all"};Git(Add,2);
         const cstr Commit[]={"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-m","committed during reply"};Git(Commit,sizeof(Commit)/sizeof(*Commit));
     }else if(Calls==2)Write("tracked.txt","second reply\n");
+    else if(Calls==4){
+        Write("tracked.txt","fourth reply\n");Write(".env","TOKEN=fake-test-secret\n");
+        char* Old=xrtPathJoin(Workspace,"third.txt"),*New=xrtPathJoin(Workspace,"renamed.txt");
+        CHECK(rename(Old,New)==0);xrtFree(Old);xrtFree(New);
+        char* Large=xrtPathJoin(Workspace,"too-large.bin");
+        xfile F=xrtOpen(Large,XFILE_WRITE);CHECK(F&&xrtWriteAtFull(F,18u*1024u*1024u,"y",1,NULL));xrtClose(F);xrtFree(Large);
+    }
     xllm_response* R=calloc(1,sizeof(*R));R->sContent=strdup("Completed offline changes.");R->sModel=strdup("fixture");R->uHttpStatus=200;
     R->sFinishReason=strdup("stop");R->eFinish=XLLM_FINISH_STOP;*Out=R;xllmErrorInit(Error);return XLLM_RESULT_OK;
 }
@@ -64,8 +72,14 @@ void ServiceInit(XS_HostInfo* Host){
     xvalue* First=Read(&C,Turns[0],NULL);const xvalue* Files=SdkGet(First,"files");CHECK(xrtValueCount(Files)==5);CHECK(!SdkGitFind((xvalue*)Files,"preexisting.txt"));CHECK(SdkGitFind((xvalue*)Files,"removed.txt"));
     char* Original=SdkJson(First);xvalue* Second=Read(&C,Turns[1],NULL);CHECK(xrtValueCount(SdkGet(Second,"files"))==1);CHECK(SdkGitFind((xvalue*)SdkGet(Second,"files"),"tracked.txt"));
     xvalue* Empty=Read(&C,Turns[2],NULL);CHECK(xrtValueCount(SdkGet(Empty,"files"))==0);
-    xvalue* P=xrtValueObject(),*Unavailable=NULL;SdkPut(P,"scope","turn");SdkPutUInt(P,"turn",Turns[3]);mdo_error_v1 CaptureError={0};
-    CHECK(!SdkChangesCall(&C,"changes.list",P,&Unavailable,&CaptureError)&&!strcmp(CaptureError.Code,"git_turn_unavailable"));xrtValueRelease(P);xrtValueRelease(Unavailable);
+    xvalue* Fourth=Read(&C,Turns[3],NULL);xvalue* Changes=(xvalue*)SdkGet(Fourth,"files");
+    CHECK(xrtValueCount(Changes)==4);
+    const xvalue* Renamed=SdkGitFind(Changes,"renamed.txt"),*Private=SdkGitFind(Changes,".env"),*Big=SdkGitFind(Changes,"too-large.bin");
+    CHECK(Renamed&&SdkField(Renamed,"old_path")&&!strcmp(SdkField(Renamed,"old_path"),"third.txt"));
+    CHECK(Private&&!SdkGet(Private,"after")&&SdkField(Private,"notice")&&!strcmp(SdkField(Private,"notice"),"private"));
+    CHECK(Big&&SdkField(Big,"notice")&&!strcmp(SdkField(Big,"notice"),"limit"));
+    xvalue* FourthDiff=Read(&C,Turns[3],"tracked.txt");CHECK(xrtValueCount(SdkGet(FourthDiff,"rows"))>0);
+    xrtValueRelease(FourthDiff);xrtValueRelease(Fourth);
     Write("tracked.txt","external edit after all replies\n");
     xvalue* Again=Read(&C,Turns[0],NULL);char* Replayed=SdkJson(Again);CHECK(Original&&Replayed&&!strcmp(Original,Replayed));
     xvalue* Diff=Read(&C,Turns[0],"tracked.txt");char* Text=SdkJson(Diff);CHECK(Text&&strstr(Text,"+first reply")&&!strstr(Text,"second reply")&&!strstr(Text,"external edit"));

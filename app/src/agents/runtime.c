@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "../../include/mdo/agents.h"
+#include "../../include/mdo/application.h"
 #include "../../include/mdo/approvals.h"
 #include "../../include/mdo/asks.h"
 #include "../../include/mdo/config.h"
@@ -130,6 +131,8 @@ typedef struct MdoAgentOwner {
     char Namespace[129],MemberId[65];
     char* Workspace;
     xmutex* InstanceLock;
+    xmutex* ReviewLock;
+    MdoTurnCapture* Review;
     xmutex* LifecycleLock;
     MdoAgentInstance* Instances;
     MdoAgentActiveFrame* ActiveFrames;
@@ -471,6 +474,7 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     MdoModuleAgentIdentityEnd(Owner,0);
     MdoAgentsProgressUnit(Owner);
     while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);MdoContextCacheFree(I->ContextCache);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
+    if(Owner->ReviewLock)xrtMutexDestroy(Owner->ReviewLock);
     if(Owner->InstanceLock)xrtMutexDestroy(Owner->InstanceLock);
     if(Owner->LifecycleLock)xrtMutexDestroy(Owner->LifecycleLock);
     xrtValueRelease(Owner->McpPins);
@@ -1564,6 +1568,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     }
     Owner->LifecycleLock=xrtMutexCreate();
     Owner->InstanceLock=xrtMutexCreate();
+    Owner->ReviewLock=xrtMutexCreate();
     Owner->Workspace=(!Options->WorkspaceRoot || !Options->WorkspaceRoot[0]) && Options->ProjectId && !strcmp(Options->ProjectId,"default")?
         MdoHomeDefaultWorkspacePath(true):MdoPathResolve(Options->WorkspaceRoot && Options->WorkspaceRoot[0]?Options->WorkspaceRoot:".");
     if(!Owner->InstanceLock || !Owner->LifecycleLock || !Owner->Workspace)goto fail;
@@ -2029,6 +2034,16 @@ fail:
         MdoAgentOwnerRelease(Owner);
     }
     return NULL;
+}
+
+/* Detach under the same lock used by delegated and parallel tools. */
+void MdoAgentTrackChanges(MdoAgentSession* Session,MdoTurnCapture* Review)
+{
+    MdoAgentOwner* Owner=Session->Owner;
+    if (!Owner->ReviewLock) return;
+    xrtMutexLock(Owner->ReviewLock);
+    Owner->Review=Review;
+    xrtMutexUnlock(Owner->ReviewLock);
 }
 
 MdoAgentSession* MdoAgentSessionRef(MdoAgentSession* Session)
