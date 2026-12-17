@@ -79,6 +79,8 @@ void ServiceInit(XS_HostInfo* Host){
     CHECK(Private&&!SdkGet(Private,"after")&&SdkField(Private,"notice")&&!strcmp(SdkField(Private,"notice"),"private"));
     CHECK(Big&&SdkField(Big,"notice")&&!strcmp(SdkField(Big,"notice"),"limit"));
     xvalue* FourthDiff=Read(&C,Turns[3],"tracked.txt");CHECK(xrtValueCount(SdkGet(FourthDiff,"rows"))>0);
+    xvalue* PrivateDiff=Read(&C,Turns[3],".env");CHECK(SdkField(PrivateDiff,"notice")&&!strcmp(SdkField(PrivateDiff,"notice"),"private")&&!xrtValueCount(SdkGet(PrivateDiff,"rows")));
+    xrtValueRelease(PrivateDiff);
     xrtValueRelease(FourthDiff);xrtValueRelease(Fourth);
     Write("tracked.txt","external edit after all replies\n");
     xvalue* Again=Read(&C,Turns[0],NULL);char* Replayed=SdkJson(Again);CHECK(Original&&Replayed&&!strcmp(Original,Replayed));

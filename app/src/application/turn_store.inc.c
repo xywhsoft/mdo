@@ -148,6 +148,9 @@ static bool TurnReviewDiff(const mdo_sdk_context_v1* C, const xvalue* P,
     *R = xrtValueObject();
     SdkPut(*R,"scope","turn"); SdkPut(*R,"path",Path); SdkPut(*R,"revision",Revision);
     SdkPut(*R,"repository",SdkField(Review,"repository"));
+    SdkPutUInt(*R,"before_size",Old); SdkPutUInt(*R,"after_size",New);
+    if (SdkField(File,"notice")) SdkPut(*R,"notice",SdkField(File,"notice"));
+    xrtValueObjectSetNew(*R,XRT_STR_LITERAL("stats_available"),xrtValueBool(Available));
     SdkPutUInt(*R,"offset",Page.Offset); SdkPutUInt(*R,"next",Page.Next); SdkPutUInt(*R,"total",Page.Total);
     SdkPutUInt(*R,"additions",Page.Additions); SdkPutUInt(*R,"deletions",Page.Deletions);
     xrtValueObjectSetNew(*R,XRT_STR_LITERAL("more"),xrtValueBool(Page.Next<Page.Total));

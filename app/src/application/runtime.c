@@ -56,7 +56,7 @@ static const struct {cstr Id,Description;} SdkRuntimeMethods[]={
     {"files.receive.release","Discard one inactive, identity-verified staging file"},
     {"files.read","Read a bounded file workbench byte range"},{"files.write","Save with file revision checks"},
     {"files.mkdir","Create a file workbench directory"},{"files.move","Move a file workbench entry"},{"files.remove","Remove a file workbench entry"},
-    {"changes.list","Read structured Git comparison files and statistics"},
+    {"changes.list","Read file statistics for a saved reply or a Git comparison"},
     {"changes.baseline","Read the immutable local session-start baseline capture receipt"},
     {"changes.branches","Read Git branch and remote comparison refs"},
     {"changes.diff","Read one bounded diff page with source line identities"},

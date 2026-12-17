@@ -182,6 +182,40 @@ cancel、keydown/up、wheel、heartbeat、release_all。每条包含 epoch、递
 
 变更页 `mdo.changes` 可传 params.repository；其 SDK 为 `changes.list/branches/diff/baseline`，
 C 的 `mdoChangesList/Branches/Diff/Baseline` 与 JS 同名服务共用线协议。
+
+### 每轮回复的文件变更
+
+一轮结束时，聊天区显示实际发生的净变化。点击文件查看该轮的逐行差异，点击“查看变更”
+连续浏览。本轮内对同一路径反复编辑只比较最早记录和结束时的版本。改回原样、只读操作和
+没有文件变更的回复不显示卡片。中断或失败的回复也能查看已落盘的变化。
+
+`changes.list` 传 `scope: "turn"` 和 `turn`（主 Agent 的开始事件 ID）。新记录使用
+`native-turn-v2`，在普通文件夹和 Git 仓库中都可用，无需安装 Git。
+`changes.diff` 再传列表里的 `path` 与 `revision`，可用 `offset`、`limit` 分页。
+列表与详情都从本机保存的版本读取。旧的 Git 快照沿用旧读取路径，缺失的历史不补算。
+
+- `source=tool` 表示墨斗的 `write` 或 `edit` 成功操作过该文件。第一次写入前读取原文。
+  已授权的工作区外文件用不含原始目录的显示路径标识。外部命令在工作区外的写入不追踪。
+- 命令及写入目标不明确的工具在首次执行前建立工作区清单，结束时再比较。嵌入程序提供
+  自定义模型回调时会提前建立清单。`source=workspace` 表示从清单发现的变化，可能包含
+  同期其他程序的写入。只比较普通文件，跳过版本控制元数据目录和工作区内的墨斗 Home，
+  不跟随符号链接。扫描不使用 Git 的忽略规则。
+- `status` 的 A、M、D、R 分别表示新增、修改、删除、重命名。仅当删除和新增的内容摘要
+  唯一匹配时合并为 R，并在 `old_path` 中保留原路径。大小由 `before_size` 和 `after_size` 表示。
+- `stats_available=false` 时不将未知的行数算入总计。`notice` 可为 `binary`（二进制或非
+  UTF-8）、`private`（识别出的敏感文件）、`limit`（处理上限）或 `storage`（版本未能保存）。
+  对 .env、常见私钥和凭据路径等只保存摘要信息。文件名规则无法识别所有可能含有秘密的文本。
+  扫描或存储不完整时，`partial` 提醒调用方仍可查看已捕获的文件。
+
+每次扫描最多 50,000 项，初始清单与结束处理分别有 3 秒和 5 秒的时间预算。单轮最多保留
+48 MiB 原文，其中 8 MiB 为直接编辑预留。单文件最多比较 2 MiB、120,000 行，复杂替换的
+编辑距离上限为 1,024。每轮摘要最多 2,000 个文件、2 MiB。
+记录位于 Home 的 `workbench-baselines/<project>/sessions/<session>/`。仅保存发生变化且
+可比较的文本版本，按 SHA-256 去重并使用 gzip 压缩，每会话最多 20,000 个对象、128 MiB。
+彻底删除会话时一并清除。查看历史不会把内容自动发给模型。
+
+### Git 比较与会话基线
+
 比较范围：workspace=HEAD 到当前工作区（含未跟踪），staged=HEAD 到暂存区，
 unstaged=暂存区到工作区，branch=选定基准提交到 HEAD；分支比较不混入未提交内容。
 session 比较真实会话创建时的工作区快照到当前工作区；分叉以分叉时刻重新捕获自己的基线。
