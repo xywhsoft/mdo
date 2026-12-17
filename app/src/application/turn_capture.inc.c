@@ -3,6 +3,7 @@
 #define TURN_MAX_ENTRIES 50000u
 #define TURN_MAX_RESULTS 2000u
 #define TURN_MEMORY (48u * 1024u * 1024u)
+#define TURN_DIRECT_RESERVE (8u * 1024u * 1024u)
 #define TURN_CACHE_SLOTS 8192u
 #define TURN_CACHE_BYTES (24u * 1024u * 1024u)
 
@@ -187,7 +188,9 @@ static void TurnReadVersion(MdoTurnCapture* T, xroot Root, cstr Path,
         return;
     }
     V->Private = V->Private || TurnPrivatePath(Path);
-    if (Info->Size > TURN_TEXT_BYTES || (Baseline && Info->Size > TURN_MEMORY - T->Used)) return;
+    size_t Budget = Cacheable ? TURN_MEMORY - TURN_DIRECT_RESERVE : TURN_MEMORY;
+    if (Info->Size > TURN_TEXT_BYTES ||
+        (Baseline && (T->Used > Budget || Info->Size > Budget - T->Used))) return;
     size_t Size = (size_t)Info->Size;
     if (Cacheable && Baseline && TurnCacheAccess(T,Path,V,false)) {
         T->Used += Size;
@@ -325,7 +328,8 @@ static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool Ex
     cstr Input = SdkField(Args,"path");
     char *Full = NULL, *Path = NULL;
     bool Outside = false;
-    if (!Input || !*Input) { T->Partial=true; goto done; }
+    /* @alias/ references an xwork mount, never a workspace subdirectory. */
+    if (!Input || !*Input || (*Input=='@' && strchr(Input,'/'))) { T->Partial=true; goto done; }
     Full = xrtPathIsAbs(Input) ? xrtPathClean(xrtStrView(Input),XPATH_NATIVE) : xrtPathJoin(T->Workspace,Input);
     if (!Full) goto done;
     Path = xrtPathRelative(xrtStrView(T->Workspace),xrtStrView(Full),XPATH_NATIVE);
@@ -359,6 +363,17 @@ static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool Ex
         if (!Item) goto done;
         if (Outside) { Item->External=Full; Full=NULL; }
         if (Outside || !T->Scanned || T->Incomplete) TurnDirectRead(T,Item,&Item->Before,true);
+    } else if (!Item->Direct && !Item->Before.Unknown && !Item->Before.Hash[0] &&
+               Item->Before.Info.Type==XFILE_TYPE_FILE && Item->Before.Info.Size<=TURN_TEXT_BYTES) {
+        /* An inventory may have retained only metadata. Upgrade it from
+         * the direct-edit reserve only if the original file is still intact. */
+        TurnFileVersion Version={0};
+        TurnDirectRead(T,Item,&Version,true);
+        if (!Version.Unknown && SdkGitStable(&Item->Before.Info,&Version.Info)) Item->Before=Version;
+        else if (Version.Text) {
+            T->Used-=(size_t)Version.Info.Size;
+            xrtFree(Version.Text);
+        }
     }
     Item->Direct=true;
 done:

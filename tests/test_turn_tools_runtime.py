@@ -14,7 +14,7 @@ from test_api_runtime import ROOT, free_port, request, wait_ready, write_site
 from test_packed_queue_start_recovery import configure_model
 
 
-def check(host, folder):
+def check(host, folder, stress):
     port = free_port()
     config = write_site(folder, port)
     workspace = folder / "plain"
@@ -76,12 +76,13 @@ def check(host, folder):
                                      default_model_id="queue-fixture"))
         sid = api("POST", "/sessions", dict(project_id="plain", title="Review", model_id="queue-fixture",
             reasoning_effort="none", permission_profile="full-access"))["id"]
+        project = "plain"
         receipts = home / "workbench-baselines/plain/sessions" / sid / "turns"
 
         def run(*actions):
             seen = set(receipts.glob("*.json"))
             calls.extend(actions)
-            api("POST", f"/projects/plain/sessions/{sid}/queue",
+            api("POST", f"/projects/{project}/sessions/{sid}/queue",
                 dict(id=f"{len(seen)+1:032x}", text="Test tools", first=False, managed=True))
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
@@ -125,6 +126,35 @@ def check(host, folder):
         assert len(external["files"]) == 1 and external["files"][0]["external"], (external, results)
         assert external["files"][0]["path"].endswith("/outside.txt")
         assert str(outside) not in external["files"][0]["path"]
+        nested = workspace / "src"
+        nested.mkdir()
+        target = nested / "target.txt"
+        target.write_bytes(b"baseline\n")
+        if stress:
+            # Fill the general inventory budget before reaching src/target.txt.
+            for i in range(52):
+                (workspace / f"cache-{i}.txt").write_bytes(b"line" * 262144)
+            for i in range(2000):
+                (nested / f"source-{i}.txt").write_bytes(b"small\n")
+        started = time.monotonic()
+        late = run(("exec", dict(argv=[sys.executable, "-c", "print(1)"])),
+                   write(target, "edited\n"))
+        changed = next(f for f in late["files"] if f["path"] == "src/target.txt")
+        assert changed["stats_available"] and changed["deletions"] == 1, (changed, late["partial"])
+        print(f"PASS direct edit after command in {time.monotonic()-started:.2f}s")
+        if stress:
+            replaced = run(("exec", dict(argv=[sys.executable, "-c",
+                "from pathlib import Path; Path('src/target.txt').write_bytes(b'intermediate edit')"])),
+                write(target, "last edit\n"))
+            changed = next(f for f in replaced["files"] if f["path"] == "src/target.txt")
+            assert changed["before_size"] == len(b"edited\n") and changed["notice"] == "limit", changed
+        sid = api("POST", "/sessions", dict(project_id="default", title="Default", model_id="queue-fixture",
+            reasoning_effort="none", permission_profile="full-access"))["id"]
+        project = "default"
+        receipts = home / "workbench-baselines/default/sessions" / sid / "turns"
+        default = run(write("empty.txt", ""))
+        assert len(default["files"]) == 1 and default["files"][0]["path"] == "empty.txt", (default, results)
+        assert default["files"][0]["stats_available"] and default["files"][0]["status"] == "A"
         assert not (workspace / ".git").exists()
         print("PASS direct edit, repeat/revert, read only, command, mixed origins, binary, immutable review")
     finally:
@@ -137,5 +167,7 @@ def check(host, folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", type=Path, default=ROOT / ".build/host/xs.exe")
+    parser.add_argument("--stress", action="store_true")
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="turn-tools-") as raw:
-        check(parser.parse_args().host.resolve(), Path(raw))
+        check(options.host.resolve(), Path(raw), options.stress)
