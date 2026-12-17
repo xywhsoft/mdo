@@ -7,10 +7,10 @@ static bool SdkGitTurnPath(const mdo_sdk_context_v1* C,uint64 Event,char Out[512
 static xvalue* SdkGitTurnRead(const mdo_sdk_context_v1* C,const xvalue* P,mdo_error_v1* E){
     uint64 Event=0;char Path[512];
     if(!SdkUInt(SdkGet(P,"turn"),&Event)||!SdkGitTurnPath(C,Event,Path))return SdkGitFail(E,"git_turn_invalid","Select a reply with a stable start event",400),NULL;
-    bool Missing=false;char* Text=MdoExtensionRead(Path,true,16384,&Missing);xvalue* V=SdkParse(Text);xrtFree(Text);
+    bool Missing=false;char* Text=MdoExtensionRead(Path,true,TURN_RECEIPT_BYTES,&Missing);xvalue* V=SdkParse(Text);xrtFree(Text);
     if(!V)return SdkGitFail(E,Missing?"git_turn_missing":"git_turn_corrupt",Missing?"This reply has no completed change receipt":"The reply change receipt is unreadable",Missing?404:503),NULL;
     uint64 Version=0,Recorded=0;
-    if(!SdkUInt(SdkGet(V,"schema_version"),&Version)||Version!=1||!SdkUInt(SdkGet(V,"turn"),&Recorded)||Recorded!=Event||
+    if(!SdkUInt(SdkGet(V,"schema_version"),&Version)||(Version!=1&&Version!=2)||!SdkUInt(SdkGet(V,"turn"),&Recorded)||Recorded!=Event||
         !SdkField(V,"project")||strcmp(SdkField(V,"project"),C->ProjectId)||!SdkField(V,"session")||strcmp(SdkField(V,"session"),C->SessionId)||
         !MdoPathField(V,"workspace",true)||!MdoPathField(V,"repository",true)||!SdkGitSameDirectory(SdkField(V,"workspace"),C->Workspace)){
         xrtValueRelease(V);return SdkGitFail(E,"git_turn_context_changed","Reply changes do not belong to this conversation and workspace",409),NULL;
@@ -29,7 +29,15 @@ static xvalue* SdkGitTurnRead(const mdo_sdk_context_v1* C,const xvalue* P,mdo_er
         }
         SdkGitFail(E,NoRepository?"git_not_repository":NoGit?"git_unavailable":"git_turn_unavailable","File changes could not be captured for this reply",409);xrtValueRelease(V);return NULL;
     }
-    if(!SdkGitOid(SdkField(V,"base"))||!SdkGitOid(SdkField(V,"current_tree"))){xrtValueRelease(V);return SdkGitFail(E,"git_turn_corrupt","Reply snapshot identities are invalid",503),NULL;}
+    if(Version==2){
+        const xvalue* Files=SdkGet(V,"files");
+        bool Valid=xrtValueType(Files)==XVALUE_ARRAY&&SdkGitOid(SdkField(V,"revision"))&&
+            SdkField(V,"scope")&&!strcmp(SdkField(V,"scope"),"turn")&&
+            SdkGitSameDirectory(SdkField(V,"repository"),C->Workspace);
+        for(size_t i=0;Valid&&i<xrtValueCount(Files);++i)
+            Valid=SdkGitPath(SdkField(xrtValueArrayGet(Files,i),"path"));
+        if(!Valid){xrtValueRelease(V);return SdkGitFail(E,"git_turn_corrupt","Invalid native file review",503),NULL;}
+    }else if(!SdkGitOid(SdkField(V,"base"))||!SdkGitOid(SdkField(V,"current_tree"))){xrtValueRelease(V);return SdkGitFail(E,"git_turn_corrupt","Reply snapshot identities are invalid",503),NULL;}
     /* Import/truncate/recovery must not attach an old receipt to a new event
      * with the same numeric ID. Validate the immutable journal anchor too. */
     uint64 Native=0,Lower=0,Upper=0;SdkUInt(SdkGet(V,"native_run"),&Native);SdkUInt(SdkGet(V,"started_after_us"),&Lower);SdkUInt(SdkGet(V,"completed_at_us"),&Upper);

@@ -49,6 +49,18 @@ void ServiceInit(XS_HostInfo* Host){
     for(size_t i=0;Events&&i<MdoSessionEventSnapshotCount(Events);i++){MdoSessionEventInfo Info={0};Info.Size=sizeof(Info);if(MdoSessionEventSnapshotAt(Events,i,&Info)&&Info.Kind==XWORK_EVENT_AGENT_START&&!Info.AgentDepth&&Count<4)Turns[Count++]=Info.EventId;}
     MdoSessionEventSnapshotRelease(Events);CHECK(Count==4);
     MdoApplicationInvocation Invocation={0};mdo_sdk_context_v1 C;MdoApplicationContext(&C,&Invocation,"local-client","qa-review","qa","turn-review","",Workspace,0);
+    TurnStore Store={0};
+    char Digest[65],Object[608];
+    cstr Sample="重复的内容\r\n";
+    CHECK(MdoExtensionHash(Sample,Digest));
+    CHECK(TurnObjectPut(&C,&Store,Sample,strlen(Sample),Digest));
+    size_t Stored=Store.Count;
+    CHECK(TurnObjectPut(&C,&Store,Sample,strlen(Sample),Digest)&&Store.Count==Stored);
+    char* Copy=TurnObjectRead(&C,Digest,strlen(Sample));
+    CHECK(Copy&&!memcmp(Sample,Copy,strlen(Sample)));xrtFree(Copy);
+    snprintf(Object,sizeof(Object),"%s/%s.gz",Store.Directory,Digest);
+    CHECK(MdoHomeAtomicWrite(Object,"broken",6,false));
+    CHECK(!TurnObjectRead(&C,Digest,strlen(Sample)));xrtClearError();
     xvalue* First=Read(&C,Turns[0],NULL);const xvalue* Files=SdkGet(First,"files");CHECK(xrtValueCount(Files)==5);CHECK(!SdkGitFind((xvalue*)Files,"preexisting.txt"));CHECK(SdkGitFind((xvalue*)Files,"removed.txt"));
     char* Original=SdkJson(First);xvalue* Second=Read(&C,Turns[1],NULL);CHECK(xrtValueCount(SdkGet(Second,"files"))==1);CHECK(SdkGitFind((xvalue*)SdkGet(Second,"files"),"tracked.txt"));
     xvalue* Empty=Read(&C,Turns[2],NULL);CHECK(xrtValueCount(SdkGet(Empty,"files"))==0);

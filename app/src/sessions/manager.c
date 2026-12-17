@@ -876,7 +876,7 @@ bool MdoSessionsPurge(const char* ProjectId, const char* SessionId,
     const MdoHomePurgeTarget* References, size_t ReferenceCount,
     MdoSessionInfo* Info, bool* Committed, xwork_error* Error)
 {
-    MdoHomePurgeTarget Targets[5];
+    MdoHomePurgeTarget Targets[6];
     size_t Count = ReferenceCount;
     bool Exists, Ok = false;
     xworkErrorInit(Error);
@@ -910,6 +910,9 @@ bool MdoSessionsPurge(const char* ProjectId, const char* SessionId,
         MdoSessionsError(Error, XWORK_ERROR_LIMIT, "session catalog generation is exhausted");
         goto done;
     }
+    snprintf(Targets[Count].Path, sizeof(Targets[Count].Path), "workbench-baselines/%s/sessions/%s", ProjectId, SessionId);
+    if ( !MdoHomeExternalStat(Targets[Count].Path, &Exists, &Targets[Count].Info) ) goto storage_error;
+    if ( Exists ) ++Count;
     snprintf(Targets[Count].Path, sizeof(Targets[Count].Path), "migration/session-prompts/%s/%s.txt", ProjectId, SessionId);
     if ( !MdoHomeExternalStat(Targets[Count].Path, &Exists, &Targets[Count].Info) ) goto storage_error;
     if ( Exists ) ++Count;

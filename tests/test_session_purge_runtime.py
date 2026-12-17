@@ -43,6 +43,9 @@ def api_probe(packed: Path):
             route, tag, value = create("disposable purge target")
             neighbour_route, neighbour_tag, neighbour = create("preserved neighbour")
             root = home / "sessions/default" / value["id"]
+            review = home / "workbench-baselines/default/sessions" / value["id"]
+            (review / "objects").mkdir(parents=True, exist_ok=True)
+            (review / "objects/fixture.gz").write_bytes(b"private review")
             neighbour_root = home / "sessions/default" / neighbour["id"]
             assert call("POST", route + "/purge", etag=tag)[0] == 409
             assert call("POST", route + "/purge")[0] == 428
@@ -74,6 +77,7 @@ def api_probe(packed: Path):
             status, _, result = call("POST", route + "/purge", etag=trash_tag)
             assert status == 200 and result["data"]["deleted"] is True and not result["data"]["restart_required"], result
             assert not root.exists() and not legacy.exists()
+            assert not review.exists()
             assert not global_path.exists()
             assert neighbour_root.is_dir() and marker.read_text() == "keep"
             assert call("GET", route)[0] == 404

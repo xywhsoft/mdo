@@ -172,6 +172,7 @@ static void SdkGitNewStats(const mdo_sdk_context_v1* C,cstr Path,const xfileinfo
     if(Binary||Complete){xrtValueObjectSetNew(V,XRT_STR_LITERAL("stats_available"),xrtValueBool(true));SdkPutUInt(V,"additions",Binary?0:Lines+(Read&&Last!='\n'));SdkPutUInt(V,"deletions",0);}
 }
 #include "changes_baseline.inc.c"
+#define TURN_RECEIPT_BYTES (2u * 1024u * 1024u)
 #include "changes_turn.inc.c"
 typedef struct SdkGitRange {char *Root,*Head,*Base,*Branch,*PrivateRepo,*Current;const char* Scope;uint64 CapturedAt;bool Unborn;} SdkGitRange;
 static void SdkGitRangeUnit(SdkGitRange* G){xrtFree(G->Root);xrtFree(G->Head);xrtFree(G->Base);xrtFree(G->Branch);xrtFree(G->PrivateRepo);xrtFree(G->Current);memset(G,0,sizeof(*G));}
@@ -258,6 +259,7 @@ static bool SdkGitList(const mdo_sdk_context_v1* C,const xvalue* P,SdkGitRange* 
 done:SdkGitPrivateIndexUnit(&Private);xrtProcessResultUnit(&Result);xrtValueRelease(Recreated);xrtValueRelease(Files);if(!Ok){xrtValueRelease(*R);*R=NULL;}return Ok;
 }
 #include "changes_diff.inc.c"
+#include "turn_store.inc.c"
 static bool SdkChangesCall(const mdo_sdk_context_v1* C,cstr Method,const xvalue* P,xvalue** R,mdo_error_v1* E){
     mdo_sdk_context_v1 Bound=*C;uint64 End=MdoDeadlineAfterUs(15000000);if(!Bound.Deadline||Bound.Deadline>End)Bound.Deadline=End;C=&Bound;
     cstr Scope=SdkField(P,"scope");
@@ -268,6 +270,17 @@ static bool SdkChangesCall(const mdo_sdk_context_v1* C,cstr Method,const xvalue*
         Locked=SdkGitBaselineEnter(C,E);if(!Locked){MdoProjectLeaseRelease(Lease);return false;}
     }
     SdkGitRange Range={0};bool Ok=false;
+    if(Scope&&!strcmp(Scope,"turn")&&(!strcmp(Method,"changes.list")||!strcmp(Method,"changes.diff"))){
+        xvalue* Review=SdkGitTurnRead(C,P,E);
+        if(!Review)goto done;
+        uint64 Version=0;SdkUInt(SdkGet(Review,"schema_version"),&Version);
+        if(Version==2){
+            if(!strcmp(Method,"changes.list")){*R=Review;Ok=true;}
+            else {Ok=TurnReviewDiff(C,P,Review,R,E);xrtValueRelease(Review);}
+            goto done;
+        }
+        xrtValueRelease(Review);
+    }
     if(!strcmp(Method,"changes.diff")){Ok=SdkGitDiff(C,P,R,E);goto done;}
     if(!strcmp(Method,"changes.baseline")){*R=SdkGitBaselineRead(C,E);Ok=*R!=NULL;goto done;}
     if(!strcmp(Method,"changes.list"))Ok=SdkGitList(C,P,&Range,R,E);
