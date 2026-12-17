@@ -2,6 +2,7 @@
  * the user's index as scratch space or enable external diff/textconv hooks. */
 #include "../../include/mdo/extension_files.h"
 #include "../../include/mdo/distribution.h"
+#include "turn_diff.h"
 #define GIT_METADATA_LIMIT (4u*1024u*1024u)
 #define GIT_FILE_LIMIT 20000u
 static bool SdkGitFail(mdo_error_v1* E,cstr Code,cstr Message,unsigned Status){return MdoApplicationError(E,Code,Message,"git",Status,false);}
