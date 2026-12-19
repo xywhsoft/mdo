@@ -35,6 +35,7 @@ class Model(BaseHTTPRequestHandler):
     requests = defaultdict(lambda: {'root': [], 'child': []})
     entered = threading.Event()
     release = threading.Event()
+    parent_finishing = threading.Event()
     errors = []
 
     def log_message(self, *_):
@@ -62,17 +63,21 @@ class Model(BaseHTTPRequestHandler):
                 assert body['model'] == 'fixture-general-wire'
                 assert body.get('max_tokens', body.get('max_completion_tokens')) == 1024, body.keys()
                 assert body.get('reasoning_effort') == 'high'
-                if mode == 'readonly':
+                if mode == 'notify':
+                    assert self.parent_finishing.wait(12), 'background delegation blocked parent work'
+                    time.sleep(.25)
+                    message = {'role': 'assistant', 'content': 'GENERAL_CHILD_DONE'}
+                elif mode == 'failure':
+                    data = json.dumps({'error': {'type': 'insufficient_balance', 'code': 'insufficient_balance', 'message': 'Offline child failure'}}).encode()
+                    self.reply(402, data)
+                    return
+                elif mode == 'readonly':
                     assert not {'write', 'edit', 'exec', 'spawn'} & tools, tools
                     message = call('read', {'path': 'AGENTS.md'}) if index == 1 else {'role': 'assistant', 'content': 'GENERAL_CHILD_DONE'}
                 elif mode == 'cancel':
                     self.entered.set()
                     assert self.release.wait(10), 'cancel fixture timed out'
                     message = {'role': 'assistant', 'content': 'cancelled fixture response'}
-                elif mode == 'failure':
-                    data = json.dumps({'error': {'type': 'invalid_request_error', 'code': 'fixture_child_failure', 'message': 'Offline child failure'}}).encode()
-                    self.reply(400, data)
-                    return
                 else:
                     assert {'write', 'exec'} <= tools, tools
                     path = f'result-{mode}.txt'
@@ -89,7 +94,15 @@ class Model(BaseHTTPRequestHandler):
             else:
                 assert 'agent' in tools, 'general assistant tool missing from root'
                 if index == 1:
-                    message = call('agent', {'name': 'subagent.general', 'prompt': f'QA_ASSIGN_{mode}: Complete the assigned fixture task.', 'background': mode == 'background'})
+                    message = call('agent', {'name': 'subagent.general', 'prompt': f'QA_ASSIGN_{mode}: Complete the assigned fixture task.', 'background': mode in ('background', 'notify')})
+                elif mode == 'notify':
+                    if index == 2:
+                        self.parent_finishing.set()
+                        message = {'role': 'assistant', 'content': 'Early conclusion'}
+                    else:
+                        assert index == 3 and text.count('[background agent completed]') == 1, text[-400:]
+                        assert text.count('GENERAL_CHILD_DONE') == 1 and 'state=succeeded' in text
+                        message = {'role': 'assistant', 'content': 'GENERAL_ROOT_DONE'}
                 elif mode == 'background' and 'GENERAL_CHILD_DONE' not in text:
                     task = re.search(r'task_id["\s]*:\s*(\d+)', text)
                     assert task, 'background delegation returned no task ID'
@@ -99,7 +112,7 @@ class Model(BaseHTTPRequestHandler):
                     if mode != 'failure':
                         assert 'GENERAL_CHILD_DONE' in text, 'parent received no child result'
                     else:
-                        assert 'success: false' in text and 'rejected the request settings' in text
+                        assert 'success: false' in text
                     message = {'role': 'assistant', 'content': 'GENERAL_ROOT_DONE'}
             document = {'id': 'general-fixture', 'model': body['model'], 'choices': [{'index': 0,
                 'message': message, 'finish_reason': 'tool_calls' if 'tool_calls' in message else 'stop'}],
@@ -180,6 +193,7 @@ def check(packed, previous=None, report=None):
     Model.errors = []
     Model.entered.clear()
     Model.release.clear()
+    Model.parent_finishing.clear()
     evidence = {}
     copies = []
     process = None
@@ -230,7 +244,7 @@ def check(packed, previous=None, report=None):
         assert role['flags'] & 2 and not role['flags'] & 1 and not role['flags'] & 16, role
         evidence['ordinary_builtin_directory_registered_and_tool_available'] = True
         configure(port, f'http://127.0.0.1:{server.server_port}/v1/chat/completions')
-        for mode in ('foreground', 'background', 'readonly', 'failure', 'cancel'):
+        for mode in ('foreground', 'background', 'notify', 'readonly', 'failure', 'cancel'):
             permission = 'read-only' if mode == 'readonly' else 'full-access'
             status, body = request(port, 'POST', '/api/v1/sessions', dict(project_id='default',
                 title='General assistant '+mode, agent_id='mdo.default', model_id='general-fixture',
@@ -252,6 +266,12 @@ def check(packed, previous=None, report=None):
             assert result['state'] == ('cancelled' if mode == 'cancel' else 'succeeded'), (mode, result, Model.errors)
             assert not Model.errors, Model.errors
             assert Model.requests[mode]['child'], mode
+            if mode == 'notify':
+                assert len(Model.requests[mode]['root']) == 3 and result['model_calls'] == 3, result
+                evidence['background_completion_without_polling'] = True
+            if mode == 'background':
+                final = Model.requests[mode]['root'][-1]
+                assert sum(message_text(m).count('GENERAL_CHILD_DONE') for m in final['messages']) == 1
             if mode in ('foreground', 'background'):
                 assert (workspace/('result-'+mode+'.txt')).read_text() == 'delegated-ok'
             evidence[mode] = dict(state=result['state'], root_requests=len(Model.requests[mode]['root']),
@@ -291,7 +311,7 @@ def check(packed, previous=None, report=None):
         plan('disable')
         stop(process)
         boot()
-        assert (home/'subagents/general/agent.md').read_text(encoding='utf-8') == edited
+        assert (home/'subagents/general/agent.md').read_bytes() == edited.encode('utf-8')
         general = read_general()
         assert general['builtin_restorable'] and not general['desired_enabled']
         evidence['local_edits_and_disabled_state_survive_restart'] = True
@@ -299,7 +319,7 @@ def check(packed, previous=None, report=None):
         status, body = request(port, 'POST', path, dict(action='restore_builtin',
             expected_revision='0'*64, trust_code=True))
         assert status != 200, body
-        assert (home/'subagents/general/agent.md').read_text(encoding='utf-8') == edited
+        assert (home/'subagents/general/agent.md').read_bytes() == edited.encode('utf-8')
         status, body = request(port, 'POST', path, dict(action='restore_builtin',
             expected_revision=general['revision'], trust_code=True), timeout=15)
         assert status == 200, body
