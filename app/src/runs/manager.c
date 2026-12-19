@@ -29,6 +29,7 @@ typedef struct MdoRunEntry {
     bool Finishing;
     bool RestartOnCancel;
     bool RestartTracked;
+    bool AllowTimer;
 } MdoRunEntry;
 
 typedef struct MdoRunCleanup {
@@ -45,6 +46,7 @@ typedef struct MdoRunCleanup {
     bool RestartOnCancel;
     bool CancelRequested;
     MdoTurnRecovery Turn;
+    bool AllowTimer;
 } MdoRunCleanup;
 
 typedef struct MdoRunManagerState {
@@ -319,6 +321,32 @@ static size_t MdoRunsFindLocked(const char* RunId)
     }
     return SIZE_MAX;
 }
+/* The same lock protects run admission, explicit pause and timer pickup. */
+bool MdoTurnPause(cstr Project, cstr Session, cstr Attempt)
+{
+    if (!g_MdoRuns.Lock || !Attempt) return false;
+    bool Ok = false;
+    MdoTurnRecovery Turn;
+    xrtMutexLock(g_MdoRuns.Lock);
+    for (size_t i = 0u; i < g_MdoRuns.Count; ++i) {
+        MdoRunInfo* Run = &g_MdoRuns.Entries[i].Info;
+        if (!Run->Terminal && !strcmp(Run->ProjectId, Project) && !strcmp(Run->SessionId, Session))
+            goto done;
+    }
+    if (!MdoTurnRead(Project, Session, &Turn) || !MdoTurnScheduled(&Turn) ||
+        strcmp(Attempt, Turn.Attempt)) goto done;
+    MdoTurnDisposition(&Turn, "paused", "continue", "automatic_paused");
+    Ok = MdoTurnSave(Project, Session, &Turn);
+    if (Ok) {
+        size_t Index = MdoRunsFindLocked(Attempt);
+        if (Index != SIZE_MAX) g_MdoRuns.Entries[Index].Info.Turn = Turn;
+        if (g_MdoRuns.Observer) g_MdoRuns.Observer(g_MdoRuns.ObserverData);
+    }
+done:
+    xrtMutexUnlock(g_MdoRuns.Lock);
+    return Ok;
+}
+
 bool MdoRunGetInfo(const char* Id,MdoRunInfo* Info){
     if(!g_MdoRuns.Lock||!Id||!Info||Info->Size<sizeof(*Info))return false;
     xrtMutexLock(g_MdoRuns.Lock);size_t At=MdoRunsFindLocked(Id);bool Found=At!=SIZE_MAX;
@@ -444,6 +472,10 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             Items[i].CancelRequested, RecoveryKnown, RecoveryRequired);
         MdoSessionInfo SessionInfo = {0}; SessionInfo.Size = sizeof(SessionInfo);
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
+            if (Items[i].AllowTimer && !RequestCancel && !Items[i].CancelRequested &&
+                RecoveryKnown && RecoveryRequired && !MdoApplicationRunRouteMember(Items[i].Route) &&
+                !MdoGoalOwnsTurn(SessionInfo.ProjectId, SessionInfo.Id, Items[i].Id))
+                MdoTurnSchedule(Items[i].Session, &SessionInfo, &Items[i].Turn, &Items[i].Error);
             bool TurnSaved = RequestCancel || !Items[i].Turn.Id[0] ||
                 MdoApplicationRunRouteMember(Items[i].Route) ||
                 MdoTurnSave(SessionInfo.ProjectId, SessionInfo.Id, &Items[i].Turn);
@@ -495,6 +527,7 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
                 g_MdoRuns.Observer(g_MdoRuns.ObserverData);
             (void)xrtCondBroadcast(g_MdoRuns.Changed);
             (void)xrtMutexUnlock(g_MdoRuns.Lock);
+            if (Items[i].Turn.RetryAt) (void)MdoSessionCatalogChanged();
         }
     }
 }
@@ -599,6 +632,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
                  Entry->Info.ErrorCode == XWORK_ERROR_NONE )
                 Entry->Info.ErrorCode = XWORK_ERROR_OUT_OF_MEMORY;
         }
+        Cleanup[CleanupCount].AllowTimer = Entry->AllowTimer && !Entry->Info.GoalContinuation;
         Cleanup[CleanupCount].Turn = Entry->Info.Turn;
         Cleanup[CleanupCount].Error = WaitError;
         if(Entry->Route){Cleanup[CleanupCount].Result=Result;Cleanup[CleanupCount].Status=WaitResult;}
@@ -1025,7 +1059,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     RunOptions.Deadline = Deadline;
     RunOptions.ResumeOptions = Options->ResumeOptions;
     if (!Member) {
-        if (!MdoTurnBegin(&Reserved, Options, Error)) goto publish;
+        if (!MdoTurnBegin(&Reserved, Agent, Options, Error)) goto publish;
         RunOptions.Turn = &Reserved.Turn;
         RunOptions.SaveTurn = MdoTurnSave;
     }
@@ -1127,6 +1161,8 @@ publish:
     Stopping = g_MdoRuns.Stopping;
     if ( Ready && Run != NULL && !Stopping ) {
         bool CancelRequested = Entry->Info.CancelRequested;
+        Entry->AllowTimer = !Options->TimeoutMilliseconds && !RuntimeOptions.OnModelComplete &&
+            (Options->Origin == MDO_ORIGIN_USER || Options->TimerRecovery);
         Entry->Info.Turn = Reserved.Turn;
         Entry->Info.AgentRunId = AgentInfo.Run.uRunId;
         Entry->Info.ConfigRevision = AgentInfo.ConfigRevision;

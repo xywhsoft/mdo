@@ -315,6 +315,7 @@ bool MdoApiSessionRestoreRoute(MdoApiContext* pContext);
 bool MdoApiSessionPurgeRoute(MdoApiContext* pContext);
 bool MdoApiSessionHistoryRoute(MdoApiContext* pContext);
 bool MdoApiSessionRecoveryRoute(MdoApiContext* pContext);
+bool MdoApiSessionPauseRecoveryRoute(MdoApiContext* Context);
 static inline bool MdoApiTurnFields(xvalue* Data, const MdoTurnRecovery* Turn)
 {
     return !Turn->Id[0] || (

@@ -89,6 +89,7 @@ export async function resumeRecovery(data, choices, options = {}) {
     if (options.signal?.aborted) throw new DOMException("Recovery cancelled", "AbortError");
     return (await api.post(`/projects/${project}/sessions/${session}/resume`, {
       recovery_token: token,
+      ...(data.turn_run_id ? { turn_run_id: data.turn_run_id } : {}),
       decisions,
       ...(options.clientResumeId ? { client_resume_id: options.clientResumeId } : {}),
       ...(options.expectedProfile ? { expected_profile: options.expectedProfile } : {}),

@@ -70,6 +70,8 @@ typedef struct MdoRunStartOptions {
      * session. A false return fences a cancelled queue submission. */
     bool (*OnReserved)(void* UserData, const char* RunId, xwork_error* Error);
     bool AutomaticRecovery; /* Background recovery must not undo a user stop. */
+    cstr ExpectedAttempt; /* compare after acquiring the session reservation */
+    bool TimerRecovery;
     bool GoalContinuation; /* Internal only. Preserve any interrupted turn. */
 } MdoRunStartOptions;
 

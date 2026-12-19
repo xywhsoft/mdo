@@ -315,6 +315,8 @@ static const MdoApiRoute g_MdoApiRoutes[] = {
     { "/api/v1/projects/{project}/sessions/{session}/recovery",
       XHTTP_METHOD_GET | XHTTP_METHOD_HEAD, "GET, HEAD, OPTIONS",
       MdoApiSessionRecoveryRoute, true },
+    { "/api/v1/projects/{project}/sessions/{session}/recovery/pause",
+      XHTTP_METHOD_POST, "POST, OPTIONS", MdoApiSessionPauseRecoveryRoute, true },
     { "/api/v1/projects/{project}/sessions/{session}/resume",
       XHTTP_METHOD_POST, "POST, OPTIONS", MdoApiSessionResumeRoute, true },
     { "/api/v1/projects/{project}/sessions/{session}/abandon",

@@ -1,4 +1,4 @@
-"""Real managed queues advance after a failed reply and pause on explicit Stop."""
+"""A managed queue holds a recoverable turn, follows its resume and respects Stop."""
 import argparse
 import json
 import os
@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check(packed):
-    entered = [threading.Event() for _ in range(3)]
-    release = [threading.Event() for _ in range(3)]
+    entered = [threading.Event() for _ in range(4)]
+    release = [threading.Event() for _ in range(4)]
     calls = []
 
     class Model(BaseHTTPRequestHandler):
@@ -28,9 +28,9 @@ def check(packed):
             self.rfile.read(int(self.headers["Content-Length"]))
             index = len(calls)
             calls.append(index)
-            if index < 3:
+            if index < 4:
                 entered[index].set()
-            if index in (0, 2):
+            if index in (0, 3):
                 release[index].wait(20)
             # A 400 may retain the run while its model route is repaired.
             # A gateway configuration refusal exercises the terminal-failure handoff.
@@ -89,25 +89,32 @@ def check(packed):
             assert entered[0].wait(10)
             enqueue("b")
             release[0].set()
-            # No /runs read is allowed to finish the previous runtime for us.
-            wait(lambda: call("GET", queue) and entered[1].is_set())
+            # A queued follow-up must never silently replace unfinished work.
+            held = wait(lambda: (q if (q := call("GET", queue))["paused"] else None))
+            assert held["items"][0]["id"] == "b" * 32 and len(calls) == 1, held
+            path = queue.removesuffix("/queue")
+            view = call("GET", path + "/recovery")
+            assert view["resume_required"] and not view["items"], view
+            call("POST", path + "/resume", {"turn_run_id": view["turn_run_id"],
+                 "recovery_token": view["recovery_token"], "decisions": []}, 202)
+            wait(lambda: call("GET", queue) and entered[2].is_set())
             wait(lambda: all(row["terminal"] for row in call("GET", "/runs")["items"]))
-            assert len(calls) == 2, calls
+            assert len(calls) == 3, calls
             state = wait(lambda: state if not (state := call("GET", queue))["items"] else None)
             assert not state["paused"] and not state["items"], state
             events_path = queue.removesuffix("/queue") + "/events"
             starts = [row for row in call("GET", events_path)["items"] if row["kind"] == "agent_start"]
-            assert [row.get("queue_item_id") for row in starts] == ["a" * 32, "b" * 32], starts
+            assert [row.get("queue_item_id") for row in starts if row.get("queue_item_id")] == ["a" * 32, "b" * 32], starts
 
             enqueue("c")
-            assert entered[2].wait(10)
+            assert entered[3].wait(10)
             enqueue("d")
             run = next(row for row in call("GET", "/runs")["items"] if not row["terminal"])
             call("DELETE", "/runs/" + run["id"])
             paused = wait(lambda: (q if (q := call("GET", queue))["paused"] else None))
             assert paused["error"] == "queue_stopped" and paused["items"][0]["id"] == "d" * 32, paused
-            assert len(calls) == 3, calls
-            return {"failed_reply_advances_next_message": True, "explicit_stop_preserves_remaining_queue": True,
+            assert len(calls) == 4, calls
+            return {"queued_message_follows_recovered_turn": True, "explicit_stop_preserves_remaining_queue": True,
                     "history_preserves_submission_ids": True,
                     "no_duplicate_model_requests": True, "real_model_calls": False}
         finally:

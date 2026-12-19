@@ -46,6 +46,9 @@ class Provider(BaseHTTPRequestHandler):
         if key == 'metered' and n < 3:
             status = 402
             body = dict(error=dict(code='insufficient_balance', message='low balance'))
+        elif key in ('auto', 'pause') and n == 1:
+            status = 502
+            body = dict(error=dict(code='upstream_configuration_error', message='fixture gateway'))
         elif key in CASES and n == 1:
             status, code, _ = CASES[key]
             body = dict(error=dict(code=code, type=code, message='fixture ' + code))
@@ -84,14 +87,45 @@ def audit(port, home):
         view, _ = api(port, 'GET', path + '/recovery')
         assert view['turn_id'] == first['id'] and view['turn_calls'] == 1, view
         assert view['recovery_action'] == action, view
+        assert bool(view['turn_retry_at']) == (key == 'gateway'), view
         resumed, _ = api(port, 'POST', path + '/resume',
-                         dict(recovery_token=view['recovery_token'], decisions=[]))
+                         dict(turn_run_id=view['turn_run_id'], recovery_token=view['recovery_token'], decisions=[]))
         done = terminal(port, resumed)
         assert done['turn_state'] == 'completed' and not done['resume_required'], done
         assert done['turn_id'] == first['id'] and done['turn_resumes'] == 1, done
         assert done['turn_calls'] == 2, done
         assert Provider.calls[key] == 2 and done['session_id'] == first['session_id'], done
         print('PASS', key, action, flush=True)
+
+
+def check_timer(port):
+    def interrupted(key):
+        path = create(port)
+        initial, _ = api(port, 'POST', path + '/runs', dict(prompt=key))
+        first = terminal(port, initial)
+        assert first['turn_retry_at'] > 0 and first['turn_state'] == 'waiting', first
+        return path, first
+
+    path, paused = interrupted('pause')
+    api(port, 'POST', path + '/recovery/pause', dict(turn_run_id=paused['id']))
+    view, _ = api(port, 'GET', path + '/recovery')
+    assert view['turn_state'] == 'paused' and not view['turn_retry_at'], view
+    _, first = interrupted('auto')
+    until = time.monotonic() + 45
+    while time.monotonic() < until:
+        runs, _ = api(port, 'GET', '/api/v1/runs')
+        match = [v for v in runs['items'] if v.get('turn_id') == first['id'] and v['resume']]
+        if match:
+            assert len(match) == 1, match
+            done = terminal(port, match[0])
+            assert done['turn_auto_resumes'] == 1 and done['turn_calls'] == 2, done
+            assert done['turn_state'] == 'completed', done
+            break
+        time.sleep(.4)
+    else:
+        raise AssertionError(('timer did not fire', first, Provider.calls))
+    assert Provider.calls['pause'] == 1 and Provider.calls['auto'] == 2
+    print('PASS timer, pause and automatic recovery', flush=True)
 
 
 def change_limit(port, limit):
@@ -141,6 +175,7 @@ def main():
             try:
                 wait_bootstrap(process, port, app / 'packed.log')
                 setup_provider(port, peer.server_port)
+                check_timer(port)
                 audit(port, home)
                 check_budget(port)
             finally:

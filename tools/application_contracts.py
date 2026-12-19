@@ -77,7 +77,7 @@ INPUTS={
  'ProfileUpdate':document('agent_id:s model_id:s reasoning_effort:s permission_profile:s',('model_id','reasoning_effort','permission_profile'),True),
  'Permission':document('permission_profile:s',('permission_profile',),True),
  'RunStart':document('prompt:s attachments:ss automatic:b resume:b client_resume_id:s queue_item_id:s'),
- 'Resume':document('recovery_token:s client_resume_id:s decisions:a resume:b automatic:b expected_profile:Profile'),
+ 'Resume':document('recovery_token:s turn_run_id:s client_resume_id:s decisions:a resume:b automatic:b expected_profile:Profile'),
  'Abandon':document('recovery_token:s'),
  'Fork':document('through_sequence:u title:s client_session_id:s'),
  'Truncate':document('through_sequence:u source_event_id:u client_edit_id:s history_token:s',('through_sequence',),True),
@@ -234,6 +234,12 @@ RESULT['QueueCancelRoute'] = 'QueueItem'
 RESULT['RunContinueRoute'] = 'Run'
 DEFS['Run']['properties'].update(fields('finishing:b resume_required:b user_stopped:b continue_pending:b continue_blocked:b continue_revision:u'))
 DEFS['Recovery']['properties'].update(fields('continue_pending:b'))
+for name in ('Run', 'Recovery'):
+    DEFS[name]['properties'].update(fields('turn_id:s turn_run_id:s turn_state:s recovery_action:s recovery_reason:s turn_calls:u turn_call_limit:u turn_resumes:u turn_auto_resumes:u turn_retry_at:u'))
+BODY['SessionPauseRecoveryRoute']='PauseRecovery'
+DEFS['PauseRecoveryInput']=document('turn_run_id:s', ('turn_run_id',), True)
+DEFS['PauseRecoveryResult']={'type':'boolean'}
+RESULT['SessionPauseRecoveryRoute']='PauseRecoveryResult'
 DEFS['QueueItemPage']['properties'].update(fields('compact_actions:b native_dispatch:b'))
 DEFS['QueueEditReceipt'] = document('action:QueueActionInput previous_revision:u revision:u managed:b remaining_items:u',
     ('action','previous_revision','revision','managed','remaining_items'), True)

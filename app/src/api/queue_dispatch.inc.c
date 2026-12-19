@@ -38,7 +38,14 @@ static bool MdoQueueReserveContinuation(void* Data, const char* NewRun, xwork_er
     return false;
 }
 
-static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested)
+static bool MdoQueueScheduled(cstr Project, cstr Session, MdoTurnRecovery* Turn)
+{
+    if (!MdoTurnRead(Project, Session, Turn)) { xrtClearError(); return false; }
+    return MdoTurnScheduled(Turn);
+}
+
+static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested,
+    const MdoTurnRecovery* Timer)
 {
     MdoRecoveryView View;
     xwork_error Error;
@@ -52,7 +59,10 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested)
     xwork_recovery_decision Decisions[MDO_API_RECOVERY_CALL_MAX];
     xwork_resume_options Resume;
     if (xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) || MdoUpdateInstalling() || MdoUpdateBlocked()) Retry = true;
-    else if ((View.Interrupted || (Requested && View.StableHistory)) &&
+    else if ((Timer ? View.StableHistory && !View.UserStopped &&
+            !View.GoalContinuation && MdoTurnScheduled(&View.Turn) &&
+            !strcmp(View.Turn.Attempt, Timer->Attempt) && !xworkRecoverySnapshotCount(View.Snapshot) :
+            View.Interrupted || (Requested && View.StableHistory)) &&
         MdoApiRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
         MdoRunStartOptions Options;
         MdoRunInfo Run = {.Size = sizeof(Run)};
@@ -62,6 +72,8 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested)
         Options.SessionId = Session->Id;
         Options.Resume = true;
         Options.AutomaticRecovery = !Requested;
+        Options.TimerRecovery = Timer != NULL;
+        Options.ExpectedAttempt = Timer ? Timer->Attempt : NULL;
         Options.RecoveryToken = View.Token;
         Options.ResumeOptions = &Resume;
         Options.Origin = MDO_ORIGIN_USER;
@@ -72,10 +84,11 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested)
         bool Entered = false;
         if (MdoRunStartWithOutcome(&Options, &Run, &Error, &Entered)) {
             Blocked = false;
-            MdoApiQueueFollowRecovery(Session->ProjectId, Session->Id, Run.Id, Requested);
+            MdoApiQueueFollowRecovery(Session->ProjectId, Session->Id, Run.Id, Timer ? Timer->Attempt : Requested);
         } else if (!Entered) Retry = MdoApiRecoveryRetryable(&Error);
     }
     MdoApiRecoveryUnit(&View);
+    if (Timer && !Retry && Blocked) (void)MdoTurnPause(Session->ProjectId, Session->Id, Timer->Attempt);
     if (Requested && !Retry) MdoRunFinishContinue(Session->ProjectId, Session->Id, Requested, Blocked);
     return Retry;
 }
@@ -176,7 +189,9 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         return true;
     }
     bool Continue = MdoRunContinuePending(Session->ProjectId, Session->Id, Requested);
-    if (!QueueExists && !GoalExists && !UpdateRestart && !Continue) return false;
+    MdoTurnRecovery Timer;
+    bool Scheduled = MdoQueueScheduled(Session->ProjectId, Session->Id, &Timer);
+    if (!QueueExists && !GoalExists && !UpdateRestart && !Continue && !Scheduled) return false;
     if (RestartAttempt && (QueueExists || GoalExists || UpdateRestart) &&
         !MdoRunRestartRead(Session->ProjectId, Session->Id, Saved, &ExplicitStop, NULL)) {
         *RetryRestart = true;
@@ -195,9 +210,22 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
          * saved Continue, even when the request arrived during cancellation. */
         if (!Active.Id[0] && GoalExists)
             MdoGoalDispatch(Session, false, "", NULL, NULL, RetryRestart, Retry);
-        RetryQueue = Active.Id[0] || MdoQueueTryRecovery(Session, Requested);
+        RetryQueue = Active.Id[0] || MdoQueueTryRecovery(Session, Requested, NULL);
         /* Re-evaluate queued input after the continuation has changed its predecessor. */
         if (!RetryQueue && (QueueExists || GoalExists)) MdoApiQueueSchedule(Session->ProjectId, Session->Id, false);
+        goto done;
+    }
+    if (Scheduled && !Active.Id[0] && !ExplicitStop) {
+        uint64 Now = (uint64)MdoUtcUs();
+        if (Timer.RetryAt > Now) {
+            uint64 Delay = Timer.RetryAt - Now;
+            if (Delay > 30000000u) Delay = 30000000u;
+            MdoQueueScheduleWork(Session->ProjectId, Session->Id, false, 1u,
+                MdoDeadlineAfterUs(Delay), Retry);
+        } else if (MdoQueueTryRecovery(Session, NULL, &Timer)) {
+            MdoQueueScheduleWork(Session->ProjectId, Session->Id, false, 1u,
+                MdoDeadlineAfterUs(3000000u), Retry);
+        } else if (QueueExists || GoalExists) RetryQueue = true;
         goto done;
     }
     if (UpdateRestart && Active.Id[0]) { *RetryRestart = true; goto done; }
@@ -235,7 +263,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             if (MdoQueuePauseForRestart(Session, Path, &Queue, "queue_previous_run_unknown")) {
                 if (GoalExists && MdoGoalOwnsQueueRecovery(Session, InterruptedRun))
                     MdoGoalDispatch(Session, true, "", InterruptedRun, NULL, RetryRestart, Retry);
-                else *RetryRestart = MdoQueueTryRecovery(Session, NULL);
+                else *RetryRestart = MdoQueueTryRecovery(Session, NULL, NULL);
             }
             MdoQueueRelease(&Queue);
             goto done;
@@ -246,7 +274,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         else if (UpdateRestart) {
             if (GoalExists && MdoGoalOwnsQueueRecovery(Session, Saved))
                 MdoGoalDispatch(Session, MdoQueueIdleForGoal(&Queue), "", NULL, Saved, RetryRestart, Retry);
-            else *RetryRestart = MdoQueueTryRecovery(Session, NULL);
+            else *RetryRestart = MdoQueueTryRecovery(Session, NULL, NULL);
             MdoQueueRelease(&Queue);
             goto done;
         }
@@ -321,6 +349,12 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             MdoRunManagerStatus Status = {.Size = sizeof(Status)};
             if (Queue.LastRunId[0] && !Found && MdoQueueWaitForEvidence(Retry, Head)) {
                 /* Keep both the predecessor and the pending input intact. */
+            } else if (Found && Last.Terminal && Last.RecoveryRequired &&
+                       Last.State == XWORK_RUN_FAILED && !Head->Priority) {
+                /* A follow-up must not implicitly abandon the unfinished input. */
+                Queue.Paused = true;
+                snprintf(Queue.Error, sizeof(Queue.Error), "queue_previous_run_unknown");
+                (void)MdoQueueWrite(Path, &Queue);
             } else if ( Queue.LastRunId[0] && (!Found ||
                  (Last.Terminal && (Last.State == XWORK_RUN_CANCELLED || Last.CancelRequested) && !Head->Priority)) ) {
                 Queue.Paused = true;
@@ -413,10 +447,11 @@ static bool MdoQueueHasWork(cstr Project, cstr Session)
 {
     bool QueueExists = false, GoalExists = false;
     char Path[MDO_SESSION_PATH_CAPACITY];
+    MdoTurnRecovery Timer;
     char Requested[MDO_RUN_ID_CAPACITY];
     return !MdoQueueDispatchPaths(Project, Session, Path, &QueueExists, &GoalExists) ||
         QueueExists || GoalExists || MdoRunUpdateRestartPending(Project, Session) ||
-        MdoRunContinuePending(Project, Session, Requested);
+        MdoRunContinuePending(Project, Session, Requested) || MdoQueueScheduled(Project, Session, &Timer);
 }
 
 static bool MdoQueueDiscover(bool Startup)

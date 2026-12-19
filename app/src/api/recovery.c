@@ -298,7 +298,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* V
         MdoApiValueSetBool(Data, "user_stopped", View->UserStopped) &&
         MdoApiValueSetBool(Data, "goal_owned", View->GoalContinuation ||
             MdoGoalOwnsTurn(SessionInfo->ProjectId, SessionInfo->Id, View->GoalRun)) &&
-        MdoApiValueSetBool(Data, "automatic_resume", AllRead && View->Interrupted) &&
+        MdoApiValueSetBool(Data, "automatic_resume", AllRead && (View->Interrupted || MdoTurnScheduled(&View->Turn))) &&
         MdoApiValueSetString(Data, "history_epoch", View->Epoch) &&
         MdoApiValueSetUInt(Data, "total", Count) &&
         MdoApiValueSetTake(Data, "items", &Items);
@@ -360,6 +360,35 @@ bool MdoApiRecoveryInspect(cstr Project, cstr SessionId, MdoRecoveryView* View, 
     MdoSessionRelease(Session);
     if (!Ok) MdoApiRecoveryUnit(View);
     return Ok;
+}
+
+static bool MdoApiAttemptId(const xvalue* Value, char Id[MDO_RUN_ID_CAPACITY])
+{
+    xstrview Text;
+    if (!Value || !xrtValueGetString(Value, &Text) || Text.Size <= 4u ||
+        Text.Size >= MDO_RUN_ID_CAPACITY || memcmp(Text.Data, "run-", 4u) ||
+        memchr(Text.Data, 0, Text.Size)) return false;
+    memcpy(Id, Text.Data, Text.Size);
+    Id[Text.Size] = 0;
+    return true;
+}
+
+bool MdoApiSessionPauseRecoveryRoute(MdoApiContext* Context)
+{
+    char Project[MDO_PROJECT_ID_CAPACITY], Session[MDO_SESSION_ID_CAPACITY], Attempt[MDO_RUN_ID_CAPACITY];
+    MdoApiJsonBody Body;
+    if (!MdoApiRecoveryPath(Context, Project, Session))
+        return MdoApiReplyError(Context, 400u, "invalid_session_path", "Invalid session path", NULL);
+    MdoApiBodyStatus Status = MdoApiJsonBodyRead(Context, &Body);
+    if (Status != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context, Status);
+    bool Valid = xrtValueType(Body.Value) == XVALUE_OBJECT && xrtValueCount(Body.Value) == 1u &&
+        MdoApiAttemptId(xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("turn_run_id")), Attempt);
+    MdoApiJsonBodyUnit(&Body);
+    if (!Valid) return MdoApiReplyError(Context, 422u, "recovery_resume_invalid", "Invalid turn run ID", NULL);
+    if (!MdoTurnPause(Project, Session, Attempt))
+        return MdoApiReplyError(Context, 409u, "recovery_state_conflict", "The pending retry changed", NULL);
+    MdoApiQueueSchedule(Project, Session, true);
+    return MdoApiReplySuccessTake(Context, 200u, xrtValueBool(true), NULL);
 }
 
 bool MdoApiSessionRecoveryRoute(MdoApiContext* Context)
@@ -485,9 +514,12 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
         xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("client_resume_id")) : NULL;
     ProfileValue = xrtValueType(Body.Value) == XVALUE_OBJECT ?
         xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("expected_profile")) : NULL;
+    char ExpectedAttempt[MDO_RUN_ID_CAPACITY];
+    const xvalue* Attempt = xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("turn_run_id"));
     Valid = xrtValueType(Body.Value) == XVALUE_OBJECT &&
         xrtValueCount(Body.Value) == 2u + (ClientIdValue != NULL ? 1u : 0u) +
-            (ProfileValue != NULL ? 1u : 0u) &&
+            (ProfileValue != NULL ? 1u : 0u) + (Attempt != NULL ? 1u : 0u) &&
+        (!Attempt || MdoApiAttemptId(Attempt, ExpectedAttempt)) &&
         MdoApiRecoveryToken(Body.Value, RecoveryToken) &&
         DecisionValues != NULL &&
         xrtValueType(DecisionValues) == XVALUE_ARRAY &&
@@ -533,6 +565,7 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
     Options.SessionId = SessionId;
     Options.Resume = true;
     Options.RecoveryToken = RecoveryToken;
+    Options.ExpectedAttempt = Attempt ? ExpectedAttempt : NULL;
     Options.ClientResumeId = ClientIdValue != NULL ? ClientResumeId : NULL;
     Options.ResumeOptions = &ResumeOptions;
     if ( ExpectedProfile.Present ) {

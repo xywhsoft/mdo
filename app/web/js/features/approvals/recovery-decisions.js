@@ -4,7 +4,7 @@ function sessionKey(data) {
 
 function bindingKey(data) {
   return JSON.stringify([data?.project_id ?? "", data?.session_id ?? "",
-    data?.history_epoch ?? "", data?.recovery_token ?? ""]);
+    data?.turn_run_id ?? "", data?.history_epoch ?? "", data?.recovery_token ?? ""]);
 }
 
 export function defaultRecoveryAction(item) {

@@ -58,7 +58,9 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
         MdoTurnNumber(Data, "resumes", &Resumes) && Resumes < UINT32_MAX &&
         MdoTurnNumber(Data, "automatic", &Automatic) && Automatic <= Resumes &&
         MdoTurnNumber(Data, "retry_at", &Turn->RetryAt) &&
-        MdoTurnNumber(Data, "sequence", &Turn->Sequence);
+        MdoTurnNumber(Data, "sequence", &Turn->Sequence) &&
+        (!Turn->RetryAt || (MdoTurnText(Data, "guard", Turn->Guard, sizeof(Turn->Guard)) &&
+            strlen(Turn->Guard) == 64u));
     xrtValueRelease(Data);
     if (!Ok) {
         memset(Turn, 0, sizeof(*Turn));
@@ -84,21 +86,104 @@ static bool MdoTurnSave(cstr Project, cstr Session, const MdoTurnRecovery* Turn)
     int Size = snprintf(Buffer, sizeof(Buffer),
         "{\"version\":1,\"id\":\"%s\",\"run\":\"%s\",\"state\":\"%s\","
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
-        "\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu}\n",
+        "\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"guard\":\"%s\"}\n",
         Turn->Id, Turn->Attempt, Turn->State, Turn->Action, Turn->Reason,
         Turn->Calls, Turn->Limit, Turn->Resumes, Turn->Automatic,
-        (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence);
+        (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, Turn->Guard);
     return Size > 0 && (size_t)Size < sizeof(Buffer) &&
         MdoHomeAtomicWrite(Path, Buffer, (size_t)Size, false);
 }
 
-static bool MdoTurnBegin(MdoRunInfo* Run, const MdoRunStartOptions* Options, xwork_error* Error)
+/* Only a completed rejection with an empty pending-call set can leave
+ * the worker and be resumed by the queue. Bind a timer to the exact
+ * ledger, effective model route and permission profile it was issued for. */
+static bool MdoTurnGuard(MdoAgentSession* Agent, cstr Token, char Guard[65])
+{
+    MdoAgentSessionInfo Info = {.Size = sizeof(Info)};
+    uint8 Route[XRT_SHA256_SIZE], Bytes[XRT_SHA256_SIZE];
+    if (!Token || !*Token || !MdoAgentSessionGetInfo(Agent, &Info) ||
+        !MdoModelRecoveryStamp(Info.ModelId, Info.Protocol, Route)) return false;
+    xsha256 Hash;
+    xrtSha256Init(&Hash);
+    xrtSha256Update(&Hash, Route, sizeof(Route));
+    cstr Values[] = {Token, Info.AgentId, Info.ModelId, Info.ReasoningEffort, Info.PermissionProfile};
+    for (size_t i = 0; i < sizeof(Values) / sizeof(Values[0]); ++i) {
+        cstr Value = Values[i] ? Values[i] : "";
+        xrtSha256Update(&Hash, Value, strlen(Value) + 1u);
+    }
+    if (!xrtSha256Final(&Hash, Bytes)) return false;
+    static const char Hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(Bytes); ++i) {
+        Guard[i*2] = Hex[Bytes[i] >> 4];
+        Guard[i*2+1] = Hex[Bytes[i] & 15u];
+    }
+    Guard[64] = 0;
+    return true;
+}
+
+static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
+    MdoTurnRecovery* Turn, const xwork_error* Failure)
+{
+    const xllm_error* Model = &Failure->tModelError;
+    /* Never resubmit a pending upstream operation or an uncertain timeout.
+     * Retained requests already own their transport retries. */
+    if (strcmp(Turn->Action, "retry_model") || !Turn->Sequence ||
+        Turn->Calls >= Turn->Limit || Turn->Automatic >= 3u ||
+        Turn->Automatic >= MdoRecoveryRetryLimit() ||
+        Model->tDiagnostics.bModelDataDelivered ||
+        (Model->iHttpStatus != 429 && (Model->iHttpStatus < 500 || Model->iHttpStatus >= 600)) ||
+        !strcmp(Turn->Reason, "timeout")) return;
+    xwork_error Error;
+    xworkErrorInit(&Error);
+    MdoAgentSession* Agent = MdoSessionAgentRef(Session);
+    if (!Agent) return;
+    xwork_recovery_snapshot* Snapshot = MdoAgentSessionRecoverySnapshot(Agent, &Error);
+    if (Snapshot && !xworkRecoverySnapshotCount(Snapshot)) {
+        MdoConversationPageInfo Page = {0};
+        MdoSessionEventSnapshot* Events = MdoSessionConversationPage(Info->ProjectId, Info->Id,
+            0u, 0u, NULL, 1u, &Page, &Error);
+        char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
+        if (Events && Page.StableEpoch &&
+            MdoAgentRecoverySnapshotToken(Snapshot, true, Turn->Sequence, Page.Epoch, Token) &&
+            MdoTurnGuard(Agent, Token, Turn->Guard)) {
+            uint64 Delay = 15000u << (2u * Turn->Automatic);
+            if (Delay < Model->tDiagnostics.uRetryAfterMs) Delay = Model->tDiagnostics.uRetryAfterMs;
+            Turn->RetryAt = (uint64)MdoUtcUs() + Delay * 1000u;
+        }
+        MdoSessionEventSnapshotRelease(Events);
+    }
+    xworkRecoverySnapshotRelease(Snapshot);
+    MdoAgentSessionRelease(Agent);
+    xrtClearError();
+}
+
+bool MdoTurnScheduled(const MdoTurnRecovery* Turn)
+{
+    return Turn->RetryAt && Turn->Sequence && strlen(Turn->Guard) == 64u &&
+        !strcmp(Turn->State, "waiting") && !strcmp(Turn->Action, "retry_model") &&
+        Turn->Automatic < 3u && Turn->Calls < Turn->Limit;
+}
+
+static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunStartOptions* Options, xwork_error* Error)
 {
     MdoTurnRecovery* Turn = &Run->Turn;
     if (Options->Resume) {
         if (!MdoTurnRead(Run->ProjectId, Run->SessionId, Turn)) {
             MdoRunsError(Error, XWORK_ERROR_IO, "cannot read the conversation turn checkpoint");
             return false;
+        }
+        if (Options->ExpectedAttempt && strcmp(Turn->Attempt, Options->ExpectedAttempt)) {
+            MdoRunsError(Error, XWORK_ERROR_POLICY, "another attempt already owns this turn");
+            return false;
+        }
+        if (Options->TimerRecovery) {
+            char Guard[65];
+            if (!Options->AutomaticRecovery || !Options->ExpectedAttempt || !MdoTurnScheduled(Turn) ||
+                Turn->RetryAt > (uint64)MdoUtcUs() || Turn->Automatic >= MdoRecoveryRetryLimit() ||
+                !MdoTurnGuard(Agent, Options->RecoveryToken, Guard) || strcmp(Turn->Guard, Guard)) {
+                MdoRunsError(Error, XWORK_ERROR_POLICY, "the scheduled recovery condition changed");
+                return false;
+            }
         }
         if (Turn->Id[0]) {
             ++Turn->Resumes;
@@ -108,6 +193,7 @@ static bool MdoTurnBegin(MdoRunInfo* Run, const MdoRunStartOptions* Options, xwo
     if (!Turn->Id[0]) snprintf(Turn->Id, sizeof(Turn->Id), "%s", Run->Id);
     snprintf(Turn->Attempt, sizeof(Turn->Attempt), "%s", Run->Id);
     Turn->Sequence = 0u;
+    Turn->Guard[0] = 0;
     MdoTurnDisposition(Turn, "running", "none", "none");
     return true;
 }

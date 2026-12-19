@@ -534,6 +534,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
             Run.Recover = true;
             Options.Prompt = NULL;
             Options.Resume = true;
+            Options.AutomaticRecovery = !Run.ManualResume;
             Options.RecoveryToken = View.Token;
             Options.ResumeOptions = &Resume;
         } else if (Run.Recover && !Run.ManualResume) {

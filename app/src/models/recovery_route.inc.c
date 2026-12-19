@@ -48,6 +48,21 @@ static void MdoModelsRouteStamp(const MdoModelClientOptions* Options,
     MdoModelCatalogRelease(Catalog);
 }
 
+bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE])
+{
+    if (!Model || !*Model) return false;
+    MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
+    /* Online access uses a live account lease. Never recreate that lease
+     * automatically on a later, potentially different account. */
+    bool Eligible = Catalog && !MdoModelIsOnline(Catalog, Model);
+    MdoModelCatalogRelease(Catalog);
+    if (!Eligible) return false;
+    MdoModelClientOptions Route = {.Size = sizeof(Route), .ModelId = Model, .Protocol = Protocol};
+    MdoModelsRouteStamp(&Route, Stamp);
+    uint8 Empty[XRT_SHA256_SIZE] = {0};
+    return memcmp(Stamp, Empty, sizeof(Empty)) != 0;
+}
+
 static bool MdoModelsAccountConditionChanged(const char* Kind,
     const MdoModelAccountFacts* Before, const MdoModelAccountFacts* Now)
 {
