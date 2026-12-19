@@ -1,6 +1,7 @@
 import { t } from "../i18n.js";
 
 const kinds = new Set([
+  "mdo_repeated_results", "mdo_task_call_limit",
   "daily_token_limit", "daily_spending_limit", "insufficient_balance", "quota_exceeded",
   "minute_request_limit", "daily_request_limit", "global_daily_request_limit",
   "membership_required", "login_required", "authentication_failed",
@@ -24,6 +25,7 @@ export function modelErrorMessage(kind, fallback) {
 }
 
 const titles = {
+  mdo_repeated_results: "taskStopped", mdo_task_call_limit: "taskStopped",
   daily_token_limit: "allowance", quota_exceeded: "allowance",
   minute_request_limit: "requestQuota", daily_request_limit: "requestQuota", global_daily_request_limit: "requestQuota",
   service_quota_exceeded: "allowance", insufficient_balance: "balance",

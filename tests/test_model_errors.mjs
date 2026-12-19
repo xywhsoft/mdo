@@ -34,6 +34,13 @@ test("final model errors use the UI language and preserve unknown explanations",
       assert.equal(localTimeline.text, localConfiguration);
       assert.equal(localTimeline.role, locale === "zh-CN" ? "模型配置不可用" :
         locale === "ru-RU" ? "Настройки модели недоступны" : "Model settings unavailable");
+      for (const kind of ["mdo_repeated_results", "mdo_task_call_limit"]) {
+        const stopped = eventsToTimeline([{ kind: "error", event_id: 5, run_id: kind,
+          model_error_kind: kind, text: "diagnostic" }])[0];
+        assert.notEqual(stopped.text, "diagnostic");
+        assert.equal(stopped.role, locale === "zh-CN" ? "任务已停止" :
+          locale === "ru-RU" ? "Задача остановлена" : "Task stopped");
+      }
       for (const kind of ["profile_model_missing", "profile_protocol_unsupported",
         "profile_reasoning_unsupported", "profile_output_limit", "profile_context_limit",
         "profile_credential_unavailable", "profile_proxy_unavailable", "profile_ca_unavailable",

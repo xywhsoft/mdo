@@ -578,9 +578,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(Available && Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH)++Owner->TaskCalls;
         xrtMutexUnlock(Owner->InstanceLock);
         if(!Available){
-            MdoAgentsError(Error,XWORK_ERROR_LIMIT,
+            return MdoAgentsTaskLimit(Error,XWORK_ERROR_LIMIT,"mdo_task_call_limit",
                 "Shared task model-call limit reached across the main agent and subagents. Review progress before continuing.");
-            return XWORK_RESULT_LIMIT;
         }
     }
     if (Owner->GoalToolInstalled && (Native->ePhase == XWORK_AGENT_EXTENSION_REQUEST ||

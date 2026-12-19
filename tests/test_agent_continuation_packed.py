@@ -48,7 +48,7 @@ class Model(BaseHTTPRequestHandler):
             output = [call(args={'path': f'missing-{step}.txt'})]
         elif label == 'failure-reset' and step < 29:
             output = [call(args={'path': 'utf8.txt'})] if step in (9, 19) else [call()]
-        elif label == 'successful-repeated-read' and step < 24:
+        elif label in ('successful-repeated-read','task-budget') and step < 24:
             output = [call(args={'path': 'utf8.txt'})]
         elif label == 'rotating-reads' and step < 24:
             output = [call(args={'path': 'utf8.txt' if step % 2 else 'same-length.txt'})]
@@ -133,6 +133,7 @@ def run(packed, session_copy=None):
                          'varying-failures': (9, 'succeeded'),
                          'failure-reset': (27, 'succeeded'),
                          'successful-repeated-read': (0, 'failed'),
+                         'task-budget': (0, 'failed'),
                          'rotating-reads': (0, 'failed'),
                          'write-reset': (0, 'succeeded'),
                          'invalid-task-then-correct': (1, 'succeeded'),
@@ -145,6 +146,11 @@ def run(packed, session_copy=None):
                          'tool-error-then-empty': (1, 'succeeded'),
                          'write-then-empty': (0, 'succeeded')}
                 for label, (failure_count, state) in cases.items():
+                    if label in ('task-budget','rotating-reads'):
+                        _, headers = api(port, 'GET', '/api/v1/settings')
+                        api(port, 'PATCH', '/api/v1/settings/settings', {
+                            'schema_version': 1, 'patch': {'agent': {
+                                'max_task_model_calls': 3 if label=='task-budget' else 256}}}, headers['etag'])
                     if label in ('nine-identical-failures', 'empty-then-recovery'):
                         _, headers = api(port, 'GET', '/api/v1/settings')
                         api(port, 'PATCH', '/api/v1/settings/settings', {
@@ -164,8 +170,12 @@ def run(packed, session_copy=None):
                     assert value['state'] == state, (label, value, errors)
                     tool_done = [e for e in events if e.get('kind') == 6]
                     assert sum(not e.get('success') for e in tool_done) == failure_count, (label, tool_done)
-                    if state == 'failed':
+                    if label == 'task-budget':
+                        assert value['result']=='limit' and Model.counts[label]==3 and len(tool_done)==3
+                        assert any(e.get('model_error_kind')=='mdo_task_call_limit' for e in events)
+                    elif state == 'failed':
                         assert value['result']=='limit' and any('without progress' in (text or '') for text in errors), (value,errors)
+                        assert any(e.get('model_error_kind')=='mdo_repeated_results' for e in events)
                         expected = 10 if label=='rotating-reads' else 9
                         assert Model.counts[label] == expected, (label, Model.counts[label])
                         assert len(tool_done) == expected * (2 if label=='mixed-tool-batches' else 1)

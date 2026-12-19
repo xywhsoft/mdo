@@ -142,6 +142,15 @@ static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_eve
     if (Saved) xrtSetErrorTake(Saved);
 }
 
+/* xwork forwards the diagnostic code to the event sink even for local
+ * errors. Leave the model error kind unset to avoid provider recovery. */
+static xwork_result MdoAgentsTaskLimit(xwork_error* Error,xwork_error_code Code,cstr Kind,cstr Message)
+{
+    MdoAgentsError(Error,Code,Message);
+    if (Error) snprintf(Error->tModelError.sProviderCode,sizeof(Error->tModelError.sProviderCode),"%s",Kind);
+    return XWORK_RESULT_LIMIT;
+}
+
 /* CONTEXT runs after xwork persists the entire ordered tool batch, before
  * compaction, request construction and the next model call. Never deny a
  * completed tool, invent a user message, or replay successful side effects. */
@@ -180,8 +189,7 @@ static xwork_result MdoObservationBoundary(MdoObservationWindow* Window,MdoAgent
         if (Result==XWORK_RESULT_TIMEOUT && Window->Repeats<12) return XWORK_RESULT_OK;
     }
     if (Window->Repeats<MDO_REPEAT_LIMIT) return XWORK_RESULT_OK;
-    MdoAgentsError(Error,XWORK_ERROR_LOOP_GUARD,
+    return MdoAgentsTaskLimit(Error,XWORK_ERROR_LOOP_GUARD,"mdo_repeated_results",
         "Repeated tool results without progress. Stopped before the next model call. "
         "Review the completed steps and provide a different next step.");
-    return XWORK_RESULT_LIMIT;
 }
