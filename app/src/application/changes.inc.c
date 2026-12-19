@@ -262,26 +262,34 @@ done:SdkGitPrivateIndexUnit(&Private);xrtProcessResultUnit(&Result);xrtValueRele
 #include "turn_store.inc.c"
 #include "turn_capture.inc.c"
 #include "turn_summary.inc.c"
+#include "turn_undo.inc.c"
 static bool SdkChangesCall(const mdo_sdk_context_v1* C,cstr Method,const xvalue* P,xvalue** R,mdo_error_v1* E){
     mdo_sdk_context_v1 Bound=*C;uint64 End=MdoDeadlineAfterUs(15000000);if(!Bound.Deadline||Bound.Deadline>End)Bound.Deadline=End;C=&Bound;
     cstr Scope=SdkField(P,"scope");
+    bool Undo=!strcmp(Method,"changes.undo"),Confirmed=false;
+    if(Undo && (mdoCallOrigin(C)!=MDO_ORIGIN_USER || !C->ExtensionId || strcmp(C->ExtensionId,"local-client") ||
+        (C->RunId && *C->RunId) || !Scope || strcmp(Scope,"turn") ||
+        !xrtValueGetBool(SdkGet(P,"confirm"),&Confirmed) || !Confirmed))
+        return SdkGitFail(E,"turn_undo_confirmation","Only a confirmed local user action can undo a turn",403);
     bool Session=!strcmp(Method,"changes.baseline")||(Scope&&(!strcmp(Scope,"session")||!strcmp(Scope,"turn")));
     MdoProjectLease* Lease=NULL;bool Locked=false;xwork_error LeaseError;
     if(Session){
-        Lease=MdoProjectLeaseAcquire(C->ProjectId,MDO_PROJECT_LEASE_SHARED,&LeaseError);if(!Lease)return SdkGitFail(E,"sdk_project_busy",LeaseError.sMessage,409);
+        Lease=MdoProjectLeaseAcquire(C->ProjectId,Undo?MDO_PROJECT_LEASE_EXCLUSIVE:MDO_PROJECT_LEASE_SHARED,&LeaseError);if(!Lease)return SdkGitFail(E,"sdk_project_busy",LeaseError.sMessage,409);
         Locked=SdkGitBaselineEnter(C,E);if(!Locked){MdoProjectLeaseRelease(Lease);return false;}
     }
     SdkGitRange Range={0};bool Ok=false;
-    if(Scope&&!strcmp(Scope,"turn")&&(!strcmp(Method,"changes.list")||!strcmp(Method,"changes.diff"))){
+    if(Scope&&!strcmp(Scope,"turn")&&(Undo||!strcmp(Method,"changes.list")||!strcmp(Method,"changes.diff"))){
         xvalue* Review=SdkGitTurnRead(C,P,E);
         if(!Review)goto done;
         uint64 Version=0;SdkUInt(SdkGet(Review,"schema_version"),&Version);
         if(Version==2){
-            if(!strcmp(Method,"changes.list")){*R=Review;Ok=true;}
+            if(Undo){Ok=TurnUndo(C,Review,R,E);xrtValueRelease(Review);}
+            else if(!strcmp(Method,"changes.list")){TurnUndoDescribe(C,Review);*R=Review;Ok=true;}
             else {Ok=TurnReviewDiff(C,P,Review,R,E);xrtValueRelease(Review);}
             goto done;
         }
         xrtValueRelease(Review);
+        if(Undo){SdkGitFail(E,"turn_undo_unavailable","This reply has no reversible patches",409);goto done;}
     }
     if(!strcmp(Method,"changes.diff")){Ok=SdkGitDiff(C,P,R,E);goto done;}
     if(!strcmp(Method,"changes.baseline")){*R=SdkGitBaselineRead(C,E);Ok=*R!=NULL;goto done;}

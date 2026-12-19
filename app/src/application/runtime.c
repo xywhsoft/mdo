@@ -60,6 +60,7 @@ static const struct {cstr Id,Description;} SdkRuntimeMethods[]={
     {"changes.baseline","Read the immutable local session-start baseline capture receipt"},
     {"changes.branches","Read Git branch and remote comparison refs"},
     {"changes.diff","Read one bounded diff page with source line identities"},
+    {"changes.undo","Undo verified direct edits after explicit user confirmation"},
     {"vfs.read","Read an application VFS resource"},{"vfs.list","List an application VFS directory"},
     {"storage.read","Read an extension-owned persistent resource"},{"storage.write","Write an extension-owned persistent resource"},
     {"storage.remove","Remove an extension-owned persistent resource"},

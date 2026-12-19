@@ -34,6 +34,8 @@ static inline mdo_result mdoChangesBranches(const mdo_sdk_context_v1* C,const xv
 {return mdoCall(C,"changes.branches",P,R,E);}
 static inline mdo_result mdoChangesDiff(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E)
 {return mdoCall(C,"changes.diff",P,R,E);}
+static inline mdo_result mdoChangesUndo(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E)
+{return mdoCall(C,"changes.undo",P,R,E);}
 static inline mdo_result mdoFilesDirectory(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E)
 {return mdoCall(C,"files.directory",P,R,E);}
 static inline mdo_result mdoFilesTree(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E)

@@ -2270,6 +2270,9 @@ select:focus-visible,
 .turn-changes { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; padding: 0; background: var(--surface, transparent); }
 .turn-changes[hidden] { display: none; }
 .turn-changes-heading { display: flex; align-items: center; gap: 10px; padding: 12px; flex-wrap: wrap; }
+.turn-changes-undo { border-top: 1px solid var(--border); padding: 12px; font-size: .9em; line-height: 1.5; }
+.turn-changes-undo ul { max-height: 12em; overflow: auto; overflow-wrap: anywhere; padding-inline-start: 20px; }
+.turn-changes-undo .turn-changes-button:last-child { color: var(--danger, #ef7067); border: 1px solid currentColor; }
 .turn-changes-button, .turn-changes-file { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: start; }
 .turn-changes-button { padding: 6px 12px; border-radius: 6px; }
 .turn-changes-heading > .turn-changes-button:first-child { padding-inline: 0; font-weight: 600; }

@@ -9,6 +9,17 @@ static xvalue* SdkGitTurnRead(const mdo_sdk_context_v1* C,const xvalue* P,mdo_er
     if(!SdkUInt(SdkGet(P,"turn"),&Event)||!SdkGitTurnPath(C,Event,Path))return SdkGitFail(E,"git_turn_invalid","Select a reply with a stable start event",400),NULL;
     bool Missing=false;char* Text=MdoExtensionRead(Path,true,TURN_RECEIPT_BYTES,&Missing);xvalue* V=SdkParse(Text);xrtFree(Text);
     if(!V)return SdkGitFail(E,Missing?"git_turn_missing":"git_turn_corrupt",Missing?"This reply has no completed change receipt":"The reply change receipt is unreadable",Missing?404:503),NULL;
+    /* Verify the stored representation before resolving portable workspace paths.
+     * The browser supplies a revision only, never a set of filesystem targets. */
+    if(C->Method && !strcmp(C->Method,"changes.undo")){
+        cstr Expected=SdkField(P,"revision"),Actual=SdkField(V,"revision");
+        bool Matches=Expected && Actual && !strcmp(Expected,Actual);
+        xrtValueObjectRemove(V,XRT_STR_LITERAL("revision"));
+        char Hash[65];char* Raw=Matches?SdkJson(V):NULL;
+        bool Ok=Raw && MdoExtensionHash(Raw,Hash) && !strcmp(Expected,Hash) && SdkPut(V,"revision",Hash);
+        xrtFree(Raw);
+        if(!Ok){xrtValueRelease(V);return SdkGitFail(E,"turn_undo_stale","The saved review changed. Refresh before undoing.",409),NULL;}
+    }
     uint64 Version=0,Recorded=0;
     if(!SdkUInt(SdkGet(V,"schema_version"),&Version)||(Version!=1&&Version!=2)||!SdkUInt(SdkGet(V,"turn"),&Recorded)||Recorded!=Event||
         !SdkField(V,"project")||strcmp(SdkField(V,"project"),C->ProjectId)||!SdkField(V,"session")||strcmp(SdkField(V,"session"),C->SessionId)||

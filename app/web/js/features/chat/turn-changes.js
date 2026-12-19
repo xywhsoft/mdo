@@ -21,7 +21,11 @@ export function appendTurnChanges(items) {
 
 export function createTurnChanges({ read = (context, turn, signal) => readOperation(
   createApplicationClient(() => ({ project: context.projectId, session: context.sessionId })),
-  "changes.list", { scope: "turn", turn }, signal), open, change = fn => fn() } = {}) {
+  "changes.list", { scope: "turn", turn }, signal),
+  undo = (context, turn, revision) => createApplicationClient(
+    () => ({ project: context.projectId, session: context.sessionId })
+  ).call("changes.undo", { scope: "turn", turn, revision, confirm: true }),
+  open, change = fn => fn() } = {}) {
   const entries = new Map();
   let reading = 0;
   const waiting = [];
@@ -44,6 +48,62 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
     });
     return node;
   };
+  function renderUndo(entry, data, heading) {
+    const { root, context, item, controller } = entry;
+    const targets = data.files.filter(file => file.undoable);
+    if (!targets.length || targets.length !== data.undo_count) return;
+    const refresh = () => { if (!controller.signal.aborted) change(() => render(entry, data)); };
+    const note = text => root.append(element("div", { className: "turn-changes-note", text, attrs: { role: "status" } }));
+    if (data.undo_state === "done") {
+      note(uiMessage("turnChanges.restored", { count: targets.length }, "已撤销 {count} 个文件的修改。上方仍显示原始记录。"));
+      if (entry.cleanup) note(uiMessage("turnChanges.cleanup", {}, "部分备份仍在工作区，请检查 .mdo-undo-* 文件。"));
+      return;
+    }
+    if (data.undo_state === "blocked") {
+      note(uiMessage("turnChanges.blocked", {}, "撤销未能安全结束，请保留 .mdo-undo-* 备份并检查文件。"));
+      return;
+    }
+    if (data.undo_state !== "ready") return;
+    if (entry.pending) {
+      note(uiMessage("turnChanges.restoring", {}, "正在核对并恢复文件…"));
+      return;
+    }
+    if (entry.problem) note(entry.problem);
+    if (!entry.confirming) {
+      heading.append(button(uiMessage("turnChanges.undo", {}, "撤销本轮修改"), () => {
+        entry.confirming = true; entry.problem = null; refresh();
+      }));
+      return;
+    }
+    const box = element("div", { className: "turn-changes-undo" });
+    box.append(element("div", { text: uiMessage("turnChanges.verify", {}, "仅撤销下列文件。任一文件有后续改动，整批撤销将停止。") }));
+    const paths = element("ul");
+    for (const file of targets) paths.append(element("li", { text: file.status === "A"
+      ? uiMessage("turnChanges.remove", { path: file.path }, "删除新文件 {path}")
+      : uiMessage("turnChanges.restore", { path: file.path }, "还原 {path}") }));
+    box.append(paths);
+    const skipped = data.files.length - targets.length;
+    if (skipped) box.append(element("div", { text: uiMessage("turnChanges.skipped", { count: skipped }, "另有 {count} 个文件无法安全撤销，将保持不变。") }));
+    box.append(button(uiMessage("turnChanges.cancel", {}, "取消"), () => { entry.confirming = false; refresh(); }));
+    box.append(button(uiMessage("turnChanges.confirm", {}, "确认撤销"), async () => {
+      if (entry.pending || !entry.confirming || controller.signal.aborted) return;
+      entry.pending = true; entry.confirming = false; refresh();
+      try {
+        const result = await undo(context, item.turn, data.revision);
+        data.undo_state = result.undo_state;
+        entry.cleanup = result.cleanup_pending;
+      } catch (error) {
+        if (error.code === "turn_undo_blocked") data.undo_state = "blocked";
+        else entry.problem = error.code === "turn_undo_conflict"
+          ? uiMessage("turnChanges.conflict", {}, "文件已变化或被占用，本次未撤销。请先核对工作区。")
+          : error.code === "sdk_project_busy" ? uiMessage("turnChanges.busy", {}, "项目正在运行，请稍后重试。")
+          : uiMessage("turnChanges.undoFailed", {}, "未能确认撤销结果，请检查工作区并刷新记录。");
+      } finally {
+        entry.pending = false; refresh();
+      }
+    }));
+    root.append(box);
+  }
   function render(entry, data) {
     const { root, context, item } = entry; root.hidden = !data.files?.length;
     if (root.hidden) return;
@@ -73,6 +133,7 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
       list.append(row);
     }
     root.replaceChildren(heading, list);
+    renderUndo(entry, data, heading);
     if (data.partial) root.append(element("div", { className: "turn-changes-note",
       text: uiMessage("turnChanges.partial", {}, "部分文件未能完整记录，行数仅统计可比较的文件。") }));
     if (data.files.some(file => file.source === "workspace")) root.append(element("div", {

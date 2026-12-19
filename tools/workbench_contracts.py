@@ -28,6 +28,9 @@ def contracts(add):
     add('changes.branches','List local and remote comparison refs',{'repository':s},output={'type':'array'})
     add('changes.diff','Read a bounded page of diff rows with exact line identities and a comparison revision',
         {**comparison,'path':s,'revision':s,'offset':u,'limit':{'type':'integer','minimum':1,'maximum':2000}},('path',))
+    add('changes.undo','Restore confirmed direct edits in an immutable turn after checking every current file',
+        {'scope':{'type':'string','enum':['turn']},'turn':comparison['turn'],'revision':s,'confirm':b},
+        ('scope','turn','revision','confirm'))
     file_path={'path':s,'space':{'type':'string','enum':['workspace','native','home','application']}}
     add('files.directory','Read one directory page; revision detects changed pagination',
         {**file_path,'offset':u,'limit':{'type':'integer','minimum':1,'maximum':1024},'revision':s,'hidden':b},('path',))
