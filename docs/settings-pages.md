@@ -126,6 +126,10 @@ Agent 工具与 Skill 列表不再各自提供创作中心外链，提交作品�
 共享上限和[工具重复结果保护](long-task-recovery.md#重复工具结果与任务上限)仍会生效。
 修改设置会在下次启动或继续任务时应用。
 
+“任务 Token 上限”保存 `agent.max_task_tokens`，默认 2,000,000，范围 0–1,000,000,000。
+设为 0 只关闭 Token 限制，调用次数上限仍生效。主 Agent、子 Agent 和上下文压缩共用输入与
+输出额度。余额不足时，本轮暂停。调高上限再继续会保留之前已经计入的用量。
+
 ## 验证
 
 运行 `node --test tests/test_settings_pages.mjs tests/test_settings_autosave.mjs tests/test_settings_state.mjs tests/test_settings_resource_loading.mjs`，以及 `python -m unittest discover -s tests -p test_frontend_contract.py`。
