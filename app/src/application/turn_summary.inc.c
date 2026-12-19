@@ -210,11 +210,14 @@ static void TurnSummarize(const mdo_sdk_context_v1* C,MdoTurnCapture* T,xvalue* 
                 if (xrtRootStat(T->Root,Item->Path,false,&Current) &&
                     SdkGitStable(&Item->Before.Info,&Current)) continue;
             }
-            if (Item->Confirmed && !Item->Mixed && !Item->InFlight) {
+            if (Item->Confirmed && !Item->Mixed && !Item->InFlight &&
+                (Item->External || Item->EffectEpoch==T->EffectEpoch)) {
                 TurnDescribe(C,T,Item,&Item->After,Files);
             } else if (!Item->Direct || Item->Confirmed || T->Scanned) {
                 TurnFileVersion After={0};
                 TurnDirectRead(T,Item,&After,false);
+                /* A later command may also have changed this direct target. */
+                if (Item->Confirmed && !TurnSameVersion(&Item->After,&After)) Item->Mixed=true;
                 TurnDescribe(C,T,Item,&After,Files);
                 xrtFree(After.Text);
             }

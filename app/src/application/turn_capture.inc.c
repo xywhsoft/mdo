@@ -18,7 +18,7 @@ typedef struct TurnFileEntry {
     char* Path;
     char* External;
     TurnFileVersion Before, After;
-    uint32 InFlight, Edits;
+    uint32 InFlight, Edits, EffectEpoch;
     bool Direct, Seen, Confirmed, Mixed;
 } TurnFileEntry;
 
@@ -31,6 +31,7 @@ struct MdoTurnCapture {
     char *Workspace, *Home;
     xroot Root;
     bool Scanned, Incomplete, Partial;
+    uint32 EffectEpoch;
     uint64 Deadline;
     size_t SummaryBytes;
     TurnStore Store;
@@ -389,15 +390,23 @@ static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool Ex
         if (!Item) goto done;
         if (Outside) { Item->External=Full; Full=NULL; }
         TurnDirectRead(T,Item,&Item->Before,true);
+        if (!Outside && T->Scanned && !T->Incomplete && Item->Before.Info.Type==XFILE_TYPE_FILE) {
+            /* Created since the shell inventory. Its original state was absent. */
+            TurnDropText(T,&Item->Before);
+            Item->Mixed=true;
+        }
     } else {
         TurnFileVersion Current={0};
         TurnDirectRead(T,Item,&Current,false);
         if (Item->Confirmed) {
             if (!TurnSameVersion(&Item->After,&Current) || Current.Unknown ||
                 !Item->After.Hash[0]) Item->Mixed=true;
+        } else if (T->Scanned && !Outside && (Current.Unknown || !TurnSameVersion(&Item->Before,&Current))) {
+            /* A command or another writer got here first. Keep the original
+             * inventory for the net diff, but never reverse it as our edit. */
+            Item->Mixed=true;
         } else {
-            /* A shell scan or an earlier failed call is not the edit's
-             * preimage. Always read the live bytes before the first write. */
+            /* Upgrade a metadata-only baseline if the file is still unchanged. */
             TurnDropText(T,&Item->Before);
             Item->Before=Current;
             Current.Text=NULL;
@@ -411,6 +420,7 @@ static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool Ex
         xrtFree(Current.Text);
     }
     if (Item->InFlight++) Item->Mixed=true;
+    Item->EffectEpoch=T->EffectEpoch;
     Item->Direct=true;
 done:
     xrtFree(Full); xrtFree(Path); xrtValueRelease(Args);
@@ -425,9 +435,12 @@ void MdoTurnObserve(MdoTurnCapture* T, const xwork_hook_event* Event, bool Exter
             XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)))) return;
     xerror* Saved = xrtTakeError();
     if (Direct) TurnDirect(T,Event,External);
-    else if (!T->Scanned) {
-        T->Deadline=MdoDeadlineAfterUs(3000000);
-        TurnInventory(T,true);
+    else {
+        ++T->EffectEpoch;
+        if (!T->Scanned) {
+            T->Deadline=MdoDeadlineAfterUs(3000000);
+            TurnInventory(T,true);
+        }
     }
     xrtClearError();
     if (Saved) xrtSetErrorTake(Saved);

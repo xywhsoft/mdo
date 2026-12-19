@@ -102,6 +102,7 @@ def check(host, folder, stress):
         files = {f["path"]: f for f in first["files"]}
         assert set(files) == {"dirty.txt", "added.txt"}, (first, results)
         assert all(f["source"] == "tool" for f in files.values()), (files, results)
+        assert files["dirty.txt"]["edits"] == 2 and all(f.get("patch") for f in files.values())
         assert first["additions"] == 2 and first["deletions"] == 1
         assert not run(write("added.txt", "changed\n"), write("added.txt", "new\n"))["files"]
         assert not run(("read", dict(path="added.txt")))["files"]
@@ -112,6 +113,10 @@ def check(host, folder, stress):
         assert files.get("binary.dat", {}).get("binary"), (files, results)
         assert files["added.txt"]["status"] == "D" and files["added.txt"]["source"] == "workspace"
         assert files["unrelated.txt"]["source"] == "workspace"
+        assert files["dirty.txt"]["source"] == "workspace" and files["dirty.txt"]["mixed"]
+        review = api("POST", "/application/call", dict(method="changes.list",
+            params=dict(scope="turn", turn=mixed["turn"]), context=dict(project="plain", session=sid)))
+        assert not review.get("undo_count") and all(not f.get("undoable") for f in review["files"])
 
         def diff(review):
             response = api("POST", "/application/call", dict(method="changes.diff",
