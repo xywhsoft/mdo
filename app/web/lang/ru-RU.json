@@ -1473,6 +1473,8 @@
   "turnRecovery.calls": "Вызовы модели за ход: {used} / {limit}",
   "turnRecovery.tokens": "Токены за ход {used} / {limit}",
   "turnRecovery.extend_tokens": "Недостаточно токенов для следующего запроса. Увеличьте лимит в настройках и продолжите.",
+  "turnRecovery.continue_text": "Ответ достиг лимита вывода. Проверьте черновик и продолжите ответ.",
+  "turnRecovery.review_filter": "Провайдер отфильтровал ответ. Проверьте запрос перед повторной попыткой.",
   "turnRecovery.scheduled": "Следующая попытка в {time}",
   "turnRecovery.pause": "Приостановить повторы",
   "turnRecovery.unknown": "Результаты не подтверждены для {tools}. При продолжении они будут отмечены как неопределённые.",

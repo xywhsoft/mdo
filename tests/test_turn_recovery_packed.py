@@ -38,7 +38,11 @@ class Provider(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         prompts = [m['content'] for m in request['input'] if m.get('role') == 'user']
         key = prompts[-1] if isinstance(prompts[-1], str) else prompts[-1][0]['text']
-        assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
+        if len(prompts) == 2 and 'draft-marker' in str(prompts[-1]):
+            key = 'truncated'
+            assert str(prompts).count('draft-marker') == 1
+        else:
+            assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
         status = 200
@@ -47,7 +51,11 @@ class Provider(BaseHTTPRequestHandler):
         body = dict(id=f'resp-{key}-{n}', object='response', model='fixture-followup',
                     status='completed', output=output,
                     usage=dict(input_tokens=12, output_tokens=4, total_tokens=16))
-        if key in ('noop', 'mixed', 'loop'):
+        if key in ('truncated', 'filtered') and n == 1:
+            body.update(status='incomplete', incomplete_details=dict(
+                reason='content_filter' if key == 'filtered' else 'max_output_tokens'))
+            output[0]['content'][0]['text'] = 'draft-marker'
+        elif key in ('noop', 'mixed', 'loop'):
             write = key == 'noop' or (key == 'mixed' and n % 4 == 0)
             args = dict(path='same.txt')
             if write:
@@ -194,6 +202,22 @@ def change_limit(port, limit):
         dict(schema_version=1, patch=dict(agent=dict(max_task_model_calls=limit))), headers['etag'])
 
 
+def check_drafts(port):
+    for key, action in [('truncated', 'continue_text'), ('filtered', 'review_filter')]:
+        path = create(port)
+        run, _ = api(port, 'POST', path + '/runs', dict(prompt=key))
+        paused = terminal(port, run)
+        assert paused['recovery_action'] == action and paused['resume_required'], paused
+        assert Provider.calls[key] == 1 and not paused['turn_retry_at']
+        if key == 'truncated':
+            view, _ = api(port, 'GET', path + '/recovery')
+            run, _ = api(port, 'POST', path + '/resume',
+                         dict(recovery_token=view['recovery_token'], decisions=[]))
+            done = terminal(port, run)
+            assert done['turn_state'] == 'completed' and Provider.calls[key] == 2, done
+    print('PASS truncated draft continues once and filter requires review', flush=True)
+
+
 def check_repetition(port, home):
     change_limit(port, 18)
     (home / 'workspace' / 'same.txt').write_bytes(b'same')
@@ -337,6 +361,7 @@ def main():
                 assert short['turn_state'] == 'completed' and Provider.calls['short-retry'] == 2
                 print('PASS single dispatch with separate transport retry', flush=True)
                 check_tokens(port, home)
+                check_drafts(port)
                 check_repetition(port, home)
                 check_budget(port)
             finally:

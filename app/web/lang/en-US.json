@@ -1455,6 +1455,8 @@
   "turnRecovery.calls": "Model calls this turn {used} / {limit}",
   "turnRecovery.tokens": "Turn tokens {used} / {limit}",
   "turnRecovery.extend_tokens": "Too few tokens remain for the next request. Raise the task token limit in Settings to continue.",
+  "turnRecovery.continue_text": "The answer reached the output limit. Review the draft and continue when ready.",
+  "turnRecovery.review_filter": "The provider filtered the answer. Review the request before trying again.",
   "turnRecovery.scheduled": "Next automatic retry at {time}",
   "turnRecovery.pause": "Pause automatic retries",
   "turnRecovery.unknown": "Continuing will mark unconfirmed results for {tools} as uncertain.",

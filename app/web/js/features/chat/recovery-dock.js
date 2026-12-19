@@ -9,7 +9,7 @@ import { isTransientReadError } from "../../api/read-recovery.js";
 
 const actions = new Set(["check_account", "check_allowance", "check_request", "check_model",
   "check_storage", "repair_context", "retry_model", "reconcile", "extend_budget", "extend_tokens",
-  "review_limit", "revise_plan", "continue"]);
+  "review_limit", "revise_plan", "continue", "continue_text", "review_filter"]);
 
 export function turnRecoveryDetails(data) {
   const unknown = [...new Set((data?.items ?? []).filter(item => !item.tool_available ||

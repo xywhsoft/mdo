@@ -10907,3 +10907,22 @@ index ee30b41..f29b270 100644
      (void)xrtMutexDestroy(pRuntime->pLock);
      free(pRuntime);
  }
+diff --git a/lib/xllm/src/dialect_responses.c b/lib/xllm/src/dialect_responses.c
+index c49715c..289e565 100644
+--- a/lib/xllm/src/dialect_responses.c
++++ b/lib/xllm/src/dialect_responses.c
+@@ -783,6 +783,14 @@ static bool xllm__responses_decode_json(xllm_call *pCall, xstrview tBody)
+     if (bOk)
+     {
+         xstrview tStatus = xllm__json_text(pRoot, "status");
++        /* Match response.incomplete in the streaming decoder. Preserve
++         * the reason before the generic status hides length or filtering. */
++        if (tStatus.Size == 10u && memcmp(tStatus.Data, "incomplete", 10u) == 0)
++        {
++            xvalue *pDetails = xllm__json_get(pRoot, "incomplete_details");
++            xstrview tReason = xllm__json_text(pDetails, "reason");
++            tStatus = tReason.Size ? tReason : (xstrview){"max_output_tokens", 17u};
++        }
+         if (tStatus.Data && !xllm__assemble_finish(pCall, tStatus))
+         {
+             bOk = false;

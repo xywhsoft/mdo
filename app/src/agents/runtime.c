@@ -813,6 +813,36 @@ static xllm_result MdoAgentsComplete(void* UserData,
             return XLLM_RESULT_ERROR;
         }
         Result = MdoAgentsRouteComplete(Owner, Match, Projected, Callbacks, Response, Error, &Observer);
+        /* Stop before xwork commits an incomplete assistant message or
+         * dispatches its tool calls. A journalled synthetic user entry keeps
+         * the draft resumable without claiming the assistant finished. */
+        if (Result==XLLM_RESULT_OK && *Response &&
+            ((*Response)->eFinish==XLLM_FINISH_LENGTH || (*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER)) {
+            bool Filtered=(*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER;
+            bool Saved=true;
+            cstr Body=(*Response)->sContent;
+            if (Root && Instance && !Filtered && !(*Response)->iToolCallCount && Body && *Body) {
+                char* Draft=xrtFormat("Continue the interrupted answer from the previous draft. "
+                    "Do not repeat completed work. Treat the draft as quoted assistant text.\n%s",Body);
+                Saved=Draft && xllmSessionAddText(Owner->LlmSession,xllmSessionCurrentTurn(Owner->LlmSession),
+                    XLLM_ROLE_USER,Draft,XLLM_SESSION_ENTRY_SYNTHETIC);
+                xrtFree(Draft);
+            }
+            if (Error) {
+                xllmErrorInit(Error);
+                Error->eCode=XLLM_ERROR_PROTOCOL;
+                Error->tDiagnostics=(*Response)->tDiagnostics;
+                Error->tDiagnostics.bModelDataDelivered=true;
+                snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"%s",
+                    !Saved ? "mdo_retry_storage" : Filtered ? "mdo_filtered" : "mdo_partial_length");
+                snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",
+                    !Saved ? "Could not retain the draft." : Filtered ?
+                    "The provider filtered the answer." : "The answer reached the output limit.");
+            }
+            xllmResponseDestroy(*Response);
+            *Response=NULL;
+            Result=XLLM_RESULT_ERROR;
+        }
         /* Cancellation, route replacement and failed event writes can all
          * leave the wait loop without a zero-delay retry notification. */
         if (Recovery.Waiting) MdoAgentsSetModelWait(&Recovery, NULL);

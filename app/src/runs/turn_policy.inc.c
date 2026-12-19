@@ -31,6 +31,14 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
         MdoTurnDisposition(Turn, "paused", "continue", "deadline");
         return;
     }
+    if (!strcmp(Error->tModelError.sProviderCode, "mdo_partial_length")) {
+        MdoTurnDisposition(Turn, "paused", "continue_text", "output_limit");
+        return;
+    }
+    if (!strcmp(Error->tModelError.sProviderCode, "mdo_filtered")) {
+        MdoTurnDisposition(Turn, "review", "review_filter", "content_filter");
+        return;
+    }
     if (!strcmp(Error->tModelError.sProviderCode, "mdo_task_call_limit")) {
         MdoTurnDisposition(Turn, "paused", "extend_budget", "mdo_task_call_limit");
         return;

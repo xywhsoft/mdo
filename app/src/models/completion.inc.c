@@ -474,6 +474,8 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         if (Observer && Observer->EndAttempt)
             Observer->EndAttempt(Observer->UserData,*Response,&Error);
         if (Result == XLLM_RESULT_OK && Restartable &&
+            !(Observer && Observer->BeginAttempt && *Response &&
+              ((*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER || (*Response)->eFinish==XLLM_FINISH_LENGTH)) &&
             !MdoModelsUsableResponse(*Response)) {
             xllmErrorInit(&Error);
             Error.eCode = XLLM_ERROR_PROTOCOL;

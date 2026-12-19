@@ -1455,6 +1455,8 @@
   "turnRecovery.calls": "本轮已调用模型 {used} / {limit} 次",
   "turnRecovery.tokens": "本轮 Token 用量 {used} / {limit}",
   "turnRecovery.extend_tokens": "本轮剩余 Token 不足以发起下一次请求。请在设置中提高任务 Token 上限后继续。",
+  "turnRecovery.continue_text": "回答达到输出长度上限。请检查草稿，点击继续可接着生成。",
+  "turnRecovery.review_filter": "服务商过滤了这次回答。请先检查请求内容，再决定是否重试。",
   "turnRecovery.scheduled": "下次自动重试时间为 {time}",
   "turnRecovery.pause": "暂停自动重试",
   "turnRecovery.unknown": "未确认结果的工具有 {tools}。继续时会将其标记为结果不确定。",
