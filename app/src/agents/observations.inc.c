@@ -59,10 +59,54 @@ static char* MdoObservationPage(cstr Output)
     return xrtStrDupN(Output,(size_t)(Digits-Output));
 }
 
+/* Compare status and wait by the same task identity, independent of the
+ * request's timeout, ordering, and any/all mode. Only use IDs returned by
+ * the scoped tool, never unverified arguments from a model. */
+static bool MdoObservationTask(MdoObservationWindow* Window,const xvalue* Item,bool Waiting)
+{
+    uint64 Id=0;
+    bool Finished=false;
+    if (!MdoAgentConfigNumber(Item,"task_id",0,UINT64_MAX,&Id) || !Id ||
+        !xrtValueGetBool(MdoAgentConfigGet(Item,"finished"),&Finished)) return false;
+    char Key[32];
+    snprintf(Key,sizeof(Key),"%llu",(unsigned long long)Id);
+    char* State=xrtJsonStringify(Item,false,NULL);
+    if (!State) return false;
+    MdoObservationRecord(Window,"status",Key,State);
+    xrtFree(State);
+    if (Waiting && !Finished && Window->PendingCount<32) {
+        for (uint32 i=0;i<Window->PendingCount;i++) if (Window->Pending[i]==Id) return true;
+        Window->Pending[Window->PendingCount++]=Id;
+    }
+    return true;
+}
+
+static bool MdoObservationPoll(MdoObservationWindow* Window,bool Wait,cstr Output)
+{
+    xvalue* Report=xrtJsonParse(xrtStrView(Output));
+    bool Ok=false,Ready=false;
+    if (!Wait) Ok=MdoObservationTask(Window,Report,true);
+    else if (xrtValueGetBool(MdoAgentConfigGet(Report,"ready"),&Ready)) {
+        const xvalue* Tasks=MdoAgentConfigGet(Report,"tasks");
+        size_t N=xrtValueCount(Tasks);
+        Ok=N>0 && N<=32;
+        for (size_t i=0;Ok && i<N;++i)
+            Ok=MdoObservationTask(Window,xrtValueArrayGet(Tasks,i),!Ready);
+    }
+    xrtValueRelease(Report);
+    return Ok;
+}
+
 static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_event* Tool)
 {
-    if (!Tool || !Tool->bSuccess || !Tool->sToolName) return;
+    if (!Tool || !Tool->sToolName) return;
     cstr Name=Tool->sToolName;
+    bool Wait=!strcmp(Name,"wait"),Poll=Wait || !strcmp(Name,"status");
+    if (Tool->ePhase==XWORK_HOOK_BEFORE_TOOL) {
+        if (Poll && !Window->PollStarted) Window->PollStarted=MdoMonotonicUs();
+        return;
+    }
+    if (!Tool->bSuccess) return;
     bool Command=!strcmp(Name,"exec");
     if (!Command && (Tool->uEffects & (XWORK_TOOL_EFFECT_WORKSPACE_WRITE |
         XWORK_TOOL_EFFECT_PROCESS | XWORK_TOOL_EFFECT_AGENT_DELEGATION | XWORK_TOOL_EFFECT_SCHEDULE))) {
@@ -74,6 +118,11 @@ static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_eve
     cstr Args=Tool->sArgumentsJson ? Tool->sArgumentsJson : "{}";
     cstr Output=Tool->sOutput ? Tool->sOutput : "";
     xerror* Saved=xrtTakeError();
+    if (Poll && MdoObservationPoll(Window,Wait,Output)) {
+        xrtClearError();
+        if (Saved) xrtSetErrorTake(Saved);
+        return;
+    }
     xvalue* Fields=xrtJsonParse(xrtStrView(Args));
     if (Fields && !strcmp(Name,"read")) {
         /* Page position matters. A larger byte allowance that returns
@@ -96,15 +145,40 @@ static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_eve
 /* CONTEXT runs after xwork persists the entire ordered tool batch, before
  * compaction, request construction and the next model call. Never deny a
  * completed tool, invent a user message, or replay successful side effects. */
-static xwork_result MdoObservationBoundary(MdoObservationWindow* Window,xwork_error* Error)
+static xwork_result MdoObservationBoundary(MdoObservationWindow* Window,MdoAgentOwner* Owner,
+    const xwork_agent_extension_context* Native,xwork_error* Error)
 {
     if (Window->Action) {
         memset(Window,0,sizeof(*Window));
         return XWORK_RESULT_OK;
     }
+    uint32 Count=Window->PendingCount;
+    uint64 Started=Window->PollStarted;
+    Window->PendingCount=0;
+    Window->PollStarted=0;
     if (!Window->Observed) return XWORK_RESULT_OK;
     Window->Repeats=Window->Fresh ? 0 : Window->Repeats+1;
     Window->Observed=Window->Fresh=false;
+    if (Count && Window->Repeats) {
+        /* Wait outside callback/owner locks. Include time already spent in
+         * the tool, so a real blocking wait incurs no second sleep. */
+        uint64 Seconds=Window->Repeats>=7 ? 60 : 1u<<(Window->Repeats-1);
+        uint64 Until=(Started ? Started : MdoMonotonicUs())+Seconds*1000000u;
+        if (Native->uDeadline && Native->uDeadline<Until) Until=Native->uDeadline;
+        xwork_error WaitError;
+        xwork_result Result=xworkRuntimeWaitTasks(Owner->Runtime,Window->Pending,Count,
+            XWORK_TASK_WAIT_ANY,Until,Native->pCancel,NULL,&WaitError);
+        if (Result==XWORK_RESULT_CANCELLED) {
+            if (Error) *Error=WaitError;
+            return Result;
+        }
+        if (Native->uDeadline && MdoDeadlineExpired(Native->uDeadline)) {
+            MdoAgentsError(Error,XWORK_ERROR_TIMEOUT,"task deadline expired while waiting for progress");
+            return XWORK_RESULT_TIMEOUT;
+        }
+        if (Result==XWORK_RESULT_OK) Window->Repeats=0;
+        if (Result==XWORK_RESULT_TIMEOUT && Window->Repeats<12) return XWORK_RESULT_OK;
+    }
     if (Window->Repeats<MDO_REPEAT_LIMIT) return XWORK_RESULT_OK;
     MdoAgentsError(Error,XWORK_ERROR_LOOP_GUARD,
         "Repeated tool results without progress. Stopped before the next model call. "

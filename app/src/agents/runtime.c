@@ -69,6 +69,9 @@ typedef struct MdoObservation {
 typedef struct MdoObservationWindow {
     MdoObservation Items[MDO_OBSERVATIONS];
     uint32 Count,Next,Repeats;
+    uint64_t Pending[32];
+    uint32 PendingCount;
+    uint64 PollStarted;
     bool Observed,Fresh,Action;
 } MdoObservationWindow;
 

@@ -644,7 +644,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT){
-        xwork_result Progress=MdoObservationBoundary(&Instance->Observations,Error);
+        xwork_result Progress=MdoObservationBoundary(&Instance->Observations,Owner,Native,Error);
         if(Progress!=XWORK_RESULT_OK)return Progress;
         if(!MdoAgentsApplyPendingModel(Owner,Instance,Native->pSession,Error))return XWORK_RESULT_ERROR;
         /* Root creation/run preparation and CHILD configure the scope before
@@ -766,7 +766,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_AFTER_RESPONSE,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
     if(Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL || Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL){
         bool Before=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL;
-        if(!Before)MdoObservationTool(&Instance->Observations,Native->pToolEvent);
+        MdoObservationTool(&Instance->Observations,Native->pToolEvent);
         if(!Before && Native->pAgent==Owner->RootAgent && Native->pToolEvent &&
             !strcmp(Native->pToolEvent->sToolName,"load") && Native->pToolEvent->bSuccess)
             MdoAgentsRememberMcp(Owner,Native->pToolEvent);
