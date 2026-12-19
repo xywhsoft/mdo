@@ -19,10 +19,10 @@ def call(port,method,path,value=None,headers=None):
     return status,metadata,json.loads(raw)
 
 
-def save(port,value):
+def save(port,value,key='max_turns'):
     _,headers,_=call(port,'GET','/api/v1/settings')
     return call(port,'PATCH','/api/v1/settings/settings',
-        {'schema_version':1,'patch':{'agent':{'max_turns':value}}},{'If-Match':headers['etag']})
+        {'schema_version':1,'patch':{'agent':{key:value}}},{'If-Match':headers['etag']})
 
 
 def main():
@@ -48,6 +48,11 @@ def main():
             process=start(path,packed,home,env)
             _,boot=wait_bootstrap(process,port,path/'packed.log');assert boot['data']['ready'],boot
             _,_,doc=call(port,'GET','/api/v1/settings');assert doc['data']['agent']['max_turns']==0,doc
+            assert doc['data']['agent']['max_task_model_calls']==256,doc
+            for value in (1,4096,64):
+                assert save(port,value,'max_task_model_calls')[0]==200
+            for value in (0,-1,1.5,4097,True,'5',None):
+                assert save(port,value,'max_task_model_calls')[0] in (400,422),value
             assert 'No role-specific turn ceiling' in (home/'agents/default/agent.c').read_text(encoding='utf-8')
             assert '"max_turns":0' in (home/'subagents/general/agent.md').read_text(encoding='utf-8')
             for value in [0,1024,512]:
@@ -61,6 +66,7 @@ def main():
             _,_,doc=call(port,'GET','/api/v1/settings');assert doc['data']['agent']['max_turns']==512,doc
             stored=json.loads((home/'config/settings.json').read_text(encoding='utf-8'))
             assert stored['patch']['agent']['max_turns']==512
+            assert stored['patch']['agent']['max_task_model_calls']==64
             assert stored['patch']['agent']['memory'] is False
             status,_,doc=save(port,0);assert status==200,doc
             print('PASS zero default, builtin upgrade, valid/invalid settings, restart persistence and existing user preferences',flush=True)

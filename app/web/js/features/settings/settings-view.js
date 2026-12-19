@@ -34,6 +34,7 @@ export function settingsPatch(form) {
       memory: form.elements.memory.checked,
       schedules: form.elements.schedules.checked,
       max_turns: number(form, "max_turns"),
+      max_task_model_calls: number(form, "max_task_model_calls"),
       ...(form.elements.model_request_timeout_seconds ? {
         model_request_timeout_seconds: number(form, "model_request_timeout_seconds"),
       } : {}),
@@ -261,6 +262,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
     validateInstructions();
     form.elements.max_parallel_tools.value = settings.agent.max_parallel_tools;
     form.elements.max_turns.value = settings.agent.max_turns ?? 0;
+    form.elements.max_task_model_calls.value = settings.agent.max_task_model_calls ?? 256;
     if (form.elements.model_request_timeout_seconds)
       form.elements.model_request_timeout_seconds.value = settings.agent.model_request_timeout_seconds ?? 600;
     if (form.elements.recovery_retries) form.elements.recovery_retries.value = settings.agent.recovery_retries ?? 10;

@@ -166,6 +166,7 @@ typedef struct MdoAgentOwner {
     bool IndependentDelegation;
     uint32 ReadBatchWidth;
     uint32 MaxTurns; /* Pin the global ceiling for this run's entire roster. */
+    uint32 TaskCallLimit,TaskCalls;
     xwork_event_fn ExternalEvent;
     void* ExternalEventData;
     MdoAgentModelProgress* ModelProgress;
@@ -1570,6 +1571,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     xrtAtomic32Init(&Owner->Refs, 1u);
     xrtAtomic32Init(&Owner->StorageWait, MDO_AGENT_STORAGE_READY);
     Owner->MaxTurns = Settings.MaxTurns;
+    Owner->TaskCallLimit = Settings.MaxTaskModelCalls;
     Owner->Runtime = xworkRuntimeRef(Runtime);
     if ( Owner->Runtime == NULL ) goto fail;
     /* The callback owner, including retained runtime Agent references, outlives

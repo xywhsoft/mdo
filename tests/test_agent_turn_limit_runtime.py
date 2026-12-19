@@ -46,8 +46,8 @@ static xllm_result Model(void* Data,const xllm_request* Request,const xllm_strea
     }
     *Out=R;xllmErrorInit(Error);return XLLM_RESULT_OK;
 }
-static void Run(unsigned Global,unsigned Target,bool Delegate,const char* Role,unsigned ExpectedRoot,unsigned ExpectedChild,xwork_result Expected){
-    char Document[256];snprintf(Document,sizeof(Document),"{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":%u,\"memory\":false,\"web_search\":false}}}",Global);
+static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* Role,unsigned ExpectedRoot,unsigned ExpectedChild,xwork_result Expected,unsigned Budget){
+    char Document[256];snprintf(Document,sizeof(Document),"{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":%u,\"max_task_model_calls\":%u,\"memory\":false,\"web_search\":false}}}",Global,Budget);
     CHECK(MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(Document)));
     MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
     CHECK(MdoConfigGetAgentSettings(&Settings)&&Settings.MaxTurns==Global);
@@ -77,17 +77,21 @@ static void Run(unsigned Global,unsigned Target,bool Delegate,const char* Role,u
     printf("CASE global=%u target=%u delegate=%u role=%s status=%u root=%u child=%u error=%s\n",Global,Target,Delegate,Role,(unsigned)Status,S.Root,S.Child,E.sMessage);fflush(stdout);
     CHECK(Status==Expected);CHECK(S.Root==ExpectedRoot);CHECK(S.Child==ExpectedChild);
     if(Delegate){
-        bool Completes=Target!=24&&(!Global||Target<=Global);
+        bool Completes=Target!=24&&Target<Budget&&(!Global||Target<=Global);
         if(Completes)CHECK(S.ChildDone&&S.ChildSuccess);
         else CHECK(!S.ChildSuccess); /* A limited child can end with ERROR rather than AGENT_DONE. */
     }
-    if(Expected==XWORK_RESULT_LIMIT)CHECK(E.eCode==XWORK_ERROR_LOOP_GUARD&&strstr(E.sMessage,Target==24?"without progress":"agent-turn limit"));
+    if(Expected==XWORK_RESULT_LIMIT){
+        if(ExpectedRoot+ExpectedChild==Budget)CHECK(E.eCode==XWORK_ERROR_LIMIT&&strstr(E.sMessage,"Shared task"));
+        else CHECK(E.eCode==XWORK_ERROR_LOOP_GUARD&&strstr(E.sMessage,Target==24?"without progress":"agent-turn limit"));
+    }
     xworkRunResultUnit(&Result);MdoAgentRunDestroy(Active);MdoAgentSessionRelease(Session);xrtFree(Workspace);
 }
+#define Run(a,b,c,d,e,f,g) RunBudget(a,b,c,d,e,f,g,256)
 void ServiceInit(XS_HostInfo* Host){
     CHECK(MdoBootstrapInit(Host));if(!MdoBootstrapRuntime()){printf("turn_failed=%u\nprobe_done=1\n",Failed);fflush(stdout);return;}
     MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
-    CHECK(MdoConfigGetAgentSettings(&Settings)&&Settings.MaxTurns==0);
+    CHECK(MdoConfigGetAgentSettings(&Settings)&&Settings.MaxTurns==0&&Settings.MaxTaskModelCalls==256);
     CHECK(MdoAgentEffectiveTurnLimit(0,0)==0&&MdoAgentEffectiveTurnLimit(0,3)==3&&MdoAgentEffectiveTurnLimit(2,0)==2&&MdoAgentEffectiveTurnLimit(7,3)==3);
     MdoAgentFile File;char Error[1024]={0};
     CHECK(MdoAgentFileParse("unlimited","{\"schema\":\"mdo.agent.v1\",\"name\":\"Unlimited\",\"prompt\":\"Do the task\",\"runtime\":{\"max_turns\":0}}",true,&File,Error,sizeof(Error)));
@@ -99,6 +103,9 @@ void ServiceInit(XS_HostInfo* Host){
     Run(0,24,true,"mdo.default",2,9,XWORK_RESULT_OK);
     Run(2,4,true,"mdo.default",2,2,XWORK_RESULT_OK);
     Run(0,5,false,"agent.limited",3,0,XWORK_RESULT_LIMIT);
+    RunBudget(0,8,true,"mdo.default",1,4,XWORK_RESULT_LIMIT,5);
+    RunBudget(0,4,true,"mdo.default",2,4,XWORK_RESULT_OK,6);
+    RunBudget(0,8,false,"mdo.default",3,0,XWORK_RESULT_LIMIT,3);
     printf("turn_failed=%u\nprobe_done=1\n",Failed);fflush(stdout);
 }
 '''

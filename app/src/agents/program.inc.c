@@ -562,6 +562,27 @@ static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instan
 static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
 {
     MdoAgentOwner* Owner=Data;
+    /* Every descendant inherits the same owner, including runtime-only
+     * roles. Reserve on dispatch so request rebuilding is free, compaction
+     * counts, and parallel children cannot race through the last slot. */
+    if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN && Native->pAgent==Owner->RootAgent){
+        xrtMutexLock(Owner->InstanceLock);
+        Owner->TaskCalls=0;
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
+    if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT ||
+       Native->ePhase==XWORK_AGENT_EXTENSION_REQUEST ||
+       Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH){
+        xrtMutexLock(Owner->InstanceLock);
+        bool Available=Owner->TaskCalls<Owner->TaskCallLimit;
+        if(Available && Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH)++Owner->TaskCalls;
+        xrtMutexUnlock(Owner->InstanceLock);
+        if(!Available){
+            MdoAgentsError(Error,XWORK_ERROR_LIMIT,
+                "Shared task model-call limit reached across the main agent and subagents. Review progress before continuing.");
+            return XWORK_RESULT_LIMIT;
+        }
+    }
     if (Owner->GoalToolInstalled && (Native->ePhase == XWORK_AGENT_EXTENSION_REQUEST ||
         Native->ePhase == XWORK_AGENT_EXTENSION_MODEL_DISPATCH)) {
         xrtMutexLock(Owner->InstanceLock);

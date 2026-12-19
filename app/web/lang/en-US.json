@@ -3697,6 +3697,8 @@
   "timeline.historyTextLimited": "This content exceeds the per-section display limit and is shown in parts. Other records are preserved.",
   "timeline.historySectionLimited": "This section exceeds the display limit. Readable content has been retained.",
   "timeline.historySectionUnreadable": "Some records here cannot be displayed. The rest of the conversation is unaffected.",
+  "settings.taskCalls": "Total model calls per task",
+  "settings.taskCallsDescription": "The main agent and all subagents share this limit, including calls to compact context. Defaults to 256 (1–4096). Starting or resuming a task resets the count.",
   "settings.maxTurns": "Execution turn limit",
   "settings.maxTurnsDescription": "Maximum model turns per Agent run. 0 means unlimited. A lower role-specific limit still applies. Changes apply when starting or continuing a task.",
   "extensionTrust.required": "Please select the trust confirmation after reviewing the operations, authors and extension contents.",

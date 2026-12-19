@@ -44,6 +44,7 @@ typedef struct MdoConfigAgentSettings {
     char ReplyLanguage[129];     /* Empty follows the latest user message. */
     uint32 MaxTurns;             /* Per run, zero means unlimited. */
     uint32 ModelRequestTimeoutSeconds;
+    uint32 MaxTaskModelCalls;    /* Shared by the root and all descendants. */
 } MdoConfigAgentSettings;
 
 typedef struct MdoConfigPowerSettings {

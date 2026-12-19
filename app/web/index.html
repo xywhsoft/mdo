@@ -502,6 +502,10 @@
                   <input id="setting-max-turns" name="max_turns" type="number" min="0" max="1024" step="1" required aria-describedby="setting-max-turns-description">
                 </div>
                 <div class="setting-row">
+                  <div><label for="setting-task-calls" data-i18n="settings.taskCalls">任务总调用上限</label><p id="setting-task-calls-description" data-i18n="settings.taskCallsDescription">主 Agent 与所有子 Agent 共用的模型调用次数，包含上下文压缩。默认 256 次，范围 1–4096。启动或继续任务时重新计数。</p></div>
+                  <input id="setting-task-calls" name="max_task_model_calls" type="number" min="1" max="4096" step="1" required aria-describedby="setting-task-calls-description">
+                </div>
+                <div class="setting-row">
                   <div><label for="setting-model-request-timeout" data-i18n="settings.modelRequestTimeout">模型单次请求超时（秒）</label><p id="setting-model-request-timeout-description" data-i18n="settings.modelRequestTimeoutDescription">适用于墨斗线上模型和本地托管模型，默认 600 秒。从下一次请求起生效。</p></div>
                   <input id="setting-model-request-timeout" name="model_request_timeout_seconds" type="number" min="1" max="4294967" step="1" required aria-describedby="setting-model-request-timeout-description">
                 </div>
