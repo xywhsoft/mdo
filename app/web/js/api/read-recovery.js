@@ -18,5 +18,10 @@ export function needsRecoveryCard(state, projectId, sessionId, continuing = fals
   if (!sessionId || continuing) return false;
   const data = state?.data;
   if (data?.session_id && (data.project_id !== projectId || data.session_id !== sessionId)) return false;
+  if (state?.status === "ready" && data?.resume_required && !data.continue_pending &&
+      !data.unavailable && data.project_id === projectId && data.session_id === sessionId) {
+    return !!data.recovery_action && data.recovery_action !== "none" &&
+      (!data.user_stopped || data.items?.some(item => !item.automatic_retry_safe));
+  }
   return state?.status === "error" && !isTransientReadError(state.error);
 }

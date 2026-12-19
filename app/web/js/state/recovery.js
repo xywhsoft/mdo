@@ -68,6 +68,14 @@ export function loadRecovery({ retry = false } = {}) {
   }, { background: !retry });
 }
 
+export async function pauseTurnRetry(data) {
+  const project = resourceId(data.project_id, "project");
+  const session = resourceId(data.session_id, "session");
+  const attempt = resourceId(data.turn_run_id, "turn_run_id");
+  return withSessionRuntime(project, session, () => api.post(
+    `/projects/${project}/sessions/${session}/recovery/pause`, { turn_run_id: attempt }));
+}
+
 export async function resumeRecovery(data, choices, options = {}) {
   const project = resourceId(data?.project_id, "project");
   const session = resourceId(data?.session_id, "session");
