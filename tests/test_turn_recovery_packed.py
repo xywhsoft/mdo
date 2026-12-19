@@ -99,6 +99,23 @@ def audit(port, home):
         assert view['turn_id'] == first['id'] and view['turn_calls'] == 1, view
         assert view['recovery_action'] == action, view
         assert bool(view['turn_retry_at']) == (key == 'gateway'), view
+        if key == 'balance':
+            # Simulate an unreadable sidecar without touching the journal.
+            checkpoint = home / 'sessions' / 'default' / first['session_id'] / 'turn-recovery.json'
+            original = checkpoint.read_bytes()
+            try:
+                checkpoint.write_bytes(b'{')
+                damaged, _ = api(port, 'GET', path + '/recovery')
+                assert damaged['resume_required'] and not damaged['automatic_resume'], damaged
+                assert damaged['recovery_action'] == 'check_storage', damaged
+                assert damaged['recovery_token'] == view['recovery_token'], damaged
+                status, _, _ = request(port, 'POST', path + '/resume',
+                    headers={'Content-Type': 'application/json'},
+                    body=json.dumps(dict(recovery_token=view['recovery_token'], decisions=[])).encode())
+                assert status == 500 and Provider.calls[key] == 1, (status, Provider.calls)
+            finally:
+                checkpoint.write_bytes(original)
+            print('PASS unreadable checkpoint preserves history and blocks unmetered retries', flush=True)
         resumed, _ = api(port, 'POST', path + '/resume',
                          dict(turn_run_id=view['turn_run_id'], recovery_token=view['recovery_token'], decisions=[]))
         done = terminal(port, resumed)

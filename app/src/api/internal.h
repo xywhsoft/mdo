@@ -337,6 +337,7 @@ typedef struct MdoRecoveryView {
     xwork_recovery_snapshot* Snapshot;
     MdoTurnRecovery Turn;
     uint64 LastSequence;
+    bool CheckpointUnavailable;
     bool Required;
     bool Interrupted;
     bool UserStopped;
