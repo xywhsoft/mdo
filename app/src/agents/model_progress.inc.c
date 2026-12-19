@@ -89,6 +89,20 @@ static void MdoAgentsProgressSnapshot(MdoAgentOwner* Owner, MdoAgentModelProgres
     xrtMutexUnlock(Owner->RouteLock);
 }
 
+static bool MdoAgentsReserveRetry(void* Data)
+{
+    MdoAgentRouteRecovery* Recovery = Data;
+    MdoAgentOwner* Owner = Recovery->Owner;
+    bool Saved = true;
+    xrtMutexLock(Owner->InstanceLock);
+    if (Owner->SaveTurn) {
+        if (Owner->Turn.Retries != UINT32_MAX) ++Owner->Turn.Retries;
+        Saved = Owner->SaveTurn(Owner->ProductProject, Owner->ProductSession, &Owner->Turn);
+    }
+    xrtMutexUnlock(Owner->InstanceLock);
+    return Saved;
+}
+
 static bool MdoAgentsRetryProgress(void* User, const xllm_error* Error, const char* WaitKind,
     uint32 NextAttempt, uint32 DelayMs)
 {

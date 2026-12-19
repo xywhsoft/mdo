@@ -134,7 +134,7 @@ typedef struct MdoAgentRunInfo {
     xwork_run_info Run;
     MdoAgentStorageWait StorageWait;
     const char* ModelWait; /* Static wait classification for the root call, or NULL. */
-    uint32 TurnCalls, TurnCallLimit;
+    uint32 TurnCalls, TurnCallLimit, TurnRetries;
 } MdoAgentRunInfo;
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options);

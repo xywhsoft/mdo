@@ -604,6 +604,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
                 g_MdoRuns.Observer(g_MdoRuns.ObserverData);
         }
         Entry->Info.Turn.Calls = AgentInfo.TurnCalls;
+        Entry->Info.Turn.Retries = AgentInfo.TurnRetries;
         Entry->Info.Turn.Limit = AgentInfo.TurnCallLimit;
         Entry->Info.Result = AgentInfo.Run.eResult;
         snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);

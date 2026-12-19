@@ -50,6 +50,9 @@ class Provider(BaseHTTPRequestHandler):
         elif key == 'restart' and n == 2:
             status = 502
             body = dict(error=dict(code='upstream_configuration_error', message='fixture gateway'))
+        elif key == 'short-retry' and n == 1:
+            status = 503
+            body = dict(error=dict(code='server_error', message='transient error'))
         elif key == 'metered' and n < 3:
             status = 402
             body = dict(error=dict(code='insufficient_balance', message='low balance'))
@@ -201,6 +204,11 @@ def main():
                 print('PASS restart after write: no duplicate effect or user message', flush=True)
                 check_timer(port)
                 audit(port, home)
+                short, _ = api(port, 'POST', create(port) + '/runs', dict(prompt='short-retry'))
+                short = terminal(port, short)
+                assert short['turn_calls'] == 1 and short['turn_retries'] == 1, short
+                assert short['turn_state'] == 'completed' and Provider.calls['short-retry'] == 2
+                print('PASS single dispatch with separate transport retry', flush=True)
                 check_budget(port)
             finally:
                 stop(process)

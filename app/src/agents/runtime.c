@@ -655,6 +655,7 @@ static xllm_result MdoAgentsComplete(void* UserData,
     xrtMutexUnlock(Owner->InstanceLock);
     MdoModelRetryObserver Observer = {.Notify = MdoAgentsRetryProgress, .UserData = &Recovery,
         .WaitForRecovery = RetainRecovery && (Root || Request->pCancel || Request->uDeadline != MDO_DEADLINE_NEVER),
+        .ReserveRetry = MdoAgentsReserveRetry,
         .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
     Recovery.TrackWait = Observer.WaitForRecovery && Root;
     if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)
@@ -2734,6 +2735,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->StorageWait = (MdoAgentStorageWait)xrtAtomic32Load(&Owner->StorageWait, XMEMORY_ACQUIRE);
     xrtMutexLock(Owner->InstanceLock);
     Info->TurnCalls = Owner->TaskCalls;
+    Info->TurnRetries = Owner->Turn.Retries;
     Info->TurnCallLimit = Owner->TaskCallLimit;
     Info->ModelWait = Owner->ModelWait;
     if (Owner->LiveRoute) {

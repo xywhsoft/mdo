@@ -12,6 +12,7 @@ typedef struct MdoTurnRecovery {
     char Action[32];
     char Reason[64];
     uint32 Calls;
+    uint32 Retries; /* reserved transport retries, excluding the first attempt */
     uint32 Limit;
     uint32 Resumes;
     uint32 Automatic;
@@ -24,4 +25,5 @@ typedef bool (*MdoTurnSaveFn)(cstr Project, cstr Session, const MdoTurnRecovery*
 bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn);
 bool MdoTurnScheduled(const MdoTurnRecovery* Turn);
 bool MdoTurnPause(cstr Project, cstr Session, cstr Attempt);
+void MdoTurnAbandoned(cstr Project, cstr Session, uint64 Sequence);
 #endif

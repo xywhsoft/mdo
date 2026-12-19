@@ -591,6 +591,7 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
         Data = xrtValueObject();
         if ( Data == NULL ||
              !MdoApiValueSetString(Data, "id", Info.Id) ||
+             !MdoApiTurnFields(Data, &Info.Turn) ||
              !MdoApiValueSetString(Data, "project_id", Info.ProjectId) ||
              !MdoApiValueSetString(Data, "session_id", Info.SessionId) ||
              !MdoApiValueSetString(Data, "state", "running") ||
@@ -658,6 +659,7 @@ bool MdoApiSessionAbandonRoute(MdoApiContext* Context)
         "recovery_state_conflict");
     Ok = MdoSessionFinishInterrupted(Session, Revision, Sequence,
         &FinishedSequence, &Error);
+    if (Ok) MdoTurnAbandoned(Project, SessionId, Sequence);
     memset(&Info, 0, sizeof(Info));
     Info.Size = sizeof(Info);
     if ( Ok ) Ok = MdoSessionGetInfo(Session, &Info);

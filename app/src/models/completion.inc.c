@@ -73,6 +73,7 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (Error->eCode == XLLM_ERROR_TIMEOUT) return "timeout";
     if (Error->eCode == XLLM_ERROR_OUTPUT_LIMIT) return "output_limit";
     if (MdoModelsCode(Error, "empty_response")) return "empty_response";
+    if (MdoModelsCode(Error, "mdo_retry_storage")) return "mdo_retry_storage";
     if(!strncmp(Error->sProviderCode,"waiting_",8))return Error->sProviderCode;
     size_t Profile = MdoModelsProfileErrorIndex(Error);
     if (Profile != SIZE_MAX) return MdoModelsProfileErrors[Profile].Kind;
@@ -222,6 +223,7 @@ static bool MdoModelsStream(void* Data, const xllm_event* Event)
  * The caller still has to prove delivery, identity and side-effect safety. */
 cstr MdoModelRecoveryAction(cstr Kind)
 {
+    if (!strcmp(Kind, "mdo_retry_storage")) return "check_storage";
     if (!strcmp(Kind, "request_pending")) return "check_request";
     if (!strcmp(Kind, "insufficient_balance") || !strcmp(Kind, "quota_exceeded") ||
         !strcmp(Kind, "daily_token_limit") || !strcmp(Kind, "daily_spending_limit") ||
@@ -452,6 +454,15 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         if (Result != XLLM_RESULT_OK) { Retryable = false; break; }
         if (Retain && Route) MdoModelsRouteStamp(Route, AttemptRoute);
         if (Account) g_MdoModelsOnline.RecoveryFacts(Model, &Before);
+        if (AttemptsMade && Observer && Observer->ReserveRetry &&
+            !Observer->ReserveRetry(Observer->UserData)) {
+            xllmErrorInit(&Error);
+            Error.eCode = XLLM_ERROR_HOOK;
+            snprintf(Error.sProviderCode, sizeof(Error.sProviderCode), "mdo_retry_storage");
+            Result = XLLM_RESULT_ERROR;
+            Retryable = false;
+            break;
+        }
         if (AttemptsMade != UINT32_MAX) ++AttemptsMade;
         xllmErrorInit(&Error);
         Result = Complete ? Complete(Data, &Client, &AttemptRequest,
@@ -569,8 +580,10 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             (!strcmp(Kind, "service_unavailable") || MdoModelsRateLimited(Kind))) break;
         /* Permanent malformed responses or generic 403s must not keep
          * producing paid requests at every low-frequency wake forever. */
-        if (Deferred && Exhausted && (RetryForbidden || !strcmp(Kind, "invalid_response") ||
-            !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT)) break;
+        if (Observer && Observer->DeferRejected && Exhausted && !ExternalWait &&
+            (RetryForbidden || !strcmp(Kind, "invalid_response") ||
+             !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
+             Error.tDiagnostics.bModelDataDelivered || xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) break;
         /* A failed draft can be regenerated without executing its tools. Keep
          * retrying it at the retained-run interval after short retries expire. */
         bool RetryResponse = Restartable && Retryable &&

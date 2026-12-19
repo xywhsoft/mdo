@@ -87,6 +87,7 @@ typedef struct MdoModelRetryObserver {
     bool (*ReplaceRequest)(void*); /* Leave recovery so the caller can select a new route. */
     bool DeferRejected; /* durable interactive turn, no hard deadline */
     bool RetryFromTimer; /* don't repeat the original burst of retries */
+    bool (*ReserveRetry)(void*);
 } MdoModelRetryObserver;
 
 typedef struct MdoModelClientOptions {

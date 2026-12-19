@@ -47,6 +47,7 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
     if (!Read) return false;
     xvalue* Data = xrtJsonParse(xrtStrViewN(Bytes, (size_t)Info.Size));
     uint64 Version, Calls, Limit, Resumes, Automatic;
+    uint64 Retries = 0;
     bool Ok = Data && MdoTurnNumber(Data, "version", &Version) && Version == 1u &&
         MdoTurnText(Data, "id", Turn->Id, sizeof(Turn->Id)) &&
         MdoTurnText(Data, "run", Turn->Attempt, sizeof(Turn->Attempt)) &&
@@ -54,6 +55,8 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
         MdoTurnText(Data, "action", Turn->Action, sizeof(Turn->Action)) &&
         MdoTurnText(Data, "reason", Turn->Reason, sizeof(Turn->Reason)) &&
         MdoTurnNumber(Data, "calls", &Calls) && Calls <= UINT32_MAX &&
+        (!xrtValueObjectGet(Data, XRT_STR_LITERAL("retries")) ||
+            (MdoTurnNumber(Data, "retries", &Retries) && Retries <= UINT32_MAX)) &&
         MdoTurnNumber(Data, "limit", &Limit) && Limit <= UINT32_MAX &&
         MdoTurnNumber(Data, "resumes", &Resumes) && Resumes < UINT32_MAX &&
         MdoTurnNumber(Data, "automatic", &Automatic) && Automatic <= Resumes &&
@@ -67,6 +70,7 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
         return false;
     }
     Turn->Calls = (uint32)Calls;
+    Turn->Retries = (uint32)Retries;
     Turn->Limit = (uint32)Limit;
     Turn->Resumes = (uint32)Resumes;
     Turn->Automatic = (uint32)Automatic;
@@ -86,12 +90,25 @@ static bool MdoTurnSave(cstr Project, cstr Session, const MdoTurnRecovery* Turn)
     int Size = snprintf(Buffer, sizeof(Buffer),
         "{\"version\":1,\"id\":\"%s\",\"run\":\"%s\",\"state\":\"%s\","
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
-        "\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"guard\":\"%s\"}\n",
+        "\"retries\":%u,\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"guard\":\"%s\"}\n",
         Turn->Id, Turn->Attempt, Turn->State, Turn->Action, Turn->Reason,
-        Turn->Calls, Turn->Limit, Turn->Resumes, Turn->Automatic,
+        Turn->Calls, Turn->Limit, Turn->Retries, Turn->Resumes, Turn->Automatic,
         (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, Turn->Guard);
     return Size > 0 && (size_t)Size < sizeof(Buffer) &&
         MdoHomeAtomicWrite(Path, Buffer, (size_t)Size, false);
+}
+
+/* Called under the exclusive session reservation, only after the journal
+ * has committed an explicit abandon. A stale timer also fails the token check. */
+void MdoTurnAbandoned(cstr Project, cstr Session, uint64 Sequence)
+{
+    MdoTurnRecovery Turn;
+    if (MdoTurnRead(Project, Session, &Turn) && Turn.Id[0] &&
+        (!Turn.Sequence || Turn.Sequence == Sequence)) {
+        MdoTurnDisposition(&Turn, "abandoned", "none", "user_abandoned");
+        (void)MdoTurnSave(Project, Session, &Turn);
+    }
+    xrtClearError();
 }
 
 /* Only a completed rejection with an empty pending-call set can leave
@@ -143,10 +160,14 @@ static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
         MdoSessionEventSnapshot* Events = MdoSessionConversationPage(Info->ProjectId, Info->Id,
             0u, 0u, NULL, 1u, &Page, &Error);
         char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
-        if (Events && Page.StableEpoch &&
+        char Initial[65];
+        if (Events && Page.StableEpoch && MdoTurnGuard(Agent, "admission", Initial) &&
+            !strcmp(Turn->Guard, Initial) &&
             MdoAgentRecoverySnapshotToken(Snapshot, true, Turn->Sequence, Page.Epoch, Token) &&
             MdoTurnGuard(Agent, Token, Turn->Guard)) {
             uint64 Delay = 15000u << (2u * Turn->Automatic);
+            /* Spread simultaneous reconnects without weakening Retry-After. */
+            Delay += ((uint64)(uint8)Turn->Guard[0] * 31u + (uint8)Turn->Guard[1]) % 1500u;
             if (Delay < Model->tDiagnostics.uRetryAfterMs) Delay = Model->tDiagnostics.uRetryAfterMs;
             Turn->RetryAt = (uint64)MdoUtcUs() + Delay * 1000u;
         }
@@ -194,6 +215,7 @@ static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunSt
     snprintf(Turn->Attempt, sizeof(Turn->Attempt), "%s", Run->Id);
     Turn->Sequence = 0u;
     Turn->Guard[0] = 0;
+    if (!MdoTurnGuard(Agent, "admission", Turn->Guard)) xrtClearError();
     MdoTurnDisposition(Turn, "running", "none", "none");
     return true;
 }

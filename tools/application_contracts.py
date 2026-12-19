@@ -235,7 +235,7 @@ RESULT['RunContinueRoute'] = 'Run'
 DEFS['Run']['properties'].update(fields('finishing:b resume_required:b user_stopped:b continue_pending:b continue_blocked:b continue_revision:u'))
 DEFS['Recovery']['properties'].update(fields('continue_pending:b'))
 for name in ('Run', 'Recovery'):
-    DEFS[name]['properties'].update(fields('turn_id:s turn_run_id:s turn_state:s recovery_action:s recovery_reason:s turn_calls:u turn_call_limit:u turn_resumes:u turn_auto_resumes:u turn_retry_at:u'))
+    DEFS[name]['properties'].update(fields('turn_id:s turn_run_id:s turn_state:s recovery_action:s recovery_reason:s turn_calls:u turn_retries:u turn_call_limit:u turn_resumes:u turn_auto_resumes:u turn_retry_at:u'))
 BODY['SessionPauseRecoveryRoute']='PauseRecovery'
 DEFS['PauseRecoveryInput']=document('turn_run_id:s', ('turn_run_id',), True)
 DEFS['PauseRecoveryResult']={'type':'boolean'}
