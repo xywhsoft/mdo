@@ -25,7 +25,7 @@ from test_packed_home_lease import (
 ARTIFACT = "artifacts/run-00000000000000000001/00000000000000000001-packed.txt"
 
 
-def download(port: int, path: str, home: Path) -> dict[str, bytes]:
+def download(port: int, path: str, home: Path, *, large_attachment=True) -> dict[str, bytes]:
     # A fully received response can precede the executor's final slot release.
     # Retry only that documented busy result; other errors fail immediately.
     deadline = time.monotonic() + 3
@@ -35,7 +35,7 @@ def download(port: int, path: str, home: Path) -> dict[str, bytes]:
             break
         assert time.monotonic() < deadline, (status, data)
         time.sleep(0.01)
-    assert status == 200 and len(data) > 1024 * 1024, (status, data[:1024])
+    assert status == 200 and (not large_attachment or len(data) > 1024 * 1024), (status, data[:1024])
     assert headers["content-length"] == str(len(data))
     assert headers["content-type"] == "application/json; charset=utf-8"
     assert headers["connection"] == "close"
@@ -92,7 +92,8 @@ def download(port: int, path: str, home: Path) -> dict[str, bytes]:
     facts = result["result"]
     assert facts["file_count"] == len(files) and facts["total_bytes"] == sum(map(len, files.values()))
     assert facts["session_id"] == json.loads(files["meta.json"])["id"]
-    assert facts["image_attachments"] == 1 and facts["rgba_bytes"] == 768 * 1024 * 4
+    if large_attachment:
+        assert facts["image_attachments"] == 1 and facts["rgba_bytes"] == 768 * 1024 * 4
     assert not facts["legacy_partial"] and facts["unverified_images"] == 0
     status, repeated = request(port, "POST", upload_path + "/preview")
     assert status == 200 and repeated["data"]["id"] == accepted["data"]["id"]

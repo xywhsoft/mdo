@@ -204,6 +204,7 @@ def check(packed, previous=None, report=None):
     Model.entered.clear()
     Model.release.clear()
     Model.parent_finishing.clear()
+    Model.report_ready.clear()
     evidence = {}
     copies = []
     process = None
@@ -381,7 +382,16 @@ def check(packed, previous=None, report=None):
             if copy.exists():
                 release_packed_copies(copy)
         if passed and base.resolve().parent == scratch.resolve() and base.name.startswith('general-subagent-'):
-            shutil.rmtree(base)
+            # Windows can retain the redirected log briefly after process exit.
+            until = time.monotonic() + 5
+            while True:
+                try:
+                    shutil.rmtree(base)
+                    break
+                except PermissionError:
+                    if os.name != 'nt' or time.monotonic() >= until:
+                        raise
+                    time.sleep(.1)
         elif not passed:
             print('Failure fixture preserved:', base, flush=True)
     if report:

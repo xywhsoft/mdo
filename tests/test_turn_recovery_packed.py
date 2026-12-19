@@ -45,6 +45,8 @@ class Provider(BaseHTTPRequestHandler):
             assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
+        if key == 'truncated' and n == 2:
+            assert len(prompts) == 2 and str(prompts).count('draft-marker') == 1, prompts
         status = 200
         output = [dict(type='message', role='assistant',
                        content=[dict(type='output_text', text='OK-' + key)])]
@@ -318,6 +320,9 @@ def check_tokens(port, home):
     assert done['turn_state'] == 'completed' and done['turn_tokens'] == 100016, done
     assert done['turn_calls'] == 2 and (home / 'workspace' / 'budget.txt').read_text() == 'x'
     exported = backup_turn(port, path)
+    from test_packed_backup_download import download
+    files = download(port, path, home, large_attachment=False)
+    assert json.loads(files['turn-recovery.json']) == exported
     assert exported['state'] == 'completed' and exported['tokens'] == 100016
     assert exported['id'] == first['turn_id'] and exported['resumes'] == 2
     limit(2000000)
