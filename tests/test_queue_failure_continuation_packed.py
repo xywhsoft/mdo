@@ -15,7 +15,7 @@ from test_api_runtime import request
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check(packed):
+def check(packed, rejection=401):
     entered = [threading.Event() for _ in range(4)]
     release = [threading.Event() for _ in range(4)]
     calls = []
@@ -32,9 +32,8 @@ def check(packed):
                 entered[index].set()
             if index in (0, 3):
                 release[index].wait(20)
-            # A 400 may retain the run while its model route is repaired.
-            # A gateway configuration refusal exercises the terminal-failure handoff.
-            status = 401 if index == 0 else 200
+            # A scheduled retry must leave the pause and resume actions accessible.
+            status = rejection if index == 0 else 200
             body = {"error": {"message": "Controlled gateway refusal", "code": "upstream_configuration_error"}} if index == 0 else {
                 "id": "continuation", "choices": [{"index": 0, "message": {
                     "role": "assistant", "content": "Next queued message completed."}, "finish_reason": "stop"}],
@@ -95,6 +94,13 @@ def check(packed):
             path = queue.removesuffix("/queue")
             view = call("GET", path + "/recovery")
             assert view["resume_required"] and not view["items"], view
+            if rejection == 502:
+                assert view["turn_retry_at"] and view["automatic_resume"], view
+                call("POST", path + "/recovery/pause", {"turn_run_id": view["turn_run_id"]})
+                view = call("GET", path + "/recovery")
+                assert view["turn_state"] == "paused" and not view["turn_retry_at"], view
+            else:
+                assert not view["turn_retry_at"], view
             call("POST", path + "/resume", {"turn_run_id": view["turn_run_id"],
                  "recovery_token": view["recovery_token"], "decisions": []}, 202)
             wait(lambda: call("GET", queue) and entered[2].is_set())
@@ -132,6 +138,8 @@ if __name__ == "__main__":
     parser.add_argument("--record", type=Path)
     args = parser.parse_args()
     result = check(args.packed.resolve())
+    check(args.packed.resolve(), 502)
+    result["scheduled_retry_can_be_paused_with_queued_input"] = True
     if args.record:
         args.record.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))

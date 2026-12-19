@@ -215,19 +215,6 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         if (!RetryQueue && (QueueExists || GoalExists)) MdoApiQueueSchedule(Session->ProjectId, Session->Id, false);
         goto done;
     }
-    if (Scheduled && !Active.Id[0] && !ExplicitStop) {
-        uint64 Now = (uint64)MdoUtcUs();
-        if (Timer.RetryAt > Now) {
-            uint64 Delay = Timer.RetryAt - Now;
-            if (Delay > 30000000u) Delay = 30000000u;
-            MdoQueueScheduleWork(Session->ProjectId, Session->Id, false, 1u,
-                MdoDeadlineAfterUs(Delay), Retry);
-        } else if (MdoQueueTryRecovery(Session, NULL, &Timer)) {
-            MdoQueueScheduleWork(Session->ProjectId, Session->Id, false, 1u,
-                MdoDeadlineAfterUs(3000000u), Retry);
-        } else if (QueueExists || GoalExists) RetryQueue = true;
-        goto done;
-    }
     if (UpdateRestart && Active.Id[0]) { *RetryRestart = true; goto done; }
     xrtMutexLock(g_MdoQueueLock);
     bool Ok = MdoQueueRead(Path, Session->ProjectId, Session->Id, &Queue);
@@ -242,6 +229,28 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         RetryQueue = true;
         *RetryRestart = RestartAttempt != 0u;
         MdoQueueRelease(&Queue); goto done;
+    }
+    if (Scheduled && !Active.Id[0] && !ExplicitStop &&
+        !(Queue.Managed && !Queue.Paused && Queue.Count && Queue.Items[0].Priority)) {
+        /* A pending follow-up is not an active continuation. Expose the
+         * previous turn to GET /recovery and manual resume while the timer
+         * waits. FollowRecovery rebinds this queue to the winning attempt. */
+        bool Hold = Queue.Managed && !Queue.Paused && Queue.Count &&
+            Queue.Items[0].State == MDO_QUEUE_PENDING && !Queue.CancelRunId[0];
+        bool Ready = !Hold || MdoQueuePauseForRestart(Session, Path, &Queue, "queue_previous_run_unknown");
+        MdoQueueRelease(&Queue);
+        if (!Ready) { RetryQueue = true; goto done; }
+        uint64 Now = (uint64)MdoUtcUs();
+        if (Timer.RetryAt > Now) {
+            uint64 Delay = Timer.RetryAt - Now;
+            if (Delay > 30000000u) Delay = 30000000u;
+            MdoQueueScheduleWork(Session->ProjectId, Session->Id, false, 1u,
+                MdoDeadlineAfterUs(Delay), Retry);
+        } else if (MdoQueueTryRecovery(Session, NULL, &Timer)) {
+            MdoQueueScheduleWork(Session->ProjectId, Session->Id, false, 1u,
+                MdoDeadlineAfterUs(3000000u), Retry);
+        } else if (QueueExists || GoalExists) RetryQueue = true;
+        goto done;
     }
     if (RestartAttempt && ExplicitStop && !Active.Id[0] && Queue.Managed && Queue.Count &&
         !Queue.Paused && !Queue.CancelRunId[0] && (!Queue.LastRunId[0] || !strcmp(Queue.LastRunId, Saved)) &&
@@ -350,7 +359,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             if (Queue.LastRunId[0] && !Found && MdoQueueWaitForEvidence(Retry, Head)) {
                 /* Keep both the predecessor and the pending input intact. */
             } else if (Found && Last.Terminal && Last.RecoveryRequired &&
-                       Last.State == XWORK_RUN_FAILED && !Head->Priority) {
+                       (Last.State == XWORK_RUN_FAILED || Last.State == XWORK_RUN_TIMED_OUT) && !Head->Priority) {
                 /* A follow-up must not implicitly abandon the unfinished input. */
                 Queue.Paused = true;
                 snprintf(Queue.Error, sizeof(Queue.Error), "queue_previous_run_unknown");

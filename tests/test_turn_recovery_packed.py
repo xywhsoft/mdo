@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from test_packed_home_lease import ROOT, site, start, stop, wait_bootstrap
+from test_api_runtime import request
 from test_responses_followup_runtime import api, setup_provider
 
 
@@ -56,7 +57,7 @@ class Provider(BaseHTTPRequestHandler):
         elif key == 'metered' and n < 3:
             status = 402
             body = dict(error=dict(code='insufficient_balance', message='low balance'))
-        elif key in ('auto', 'pause') and n == 1:
+        elif key in ('auto', 'pause', 'abandon') and n == 1:
             status = 502
             body = dict(error=dict(code='upstream_configuration_error', message='fixture gateway'))
         elif key in CASES and n == 1:
@@ -120,11 +121,18 @@ def check_timer(port):
     api(port, 'POST', path + '/recovery/pause', dict(turn_run_id=paused['id']))
     view, _ = api(port, 'GET', path + '/recovery')
     assert view['turn_state'] == 'paused' and not view['turn_retry_at'], view
+    closed, _ = interrupted('abandon')
+    saved, _ = api(port, 'GET', closed + '/recovery')
+    api(port, 'POST', closed + '/abandon',
+        dict(revision=saved['revision'], last_sequence=saved['last_sequence']))
+    view, _ = api(port, 'GET', closed + '/recovery')
+    assert not view['resume_required'] and not view.get('turn_retry_at'), view
     _, first = interrupted('auto')
     done = await_timer(port, first)
     assert done['turn_calls'] == 2, done
     assert Provider.calls['pause'] == 1 and Provider.calls['auto'] == 2
-    print('PASS timer, pause and automatic recovery', flush=True)
+    assert Provider.calls['abandon'] == 1
+    print('PASS timer, pause, abandon and automatic recovery', flush=True)
 
 
 def await_timer(port, first):
@@ -162,6 +170,14 @@ def check_budget(port):
         return terminal(port, run)
 
     assert resume()['turn_calls'] == 2
+    current, _ = api(port, 'GET', path + '/recovery')
+    assert current['turn_run_id'] != first['id'], current
+    status, _, raw = request(port, 'POST', path + '/resume', headers={'Content-Type': 'application/json'},
+        body=json.dumps(dict(turn_run_id=first['id'], recovery_token=current['recovery_token'], decisions=[])).encode())
+    assert status == 409 and json.loads(raw)['error']['code'] == 'recovery_state_conflict', (status, raw)
+    same, _ = api(port, 'GET', path + '/recovery')
+    assert same['turn_run_id'] == current['turn_run_id'] and same['turn_calls'] == 2, same
+    print('PASS stale attempt is rejected even with the current recovery token', flush=True)
     blocked = resume()
     assert blocked['recovery_action'] == 'extend_budget' and Provider.calls['metered'] == 2, blocked
     change_limit(port, 3)
