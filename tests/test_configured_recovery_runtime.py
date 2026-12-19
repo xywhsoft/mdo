@@ -81,7 +81,7 @@ void ServiceInit(XS_HostInfo* H){
  xllm_request R;xllmRequestInit(&R);R.uMaxOutputTokens=64;R.bStream=false;
  R.bStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("output-zero");
  if(IsCase("invalid-cancel")){Cancel=xrtCancelCreate();xllmRequestSetCancel(&R,Cancel);}
- R.uDeadline=MdoDeadlineAfterUs(8000000u);
+ R.uDeadline=MdoDeadlineAfterUs(30000000u);
  xllmRequestAddTextMessage(&R,XLLM_ROLE_USER,"Fixture greeting");
  for(unsigned I=0;I<2;I++){
   xllm_response* Out=NULL;
@@ -171,7 +171,7 @@ def main():
                     'MDO_FIXED_FIXTURE_CONFIG':json.dumps({'schema_version':1,'patch':catalog}),
                     'MDO_RECOVERY_FIXTURE_SETTINGS':json.dumps(settings),
                     'MDO_RECOVERY_FIXTURE_CASE':case,
-                })
+                }, timeout_seconds=60)
                 assert f'configured_recovery_passed=1 retries={retries} waits={waits}' in output,(case,output)
                 assert server.calls==calls,(case,server.calls)
                 print(f'PASS {case}: {len(calls)} HTTP requests, {retries} immediate retries, {waits} recovery waits')

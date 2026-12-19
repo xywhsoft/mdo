@@ -178,7 +178,15 @@ def main():
                         if mode == "quality":
                             current, fields = call("GET", "/models/config")
                             current.pop("runtime_override", None)
+                            # A cosmetic revision must not spend another summary attempt.
                             next(p for p in current["providers"] if p["id"] == "context-fixture")["name"] += " repaired"
+                            call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
+                            time.sleep(1.3)
+                            assert Model.calls["summary"] == expected_calls, Model.calls
+                            current, fields = call("GET", "/models/config")
+                            current.pop("runtime_override", None)
+                            route = next(p for p in current["providers"] if p["id"] == "context-fixture")
+                            route["endpoints"]["chat_completions"] = f"http://127.0.0.1:{server.server_port}/repaired/v1"
                             call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
                         resumed = wait(run)
                         assert resumed["state"] == "succeeded" and not resumed["resume"], resumed

@@ -44,7 +44,13 @@ class Provider(BaseHTTPRequestHandler):
         body = dict(id=f'resp-{key}-{n}', object='response', model='fixture-followup',
                     status='completed', output=output,
                     usage=dict(input_tokens=12, output_tokens=4, total_tokens=16))
-        if key == 'metered' and n < 3:
+        if key == 'restart' and n == 1:
+            body['output'] = [dict(type='function_call', name='write', call_id='append-once',
+                arguments=json.dumps(dict(path='once.txt', content='x', mode='append')))]
+        elif key == 'restart' and n == 2:
+            status = 502
+            body = dict(error=dict(code='upstream_configuration_error', message='fixture gateway'))
+        elif key == 'metered' and n < 3:
             status = 402
             body = dict(error=dict(code='insufficient_balance', message='low balance'))
         elif key in ('auto', 'pause') and n == 1:
@@ -112,6 +118,13 @@ def check_timer(port):
     view, _ = api(port, 'GET', path + '/recovery')
     assert view['turn_state'] == 'paused' and not view['turn_retry_at'], view
     _, first = interrupted('auto')
+    done = await_timer(port, first)
+    assert done['turn_calls'] == 2, done
+    assert Provider.calls['pause'] == 1 and Provider.calls['auto'] == 2
+    print('PASS timer, pause and automatic recovery', flush=True)
+
+
+def await_timer(port, first):
     until = time.monotonic() + 45
     while time.monotonic() < until:
         runs, _ = api(port, 'GET', '/api/v1/runs')
@@ -119,14 +132,12 @@ def check_timer(port):
         if match:
             assert len(match) == 1, match
             done = terminal(port, match[0])
-            assert done['turn_auto_resumes'] == 1 and done['turn_calls'] == 2, done
+            assert done['turn_auto_resumes'] == 1, done
             assert done['turn_state'] == 'completed', done
-            break
+            return done
         time.sleep(.4)
     else:
         raise AssertionError(('timer did not fire', first, Provider.calls))
-    assert Provider.calls['pause'] == 1 and Provider.calls['auto'] == 2
-    print('PASS timer, pause and automatic recovery', flush=True)
 
 
 def change_limit(port, limit):
@@ -176,6 +187,18 @@ def main():
             try:
                 wait_bootstrap(process, port, app / 'packed.log')
                 setup_provider(port, peer.server_port)
+                path = create(port)
+                run, _ = api(port, 'POST', path + '/runs', dict(prompt='restart'))
+                first = terminal(port, run)
+                marker = home / 'workspace' / 'once.txt'
+                assert first['turn_retry_at'] and marker.read_text() == 'x', first
+                stop(process)
+                process = start(app, exe, home, env)
+                wait_bootstrap(process, port, app / 'packed.log')
+                done = await_timer(port, first)
+                assert done['turn_calls'] == 3 and marker.read_text() == 'x', done
+                assert Provider.calls['restart'] == 3
+                print('PASS restart after write: no duplicate effect or user message', flush=True)
                 check_timer(port)
                 audit(port, home)
                 check_budget(port)

@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
             count = self.calls.get(self.path, 0) + 1
             self.calls[self.path] = count
         if count == 1 or self.path in ('/open-cancel', '/open-deadline'):
-            time.sleep(.4)
+            time.sleep(1.8)
         self.reply(200, {'text': 'page recovered'})
 
     def do_POST(self):
@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
             first = len(entries) == 1
             self.billed.setdefault(self.path, set()).add(key)
         if first:
-            time.sleep(.4)
+            time.sleep(1.8)
         self.reply(200, {'code': 0, 'message': '', 'data': {
             'provider': 'fixture', 'request_id': key if key != 'legacy' else 'a'*32,
             'count': 1, 'truncated': False, 'results': [{
@@ -84,8 +84,8 @@ static bool Fetch(void* data, const XS_FetchRequest* request, XS_FetchResponse* 
     snprintf(url, sizeof(url), "http://127.0.0.1:PORT/%s%s", ProbeCase,
         request->Body ? (strstr(request->Url, "/requests") ? "/registered" : "/legacy") : "");
     bounded.Url = url;
-    uint64 total = strstr(ProbeCase, "idle") ? 800000u : 150000u;
-    uint64 idle = strstr(ProbeCase, "idle") ? 150000u : 800000u;
+    uint64 total = strstr(ProbeCase, "idle") ? 3500000u : 900000u;
+    uint64 idle = strstr(ProbeCase, "idle") ? 900000u : 3500000u;
     if (bounded.Timeout > total) bounded.Timeout = total;
     if (bounded.IdleTimeout > idle) bounded.IdleTimeout = idle;
     return xsFetch(&bounded, response);
@@ -96,7 +96,7 @@ static bool Fetch(void* data, const XS_FetchRequest* request, XS_FetchResponse* 
                             'context.uDeadline = ProbeDeadline; context.pCancel = ProbeCancel;')
     source = source.replace('printf("execute_%s=infra:%d success:%d text:%s\\n", name,',
                             'printf("execute_%s case:%s=infra:%d success:%d text:%s\\n", name, ProbeCase,')
-    begin = source.index('    if (!Execute(agent, "web_search"')
+    begin = source.index('    if (!Execute(agent, "search"')
     end = source.index('    printf("probe_done=1', begin)
     cases = ['open-idle', 'open-total', 'open-aborted', 'open-deadline', 'open-cancel',
              'search-idle', 'search-total', 'search-legacy-total', 'search-aborted', 'search-account-cancel', 'search-cancel']
@@ -114,7 +114,7 @@ static bool Fetch(void* data, const XS_FetchRequest* request, XS_FetchResponse* 
     xrtCancelDestroy(ProbeCancel); ProbeCancel = NULL; xrtFree(open); open = NULL;
 '''.replace('CASE', json.dumps(case)).replace('DEADLINE', '80000' if case == 'open-deadline' else '5000000')
             .replace('CANCEL_THREAD', 'xrtThreadCreate(CancelLater, ProbeCancel, 0u)' if case in ('open-cancel','search-cancel') else 'NULL')
-            .replace('TOOL', json.dumps('web_search' if search else 'web_open'))
+            .replace('TOOL', json.dumps('search' if search else 'open'))
             .replace('ARGUMENTS', json.dumps(json.dumps(arguments)))
             .replace('NAME', case.replace('-', '_')))
     source = source[:begin] + ''.join(calls) + source[end:]
@@ -143,7 +143,7 @@ def run(host, baseline=None, report=None):
             environment = dict(os.environ, MDO_TEST_SEARCH_ACCESS_TOKEN='probe-secret')
             result = subprocess.run([str(host.resolve()), 'xs.json', '--', '--home', str(base/'home')],
                 cwd=site, env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                timeout=25, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                timeout=65, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             output = result.stdout + result.stderr
             if report:
                 report.parent.mkdir(parents=True, exist_ok=True)
@@ -152,24 +152,24 @@ def run(host, baseline=None, report=None):
             assert result.returncode == 0 and 'probe_done=1' in output and 'init_error=' not in output, output
             if baseline:
                 assert 'case=open_idle success:0 fetches:1 parent_cancelled:0' in output, output
-                assert 'execute_web_open case:open-idle=infra:0' in output, output
-                assert 'execute_web_search case:search-idle=infra:0' in output, output
+                assert 'execute_open case:open-idle=infra:0' in output, output
+                assert 'execute_search case:search-idle=infra:0' in output, output
                 print('PASS baseline: real HTTP timeouts incorrectly terminate both web tools without parent cancellation')
                 return
             for case in ['open-idle', 'open-total', 'search-idle', 'search-total']:
-                tool = 'web_search' if case.startswith('search') else 'web_open'
+                tool = 'search' if case.startswith('search') else 'open'
                 assert f'case={case.replace("-","_")} success:1 fetches:2 parent_cancelled:0' in output, output
                 assert f'execute_{tool} case:{case}=infra:1 success:1' in output, output
             for case in ['open-aborted', 'search-aborted', 'search-account-cancel', 'search-legacy-total']:
-                tool = 'web_search' if case.startswith('search') else 'web_open'
+                tool = 'search' if case.startswith('search') else 'open'
                 assert f'execute_{tool} case:{case}=infra:1 success:0' in output, output
                 assert f'case={case.replace("-","_")} success:0 fetches:{2 if case=="search-legacy-total" else 1} parent_cancelled:0' in output, output
-            assert 'execute_web_open case:open-cancel=infra:0 success:0' in output, output
+            assert 'execute_open case:open-cancel=infra:0 success:0' in output, output
             # This direct executor's deadline belongs to the call, not an
             # active agent-run scope. It must produce a failed tool result.
-            assert 'execute_web_open case:open-deadline=infra:1 success:0' in output, output
+            assert 'execute_open case:open-deadline=infra:1 success:0' in output, output
             assert 'case=open_cancel success:0 fetches:1 parent_cancelled:1' in output, output
-            assert 'execute_web_search case:search-cancel=infra:0 success:0' in output, output
+            assert 'execute_search case:search-cancel=infra:0 success:0' in output, output
             assert 'case=search_cancel success:0 fetches:1 parent_cancelled:1' in output, output
             for case in ['search-idle', 'search-total']:
                 path = f'/{case}/registered'

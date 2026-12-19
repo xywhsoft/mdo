@@ -243,7 +243,7 @@ static bool MdoModelsRetryable(const xllm_error* Error)
     const char* Kind = MdoModelErrorKind(Error);
     return MdoModelsRateLimited(Kind) || !strcmp(Kind, "network") ||
         !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "timeout") ||
-        (!strcmp(Kind, "unknown") && !Error->iHttpStatus && Error->eCode == XLLM_ERROR_UPSTREAM) ||
+        (!strcmp(Kind, "unknown") && Error->eCode == XLLM_ERROR_UPSTREAM) ||
         Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE;
 }
 
@@ -560,6 +560,9 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
              !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
         if(!Retryable&&!ExternalWait)break;
+        /* Allow the bounded compatibility probe for an opaque provider
+         * response, but never keep retrying an unclassified error forever. */
+        if (Exhausted && !strcmp(Kind, "unknown")) break;
         /* Return only the uncommitted request to the turn scheduler. Quota
          * windows, credential renewal and online leases stay with their owner. */
         if (Deferred && Exhausted && !ExternalWait &&
