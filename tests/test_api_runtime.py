@@ -762,7 +762,8 @@ def request(port: int, method: str, target: str, *,
         _, current, _ = request(port, "GET", "/api/v1/bootstrap")
         if "x-mdo-write-token" in current:
             headers["X-Mdo-Write-Token"] = current["x-mdo-write-token"]
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    connection = http.client.HTTPConnection("127.0.0.1", port,
+                                            timeout=float(os.getenv("MDO_TEST_API_TIMEOUT_SECONDS", "4")))
     try:
         connection.request(method, target, body=body, headers=headers or {},
                            encode_chunked=encode_chunked)

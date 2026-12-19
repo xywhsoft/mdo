@@ -10,6 +10,7 @@
 
 #include "models.h"
 #include "approvals.h"
+#include "turn.h"
 
 /* Stable product failure discriminator; never classify this as a model error. */
 #define MDO_AGENT_UNAVAILABLE_PREFIX "Agent definition unavailable: "
@@ -107,6 +108,8 @@ typedef struct MdoAgentRunOptions {
     xwork_event_fn OnEvent;
     void* EventUserData;
     const xwork_resume_options* ResumeOptions;
+    const MdoTurnRecovery* Turn; /* copied, never retained */
+    MdoTurnSaveFn SaveTurn;
 } MdoAgentRunOptions;
 
 typedef enum MdoAgentStorageWait {
@@ -130,6 +133,7 @@ typedef struct MdoAgentRunInfo {
     xwork_run_info Run;
     MdoAgentStorageWait StorageWait;
     const char* ModelWait; /* Static wait classification for the root call, or NULL. */
+    uint32 TurnCalls, TurnCallLimit;
 } MdoAgentRunInfo;
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options);

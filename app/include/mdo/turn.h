@@ -1,0 +1,24 @@
+#ifndef MDO_TURN_H
+#define MDO_TURN_H
+#include <xsbase.h>
+#define MDO_RUN_ID_CAPACITY 49u
+
+/* One user turn can span many attempts. State/Action describe the turn,
+ * while State/Terminal in MdoRunInfo describe a single worker. */
+typedef struct MdoTurnRecovery {
+    char Id[MDO_RUN_ID_CAPACITY];
+    char Attempt[MDO_RUN_ID_CAPACITY];
+    char State[24];
+    char Action[32];
+    char Reason[64];
+    uint32 Calls;
+    uint32 Limit;
+    uint32 Resumes;
+    uint32 Automatic;
+    uint64 RetryAt;
+    uint64 Sequence;
+} MdoTurnRecovery;
+
+typedef bool (*MdoTurnSaveFn)(cstr Project, cstr Session, const MdoTurnRecovery* Turn);
+bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn);
+#endif

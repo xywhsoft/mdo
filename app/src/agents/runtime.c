@@ -172,6 +172,8 @@ typedef struct MdoAgentOwner {
     uint32 ReadBatchWidth;
     uint32 MaxTurns; /* Pin the global ceiling for this run's entire roster. */
     uint32 TaskCallLimit,TaskCalls;
+    MdoTurnRecovery Turn;
+    MdoTurnSaveFn SaveTurn;
     xwork_event_fn ExternalEvent;
     void* ExternalEventData;
     MdoAgentModelProgress* ModelProgress;
@@ -211,6 +213,8 @@ struct MdoAgentSession {
 
 struct MdoAgentRun {
     xwork_run* Run;
+    MdoTurnRecovery Turn;
+    MdoTurnSaveFn SaveTurn;
     MdoAgentSession* Session;
     xwork_event_fn ExternalEvent;
     void* ExternalEventData;
@@ -2640,6 +2644,8 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
             "cannot allocate Agent run");
         return NULL;
     }
+    if (Options->Turn) Result->Turn = *Options->Turn;
+    Result->SaveTurn = Options->SaveTurn;
     Result->Session = MdoAgentSessionRef(Session);
     if ( Result->Session == NULL ) {
         xrtFree(Result);
@@ -2670,7 +2676,13 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
 
 bool MdoAgentRunStart(MdoAgentRun* Run, xwork_error* Error)
 {
-    return Run != NULL && xworkRunStart(Run->Run, Error);
+    if (!Run) return false;
+    MdoAgentOwner* Owner = Run->Session->Owner;
+    xrtMutexLock(Owner->InstanceLock);
+    Owner->Turn = Run->Turn;
+    Owner->SaveTurn = Run->SaveTurn;
+    xrtMutexUnlock(Owner->InstanceLock);
+    return xworkRunStart(Run->Run, Error);
 }
 
 xwork_result MdoAgentRunWait(MdoAgentRun* Run, uint64 Deadline,
@@ -2710,6 +2722,8 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     MdoAgentOwner* Owner = Run->Session->Owner;
     Info->StorageWait = (MdoAgentStorageWait)xrtAtomic32Load(&Owner->StorageWait, XMEMORY_ACQUIRE);
     xrtMutexLock(Owner->InstanceLock);
+    Info->TurnCalls = Owner->TaskCalls;
+    Info->TurnCallLimit = Owner->TaskCallLimit;
     Info->ModelWait = Owner->ModelWait;
     if (Owner->LiveRoute) {
         Info->ModelId = Owner->LiveRoute->ModelId;

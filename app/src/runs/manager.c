@@ -133,6 +133,8 @@ static bool MdoRunsIdValid(const char* Text, size_t Capacity)
     return true;
 }
 
+#include "turn_store.inc.c"
+
 static bool MdoRunsPromptValid(const char* Prompt, bool AllowEmpty)
 {
     size_t Size;
@@ -433,6 +435,8 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             if (Agent) {
                 xwork_error Error;
                 RecoveryKnown = MdoAgentSessionRecoveryRequired(Agent, &RecoveryRequired, &Error);
+                if (RecoveryRequired && !MdoAgentSessionLastSequence(Agent, &Items[i].Turn.Sequence, &Error))
+                    RecoveryKnown = false;
                 MdoAgentSessionRelease(Agent);
             }
         }
@@ -440,8 +444,15 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             Items[i].CancelRequested, RecoveryKnown, RecoveryRequired);
         MdoSessionInfo SessionInfo = {0}; SessionInfo.Size = sizeof(SessionInfo);
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
+            bool TurnSaved = RequestCancel || !Items[i].Turn.Id[0] ||
+                MdoApplicationRunRouteMember(Items[i].Route) ||
+                MdoTurnSave(SessionInfo.ProjectId, SessionInfo.Id, &Items[i].Turn);
+            if (!TurnSaved) {
+                MdoTurnDisposition(&Items[i].Turn, "review", "check_storage", "checkpoint_failed");
+                xrtClearError();
+            }
             bool KeepStop = Items[i].CancelRequested && (!RecoveryKnown || RecoveryRequired);
-            if (!RequestCancel && !KeepStop && !(Items[i].RestartOnCancel && Items[i].State == XWORK_RUN_CANCELLED))
+            if (TurnSaved && !RequestCancel && !KeepStop && !(Items[i].RestartOnCancel && Items[i].State == XWORK_RUN_CANCELLED))
                 MdoRunsRestartClear(SessionInfo.ProjectId, SessionInfo.Id, Items[i].Id);
             MdoSessionOutcome Outcome = RequestCancel ? MDO_SESSION_OUTCOME_CANCELLED :
                 Items[i].State == XWORK_RUN_SUCCEEDED ? MDO_SESSION_OUTCOME_SUCCEEDED :
@@ -559,6 +570,8 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
             if ( Changed && g_MdoRuns.Observer != NULL )
                 g_MdoRuns.Observer(g_MdoRuns.ObserverData);
         }
+        Entry->Info.Turn.Calls = AgentInfo.TurnCalls;
+        Entry->Info.Turn.Limit = AgentInfo.TurnCallLimit;
         Entry->Info.Result = AgentInfo.Run.eResult;
         snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);
         snprintf(Entry->Info.ReasoningEffort, sizeof(Entry->Info.ReasoningEffort), "%s", AgentInfo.ReasoningEffort);
@@ -1011,6 +1024,11 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     RunOptions.Cancel = StartCancel;
     RunOptions.Deadline = Deadline;
     RunOptions.ResumeOptions = Options->ResumeOptions;
+    if (!Member) {
+        if (!MdoTurnBegin(&Reserved, Options, Error)) goto publish;
+        RunOptions.Turn = &Reserved.Turn;
+        RunOptions.SaveTurn = MdoTurnSave;
+    }
     Run = MdoAgentRunCreate(Agent, &RunOptions, Error);
     if ( Run == NULL ) goto publish;
     memset(&AgentInfo, 0, sizeof(AgentInfo));
@@ -1020,6 +1038,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             "cannot inspect the created interactive Agent run");
         goto publish;
     }
+    Reserved.Turn.Limit = AgentInfo.TurnCallLimit;
     ImageRunId = AgentInfo.Run.uRunId;
     if ( !MdoSessionAttachmentPendingSet(Session, ImageRunId,
             Options->AttachmentIds, Options->AttachmentCount,
@@ -1049,6 +1068,11 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             Options->SessionId, Reserved.Id, ImageRunId)) {
         MdoSessionAttachmentPendingClear(Session, ImageRunId);
         MdoRunsError(Error, XWORK_ERROR_CONTEXT, "goal_admission_changed");
+        goto publish;
+    }
+    if (!Member && !MdoTurnSave(Reserved.ProjectId, Reserved.SessionId, &Reserved.Turn)) {
+        MdoSessionAttachmentPendingClear(Session, ImageRunId);
+        MdoRunsError(Error, XWORK_ERROR_IO, "cannot persist the conversation turn checkpoint");
         goto publish;
     }
     if (!Member && (Options->Origin == MDO_ORIGIN_USER || Options->Resume || Options->GoalContinuation)) {
@@ -1103,9 +1127,7 @@ publish:
     Stopping = g_MdoRuns.Stopping;
     if ( Ready && Run != NULL && !Stopping ) {
         bool CancelRequested = Entry->Info.CancelRequested;
-        snprintf(Entry->Info.Turn.Id, sizeof(Entry->Info.Turn.Id), "%s", Reserved.Id);
-        snprintf(Entry->Info.Turn.Attempt, sizeof(Entry->Info.Turn.Attempt), "%s", Reserved.Id);
-        MdoTurnDisposition(&Entry->Info.Turn, "running", "none", "none");
+        Entry->Info.Turn = Reserved.Turn;
         Entry->Info.AgentRunId = AgentInfo.Run.uRunId;
         Entry->Info.ConfigRevision = AgentInfo.ConfigRevision;
         Entry->Info.ModelGeneration = AgentInfo.ModelGeneration;

@@ -33,8 +33,8 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         prompts = [m['content'] for m in request['input'] if m.get('role') == 'user']
-        assert len(prompts) == 1, prompts
-        key = prompts[0] if isinstance(prompts[0], str) else prompts[0][0]['text']
+        key = prompts[-1] if isinstance(prompts[-1], str) else prompts[-1][0]['text']
+        assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
         status = 200
@@ -43,7 +43,10 @@ class Provider(BaseHTTPRequestHandler):
         body = dict(id=f'resp-{key}-{n}', object='response', model='fixture-followup',
                     status='completed', output=output,
                     usage=dict(input_tokens=12, output_tokens=4, total_tokens=16))
-        if key in CASES and n == 1:
+        if key == 'metered' and n < 3:
+            status = 402
+            body = dict(error=dict(code='insufficient_balance', message='low balance'))
+        elif key in CASES and n == 1:
             status, code, _ = CASES[key]
             body = dict(error=dict(code=code, type=code, message='fixture ' + code))
         raw = json.dumps(body).encode()
@@ -79,12 +82,46 @@ def audit(port, home):
         assert first['turn_id'] == first['id'] and first['resume_required'], first
         assert first['turn_state'] in ('waiting', 'review') and first['recovery_action'] == action, first
         view, _ = api(port, 'GET', path + '/recovery')
+        assert view['turn_id'] == first['id'] and view['turn_calls'] == 1, view
+        assert view['recovery_action'] == action, view
         resumed, _ = api(port, 'POST', path + '/resume',
                          dict(recovery_token=view['recovery_token'], decisions=[]))
         done = terminal(port, resumed)
         assert done['turn_state'] == 'completed' and not done['resume_required'], done
+        assert done['turn_id'] == first['id'] and done['turn_resumes'] == 1, done
+        assert done['turn_calls'] == 2, done
         assert Provider.calls[key] == 2 and done['session_id'] == first['session_id'], done
         print('PASS', key, action, flush=True)
+
+
+def change_limit(port, limit):
+    _, headers = api(port, 'GET', '/api/v1/settings')
+    api(port, 'PATCH', '/api/v1/settings/settings',
+        dict(schema_version=1, patch=dict(agent=dict(max_task_model_calls=limit))), headers['etag'])
+
+
+def check_budget(port):
+    change_limit(port, 2)
+    path = create(port)
+    first, _ = api(port, 'POST', path + '/runs', dict(prompt='metered'))
+    terminal(port, first)
+
+    def resume():
+        view, _ = api(port, 'GET', path + '/recovery')
+        run, _ = api(port, 'POST', path + '/resume',
+                     dict(recovery_token=view['recovery_token'], decisions=[]))
+        return terminal(port, run)
+
+    assert resume()['turn_calls'] == 2
+    blocked = resume()
+    assert blocked['recovery_action'] == 'extend_budget' and Provider.calls['metered'] == 2, blocked
+    change_limit(port, 3)
+    done = resume()
+    assert done['turn_calls'] == 3 and done['turn_state'] == 'completed', done
+    new, _ = api(port, 'POST', path + '/runs', dict(prompt='new-turn'))
+    new = terminal(port, new)
+    assert new['turn_id'] != first['turn_id'] and new['turn_calls'] == 1, new
+    print('PASS budget survives resumes and resets for a new turn', flush=True)
 
 
 def main():
@@ -105,6 +142,7 @@ def main():
                 wait_bootstrap(process, port, app / 'packed.log')
                 setup_provider(port, peer.server_port)
                 audit(port, home)
+                check_budget(port)
             finally:
                 stop(process)
                 peer.shutdown()

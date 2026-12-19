@@ -333,6 +333,7 @@ static inline bool MdoApiTurnFields(xvalue* Data, const MdoTurnRecovery* Turn)
 typedef struct MdoRecoveryView {
     MdoSessionInfo Info;
     xwork_recovery_snapshot* Snapshot;
+    MdoTurnRecovery Turn;
     uint64 LastSequence;
     bool Required;
     bool Interrupted;

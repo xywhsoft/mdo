@@ -286,6 +286,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* V
     }
     if ( Ok ) Ok =
         MdoApiValueSetString(Data, "project_id", SessionInfo->ProjectId) &&
+        MdoApiTurnFields(Data, &View->Turn) &&
         MdoApiValueSetString(Data, "session_id", SessionInfo->Id) &&
         MdoApiValueSetUInt(Data, "revision", SessionInfo->Revision) &&
         MdoApiValueSetUInt(Data, "last_sequence", View->LastSequence) &&
@@ -340,6 +341,18 @@ bool MdoApiRecoveryInspect(cstr Project, cstr SessionId, MdoRecoveryView* View, 
     if (Ok && View->Required) {
         View->Interrupted = MdoApiRecoveryInspectHistory(View);
         Ok = View->Epoch[0] != '\0';
+        if (!MdoTurnRead(Project, SessionId, &View->Turn)) {
+            /* A bad auxiliary checkpoint must not hide journal inspection. */
+            xrtClearError();
+            View->Interrupted = false;
+        } else if (View->Turn.Sequence && View->Turn.Sequence != View->LastSequence) {
+            View->Interrupted = false;
+            memset(&View->Turn, 0, sizeof(View->Turn));
+        } else if (View->Turn.Id[0] && !strcmp(View->Turn.State, "running")) {
+            snprintf(View->Turn.State, sizeof(View->Turn.State), "%s", View->UserStopped ? "paused" : "review");
+            snprintf(View->Turn.Action, sizeof(View->Turn.Action), "continue");
+            snprintf(View->Turn.Reason, sizeof(View->Turn.Reason), "%s", View->UserStopped ? "user_stopped" : "interrupted");
+        }
     }
     if (Ok) Ok = MdoAgentRecoverySnapshotToken(View->Snapshot, View->Required,
         View->LastSequence, View->Epoch, View->Token);

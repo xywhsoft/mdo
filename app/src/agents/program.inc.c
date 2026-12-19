@@ -567,7 +567,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
      * counts, and parallel children cannot race through the last slot. */
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN && Native->pAgent==Owner->RootAgent){
         xrtMutexLock(Owner->InstanceLock);
-        Owner->TaskCalls=0;
+        Owner->TaskCalls=Owner->Turn.Calls;
         xrtMutexUnlock(Owner->InstanceLock);
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT ||
@@ -575,8 +575,22 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
        Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH){
         xrtMutexLock(Owner->InstanceLock);
         bool Available=Owner->TaskCalls<Owner->TaskCallLimit;
-        if(Available && Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH)++Owner->TaskCalls;
+        bool Saved = true;
+        if (Available && Native->ePhase == XWORK_AGENT_EXTENSION_MODEL_DISPATCH) {
+            /* Reserve on durable media before transport. A crash may consume
+             * one unused reservation, but can never refund a dispatched call. */
+            if (Owner->SaveTurn) {
+                Owner->Turn.Calls = Owner->TaskCalls + 1u;
+                Owner->Turn.Limit = Owner->TaskCallLimit;
+                Saved = Owner->SaveTurn(Owner->ProductProject, Owner->ProductSession, &Owner->Turn);
+            }
+            if (Saved) ++Owner->TaskCalls;
+        }
         xrtMutexUnlock(Owner->InstanceLock);
+        if (!Saved) {
+            MdoAgentsError(Error, XWORK_ERROR_IO, "cannot reserve a durable model call");
+            return XWORK_RESULT_ERROR;
+        }
         if(!Available){
             return MdoAgentsTaskLimit(Error,XWORK_ERROR_LIMIT,"mdo_task_call_limit",
                 "Shared task model-call limit reached across the main agent and subagents. Review progress before continuing.");
