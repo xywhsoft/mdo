@@ -29,7 +29,6 @@ typedef struct MdoRunEntry {
     bool Finishing;
     bool RestartOnCancel;
     bool RestartTracked;
-    bool AllowTimer;
 } MdoRunEntry;
 
 typedef struct MdoRunCleanup {
@@ -633,7 +632,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
                  Entry->Info.ErrorCode == XWORK_ERROR_NONE )
                 Entry->Info.ErrorCode = XWORK_ERROR_OUT_OF_MEMORY;
         }
-        Cleanup[CleanupCount].AllowTimer = Entry->AllowTimer && !Entry->Info.GoalContinuation;
+        Cleanup[CleanupCount].AllowTimer = AgentInfo.RejectedWithoutDelivery && !Entry->Info.GoalContinuation;
         Cleanup[CleanupCount].Turn = Entry->Info.Turn;
         Cleanup[CleanupCount].Error = WaitError;
         if(Entry->Route){Cleanup[CleanupCount].Result=Result;Cleanup[CleanupCount].Status=WaitResult;}
@@ -1165,7 +1164,6 @@ publish:
     Stopping = g_MdoRuns.Stopping;
     if ( Ready && Run != NULL && !Stopping ) {
         bool CancelRequested = Entry->Info.CancelRequested;
-        Entry->AllowTimer = RunOptions.DeferRejected;
         Entry->Info.Turn = Reserved.Turn;
         Entry->Info.AgentRunId = AgentInfo.Run.uRunId;
         Entry->Info.ConfigRevision = AgentInfo.ConfigRevision;

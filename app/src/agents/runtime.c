@@ -175,6 +175,7 @@ typedef struct MdoAgentOwner {
     MdoTurnRecovery Turn;
     MdoTurnSaveFn SaveTurn;
     bool DeferRejected, RetryFromTimer;
+    bool RejectedWithoutDelivery;
     xwork_event_fn ExternalEvent;
     void* ExternalEventData;
     MdoAgentModelProgress* ModelProgress;
@@ -651,11 +652,16 @@ static xllm_result MdoAgentsComplete(void* UserData,
     bool Root = !Recovery.Progress.Identity.uAgentDepth && (!Instance || Instance->Agent == Owner->RootAgent);
     bool Deferred = Root && Owner->DeferRejected;
     bool FromTimer = Deferred && Owner->RetryFromTimer;
-    if (Root) Owner->RetryFromTimer = false;
+    if (Root) {
+        Owner->RetryFromTimer = false;
+        Owner->RejectedWithoutDelivery = false;
+    }
+    bool Rejected = false;
     xrtMutexUnlock(Owner->InstanceLock);
     MdoModelRetryObserver Observer = {.Notify = MdoAgentsRetryProgress, .UserData = &Recovery,
         .WaitForRecovery = RetainRecovery && (Root || Request->pCancel || Request->uDeadline != MDO_DEADLINE_NEVER),
         .ReserveRetry = MdoAgentsReserveRetry,
+        .RejectedWithoutDelivery = Deferred ? &Rejected : NULL,
         .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
     Recovery.TrackWait = Observer.WaitForRecovery && Root;
     if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)
@@ -695,7 +701,15 @@ static xllm_result MdoAgentsComplete(void* UserData,
          * leave the wait loop without a zero-delay retry notification. */
         if (Recovery.Waiting) MdoAgentsSetModelWait(&Recovery, NULL);
         xllmRequestUnit(&Storage);
-        if (!Recovery.Replace) return Result;
+        if (!Recovery.Replace) {
+            if (Rejected && Result == XLLM_RESULT_ERROR) {
+                xrtMutexLock(Owner->InstanceLock);
+                Owner->RejectedWithoutDelivery = true;
+                xrtMutexUnlock(Owner->InstanceLock);
+            }
+            return Result;
+        }
+        Rejected = false;
         Recovery.Replace = false;
 
         /* Recovery has no completed reply: keep the prepared messages and
@@ -2693,6 +2707,7 @@ bool MdoAgentRunStart(MdoAgentRun* Run, xwork_error* Error)
     Owner->SaveTurn = Run->SaveTurn;
     Owner->DeferRejected = Run->DeferRejected;
     Owner->RetryFromTimer = Run->RetryFromTimer;
+    Owner->RejectedWithoutDelivery = false;
     xrtMutexUnlock(Owner->InstanceLock);
     return xworkRunStart(Run->Run, Error);
 }
@@ -2732,10 +2747,15 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->ReasoningEffort = Run->Session->ReasoningEffort;
     Info->Protocol = Run->Session->Protocol;
     MdoAgentOwner* Owner = Run->Session->Owner;
+    /* Read the worker state first. Once it is terminal its final reservations
+     * and delivery evidence must be included in the checkpoint we publish. */
+    xworkRunInfoInit(&Info->Run);
+    if (!xworkRunGetInfo(Run->Run, &Info->Run)) return false;
     Info->StorageWait = (MdoAgentStorageWait)xrtAtomic32Load(&Owner->StorageWait, XMEMORY_ACQUIRE);
     xrtMutexLock(Owner->InstanceLock);
     Info->TurnCalls = Owner->TaskCalls;
     Info->TurnRetries = Owner->Turn.Retries;
+    Info->RejectedWithoutDelivery = Owner->RejectedWithoutDelivery;
     Info->TurnCallLimit = Owner->TaskCallLimit;
     Info->ModelWait = Owner->ModelWait;
     if (Owner->LiveRoute) {
@@ -2745,8 +2765,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
         Info->Protocol = Owner->LiveRoute->Protocol;
     }
     xrtMutexUnlock(Owner->InstanceLock);
-    xworkRunInfoInit(&Info->Run);
-    return xworkRunGetInfo(Run->Run, &Info->Run);
+    return true;
 }
 
 void MdoAgentRunDestroy(MdoAgentRun* Run)

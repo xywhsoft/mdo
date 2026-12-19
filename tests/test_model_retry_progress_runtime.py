@@ -77,6 +77,17 @@ static xllm_result Attempt(void* Data,xllm_client** Client,const xllm_request* R
         return XLLM_RESULT_ERROR;}
     S->Response.sContent="OK";*Response=&S->Response;return XLLM_RESULT_OK;
 }
+static xllm_result Refusal(void* Data,xllm_client** Client,const xllm_request* Request,
+    const xllm_stream_callbacks* Callbacks,xllm_response** Response,xllm_error* Error){
+    (void)Client;(void)Request;(void)Response;
+    if(Data){
+        xllm_event Event={0};Event.eKind=XLLM_EVENT_TEXT_DELTA;
+        Callbacks->OnEvent(Callbacks->pUserData,&Event);
+    }
+    xllmErrorInit(Error);Error->eCode=XLLM_ERROR_UPSTREAM;Error->iHttpStatus=502;
+    strcpy(Error->sProviderCode,"upstream_configuration_error");
+    return XLLM_RESULT_ERROR;
+}
 static bool Access(xcancel* Cancel,uint64 Deadline,MdoModelOnlineAccess* Out){
     (void)Deadline;Out->Token="fixture-only-key";Out->Cancel=Cancel;return true;
 }
@@ -95,6 +106,13 @@ void ServiceInit(XS_HostInfo* Host){
     xllm_result Result=MdoModelsComplete(NULL,&Request,NULL,&Response,&Error,true,Attempt,&S,&Observer,NULL,0);
     printf("recovery=%u attempts=%u waiting=%u connecting=%u replay=%u api=%u hooks=%u bad=%u\n",
         Result==XLLM_RESULT_OK,S.Attempts,S.Waiting,S.Connecting,S.Replayed,S.Api,S.Hooks,S.Bad);
+    bool Rejected=false;
+    MdoModelRetryObserver Guard={.DeferRejected=true,.RejectedWithoutDelivery=&Rejected};
+    xllm_stream_callbacks Stream={0};
+    Result=MdoModelsComplete(NULL,&Request,&Stream,&Response,&Error,true,Refusal,NULL,&Guard,NULL,0);
+    bool Eligible=Rejected && Result==XLLM_RESULT_ERROR;
+    Result=MdoModelsComplete(NULL,&Request,&Stream,&Response,&Error,true,Refusal,&S,&Guard,NULL,0);
+    printf("delivery_fence=%u\n",Eligible&&!Rejected&&Result==XLLM_RESULT_ERROR);
     /* A second run's sink must never receive the first run's status. */
     MdoAgentSession Session={0};Session.Owner=&Owner;
     Seen Other={0};Other.Agent=12;Other.Run=22;
@@ -240,7 +258,7 @@ def main():
                     time.sleep(.1)
             text = log.read_text(errors='replace')
             for expected in ['recovery=1 attempts=3 waiting=2 connecting=2 replay=4 api=4 hooks=2 bad=0',
-                             'isolation=1', 'nested_restore=1', 'cancel=1 attempts=1 waiting=1 connecting=0', 'schema8=1',
+                             'delivery_fence=1', 'isolation=1', 'nested_restore=1', 'cancel=1 attempts=1 waiting=1 connecting=0', 'schema8=1',
                              'http_configured=1 waiting=2 connecting=2 replay=4 api=4 bad=0',
                              'http_online=1 waiting=2 connecting=2 replay=4 api=4 bad=0', 'probe_done=1']:
                 assert expected in text, text[-16000:]

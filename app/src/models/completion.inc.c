@@ -419,6 +419,8 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
     uint32 AttemptsMade = 0u;
     uint32 MaxAttempts=MdoRecoveryRetryLimit()+1u;
     uint32 PreviousDelay = 0u;
+    bool DeliveryObserved = false;
+    if (Observer && Observer->RejectedWithoutDelivery) *Observer->RejectedWithoutDelivery = false;
     bool Retryable = false;
     xllm_request RepairRequest = {0};
     xllm_message* RepairMessages = NULL;
@@ -489,6 +491,11 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         if (Complete && Result != XLLM_RESULT_OK && !Error.tDiagnostics.uAttemptCount)
             --AttemptsMade;
         if (Result == XLLM_RESULT_OK) break;
+        /* Diagnostics can miss callback delivery. Preserve this evidence
+         * across every short retry of the same model request. */
+        if (*Response || Error.tDiagnostics.bModelDataDelivered ||
+            xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE) ||
+            xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE)) DeliveryObserved = true;
         if (MdoModelsScope(Request, &Error) != XLLM_RESULT_OK) {
             Retryable = false;
             Result = Error.eCode == XLLM_ERROR_CANCELLED ?
@@ -540,9 +547,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             (!strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"daily_spending_limit") ||
              (!strcmp(Kind,"quota_exceeded") && Error.iHttpStatus != 429)));
         bool Deferred = Observer && Observer->DeferRejected && !Member &&
-            !Error.tDiagnostics.bModelDataDelivered && !*Response &&
-            !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE) &&
-            !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE);
+            !DeliveryObserved;
         MaxAttempts=MdoRecoveryRetryLimit()+1u;
         bool Exhausted=Attempt>=MaxAttempts || (Deferred && Observer->RetryFromTimer);
         /* A provider or relay can briefly return 403 on a valid route. Once
@@ -570,20 +575,26 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             (!Error.tDiagnostics.bModelDataDelivered &&
              !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
+        /* Do not infer permission to resubmit from the last status alone.
+         * Only a known, undelivered rejection can be handed to a timer. */
+        if (Deferred && !ExternalWait && (!Retryable || Exhausted) &&
+            (Error.iHttpStatus == 429 || (Error.iHttpStatus >= 500 &&
+             Error.iHttpStatus < 600 && Error.iHttpStatus != 504)) &&
+            (!strcmp(Kind, "service_configuration") || !strcmp(Kind, "service_unavailable") ||
+             MdoModelsRateLimited(Kind))) {
+            if (Observer->RejectedWithoutDelivery) *Observer->RejectedWithoutDelivery = true;
+            break;
+        }
         if(!Retryable&&!ExternalWait)break;
         /* Allow the bounded compatibility probe for an opaque provider
          * response, but never keep retrying an unclassified error forever. */
         if (Exhausted && !strcmp(Kind, "unknown")) break;
-        /* Return only the uncommitted request to the turn scheduler. Quota
-         * windows, credential renewal and online leases stay with their owner. */
-        if (Deferred && Exhausted && !ExternalWait &&
-            (!strcmp(Kind, "service_unavailable") || MdoModelsRateLimited(Kind))) break;
         /* Permanent malformed responses or generic 403s must not keep
          * producing paid requests at every low-frequency wake forever. */
         if (Observer && Observer->DeferRejected && Exhausted && !ExternalWait &&
             (RetryForbidden || !strcmp(Kind, "invalid_response") ||
              !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
-             Error.tDiagnostics.bModelDataDelivered || xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) break;
+             DeliveryObserved)) break;
         /* A failed draft can be regenerated without executing its tools. Keep
          * retrying it at the retained-run interval after short retries expire. */
         bool RetryResponse = Restartable && Retryable &&
