@@ -85,6 +85,8 @@ typedef struct MdoModelRetryObserver {
     void* UserData;
     bool WaitForRecovery; /* Long-running Agent; probes keep their bounded result. */
     bool (*ReplaceRequest)(void*); /* Leave recovery so the caller can select a new route. */
+    bool DeferRejected; /* durable interactive turn, no hard deadline */
+    bool RetryFromTimer; /* don't repeat the original burst of retries */
 } MdoModelRetryObserver;
 
 typedef struct MdoModelClientOptions {
@@ -160,6 +162,8 @@ const char* MdoModelLoginStateName(MdoModelLoginState);
 bool MdoModelCatalogCheckLogin(const MdoModelCatalog*,const char*,xllm_error*);
 bool MdoModelIsOnline(const MdoModelCatalog*,const char* ModelId);
 bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE]);
+uint64 MdoModelRouteRevision(cstr Model, MdoModelProtocol Protocol);
+cstr MdoModelRecoveryAction(cstr Kind);
 xllm_result MdoModelOnlineComplete(const MdoModelCatalog*,const MdoModelClientOptions*,
     const xllm_request*,const xllm_stream_callbacks*,xllm_response**,xllm_error*);
 /* Clients created by the product perform one transport attempt. This boundary

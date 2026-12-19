@@ -50,23 +50,9 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
     }
     if (Error->eCode == XWORK_ERROR_MODEL) {
         cstr Kind = MdoModelErrorKind(&Error->tModelError);
-        if (!strcmp(Kind, "request_pending"))
-            MdoTurnDisposition(Turn, "review", "check_request", Kind);
-        else if (!strcmp(Kind, "insufficient_balance") || !strcmp(Kind, "quota_exceeded") ||
-                 !strcmp(Kind, "daily_token_limit") || !strcmp(Kind, "daily_spending_limit") ||
-                 !strcmp(Kind, "membership_required"))
-            MdoTurnDisposition(Turn, "waiting", "check_allowance", Kind);
-        else if (!strcmp(Kind, "account_restricted") || !strcmp(Kind, "permission_denied") ||
-                 !strcmp(Kind, "authentication_failed") || !strcmp(Kind, "login_required"))
-            MdoTurnDisposition(Turn, "waiting", "check_account", Kind);
-        else if (!strcmp(Kind, "context_limit") || !strcmp(Kind, "request_too_large"))
-            MdoTurnDisposition(Turn, "waiting", "repair_context", Kind);
-        else if (!strcmp(Kind, "network") || !strcmp(Kind, "timeout") ||
-                 !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "service_configuration") ||
-                 !strcmp(Kind, "rate_limited") || !strcmp(Kind, "upstream_rate_limited"))
-            MdoTurnDisposition(Turn, "waiting", "retry_model", Kind);
-        else MdoTurnDisposition(Turn, "waiting", "check_model",
-            !strncmp(Kind, "waiting_", 8) ? "model" : Kind);
+        cstr Action = MdoModelRecoveryAction(Kind);
+        MdoTurnDisposition(Turn, !strcmp(Action, "check_request") ? "review" : "waiting",
+            Action, !strncmp(Kind, "waiting_", 8) ? "model" : Kind);
         return;
     }
     MdoTurnDisposition(Turn, "review", "reconcile", xworkErrorCodeName(Error->eCode));

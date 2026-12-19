@@ -21,6 +21,7 @@ CASES = {
     'oversize': (413, 'too_large', 'repair_context'),
     'context': (400, 'context_length_exceeded', 'repair_context'),
     'gateway': (502, 'upstream_configuration_error', 'retry_model'),
+    'unsupported': (415, 'unsupported_media_type', 'repair_context'),
 }
 
 

@@ -48,6 +48,16 @@ static void MdoModelsRouteStamp(const MdoModelClientOptions* Options,
     MdoModelCatalogRelease(Catalog);
 }
 
+uint64 MdoModelRouteRevision(cstr Model, MdoModelProtocol Protocol)
+{
+    MdoModelClientOptions Route = {.Size = sizeof(Route), .ModelId = Model, .Protocol = Protocol};
+    uint8 Stamp[XRT_SHA256_SIZE];
+    uint64 Revision;
+    MdoModelsRouteStamp(&Route, Stamp);
+    memcpy(&Revision, Stamp, sizeof(Revision));
+    return Revision;
+}
+
 bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE])
 {
     if (!Model || !*Model) return false;

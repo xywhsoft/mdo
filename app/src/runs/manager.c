@@ -1062,6 +1062,9 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         if (!MdoTurnBegin(&Reserved, Agent, Options, Error)) goto publish;
         RunOptions.Turn = &Reserved.Turn;
         RunOptions.SaveTurn = MdoTurnSave;
+        RunOptions.DeferRejected = !Options->TimeoutMilliseconds && !RuntimeOptions.OnModelComplete &&
+            !Reserved.GoalContinuation && (Options->Origin == MDO_ORIGIN_USER || Options->TimerRecovery);
+        RunOptions.RetryFromTimer = Options->TimerRecovery;
     }
     Run = MdoAgentRunCreate(Agent, &RunOptions, Error);
     if ( Run == NULL ) goto publish;
@@ -1161,8 +1164,7 @@ publish:
     Stopping = g_MdoRuns.Stopping;
     if ( Ready && Run != NULL && !Stopping ) {
         bool CancelRequested = Entry->Info.CancelRequested;
-        Entry->AllowTimer = !Options->TimeoutMilliseconds && !RuntimeOptions.OnModelComplete &&
-            (Options->Origin == MDO_ORIGIN_USER || Options->TimerRecovery);
+        Entry->AllowTimer = RunOptions.DeferRejected;
         Entry->Info.Turn = Reserved.Turn;
         Entry->Info.AgentRunId = AgentInfo.Run.uRunId;
         Entry->Info.ConfigRevision = AgentInfo.ConfigRevision;

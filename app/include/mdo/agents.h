@@ -110,6 +110,7 @@ typedef struct MdoAgentRunOptions {
     const xwork_resume_options* ResumeOptions;
     const MdoTurnRecovery* Turn; /* copied, never retained */
     MdoTurnSaveFn SaveTurn;
+    bool DeferRejected, RetryFromTimer;
 } MdoAgentRunOptions;
 
 typedef enum MdoAgentStorageWait {

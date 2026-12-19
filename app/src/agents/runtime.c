@@ -174,6 +174,7 @@ typedef struct MdoAgentOwner {
     uint32 TaskCallLimit,TaskCalls;
     MdoTurnRecovery Turn;
     MdoTurnSaveFn SaveTurn;
+    bool DeferRejected, RetryFromTimer;
     xwork_event_fn ExternalEvent;
     void* ExternalEventData;
     MdoAgentModelProgress* ModelProgress;
@@ -215,6 +216,7 @@ struct MdoAgentRun {
     xwork_run* Run;
     MdoTurnRecovery Turn;
     MdoTurnSaveFn SaveTurn;
+    bool DeferRejected, RetryFromTimer;
     MdoAgentSession* Session;
     xwork_event_fn ExternalEvent;
     void* ExternalEventData;
@@ -641,15 +643,20 @@ static xllm_result MdoAgentsComplete(void* UserData,
         if (!Effort || !Effort[0]) Effort = I->Model.ReasoningEffort;
         break;
     }
-    /* Only the current run can retain an unattended model call. Child calls
-     * stay bounded and keep their own route. */
+    /* Delegates share the transport recovery policy only while owned by
+     * a live, cancellable task. A child must never change its parent's route. */
     for (MdoAgentActiveFrame* Active = Owner->ActiveFrames; Active; Active = Active->Next) {
         if (Active->Thread == Thread) { RetainRecovery = true; break; }
     }
+    bool Root = !Recovery.Progress.Identity.uAgentDepth && (!Instance || Instance->Agent == Owner->RootAgent);
+    bool Deferred = Root && Owner->DeferRejected;
+    bool FromTimer = Deferred && Owner->RetryFromTimer;
+    if (Root) Owner->RetryFromTimer = false;
     xrtMutexUnlock(Owner->InstanceLock);
     MdoModelRetryObserver Observer = {.Notify = MdoAgentsRetryProgress, .UserData = &Recovery,
-        .WaitForRecovery = RetainRecovery && !Recovery.Progress.Identity.uAgentDepth};
-    Recovery.TrackWait = Observer.WaitForRecovery && (!Instance || Instance->Agent == Owner->RootAgent);
+        .WaitForRecovery = RetainRecovery && (Root || Request->pCancel || Request->uDeadline != MDO_DEADLINE_NEVER),
+        .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
+    Recovery.TrackWait = Observer.WaitForRecovery && Root;
     if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)
         Observer.ReplaceRequest = MdoAgentsReplaceRequest;
     xrtMutexLock(Owner->RouteLock);
@@ -2646,6 +2653,8 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
     }
     if (Options->Turn) Result->Turn = *Options->Turn;
     Result->SaveTurn = Options->SaveTurn;
+    Result->DeferRejected = Options->DeferRejected;
+    Result->RetryFromTimer = Options->RetryFromTimer;
     Result->Session = MdoAgentSessionRef(Session);
     if ( Result->Session == NULL ) {
         xrtFree(Result);
@@ -2681,6 +2690,8 @@ bool MdoAgentRunStart(MdoAgentRun* Run, xwork_error* Error)
     xrtMutexLock(Owner->InstanceLock);
     Owner->Turn = Run->Turn;
     Owner->SaveTurn = Run->SaveTurn;
+    Owner->DeferRejected = Run->DeferRejected;
+    Owner->RetryFromTimer = Run->RetryFromTimer;
     xrtMutexUnlock(Owner->InstanceLock);
     return xworkRunStart(Run->Run, Error);
 }

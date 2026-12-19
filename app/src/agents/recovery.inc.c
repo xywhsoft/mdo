@@ -15,10 +15,22 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
             MdoRecoveryDelay(Streak - MDO_TOOL_FAILURE_BACKOFF_START + 1u);
         return XWORK_RESULT_OK;
     }
-    MdoConfigSnapshot Config={0};Config.Size=sizeof(Config);
-    (void)MdoConfigGetSnapshot(&Config);
+    /* UI preferences and unrelated providers cannot repair an invalid
+     * context. Wait for the live model route or a requested model switch. */
+    uint64 Revision = 0u;
+    if (Native->bRecoveryProbe || !strcmp(Stage, "compaction_quality") ||
+        !strcmp(Stage, "verification") || !strcmp(Stage, "context")) {
+        xrtMutexLock(Owner->InstanceLock);
+        MdoAgentRoute* Route = Owner->LiveRoute;
+        cstr Model = Route ? Route->ModelId : Owner->RootModel.Info.Id;
+        MdoModelProtocol Protocol = Route ? Route->Protocol : Owner->RootModel.Protocol;
+        bool Pending = Owner->ModelChangePending;
+        xrtMutexUnlock(Owner->InstanceLock);
+        Revision = MdoModelRouteRevision(Model, Protocol);
+        if (Pending) Revision ^= UINT64_C(0x8000000000000000);
+    }
     if(Native->bRecoveryProbe){
-        Native->bRecoveryReady=Config.Revision!=Native->uRecoveryRevision;
+        Native->bRecoveryReady=Revision!=Native->uRecoveryRevision;
         return XWORK_RESULT_OK;
     }
     if (Native->pAgent == Owner->RootAgent) {
@@ -35,7 +47,7 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
     if(!strcmp(Stage,"compaction_quality")||!strcmp(Stage,"verification")||
         (!strcmp(Stage,"context")&&Native->bRecoveryWaiting)){
         Native->bRecoveryWaiting=true;Native->bRecoveryNeedsChange=true;
-        Native->uRecoveryRevision=Config.Revision;
+        Native->uRecoveryRevision=Revision;
         Native->uRecoveryDelayMs=MDO_RECOVERY_WAIT_MS;
     }
     return XWORK_RESULT_OK;

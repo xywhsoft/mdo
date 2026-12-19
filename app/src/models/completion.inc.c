@@ -108,6 +108,7 @@ const char* MdoModelErrorKind(const xllm_error* Error)
         return "authentication_failed";
     if (Error->iHttpStatus == 402) return "insufficient_balance";
     if (Error->iHttpStatus == 413) return "request_too_large";
+    if (Error->iHttpStatus == 415) return "unsupported_media_type";
     if (Error->eCode == XLLM_ERROR_RATE_LIMIT || Error->iHttpStatus == 429)
         return "rate_limited";
     if (Error->iHttpStatus == 408 ||
@@ -184,6 +185,7 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "The model repeatedly returned only reasoning or no usable reply after automatic recovery. Your conversation is saved; you can continue or choose another model.";
     if (!strcmp(Kind, "output_limit")) return
         "The model reached its output limit before completing a tool call. Automatic recovery did not succeed; increase the output limit or ask for smaller steps. Your conversation is saved.";
+    if (!strcmp(Kind, "unsupported_media_type")) return "The model endpoint rejected the media type.";
     if (!strcmp(Kind, "invalid_request")) return
         "The model service rejected the request settings. Check the model, API protocol and supported options.";
     if (!strcmp(Kind, "request_configuration")) return
@@ -216,12 +218,32 @@ static bool MdoModelsStream(void* Data, const xllm_event* Event)
 
 #include "recovery_route.inc.c"
 
+/* Shared classification for transport, run cleanup and the recovery UI.
+ * The caller still has to prove delivery, identity and side-effect safety. */
+cstr MdoModelRecoveryAction(cstr Kind)
+{
+    if (!strcmp(Kind, "request_pending")) return "check_request";
+    if (!strcmp(Kind, "insufficient_balance") || !strcmp(Kind, "quota_exceeded") ||
+        !strcmp(Kind, "daily_token_limit") || !strcmp(Kind, "daily_spending_limit") ||
+        !strcmp(Kind, "membership_required") || !strcmp(Kind, "service_quota_exceeded"))
+        return "check_allowance";
+    if (!strcmp(Kind, "account_restricted") || !strcmp(Kind, "permission_denied") ||
+        !strcmp(Kind, "authentication_failed") || !strcmp(Kind, "login_required") ||
+        !strncmp(Kind, "profile_login_", 14)) return "check_account";
+    if (!strcmp(Kind, "context_limit") || !strcmp(Kind, "request_too_large") ||
+        !strcmp(Kind, "unsupported_media_type")) return "repair_context";
+    if (!strcmp(Kind, "network") || !strcmp(Kind, "timeout") ||
+        !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "service_configuration") ||
+        MdoModelsRateLimited(Kind)) return "retry_model";
+    return "check_model";
+}
+
 static bool MdoModelsRetryable(const xllm_error* Error)
 {
     const char* Kind = MdoModelErrorKind(Error);
     return MdoModelsRateLimited(Kind) || !strcmp(Kind, "network") ||
         !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "timeout") ||
-        (!strcmp(Kind, "unknown") && Error->eCode == XLLM_ERROR_UPSTREAM) ||
+        (!strcmp(Kind, "unknown") && !Error->iHttpStatus && Error->eCode == XLLM_ERROR_UPSTREAM) ||
         Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE;
 }
 
@@ -506,8 +528,12 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             Error.tDiagnostics.uRetryAfterMs)) || (Error.tDiagnostics.uRetryAfterMs &&
             (!strcmp(Kind,"daily_token_limit") || !strcmp(Kind,"daily_spending_limit") ||
              (!strcmp(Kind,"quota_exceeded") && Error.iHttpStatus != 429)));
+        bool Deferred = Observer && Observer->DeferRejected && !Member &&
+            !Error.tDiagnostics.bModelDataDelivered && !*Response &&
+            !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE) &&
+            !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE);
         MaxAttempts=MdoRecoveryRetryLimit()+1u;
-        bool Exhausted=Attempt>=MaxAttempts;
+        bool Exhausted=Attempt>=MaxAttempts || (Deferred && Observer->RetryFromTimer);
         /* A provider or relay can briefly return 403 on a valid route. Once
          * the short retries are exhausted, retained runs periodically retry
          * the same model request. Typed account and quota denials use their
@@ -534,6 +560,14 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
              !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
         if(!Retryable&&!ExternalWait)break;
+        /* Return only the uncommitted request to the turn scheduler. Quota
+         * windows, credential renewal and online leases stay with their owner. */
+        if (Deferred && Exhausted && !ExternalWait &&
+            (!strcmp(Kind, "service_unavailable") || MdoModelsRateLimited(Kind))) break;
+        /* Permanent malformed responses or generic 403s must not keep
+         * producing paid requests at every low-frequency wake forever. */
+        if (Deferred && Exhausted && (RetryForbidden || !strcmp(Kind, "invalid_response") ||
+            !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT)) break;
         /* A failed draft can be regenerated without executing its tools. Keep
          * retrying it at the retained-run interval after short retries expire. */
         bool RetryResponse = Restartable && Retryable &&
