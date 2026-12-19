@@ -743,6 +743,19 @@ export async function boot() {
     toBottom: $("#to-bottom"), store: timelineStore,
     sessionStore: sessionDetailStore,
     onOpenChanges: options => applicationUi.sdk.ui.openChanges(options),
+    onUseDraft: async (owner, resolveText) => {
+      const version = routeVersion, origin = contextOwner();
+      const content = await resolveText();
+      if (!isCurrentMessageOwner(owner, version) || contextOwner() !== origin)
+        throw new Error(t("messageAction.ownerChanged", {}, "会话已切换，请重新选择消息"));
+      if (composerContext.contexts().some(item => item.kind === "quote" && item.content === content)) {
+        prompt.focus();
+        return;
+      }
+      const item = newPromptContext("quote", t("timeline.draftLabel", {}, "中断的回复草稿"),
+        { content, project: owner.projectId, session: owner.sessionId });
+      if (composerContext.add(item)) prompt.focus();
+    },
     // The session-load notice owns history failures and their retry action.
     showReadError: false,
     onLoadOlder: loadOlderTimeline, onLoadIndex: loadOlderConversationIndex,

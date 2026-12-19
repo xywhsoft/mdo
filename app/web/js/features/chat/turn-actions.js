@@ -45,6 +45,9 @@ export function conversationTurnActions(group, nextGroup) {
   const current = roots.filter(item => (item.runEpoch || 0) === latestEpoch && item.kind !== "changes");
   if (!current.length || current.some(item => !["done", "failed", "cancelled"].includes(item.turnState))) return null;
   const primaryReply = primaryTurnReply(roots);
+  const interruptedDraft = current.findLast(row => row.kind === "assistant" &&
+    row.interruptedDraft && !row.executionDetail && row.text?.trim() &&
+    ["failed", "cancelled"].includes(row.turnState));
   const target = [...roots].reverse().find(item => item.retryPrompt && !item.executionDetail &&
     (!group.firstEventId || item.retryPrompt.sourceEventId === group.firstEventId));
   const user = group.user;
@@ -56,6 +59,7 @@ export function conversationTurnActions(group, nextGroup) {
     current.findLast(item => item.kind === "assistant" && !item.executionDetail) ?? {};
   return { key: `turn-actions-${group.firstEventId || target?.retryPrompt.sourceEventId || group.key}`,
     kind: "turn-actions", state: current.at(-1).turnState, primaryReply,
+    ...(interruptedDraft ? { interruptedDraft } : {}),
     retryPrompt, historyReadOnly: roots.some(item => item.historyReadOnly),
     ...(target && "forkThroughSequence" in target ? { forkThroughSequence: target.forkThroughSequence }
       : retryPrompt && user ? { forkThroughSequence: nextGroup?.user?.userMessageSequence > retryPrompt.sequence

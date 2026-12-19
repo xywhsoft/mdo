@@ -22,7 +22,9 @@ try {
     e(4,"tool_start",{tool_name:"read",tool_call_id:"read",text:'{"path":"src/main.c"}'}),
     e(5,"tool_done",{tool_call_id:"read",success:true,text:"Source"}),
     e(6,"model_text_delta",{agent_turn:2,text:"**Main answer:** the work is complete."}),e(7,"model_done",{agent_turn:2,success:true})];
+  const drafts=[];
   const view=createTimelineView({container,welcome:document.querySelector("#welcome"),toBottom:document.querySelector("#to-bottom"),store,sessionStore:sessions,
+    onUseDraft:async(owner,resolveText)=>drafts.push({text:await resolveText(),owner}),
     onFork:(boundary,owner)=>forks.push({boundary,owner}),onRetry:(sequence,text,images,owner,resolveText,sourceEventId)=>retries.push({sequence,text,sourceEventId,owner})});
   const paint=async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);};
   const publish=async()=>{store.setData({projectId:"qa",sessionId:"turn-actions",events});await paint();};
@@ -53,6 +55,12 @@ try {
   sessions.setData({project_id:"qa",id:"turn-actions",status:"active"});
   events=[input(),e(2,"error",{text:"Provider unavailable"})];await publish();
   checks.failedTurnRecovery=footers().length===1&&!button("copy")&&Boolean(button("fork"))&&Boolean(button("retry"));
+  events=[input(),e(2,"model_text_delta",{text:"Visible draft"}),e(3,"error",{model_error_kind:"timeout"})];
+  await publish();
+  checks.draftOptIn=drafts.length===0&&Boolean(button("draft"))&&Boolean(button("retry"));
+  checks.draftFits=document.documentElement.scrollWidth<=innerWidth;
+  button("draft").click();await paint();
+  checks.draftAttached=drafts.length===1&&drafts[0].text==="Visible draft"&&drafts[0].owner.sessionId==="turn-actions"&&retries.length===1;
   events=[input(),e(2,"model_text_delta",{text:"First answer"}),e(3,"agent_done",{success:true}),
     e(4,"agent_start",{run_id:"next",user_message_sequence:12,text:"Next question"}),
     e(5,"model_text_delta",{run_id:"next",text:"Second answer."})];await publish();

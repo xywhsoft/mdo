@@ -153,7 +153,12 @@ export function eventsToTimeline(events, historyLost = false,
     // settlement to this execution: other Agents and reused run IDs survive.
     for (const item of items) {
       if (item.runKey === runKey && item.runEpoch === epoch && item.state === "running" &&
-          ["assistant", "reasoning", "tool"].includes(item.kind)) item.state = state;
+          ["assistant", "reasoning", "tool"].includes(item.kind)) {
+        // A later tool error can also mark an earlier, already committed
+        // answer failed. Only unfinished text streams need a draft action.
+        if (item.kind === "assistant" && state !== "done") item.interruptedDraft = true;
+        item.state = state;
+      }
     }
   }
   // An explicit history boundary already explains why earlier events are
@@ -334,6 +339,7 @@ export function eventsToTimeline(events, historyLost = false,
         const answer = [...items].reverse().find((item) => item.key === `assistant-${scopedModelKey(event, epoch)}`);
         if (answer) {
           answer.state = event.success ? "done" : "failed";
+          if (!event.success) answer.interruptedDraft = true;
           answer.inputTokens = Number(event.input_tokens || 0);
           answer.outputTokens = Number(event.output_tokens || 0);
           const startedAt = modelStarts.get(scopedModelKey(event, epoch));
@@ -822,6 +828,17 @@ function timelineActionsNode(item, handlers, projectId, sessionId, writable) {
       { mainReply: wholeTurn, actionRef: `${item.key}/copy` }));
   }
   if (writable && !item.historyReadOnly) {
+    const draft = wholeTurn && handlers.onUseDraft && item.interruptedDraft;
+    if (draft) {
+      actions.append(element("span", { className: "timeline-draft-note",
+        text: uiMessage("timeline.draftNotice", {}, "这段回复已中断，下一轮不会自动包含草稿。") }));
+      const label = t("timeline.attachDraft", {}, "附到下一条消息");
+      const attach = commandButton(label, label, "plus", `${item.key}/draft`,
+        handlers, sessionKey, () => handlers.onUseDraft(owner, () => resolveTimelineActionText(draft, owner)));
+      attach.classList.add("timeline-draft-button");
+      attach.append(label);
+      actions.append(attach);
+    }
     if (item.kind === "user" && Number.isSafeInteger(item.userMessageSequence) && item.userMessageSequence > 0)
       actions.append(commandButton(t("timeline.edit", {}, "编辑"),
         t("timeline.editResend", {}, "编辑此消息并重新发送"), "compose", `${item.key}/edit`,
@@ -833,11 +850,17 @@ function timelineActionsNode(item, handlers, projectId, sessionId, writable) {
         handlers, sessionKey, () => handlers.onFork(item.forkThroughSequence, owner)));
     const retryPrompt = item.retryPrompt;
     if (wholeTurn && Number.isSafeInteger(retryPrompt?.sequence) && retryPrompt.sequence > 0 &&
-        (retryPrompt.text || retryPrompt.attachments?.length))
-      actions.append(commandButton(t("timeline.retry", {}, "重试"),
+        (retryPrompt.text || retryPrompt.attachments?.length)) {
+      const retry = commandButton(t("timeline.retry", {}, "重试"),
         t("timeline.retryTurn", {}, "重试此回合"), "retry", `${item.key}/retry`,
         handlers, sessionKey, () => handlers.onRetry(retryPrompt.sequence, retryPrompt.text,
-          retryPrompt.attachments ?? [], owner, () => resolveTimelineActionText(retryPrompt, owner), retryPrompt.sourceEventId)));
+          retryPrompt.attachments ?? [], owner, () => resolveTimelineActionText(retryPrompt, owner), retryPrompt.sourceEventId));
+      if (draft) {
+        retry.classList.add("timeline-draft-button");
+        retry.append(t("timeline.retry", {}, "重试"));
+      }
+      actions.append(retry);
+    }
   }
   if (wholeTurn) {
     const stats = [];
@@ -1063,7 +1086,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
 }
 
 export function createTimelineView({ container, welcome, toBottom, store, sessionStore = null,
-  onFork, onEdit, onRetry, onSearchCount, onLoadOlder, onLoadIndex, onRevealTurn, onReload, onOpenChanges,
+  onFork, onEdit, onRetry, onUseDraft, onSearchCount, onLoadOlder, onLoadIndex, onRevealTurn, onReload, onOpenChanges,
   showReadError = true, getSubmissions = () => [], canEditMessages = () => true }) {
   const busySessions = new Set();
   const renderedRows = new Map();
@@ -1078,7 +1101,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
     } else if (retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
   }
   const handlers = {
-    onFork, onEdit, onRetry, changes,
+    onFork, onEdit, onRetry, onUseDraft, changes,
     isBusy: (key) => busySessions.has(key),
     async runAction(key, action) {
       if (busySessions.has(key)) return;

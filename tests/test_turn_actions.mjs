@@ -9,6 +9,21 @@ const e = (event_id, kind, fields = {}) => ({ event_id, kind, schema_version: 11
 const input = () => e(1, "agent_start", { text: "Do the work", user_message_sequence: 3 });
 const actions = events => conversationGroups(eventsToTimeline(events)).map(conversationTurnActions).filter(Boolean);
 
+test("interrupted visible output has an opt-in draft and the original retry target", () => {
+  const [footer] = actions([input(), e(2,"model_text_delta",{ text:"Proposed " }),
+    e(3,"model_text_delta",{ text:"plan" }),e(4,"error",{ model_error_kind:"timeout" })]);
+  assert.equal(footer.interruptedDraft.text, "Proposed plan");
+  assert.equal(footer.retryPrompt.text, "Do the work");
+});
+
+test("completed output, replaced streams, reasoning and child text never become a draft", () => {
+  const done = [input(), e(2,"model_text_delta",{text:"Recorded"}),e(3,"model_done",{success:true})];
+  assert.equal(actions([...done,e(4,"error")])[0].interruptedDraft, undefined);
+  assert.equal(actions([input(),e(2,"model_text_delta",{text:"Old"}),
+    e(3,"model_start",{text:"stream_restart"}),e(4,"model_reasoning_delta",{text:"Thought"}),
+    e(5,"model_text_delta",{agent_depth:1,text:"Child"}),e(6,"error")])[0].interruptedDraft, undefined);
+});
+
 test("model completion alone exposes no turn actions; the enclosing turn must finish", () => {
   const events = [input(), e(2, "model_text_delta", { text: "Inspecting" }),
     e(3, "model_done", { success: true }), e(4, "tool_start", { tool_name: "exec", tool_call_id: "one" })];
