@@ -60,6 +60,18 @@ static void MdoContextCacheFree(MdoContextCache*);
 typedef struct MdoHistoryDigestCache MdoHistoryDigestCache;
 static void MdoHistoryDigestRelease(MdoHistoryDigestCache* Cache);
 
+#define MDO_OBSERVATIONS 128u
+#define MDO_REPEAT_LIMIT 8u
+typedef struct MdoObservation {
+    uint8 Key[32],Value[32];
+} MdoObservation;
+
+typedef struct MdoObservationWindow {
+    MdoObservation Items[MDO_OBSERVATIONS];
+    uint32 Count,Next,Repeats;
+    bool Observed,Fresh,Action;
+} MdoObservationWindow;
+
 typedef struct MdoAgentInstance {
     xwork_agent* Agent;
     xllm_session* Ledger;
@@ -79,6 +91,7 @@ typedef struct MdoAgentInstance {
     char* LegacyPrompt;
     uint64 ModelCalls;
     uint64 RunModelCalls;
+    MdoObservationWindow Observations;
     uint64 RunStartSequence,HistoryFloor;
     xllm_session_hooks HistoryHooks;
     bool HistoryConfigured;

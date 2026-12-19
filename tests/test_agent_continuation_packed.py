@@ -50,6 +50,12 @@ class Model(BaseHTTPRequestHandler):
             output = [call(args={'path': 'utf8.txt'})] if step in (9, 19) else [call()]
         elif label == 'successful-repeated-read' and step < 24:
             output = [call(args={'path': 'utf8.txt'})]
+        elif label == 'rotating-reads' and step < 24:
+            output = [call(args={'path': 'utf8.txt' if step % 2 else 'same-length.txt'})]
+        elif label == 'write-reset' and step < 16:
+            output = [call(args={'path': 'utf8.txt'})]
+            if step == 8:
+                output.append(call('write', {'path':'progress.txt', 'content':'ONCE', 'mode':'append'}, '-write'))
         elif label == 'repeat-then-change' and step < 12:
             output = [call(args={'path': 'utf8.txt' if step < 6 else 'same-length.txt'})]
         elif label == 'mixed-tool-batches' and step < 12:
@@ -126,11 +132,13 @@ def run(packed, session_copy=None):
                          'ten-identical-failures': (10, 'succeeded'),
                          'varying-failures': (9, 'succeeded'),
                          'failure-reset': (27, 'succeeded'),
-                         'successful-repeated-read': (0, 'succeeded'),
+                         'successful-repeated-read': (0, 'failed'),
+                         'rotating-reads': (0, 'failed'),
+                         'write-reset': (0, 'succeeded'),
                          'invalid-task-then-correct': (1, 'succeeded'),
-                         'repeat-exec': (0, 'succeeded'),
+                         'repeat-exec': (0, 'failed'),
                          'repeat-then-change': (0, 'succeeded'),
-                         'mixed-tool-batches': (12, 'succeeded'),
+                         'mixed-tool-batches': (9, 'failed'),
                          'boundary-batch': (10, 'succeeded'),
                          'utf8-midcursor': (0, 'succeeded'),
                          'empty-then-recovery': (0, 'succeeded'),
@@ -156,19 +164,26 @@ def run(packed, session_copy=None):
                     assert value['state'] == state, (label, value, errors)
                     tool_done = [e for e in events if e.get('kind') == 6]
                     assert sum(not e.get('success') for e in tool_done) == failure_count, (label, tool_done)
-                    if state == 'succeeded':
-                        snap = json.loads((storage / 'snapshot.json').read_text(encoding='utf-8'))
-                        assistants = [e for e in snap['entries'] if e.get('role') == 2]
-                        assert all(e.get('content','').strip() or e.get('tool_calls') for e in assistants), label
-                        calls = {c['id'] for e in assistants for c in e.get('tool_calls',[])}
-                        results = {e['tool_call_id'] for e in snap['entries'] if e.get('role') == 3}
-                        assert calls == results, (label, calls-results)
-                    assert not errors, (label, errors)
+                    if state == 'failed':
+                        assert value['result']=='limit' and any('without progress' in (text or '') for text in errors), (value,errors)
+                        expected = 10 if label=='rotating-reads' else 9
+                        assert Model.counts[label] == expected, (label, Model.counts[label])
+                        assert len(tool_done) == expected * (2 if label=='mixed-tool-batches' else 1)
+                        assert 'without progress' in str(Model.requests[label][-1]), label
+                    else:
+                        assert not errors, (label, errors)
+                    if label == 'write-reset':
+                        assert (workspace/'progress.txt').read_text() == 'ONCE'
+                    snap = json.loads((storage / 'snapshot.json').read_text(encoding='utf-8'))
+                    assistants = [e for e in snap['entries'] if e.get('role') == 2]
+                    assert all(e.get('content','').strip() or e.get('tool_calls') for e in assistants), label
+                    calls = {c['id'] for e in assistants for c in e.get('tool_calls',[])}
+                    results = {e['tool_call_id'] for e in snap['entries'] if e.get('role') == 3}
+                    assert calls == results, (label, calls-results)
                     waits = [e['model_retry_after_ms'] for e in events
                              if e.get('model_error_kind') == 'waiting_tools']
                     assert waits == ([1000, 0] if label == 'ten-identical-failures' else []), (label, waits)
-                    expected = {'successful-repeated-read': 24, 'repeat-exec': 10,
-                                'invalid-task-then-correct': 2, 'ten-identical-failures': 10}
+                    expected = {'invalid-task-then-correct': 2, 'ten-identical-failures': 10}
                     if label in expected:
                         assert len(tool_done) == expected[label] and Model.counts[label] == expected[label] + 1, label
                     for e in events:

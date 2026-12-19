@@ -136,6 +136,7 @@ static xwork_result MdoAgentsLifecycleRun(MdoAgentOwner* Owner,MdoAgentInstance*
     MdoModuleAgentSettingsBegin(Native->pAgent);
     xrtValueRelease(Instance->ExtensionSettings);Instance->ExtensionSettings=NULL;
     Native->bHandled=true;Instance->RunModelCalls=0;xwork_result Status=XWORK_RESULT_ERROR;
+    memset(&Instance->Observations,0,sizeof(Instance->Observations));
     if(MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_RUN_PREPARE,Error)&&
         MdoAgentsHistoryConfigure(Instance,Native,true)&&MdoAgentsRefreshContext(Owner,Instance,Native,true,Error)){
         if(Instance->Definition.HasDriver){
@@ -557,6 +558,7 @@ static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instan
 }
 
 #include "recovery.inc.c"
+#include "observations.inc.c"
 static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
 {
     MdoAgentOwner* Owner=Data;
@@ -621,6 +623,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT){
+        xwork_result Progress=MdoObservationBoundary(&Instance->Observations,Error);
+        if(Progress!=XWORK_RESULT_OK)return Progress;
         if(!MdoAgentsApplyPendingModel(Owner,Instance,Native->pSession,Error))return XWORK_RESULT_ERROR;
         /* Root creation/run preparation and CHILD configure the scope before
          * the Agent starts. Context refresh runs under the active run claim;
@@ -690,6 +694,14 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             xworkErrorInit(Error);
         }
         xrtFree(PluginMessage.Text);
+        if(Instance->Observations.Repeats>=4 &&
+            !MdoAgentsPluginMessageWrite(Native->pRequest,SIZE_MAX,
+                "Repeated tool results without progress. Use the observations already available. "
+                "Take a different useful step, finish, or report a concrete blocker. "
+                "Further unchanged checks will stop this run.",XLLM_ROLE_SYSTEM)){
+            MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot prepare tool repetition warning");
+            return XWORK_RESULT_ERROR;
+        }
         /* An imported text or vision model can have no tool capability.
          * Exclude schemas before estimating the request and sending it. */
         if (MdoLocalModelOwned(Instance->Model.Info.Id) &&
@@ -733,6 +745,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_AFTER_RESPONSE,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
     if(Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL || Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL){
         bool Before=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL;
+        if(!Before)MdoObservationTool(&Instance->Observations,Native->pToolEvent);
         if(!Before && Native->pAgent==Owner->RootAgent && Native->pToolEvent &&
             !strcmp(Native->pToolEvent->sToolName,"load") && Native->pToolEvent->bSuccess)
             MdoAgentsRememberMcp(Owner,Native->pToolEvent);

@@ -40,7 +40,7 @@ static xllm_result Model(void* Data,const xllm_request* Request,const xllm_strea
     if(Delegate||Read){
         R->iToolCallCount=1;R->pToolCalls=calloc(1,sizeof(*R->pToolCalls));
         char Id[32],Arguments[256];snprintf(Id,sizeof(Id),"call-%u-%u",S->Depth,Call);
-        snprintf(Arguments,sizeof(Arguments),"{\"path\":\"marker.txt\",\"max_bytes\":%u}",512+Call);
+        snprintf(Arguments,sizeof(Arguments),"{\"path\":\"marker.txt\",\"max_bytes\":%u,\"start_line\":%u,\"max_lines\":1}",512+Call,S->Target==24?1:Call);
         R->pToolCalls[0].sId=strdup(Id);R->pToolCalls[0].sName=strdup(Delegate?"agent":"read");
         R->pToolCalls[0].sArgumentsJson=strdup(Delegate?"{\"name\":\"subagent.general\",\"prompt\":\"Complete the offline child fixture\",\"background\":false}":Arguments);
     }
@@ -77,11 +77,11 @@ static void Run(unsigned Global,unsigned Target,bool Delegate,const char* Role,u
     printf("CASE global=%u target=%u delegate=%u role=%s status=%u root=%u child=%u error=%s\n",Global,Target,Delegate,Role,(unsigned)Status,S.Root,S.Child,E.sMessage);fflush(stdout);
     CHECK(Status==Expected);CHECK(S.Root==ExpectedRoot);CHECK(S.Child==ExpectedChild);
     if(Delegate){
-        bool Completes=!Global||Target<=Global;
+        bool Completes=Target!=24&&(!Global||Target<=Global);
         if(Completes)CHECK(S.ChildDone&&S.ChildSuccess);
         else CHECK(!S.ChildSuccess); /* A limited child can end with ERROR rather than AGENT_DONE. */
     }
-    if(Expected==XWORK_RESULT_LIMIT)CHECK(E.eCode==XWORK_ERROR_LOOP_GUARD&&strstr(E.sMessage,"agent-turn limit"));
+    if(Expected==XWORK_RESULT_LIMIT)CHECK(E.eCode==XWORK_ERROR_LOOP_GUARD&&strstr(E.sMessage,Target==24?"without progress":"agent-turn limit"));
     xworkRunResultUnit(&Result);MdoAgentRunDestroy(Active);MdoAgentSessionRelease(Session);xrtFree(Workspace);
 }
 void ServiceInit(XS_HostInfo* Host){
@@ -95,6 +95,8 @@ void ServiceInit(XS_HostInfo* Host){
     Run(0,130,false,"mdo.default",130,0,XWORK_RESULT_OK);
     Run(2,4,false,"mdo.default",2,0,XWORK_RESULT_LIMIT);
     Run(0,130,true,"mdo.default",2,130,XWORK_RESULT_OK);
+    Run(0,24,false,"mdo.default",9,0,XWORK_RESULT_LIMIT);
+    Run(0,24,true,"mdo.default",2,9,XWORK_RESULT_OK);
     Run(2,4,true,"mdo.default",2,2,XWORK_RESULT_OK);
     Run(0,5,false,"agent.limited",3,0,XWORK_RESULT_LIMIT);
     printf("turn_failed=%u\nprobe_done=1\n",Failed);fflush(stdout);
@@ -117,7 +119,7 @@ def main():
         role=home/'agents/limited';role.mkdir(parents=True)
         (role/'extension.json').write_text(json.dumps(dict(kind='agents',id='agent:limited',alias='limited',name='Limited',entry='agent.md',platforms=['any'])),encoding='utf-8')
         (role/'agent.md').write_text('---\nname: Limited\nmode: primary\ntools: [read]\nruntime: {"max_turns":3}\n---\nComplete the offline task.',encoding='utf-8')
-        workspace=base/'workspace';workspace.mkdir();(workspace/'marker.txt').write_text('offline read fixture',encoding='utf-8')
+        workspace=base/'workspace';workspace.mkdir();(workspace/'marker.txt').write_text(''.join(f'page {n}\n' for n in range(200)),encoding='utf-8')
         with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         probe.write_text(PROBE,encoding='utf-8')
         config.write_text(json.dumps({'engine':{'workers':1},'services':[{'enabled':True,'class':'http','name':'turn-limit','ip':'127.0.0.1','port':port,
