@@ -560,9 +560,14 @@ static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
 {
     MdoModelClientOptions Options;
     xllm_client* Client;
-    if ( Owner->ExternalComplete != NULL )
-        return Owner->ExternalComplete(Owner->ExternalModelData, Request,
-            Callbacks, Response, Error);
+    if ( Owner->ExternalComplete != NULL ) {
+        xllm_request Attempt=*Request;
+        if (!Observer->BeginAttempt(Observer->UserData,&Attempt,false,Error)) return XLLM_RESULT_ERROR;
+        xllm_result Status=Owner->ExternalComplete(Owner->ExternalModelData,&Attempt,
+            Callbacks,Response,Error);
+        Observer->EndAttempt(Observer->UserData,*Response,Error);
+        return Status;
+    }
     if(MdoModelIsOnline(Owner->Models,Match->ModelId)){
         MdoModelClientOptionsInit(&Options);Options.ModelId=Match->ModelId;Options.Protocol=Match->Protocol;
         Options.ReasoningEffort=Match->ReasoningEffort;Options.MaxOutputTokens=Match->MaxOutputTokens;
@@ -628,9 +633,13 @@ static uint64 MdoTaskInput(const xllm_request* Request)
     return Input;
 }
 
-static bool MdoTokenReserve(MdoAgentOwner* Owner, xllm_request* Request,
-    bool First, uint64 Input, uint64* Reserved, xllm_error* Error)
+static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_error* Error)
 {
+    MdoAgentRouteRecovery* Meter=Data;
+    MdoAgentOwner* Owner=Meter->Owner;
+    bool First=!Meter->Dispatched;
+    uint64 Input=MdoTaskInput(Request);
+    Meter->Input=Input;
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn = &Owner->Turn;
     uint64 Left = Owner->TaskTokenLimit ?
@@ -641,16 +650,19 @@ static bool MdoTokenReserve(MdoAgentOwner* Owner, xllm_request* Request,
     if (Fits) {
         if (Owner->TaskTokenLimit && (!Request->uMaxOutputTokens || Request->uMaxOutputTokens > Left - Input))
             Request->uMaxOutputTokens = (uint32)(Left - Input);
-        *Reserved = MdoTokenSum(Input, Request->uMaxOutputTokens);
+        Meter->Reserved = MdoTokenSum(Input, Request->uMaxOutputTokens);
+        uint32 Previous=Turn->Retries;
+        if (Retry && Turn->Retries<UINT32_MAX) ++Turn->Retries;
         Turn->Calls = Owner->TaskCalls + (First ? 1u : 0u);
         Turn->Limit = Owner->TaskCallLimit;
-        Turn->Tokens = MdoTokenSum(Turn->Tokens, *Reserved);
+        Turn->Tokens = MdoTokenSum(Turn->Tokens, Meter->Reserved);
         Turn->TokenLimit = Owner->TaskTokenLimit;
         Ok = !Owner->SaveTurn || Owner->SaveTurn(Owner->ProductProject, Owner->ProductSession, Turn);
-        if (Ok) Owner->TaskCalls = Turn->Calls;
+        if (Ok) { Owner->TaskCalls=Turn->Calls; Meter->Dispatched=true; }
         else {
             Turn->Calls = Owner->TaskCalls;
-            Turn->Tokens -= *Reserved;
+            Turn->Tokens -= Meter->Reserved;
+            Turn->Retries=Previous;
         }
     }
     xrtMutexUnlock(Owner->InstanceLock);
@@ -666,32 +678,38 @@ static bool MdoTokenReserve(MdoAgentOwner* Owner, xllm_request* Request,
     return Ok;
 }
 
-static void MdoTokenSettle(MdoAgentOwner* Owner, uint64 Reserved, uint64 Input,
-    const xllm_response* Response, const xllm_error* Error)
+static void MdoTokenSettle(void* Data, const xllm_response* Response, const xllm_error* Error)
 {
-    uint64 Used = 0;
-    bool Estimated = false;
+    MdoAgentRouteRecovery* Meter=Data;
+    MdoAgentOwner* Owner=Meter->Owner;
+    uint64 Reserved=Meter->Reserved, Used=0, Estimated=0;
     if (Response) {
-        Used = Response->tUsage.uTotalTokens;
-        if (!Used) Used = MdoTokenSum(Response->tUsage.uInputTokens, Response->tUsage.uOutputTokens);
-        if (!Used) {
-            Estimated = true;
-            Used = MdoTokenSum(Input, xllmEstimateTextTokens(Response->sContent));
-            Used = MdoTokenSum(Used, xllmEstimateTextTokens(Response->sReasoningContent));
-            for (size_t i = 0; i < Response->iToolCallCount; ++i) {
-                Used = MdoTokenSum(Used, xllmEstimateTextTokens(Response->pToolCalls[i].sName));
-                Used = MdoTokenSum(Used, xllmEstimateTextTokens(Response->pToolCalls[i].sArgumentsJson));
+        uint64 Input=Response->tUsage.uInputTokens, Output=Response->tUsage.uOutputTokens;
+        uint64 Sum=MdoTokenSum(Input,Output);
+        Used=Response->tUsage.uTotalTokens;
+        /* Some adapters synthesize total from just the one field present.
+         * An independent total is authoritative, otherwise fill only gaps. */
+        if (Used<=Sum) {
+            if (!Input) Estimated=Meter->Input;
+            if (!Output) {
+                Estimated=MdoTokenSum(Estimated,xllmEstimateTextTokens(Response->sContent));
+                Estimated=MdoTokenSum(Estimated,xllmEstimateTextTokens(Response->sReasoningContent));
+                for (size_t i=0; i<Response->iToolCallCount; ++i) {
+                    Estimated=MdoTokenSum(Estimated,xllmEstimateTextTokens(Response->pToolCalls[i].sName));
+                    Estimated=MdoTokenSum(Estimated,xllmEstimateTextTokens(Response->pToolCalls[i].sArgumentsJson));
+                }
             }
+            Used=MdoTokenSum(Sum,Estimated);
         }
     } else if (Error && (Error->tDiagnostics.bModelDataDelivered ||
-               Error->eCode == XLLM_ERROR_TIMEOUT || Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE)) {
-        Estimated = true;
+               Error->eCode == XLLM_ERROR_OUTPUT_LIMIT || Error->eCode == XLLM_ERROR_TIMEOUT || Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE)) {
+        Estimated = Reserved;
         Used = Reserved;
     }
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn = &Owner->Turn;
     Turn->Tokens = MdoTokenSum(Turn->Tokens - Reserved, Used);
-    if (Estimated) Turn->EstimatedTokens = MdoTokenSum(Turn->EstimatedTokens, Used);
+    if (Estimated) Turn->EstimatedTokens = MdoTokenSum(Turn->EstimatedTokens, Estimated);
     /* The conservative preflight checkpoint remains valid on failure.
      * Never turn a successful paid reply into another model request. */
     if (Owner->SaveTurn && !Owner->SaveTurn(Owner->ProductProject, Owner->ProductSession, Turn))
@@ -753,7 +771,7 @@ static xllm_result MdoAgentsComplete(void* UserData,
     xrtMutexUnlock(Owner->InstanceLock);
     MdoModelRetryObserver Observer = {.Notify = MdoAgentsRetryProgress, .UserData = &Recovery,
         .WaitForRecovery = RetainRecovery && (Root || Request->pCancel || Request->uDeadline != MDO_DEADLINE_NEVER),
-        .ReserveRetry = MdoAgentsReserveRetry,
+        .BeginAttempt = MdoTokenReserve, .EndAttempt = MdoTokenSettle,
         .RejectedWithoutDelivery = Deferred ? &Rejected : NULL,
         .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
     Recovery.TrackWait = Observer.WaitForRecovery && Root;
@@ -782,7 +800,6 @@ static xllm_result MdoAgentsComplete(void* UserData,
     }
     xllm_request RetryRequest = *Request;
     const xllm_request* ActiveRequest = Request;
-    bool FirstDispatch = true;
     for (;;) {
         if (!MdoModelCatalogProfile(Owner->Models, Match->ModelId,
                 Match->Protocol, &Profile, Error)) return XLLM_RESULT_ERROR;
@@ -790,15 +807,7 @@ static xllm_result MdoAgentsComplete(void* UserData,
             xllmRequestUnit(&Storage);
             return XLLM_RESULT_ERROR;
         }
-        uint64 RequestInput = MdoTaskInput(Projected), Reserved = 0;
-        xllm_request Metered = *Projected;
-        if (!MdoTokenReserve(Owner, &Metered, FirstDispatch, RequestInput, &Reserved, Error)) {
-            xllmRequestUnit(&Storage);
-            return XLLM_RESULT_ERROR;
-        }
-        FirstDispatch = false;
-        Result = MdoAgentsRouteComplete(Owner, Match, &Metered, Callbacks, Response, Error, &Observer);
-        MdoTokenSettle(Owner, Reserved, RequestInput, *Response, Error);
+        Result = MdoAgentsRouteComplete(Owner, Match, Projected, Callbacks, Response, Error, &Observer);
         /* Cancellation, route replacement and failed event writes can all
          * leave the wait loop without a zero-delay retry notification. */
         if (Recovery.Waiting) MdoAgentsSetModelWait(&Recovery, NULL);

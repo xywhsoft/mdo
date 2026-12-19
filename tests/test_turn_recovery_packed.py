@@ -46,7 +46,12 @@ class Provider(BaseHTTPRequestHandler):
         body = dict(id=f'resp-{key}-{n}', object='response', model='fixture-followup',
                     status='completed', output=output,
                     usage=dict(input_tokens=12, output_tokens=4, total_tokens=16))
-        if key == 'token-cap' and n == 1:
+        if key in ('empty-cap', 'empty-with-usage') and n == 1:
+            body['output'] = []
+            body['usage'] = dict(input_tokens=4000, output_tokens=100, total_tokens=4100)
+        elif key == 'partial-usage':
+            body['usage'] = dict(output_tokens=12)
+        elif key == 'token-cap' and n == 1:
             body['usage'] = dict(input_tokens=99999, output_tokens=1, total_tokens=100000)
             body['output'] = [dict(type='function_call', name='write', call_id='token-marker',
                 arguments=json.dumps(dict(path='budget.txt', content='x', mode='append')))]
@@ -226,7 +231,19 @@ def check_tokens(port, home):
         _, headers = api(port, 'GET', '/api/v1/settings')
         api(port, 'PATCH', '/api/v1/settings/settings',
             dict(schema_version=1, patch=dict(agent=dict(max_task_tokens=value))), headers['etag'])
+    def complete(prompt):
+        run, _ = api(port, 'POST', create(port) + '/runs', dict(prompt=prompt))
+        return terminal(port, run)
+
+    limit(7500)
+    blocked = complete('empty-cap')
+    assert blocked['turn_tokens'] == 4100 and blocked['recovery_action'] == 'extend_tokens', blocked
+    assert Provider.calls['empty-cap'] == 1 and blocked['turn_retries'] == 0
     limit(100000)
+    billed = complete('empty-with-usage')
+    assert billed['turn_calls'] == billed['turn_retries'] == 1 and billed['turn_tokens'] == 4116, billed
+    partial = complete('partial-usage')
+    assert partial['turn_estimated_tokens'] > 0 and partial['turn_tokens'] == partial['turn_estimated_tokens'] + 12, partial
     path = create(port)
     first, _ = api(port, 'POST', path + '/runs', dict(prompt='token-cap'))
     first = terminal(port, first)

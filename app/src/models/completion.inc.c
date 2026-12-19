@@ -458,21 +458,21 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         if (Result != XLLM_RESULT_OK) { Retryable = false; break; }
         if (Retain && Route) MdoModelsRouteStamp(Route, AttemptRoute);
         if (Account) g_MdoModelsOnline.RecoveryFacts(Model, &Before);
-        if (AttemptsMade && Observer && Observer->ReserveRetry &&
-            !Observer->ReserveRetry(Observer->UserData)) {
-            xllmErrorInit(&Error);
-            Error.eCode = XLLM_ERROR_HOOK;
-            snprintf(Error.sProviderCode, sizeof(Error.sProviderCode), "mdo_retry_storage");
+        xllmErrorInit(&Error);
+        if (Observer && Observer->BeginAttempt &&
+            !Observer->BeginAttempt(Observer->UserData,&AttemptRequest,AttemptsMade!=0,&Error)) {
             Result = XLLM_RESULT_ERROR;
             Retryable = false;
             break;
         }
         if (AttemptsMade != UINT32_MAX) ++AttemptsMade;
-        xllmErrorInit(&Error);
         Result = Complete ? Complete(Data, &Client, &AttemptRequest,
             Callbacks ? &Stream : NULL, Response, &Error) :
             MdoModelsClientComplete(Client, &AttemptRequest, Callbacks ? &Stream : NULL,
                 Response, &Error);
+        /* Preserve reported usage even if this reply is about to be rejected. */
+        if (Observer && Observer->EndAttempt)
+            Observer->EndAttempt(Observer->UserData,*Response,&Error);
         if (Result == XLLM_RESULT_OK && Restartable &&
             !MdoModelsUsableResponse(*Response)) {
             xllmErrorInit(&Error);
