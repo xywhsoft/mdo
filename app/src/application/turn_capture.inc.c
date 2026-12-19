@@ -17,8 +17,9 @@ typedef struct TurnFileVersion {
 typedef struct TurnFileEntry {
     char* Path;
     char* External;
-    TurnFileVersion Before;
-    bool Direct, Seen, Confirmed;
+    TurnFileVersion Before, After;
+    uint32 InFlight, Edits;
+    bool Direct, Seen, Confirmed, Mixed;
 } TurnFileEntry;
 
 struct MdoTurnCapture {
@@ -320,6 +321,31 @@ static void TurnDirectRead(MdoTurnCapture* T, TurnFileEntry* Item, TurnFileVersi
     xrtFree(Parent);
 }
 
+/* Anchor a direct edit to the bytes at its tool boundary. A write between
+ * two tool calls must never be absorbed into a reversible mdo patch. */
+static bool TurnSameVersion(const TurnFileVersion*,const TurnFileVersion*);
+static void TurnDropText(MdoTurnCapture* T, TurnFileVersion* V)
+{
+    if (V->Text) {
+        T->Used -= (size_t)V->Info.Size;
+        xrtFree(V->Text);
+    }
+    memset(V,0,sizeof(*V));
+}
+
+static void TurnConfirmEdit(MdoTurnCapture* T, TurnFileEntry* Item, const xwork_hook_event* Event)
+{
+    if (!Item || !Item->InFlight) return;
+    --Item->InFlight;
+    if (!Event->bSuccess) return;
+    TurnDropText(T,&Item->After);
+    TurnDirectRead(T,Item,&Item->After,true);
+    Item->Confirmed = true;
+    if (Item->After.Info.Type != XFILE_TYPE_FILE || Item->After.Unknown)
+        Item->Mixed = T->Partial = true;
+    ++Item->Edits;
+}
+
 /* Only resolved, explicitly authorized direct writes may use an external
  * path. The opaque display key is never used as a filesystem path. */
 static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool External)
@@ -355,26 +381,36 @@ static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool Ex
     if (!Path || !SdkGitPath(Path)) goto done;
     TurnFileEntry* Item = TurnLookup(T,Path);
     if (Event->ePhase==XWORK_HOOK_AFTER_TOOL) {
-        if (Item && Event->bSuccess) Item->Confirmed=true;
+        TurnConfirmEdit(T,Item,Event);
         goto done;
     }
     if (!Item) {
         Item = TurnRemember(T,Path);
         if (!Item) goto done;
         if (Outside) { Item->External=Full; Full=NULL; }
-        if (Outside || !T->Scanned || T->Incomplete) TurnDirectRead(T,Item,&Item->Before,true);
-    } else if (!Item->Direct && !Item->Before.Unknown && !Item->Before.Hash[0] &&
-               Item->Before.Info.Type==XFILE_TYPE_FILE && Item->Before.Info.Size<=TURN_TEXT_BYTES) {
-        /* An inventory may have retained only metadata. Upgrade it from
-         * the direct-edit reserve only if the original file is still intact. */
-        TurnFileVersion Version={0};
-        TurnDirectRead(T,Item,&Version,true);
-        if (!Version.Unknown && SdkGitStable(&Item->Before.Info,&Version.Info)) Item->Before=Version;
-        else if (Version.Text) {
-            T->Used-=(size_t)Version.Info.Size;
-            xrtFree(Version.Text);
+        TurnDirectRead(T,Item,&Item->Before,true);
+    } else {
+        TurnFileVersion Current={0};
+        TurnDirectRead(T,Item,&Current,false);
+        if (Item->Confirmed) {
+            if (!TurnSameVersion(&Item->After,&Current) || Current.Unknown ||
+                !Item->After.Hash[0]) Item->Mixed=true;
+        } else {
+            /* A shell scan or an earlier failed call is not the edit's
+             * preimage. Always read the live bytes before the first write. */
+            TurnDropText(T,&Item->Before);
+            Item->Before=Current;
+            Current.Text=NULL;
+            if (Item->Before.Text) {
+                if (T->Used + Item->Before.Info.Size > TURN_MEMORY) {
+                    xrtFree(Item->Before.Text); Item->Before.Text=NULL;
+                    T->Partial=true;
+                } else T->Used+=(size_t)Item->Before.Info.Size;
+            }
         }
+        xrtFree(Current.Text);
     }
+    if (Item->InFlight++) Item->Mixed=true;
     Item->Direct=true;
 done:
     xrtFree(Full); xrtFree(Path); xrtValueRelease(Args);

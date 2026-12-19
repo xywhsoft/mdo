@@ -17,6 +17,7 @@ void MdoTurnCaptureFree(MdoTurnCapture* T)
     for (size_t i=0; i<T->Count; ++i) {
         TurnFileEntry* Item=T->Entries[i];
         xrtFree(Item->Before.Text);
+        xrtFree(Item->After.Text);
         xrtFree(Item->Path);
         xrtFree(Item->External);
         xrtFree(Item);
@@ -87,6 +88,15 @@ static bool TurnSameVersion(const TurnFileVersion* A, const TurnFileVersion* B)
     return SdkGitStable(&A->Info,&B->Info);
 }
 
+/* File IDs and timestamps may exceed the exact integer range of a JS number. */
+static bool TurnFingerprint(const xfileinfo* Info, char Out[96])
+{
+    unsigned Need=XFILE_INFO_IDENTITY|XFILE_INFO_MODIFY_TIME|XFILE_INFO_LINK_COUNT;
+    if ((Info->Available & Need)!=Need || !Info->Identity || Info->LinkCount!=1) return false;
+    return snprintf(Out,96,"%llu/%llu/%lld",(unsigned long long)Info->Device,
+        (unsigned long long)Info->Identity,(long long)Info->Modified)>0;
+}
+
 /* Keep summaries even for binary, sensitive or oversized inputs. */
 static void TurnDescribe(const mdo_sdk_context_v1* C,MdoTurnCapture* T,
     TurnFileEntry* Item, TurnFileVersion* B, xvalue* Files)
@@ -98,7 +108,10 @@ static void TurnDescribe(const mdo_sdk_context_v1* C,MdoTurnCapture* T,
     xvalue* File=xrtValueObject();
     SdkPut(File,"path",Item->Path);
     SdkPut(File,"status",!Had ? "A" : !Has ? "D" : "M");
-    SdkPut(File,"source",Item->Confirmed ? "tool" : "workspace");
+    bool Direct=Item->Confirmed && !Item->Mixed && !Item->InFlight;
+    SdkPut(File,"source",Direct ? "tool" : "workspace");
+    if (Item->Edits) SdkPutUInt(File,"edits",Item->Edits);
+    if (Item->Mixed) xrtValueObjectSetNew(File,XRT_STR_LITERAL("mixed"),xrtValueBool(true));
     SdkPutUInt(File,"before_size",A->Info.Size);
     SdkPutUInt(File,"after_size",B->Info.Size);
     if (Item->External) xrtValueObjectSetNew(File,XRT_STR_LITERAL("external"),xrtValueBool(true));
@@ -106,12 +119,26 @@ static void TurnDescribe(const mdo_sdk_context_v1* C,MdoTurnCapture* T,
         SdkPut(File,"before",A->Hash);
         SdkPut(File,"after",B->Hash);
     }
-    TurnPatch Patch={0};
+    TurnDelta Delta={0};
+    TurnPatch Patch={0,0,TurnDeltaEmit,&Delta};
     bool Measured=!Private && !Binary && (!Had || A->Text) && (!Has || B->Text) &&
         TurnCompare(&Patch,A->Text,(size_t)A->Info.Size,B->Text,(size_t)B->Info.Size);
     bool Available=Measured &&
         TurnObjectPut(C,&T->Store,A->Text,(size_t)A->Info.Size,A->Hash) &&
         TurnObjectPut(C,&T->Store,B->Text,(size_t)B->Info.Size,B->Hash);
+    char Hash[65];
+    if (Available && !Delta.Overflow && MdoExtensionHashBytes(
+            Delta.Buffer.Data ? Delta.Buffer.Data : "",Delta.Buffer.Size,Hash) &&
+        TurnObjectPut(C,&T->Store,Delta.Buffer.Data,Delta.Buffer.Size,Hash)) {
+        SdkPut(File,"patch",Hash);
+        SdkPutUInt(File,"patch_bytes",Delta.Buffer.Size);
+        SdkPutUInt(File,"before_mode",A->Info.Mode);
+        SdkPutUInt(File,"after_mode",B->Info.Mode);
+        char Stamp[96];
+        if (Direct && !Item->External && TurnFingerprint(&B->Info,Stamp))
+            SdkPut(File,"after_file",Stamp);
+    }
+    xrtFree(Delta.Buffer.Data);
     if (!Available) {
         SdkPut(File,"notice",Private ? "private" : Binary ? "binary" : Measured ? "storage" : "limit");
         if (!Private && !Binary) T->Partial=true;
@@ -121,7 +148,7 @@ static void TurnDescribe(const mdo_sdk_context_v1* C,MdoTurnCapture* T,
     xrtValueObjectSetNew(File,XRT_STR_LITERAL("binary"),xrtValueBool(Binary));
     xrtValueObjectSetNew(File,XRT_STR_LITERAL("stats_available"),xrtValueBool(Available));
     if (!xrtValueArrayAppendNew(Files,File)) T->Partial=true;
-    T->SummaryBytes+=512+strlen(Item->Path)*2;
+    T->SummaryBytes+=832+strlen(Item->Path)*2;
 }
 
 /* Pair only unambiguous, identical content. Multiple identical copies have
@@ -151,6 +178,9 @@ static void TurnPairRenames(xvalue* Files)
         SdkUInt(SdkGet(New,"after_size"),&Size);
         SdkPut(New,"status","R"); SdkPut(New,"old_path",SdkField(Old,"path"));
         SdkPut(New,"before",Hash); SdkPutUInt(New,"before_size",Size);
+        /* Identical-content rename has no text hunks. */
+        xrtValueObjectRemove(New,XRT_STR_LITERAL("patch"));
+        xrtValueObjectRemove(New,XRT_STR_LITERAL("patch_bytes"));
         SdkPutUInt(New,"additions",0); SdkPutUInt(New,"deletions",0);
         SdkPut(Old,"status","paired");
     }
@@ -180,10 +210,14 @@ static void TurnSummarize(const mdo_sdk_context_v1* C,MdoTurnCapture* T,xvalue* 
                 if (xrtRootStat(T->Root,Item->Path,false,&Current) &&
                     SdkGitStable(&Item->Before.Info,&Current)) continue;
             }
-            TurnFileVersion After={0};
-            TurnDirectRead(T,Item,&After,false);
-            TurnDescribe(C,T,Item,&After,Files);
-            xrtFree(After.Text);
+            if (Item->Confirmed && !Item->Mixed && !Item->InFlight) {
+                TurnDescribe(C,T,Item,&Item->After,Files);
+            } else if (!Item->Direct || Item->Confirmed || T->Scanned) {
+                TurnFileVersion After={0};
+                TurnDirectRead(T,Item,&After,false);
+                TurnDescribe(C,T,Item,&After,Files);
+                xrtFree(After.Text);
+            }
         }
     }
     TurnPairRenames(Files);

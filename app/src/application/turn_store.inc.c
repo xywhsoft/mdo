@@ -110,6 +110,40 @@ static void TurnPageEmit(void* User, char Kind, const char* Text, size_t Size)
     SdkGitDiffLine(Page);
 }
 
+/* Store the actual unified hunks once. Diff pagination reads these bytes
+ * even if an editor, a later turn or a commit changes the working tree. */
+typedef struct TurnDelta {
+    SdkGitBuffer Buffer;
+    bool Overflow;
+} TurnDelta;
+
+static void TurnDeltaEmit(void* Data, char Kind, const char* Text, size_t Size)
+{
+    TurnDelta* D = Data;
+    if (D->Overflow) return;
+    D->Overflow = Size + D->Buffer.Size + 2u > TURN_TEXT_BYTES ||
+        (Kind != '@' && !SdkGitAppend(&D->Buffer, &Kind, 1)) ||
+        !SdkGitAppend(&D->Buffer, Text, Size) || !SdkGitAppendText(&D->Buffer, "\n");
+}
+
+static bool TurnDeltaRead(const mdo_sdk_context_v1* C, const xvalue* File, SdkGitDiffPage* Page)
+{
+    uint64 Size;
+    if (!SdkUInt(SdkGet(File,"patch_bytes"),&Size) || Size>TURN_TEXT_BYTES) return false;
+    char* Raw = TurnObjectRead(C,SdkField(File,"patch"),Size);
+    if (!Raw) return false;
+    size_t At = 0;
+    while (At < Size && !Page->Failed) {
+        const char* End = memchr(Raw+At,'\n',(size_t)Size-At);
+        if (!End || End == Raw+At || !strchr("@+- \\",Raw[At])) break;
+        size_t Start = At + (Raw[At] != '@');
+        TurnPageEmit(Page,Raw[At],Raw+Start,(size_t)(End-Raw)-Start);
+        At = (size_t)(End-Raw)+1u;
+    }
+    xrtFree(Raw);
+    return At == Size && !Page->Failed && !SdkCancelled(C);
+}
+
 static bool TurnReviewDiff(const mdo_sdk_context_v1* C, const xvalue* P,
     const xvalue* Review, xvalue** R, mdo_error_v1* E)
 {
@@ -133,7 +167,9 @@ static bool TurnReviewDiff(const mdo_sdk_context_v1* C, const xvalue* P,
     xrtValueGetBool(SdkGet(File,"stats_available"),&Available);
     if (!SdkUInt(SdkGet(File,"before_size"),&Old) || !SdkUInt(SdkGet(File,"after_size"),&New))
         goto corrupt;
-    if (Available && !Page.Binary) {
+    if (Available && !Page.Binary && SdkGet(File,"patch")) {
+        if (!TurnDeltaRead(C,File,&Page)) goto corrupt;
+    } else if (Available && !Page.Binary) {
         char* A = TurnObjectRead(C,SdkField(File,"before"),Old);
         char* B = TurnObjectRead(C,SdkField(File,"after"),New);
         TurnPatch Patch = {0,0,TurnPageEmit,&Page};

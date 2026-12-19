@@ -1,5 +1,5 @@
 """Real managed offline Agent replies and immutable review with or without Git."""
-import argparse,gzip,json,os,socket,subprocess,tempfile,time
+import argparse,gzip,hashlib,json,os,socket,subprocess,tempfile,time
 from pathlib import Path
 from test_conversation_groups_runtime import prepare_history_home
 from test_api_runtime import request,wait_ready
@@ -37,6 +37,11 @@ def main():
             for path in (receipts.parent/'objects').glob('*.gz'):
                 if path.read_bytes()!=b'broken':assert b'fake-test-secret' not in gzip.decompress(path.read_bytes())
             first_turn=min(int(path.stem) for path in receipts.glob('*.json'))
+            receipt=json.loads((receipts/f'{first_turn}.json').read_bytes())
+            changed=next(row for row in receipt['files'] if row['path']=='tracked.txt')
+            patch=gzip.decompress((receipts.parent/'objects'/(changed['patch']+'.gz')).read_bytes())
+            assert hashlib.sha256(patch).hexdigest()==changed['patch'] and len(patch)==changed['patch_bytes']
+            assert patch.startswith(b'@@') and b'-before' in patch and b'+first reply' in patch,patch
             if a.browser:
                 evidence=ROOT/'.build/turn-review-qa';evidence.mkdir(exist_ok=True)
                 subprocess.run(['node',str(ROOT/'tests/fixtures/turn-changes-browser.cjs'),f'http://127.0.0.1:{port}',str(evidence)],cwd=ROOT,check=True,timeout=90)
