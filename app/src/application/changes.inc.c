@@ -3,6 +3,7 @@
 #include "../../include/mdo/extension_files.h"
 #include "../../include/mdo/distribution.h"
 #include "turn_diff.h"
+#include "../../include/mdo/turn.h"
 #define GIT_METADATA_LIMIT (4u*1024u*1024u)
 #define GIT_FILE_LIMIT 20000u
 static bool SdkGitFail(mdo_error_v1* E,cstr Code,cstr Message,unsigned Status){return MdoApplicationError(E,Code,Message,"git",Status,false);}
@@ -283,7 +284,16 @@ static bool SdkChangesCall(const mdo_sdk_context_v1* C,cstr Method,const xvalue*
         if(!Review)goto done;
         uint64 Version=0;SdkUInt(SdkGet(Review,"schema_version"),&Version);
         if(Version==2){
-            if(Undo){Ok=TurnUndo(C,Review,R,E);xrtValueRelease(Review);}
+            uint64 Latest=TurnSuperseded(C,Review);
+            if (Latest && Undo) {
+                xrtValueRelease(Review);
+                Ok=SdkGitFail(E,"turn_undo_stale","Use the latest combined review for this turn",409);
+            } else if (Latest && !strcmp(Method,"changes.list")) {
+                SdkPutUInt(Review,"superseded_by",Latest);
+                xrtValueObjectSetNew(Review,XRT_STR_LITERAL("files"),xrtValueArray());
+                SdkPutUInt(Review,"additions",0); SdkPutUInt(Review,"deletions",0);
+                *R=Review; Ok=true;
+            } else if(Undo){Ok=TurnUndo(C,Review,R,E);xrtValueRelease(Review);}
             else if(!strcmp(Method,"changes.list")){TurnUndoDescribe(C,Review);*R=Review;Ok=true;}
             else {Ok=TurnReviewDiff(C,P,Review,R,E);xrtValueRelease(Review);}
             goto done;

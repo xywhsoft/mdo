@@ -26,9 +26,19 @@ class Provider(BaseHTTPRequestHandler):
         n = server.step
         server.step += 1
         writes = [('新.txt', 'new'), ('notes.txt', 'one\n'), ('notes.txt', 'two\n')]
+        if getattr(server, 'script', None):
+            step = server.script.pop(0)
+            if step == 402:
+                self.send_response(402)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":"insufficient_balance","message":"fixture"}}')
+                return
+            writes = [('chain.txt', step)] if step else []
+            n = 0 if step else 1
         if n < len(writes):
             path, text = writes[n]
-            output = [dict(type='function_call', name='write', call_id=f'append-{n}',
+            output = [dict(type='function_call', name='write', call_id=f'append-{server.step}',
                            arguments=json.dumps(dict(path=path, content=text, mode='append')))]
         else:
             if server.conflict:
@@ -136,6 +146,70 @@ def exercise(peer, home, port, conflict):
     return after_restart
 
 
+def check_chain(peer, home, port):
+    target = home / 'workspace' / 'chain.txt'
+    target.write_bytes(b'base')
+    path = create(port)
+    sid = path.split('/')[-1]
+    folder = home / 'workbench-baselines/default/sessions' / sid / 'turns'
+
+    def review():
+        return json.loads(max(folder.glob('*.json'), key=lambda p: int(p.stem)).read_bytes())
+
+    def run(script):
+        peer.script = list(script)
+        worker, _ = api(port, 'POST', path + '/runs', dict(prompt='append to chain'))
+        return terminal(port, worker)
+
+    def undo(row, expected=200):
+        payload = dict(method='changes.undo', context=dict(project='default', session=sid),
+                       params=dict(scope='turn', turn=row['turn'], revision=row['revision'], confirm=True))
+        status, _, raw = request(port, 'POST', '/api/v1/application/call',
+                                 headers={'Content-Type': 'application/json'}, body=json.dumps(payload).encode())
+        assert status == expected, (status, raw[:600])
+        if expected == 409:
+            return json.loads(raw)['error']['code']
+        assert json.loads(raw)['data']['undo_state'] == 'done'
+
+    paused = run(['X', 402, 'Y', None])
+    assert paused['recovery_action'] == 'check_allowance', paused
+    partial = review()
+    state, _ = api(port, 'GET', path + '/recovery')
+    resumed, _ = api(port, 'POST', path + '/resume', dict(recovery_token=state['recovery_token'], decisions=[]))
+    assert terminal(port, resumed)['turn_state'] == 'completed'
+    combined = review()
+    assert combined['previous_turn'] == partial['turn'] and combined['files'][0]['edits'] == 2
+    assert target.read_bytes() == b'baseXY'
+    assert undo(partial, 409) == 'turn_undo_stale'
+    undo(combined)
+    assert target.read_bytes() == b'base'
+    print('PASS one combined undo across interrupted execution', flush=True)
+
+    assert run(['A', None])['turn_state'] == 'completed'
+    first = review()
+    assert run(['B', None])['turn_state'] == 'completed'
+    assert target.read_bytes() == b'baseAB'
+    undo(review())
+    assert target.read_bytes() == b'baseA'
+    peer.script = None
+
+    def after_restart():
+        undo(first)
+        assert target.read_bytes() == b'base'
+        assert run(['A', None])['turn_state'] == 'completed'
+        first_again = review()
+        assert run(['B', None])['turn_state'] == 'completed'
+        undo(review())
+        replacement = target.with_suffix('.replacement')
+        replacement.write_bytes(b'baseA')
+        replacement.replace(target)
+        assert undo(first_again, 409) == 'turn_undo_conflict'
+        assert target.read_bytes() == b'baseA'
+        peer.script = None
+        print('PASS consecutive undo after restart and same-content external replacement blocked', flush=True)
+    return after_restart
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--packed', type=Path, required=True)
@@ -156,10 +230,12 @@ def main():
                 wait_bootstrap(process, port, app / 'packed.log')
                 setup_provider(port, peer.server_port)
                 check = exercise(peer, home, port, False)
+                chain = check_chain(peer, home, port)
                 stop(process)
                 process = start(app, exe, home, env)
                 wait_bootstrap(process, port, app / 'packed.log')
                 check()
+                chain()
                 exercise(peer, home, port, True)
             finally:
                 stop(process)

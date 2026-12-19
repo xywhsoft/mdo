@@ -52,6 +52,11 @@ MdoTurnCapture* MdoApplicationTurnChangesBegin(const mdo_sdk_context_v1* C,
         if (T->Home && !strcmp(T->Home,".")) goto fail;
     }
     xvalue* V=T->Receipt;
+    MdoTurnRecovery Turn={0};
+    if (MdoTurnRead(C->ProjectId,C->SessionId,&Turn) && Turn.Id[0]) {
+        SdkPut(V,"logical_turn",Turn.Id);
+        if (Turn.Resumes) SdkPutUInt(V,"resumed",Turn.Resumes);
+    } else xrtClearError();
     SdkPutUInt(V,"schema_version",2); SdkPut(V,"scope","turn");
     SdkPut(V,"representation","native-turn-v2");
     SdkPut(V,"project",C->ProjectId); SdkPut(V,"session",C->SessionId);
@@ -135,6 +140,8 @@ static void TurnDescribe(const mdo_sdk_context_v1* C,MdoTurnCapture* T,
         SdkPutUInt(File,"before_mode",A->Info.Mode);
         SdkPutUInt(File,"after_mode",B->Info.Mode);
         char Stamp[96];
+        if (Had && Direct && !Item->External && TurnFingerprint(&A->Info,Stamp))
+            SdkPut(File,"before_file",Stamp);
         if (Direct && !Item->External && TurnFingerprint(&B->Info,Stamp))
             SdkPut(File,"after_file",Stamp);
     }
@@ -191,6 +198,8 @@ static void TurnPairRenames(xvalue* Files)
     xrtValueRelease(Added); xrtValueRelease(Deleted);
 }
 
+#include "turn_merge.inc.c"
+
 static void TurnSummarize(const mdo_sdk_context_v1* C,MdoTurnCapture* T,xvalue* V)
 {
     xvalue* Files=xrtValueArray();
@@ -223,6 +232,7 @@ static void TurnSummarize(const mdo_sdk_context_v1* C,MdoTurnCapture* T,xvalue* 
             }
         }
     }
+    TurnMerge(C,T,Files);
     TurnPairRenames(Files);
     uint64 Added=0,Removed=0,Unknown=0;
     for (size_t I=0; I<xrtValueCount(Files); ++I) {
@@ -272,7 +282,14 @@ void MdoApplicationTurnChangesFinish(const mdo_sdk_context_v1* C,MdoTurnCapture*
         char* Raw=SdkJson(V);
         if (Raw && MdoExtensionHash(Raw,Revision) && SdkPut(V,"revision",Revision)) {
             char* Json=SdkJson(V);
-            if (Json && strlen(Json)<=TURN_RECEIPT_BYTES) (void)MdoHomeAtomicWrite(Path,Json,strlen(Json),false);
+            if (Json && strlen(Json)<=TURN_RECEIPT_BYTES && MdoHomeAtomicWrite(Path,Json,strlen(Json),false)) {
+                char Head[640],Link[192];
+                if (TurnHeadPath(C,SdkField(V,"logical_turn"),Head)) {
+                    int N=snprintf(Link,sizeof(Link),"{\"turn\":%llu,\"revision\":\"%s\"}",
+                        (unsigned long long)Event,Revision);
+                    if (N>0 && N<sizeof(Link)) (void)MdoHomeAtomicWrite(Head,Link,(size_t)N,false);
+                }
+            }
             xrtFree(Json);
         }
         xrtFree(Raw);

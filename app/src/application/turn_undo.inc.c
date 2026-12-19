@@ -6,7 +6,7 @@ typedef struct TurnUndoFile {
     char *Temp, *Backup, *Original;
     uint64 Size, Mode;
     bool Added, Staged, Moved, Published;
-    char StageStamp[96];
+    char StageStamp[96], Expected[96];
 } TurnUndoFile;
 
 static bool TurnUndoEligible(const xvalue* File)
@@ -73,7 +73,57 @@ static bool TurnUndoCurrent(xroot Root, const TurnUndoFile* F, cstr Path)
 {
     uint64 Size,Mode;
     return SdkUInt(SdkGet(F->Entry,"after_size"),&Size) && SdkUInt(SdkGet(F->Entry,"after_mode"),&Mode) &&
-        TurnUndoMatch(Root,Path,SdkField(F->Entry,"after_file"),SdkField(F->Entry,"after"),Size,Mode);
+        TurnUndoMatch(Root,Path,F->Expected,SdkField(F->Entry,"after"),Size,Mode);
+}
+
+/* A successful restore writes a new file identity. Authorize that exact
+ * replacement only for the matching preimage in this workspace and session.
+ * Content, mode and link checks still run before and after the rename. */
+static bool TurnUndoLinkPath(const mdo_sdk_context_v1* C,cstr Path,cstr Stamp,cstr Hash,char Link[640])
+{
+    char Directory[512],Digest[65];
+    if (!Stamp || !Hash || !TurnObjectDirectory(C,Directory)) return false;
+    char* Key=xrtFormat("%u:%s%u:%s%s:%s",(unsigned)strlen(C->Workspace),C->Workspace,
+        (unsigned)strlen(Path),Path,Stamp,Hash);
+    bool Ok=Key && MdoExtensionHash(Key,Digest);
+    xrtFree(Key);
+    return Ok && snprintf(Link,640,"%s/%s.restore",Directory,Digest)<640;
+}
+
+static bool TurnUndoLink(const mdo_sdk_context_v1* C,const xvalue* Review,TurnUndoFile* F)
+{
+    cstr Stamp=SdkField(F->Entry,"before_file");
+    if (F->Added || !Stamp) return true;
+    uint64 Turn=0;
+    char Path[640],Record[320];
+    if (!SdkUInt(SdkGet(Review,"turn"),&Turn) ||
+        !TurnUndoLinkPath(C,F->Path,Stamp,SdkField(F->Entry,"before"),Path)) return false;
+    int N=snprintf(Record,sizeof(Record),"{\"turn\":%llu,\"revision\":\"%s\",\"stamp\":\"%s\"}",
+        (unsigned long long)Turn,SdkField(Review,"revision"),F->StageStamp);
+    return N>0 && (size_t)N<sizeof(Record) && MdoHomeAtomicWrite(Path,Record,(size_t)N,false);
+}
+
+static bool TurnUndoResolve(const mdo_sdk_context_v1* C,xroot Root,TurnUndoFile* F)
+{
+    cstr Original=SdkField(F->Entry,"after_file");
+    if (!Original || strlen(Original)>=sizeof(F->Expected)) return false;
+    snprintf(F->Expected,sizeof(F->Expected),"%s",Original);
+    for (size_t i=0;i<64;++i) {
+        if (TurnUndoCurrent(Root,F,F->Path)) return true;
+        char Link[640],Marker[600];
+        if (!TurnUndoLinkPath(C,F->Path,F->Expected,SdkField(F->Entry,"after"),Link)) return false;
+        bool Missing=false;
+        char* Text=MdoExtensionRead(Link,true,320,&Missing);
+        xvalue* Record=Text ? SdkParse(Text) : NULL;
+        xrtFree(Text);
+        cstr Next=SdkField(Record,"stamp");
+        bool Ok=Next && strlen(Next)<sizeof(F->Expected) && strcmp(F->Expected,Next) &&
+            !strcmp(TurnUndoState(C,Record,Marker),"done");
+        if (Ok) snprintf(F->Expected,sizeof(F->Expected),"%s",Next);
+        xrtValueRelease(Record);
+        if (!Ok) return false;
+    }
+    return false;
 }
 
 /* The patch and its two images must agree. Restore the original bytes,
@@ -167,7 +217,7 @@ static bool TurnUndo(const mdo_sdk_context_v1* C, const xvalue* Review, xvalue**
         if (SdkCancelled(C) || !TurnUndoPrepare(C,F,Id,I)) goto unavailable;
         Memory+=F->Size;
         if (Memory>TURN_MEMORY) goto unavailable;
-        if (!TurnUndoCurrent(Root,F,F->Path)) {
+        if (!TurnUndoResolve(C,Root,F)) {
             char Message[512];
             snprintf(Message,sizeof(Message),"File changed since the reply: %.400s",F->Path);
             SdkGitFail(E,"turn_undo_conflict",Message,409);
@@ -194,6 +244,9 @@ static bool TurnUndo(const mdo_sdk_context_v1* C, const xvalue* Review, xvalue**
             if (!TurnUndoMatch(Root,F->Path,F->StageStamp,Before,F->Size,F->Mode)) goto rollback;
         }
     }
+    /* Links are inert until this operation's durable marker says done. */
+    for (size_t I=0; I<Count; ++I)
+        if (!TurnUndoLink(C,Review,&Batch[I])) goto rollback;
     if (!MdoHomeAtomicWrite(Marker,"done",4,false)) goto rollback;
     *R=xrtValueObject();
     Ok=SdkPut(*R,"undo_state","done") && SdkPutUInt(*R,"undo_count",Count);
