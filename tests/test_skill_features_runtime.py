@@ -22,11 +22,11 @@ CHECKS = r'''
         char* saved=first?xrtStrDup(prompt):NULL;
         bool second=first&&MdoSkillCatalogAppendPrompt(builtin,&prompt);
         printf("feature_metadata_idempotent=%d\n",second&&saved&&!strcmp(saved,prompt));
-        MdoSkillInfo info={0};info.Size=sizeof(info);MdoSkillCatalogAt(builtin,0,&info);
+        MdoSkillInfo info={0};info.Size=sizeof(info);MdoSkillCatalogFind(builtin,"qa-explorer",&info);
         printf("feature_casefold=%d\n",MdoSkillSearchMatches(&info,"EXPLORER")&&!MdoSkillSearchMatches(&info,"not-present"));
-        printf("feature_lazy_index=%d\n",first&&strstr(prompt,"project-explorer")&&!strstr(prompt,"# Project Explorer"));
+        printf("feature_lazy_index=%d\n",first&&strstr(prompt,"qa-explorer")&&!strstr(prompt,"# QA Explorer"));
         xrtFree(prompt);xrtFree(saved);
-        char* base=MdoSkillCatalogBaseDirectory(builtin,"project-explorer");
+        char* base=MdoSkillCatalogBaseDirectory(builtin,"qa-explorer");
         char* path=base?xrtPathJoin(base,"templates/report.md"):NULL;
         printf("feature_native_resources=%d\n",path&&xrtFileExists(path));xrtFree(path);xrtFree(base);
         xvalue* page=xrtValueObject();
@@ -52,24 +52,24 @@ CHECKS = r'''
 
 
         const char* project="---\nname: Project\ndescription: Import fixture\n---\nPROJECT_MARKER";
-        MdoHomeAtomicWrite("scope-a/.mdo/skills/project-explorer/SKILL.md",project,strlen(project),false);
+        MdoHomeAtomicWrite("scope-a/.mdo/skills/qa-explorer/SKILL.md",project,strlen(project),false);
         MdoHomeCreateDirectory("scope-b");
         char* rootA=MdoHomeExternalPath("scope-a"),*rootB=MdoHomeExternalPath("scope-b");
         MdoSkillCatalog* ca=MdoSkillCatalogForWorkspace(rootA),*cb=MdoSkillCatalogForWorkspace(rootB);
         MdoSkillContent a={0},b={0};a.Size=sizeof(a);b.Size=sizeof(b);
-        printf("feature_scope_isolation=%d\n",ca&&cb&&MdoSkillCatalogLoadBody(ca,"project-explorer",&a)&&MdoSkillCatalogLoadBody(cb,"project-explorer",&b)&&!strcmp(a.Text,b.Text)&&!strstr(a.Text,"PROJECT_MARKER"));
+        printf("feature_scope_isolation=%d\n",ca&&cb&&MdoSkillCatalogLoadBody(ca,"qa-explorer",&a)&&MdoSkillCatalogLoadBody(cb,"qa-explorer",&b)&&!strcmp(a.Text,b.Text)&&!strstr(a.Text,"PROJECT_MARKER"));
         MdoSkillContentUnit(&a);MdoSkillContentUnit(&b);MdoSkillCatalogRelease(ca);MdoSkillCatalogRelease(cb);
         ca=MdoSkillCatalogDirectory(rootA,".mdo/skills");a.Size=sizeof(a);
-        printf("feature_explicit_import=%d\n",ca&&MdoSkillCatalogLoadBody(ca,"project-explorer",&a)&&strstr(a.Text,"PROJECT_MARKER"));
+        printf("feature_explicit_import=%d\n",ca&&MdoSkillCatalogLoadBody(ca,"qa-explorer",&a)&&strstr(a.Text,"PROJECT_MARKER"));
         MdoSkillContentUnit(&a);MdoSkillCatalogRelease(ca);
-        MdoHomeAtomicWrite("scope-a/.mdo/skills/project-explorer/SKILL.md","invalid",7,false);
+        MdoHomeAtomicWrite("scope-a/.mdo/skills/qa-explorer/SKILL.md","invalid",7,false);
         ca=MdoSkillCatalogForWorkspace(rootA);info.Size=sizeof(info);
-        printf("feature_bad_foreign_does_not_shadow=%d\n",ca&&MdoSkillCatalogFind(ca,"project-explorer",&info));MdoSkillCatalogRelease(ca);
-        const char* disabled="{\"skill:project-explorer\":false}";
+        printf("feature_bad_foreign_does_not_shadow=%d\n",ca&&MdoSkillCatalogFind(ca,"qa-explorer",&info));MdoSkillCatalogRelease(ca);
+        const char* disabled="{\"skill:qa.explorer\":false}";
         MdoHomeAtomicWrite("scope-a/.mdo/skills.json",disabled,strlen(disabled),false);
         ca=MdoSkillCatalogForWorkspace(rootA);
-        printf("feature_scope_disabled=%d\n",ca&&!MdoSkillCatalogFind(ca,"project-explorer",&info)&&MdoSkillCatalogFind(builtin,"project-explorer",&info));MdoSkillCatalogRelease(ca);
-        const char* untyped="{\"project-explorer\":false}";
+        printf("feature_scope_disabled=%d\n",ca&&!MdoSkillCatalogFind(ca,"qa-explorer",&info)&&MdoSkillCatalogFind(builtin,"qa-explorer",&info));MdoSkillCatalogRelease(ca);
+        const char* untyped="{\"qa-explorer\":false}";
         MdoHomeAtomicWrite("scope-a/.mdo/skills.json",untyped,strlen(untyped),false);
         ca=MdoSkillCatalogForWorkspace(rootA);printf("feature_untyped_selection_rejected=%d\n",ca==NULL);MdoSkillCatalogRelease(ca);xrtClearError();
         MdoHomeAtomicWrite("scope-b/.mdo/skills.json","{broken",7,false);

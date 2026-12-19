@@ -720,14 +720,19 @@ bool MdoExtensionsInstall(cstr Kind,cstr Id,cstr Archive,const xvalue* Credits,b
 {
     return MdoExtInstallArchive(Kind,Id,Archive,NULL,Credits,Trust,Cancel,Result,Error);
 }
+static bool MdoExtUninstallLocked(cstr Kind,cstr Id,xvalue** Result,char Error[512])
+{
+    char* Task=xrtXidMakeString(),*Base=Task?xrtFormat(MDO_EXT_TASKS "/%s",Task):NULL;
+    bool Ok=Base&&MdoExtEnsure(Base)&&MdoExtPublish(Kind,Id,Task,true,NULL,NULL,Result,Error);
+    if(!Ok&&Base){char* Journal=xrtFormat("%s/transaction.json",Base);bool Exists=false;xfileinfo Info;if(Journal&&MdoExtStat(Journal,&Exists,&Info)&&!Exists)(void)MdoExtRemoveTree(Base);xrtFree(Journal);}
+    xrtFree(Task);xrtFree(Base);return Ok;
+}
 bool MdoExtensionsRemove(cstr Kind,cstr Id,xvalue** Result,char Error[512])
 {
     *Result=NULL;if(Error)Error[0]=0;if(!MdoExtLock||!MdoExtensionDirectoryKind(Kind)||!MdoExtensionDirectoryId(Id))return MdoExtError(Error,"Choose an installed extension directory");
     xrtMutexLock(MdoExtLock);if(MdoExtBusy(Kind,Id)){xrtMutexUnlock(MdoExtLock);return MdoExtError(Error,"Extension directory is in use; stop its active calls before uninstalling");}
-    char* Task=xrtXidMakeString(),*Base=Task?xrtFormat(MDO_EXT_TASKS "/%s",Task):NULL;
-    bool Ok=Base&&MdoExtRetireValidLocked(Kind,Id,Error)&&MdoExtEnsure(Base)&&MdoExtPublish(Kind,Id,Task,true,NULL,NULL,Result,Error);
-    if(!Ok&&Base){char* Journal=xrtFormat("%s/transaction.json",Base);bool Exists=false;xfileinfo Info;if(Journal&&MdoExtStat(Journal,&Exists,&Info)&&!Exists)(void)MdoExtRemoveTree(Base);xrtFree(Journal);}
-    xrtFree(Task);xrtFree(Base);xrtMutexUnlock(MdoExtLock);return Ok;
+    bool Ok=MdoExtRetireValidLocked(Kind,Id,Error)&&MdoExtUninstallLocked(Kind,Id,Result,Error);
+    xrtMutexUnlock(MdoExtLock);return Ok;
 }
 static bool MdoExtRecoverRemovals(char Error[512])
 {

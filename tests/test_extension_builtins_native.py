@@ -41,7 +41,7 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("edited_builtin_preserves_startup_and_warns"),xrtValueBool(Skipped&&MdoExtensionsBuiltinUpdatePending("commands","theme",Current)));xrtValueRelease(Current);
  bool Refused=Skipped&&!MdoExtensionsMigrateBuiltins(Error)&&MdoExtensionsFingerprint("commands","theme",EditedAfter,NULL,Error)&&!strcmp(EditedBefore,EditedAfter);
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("edited_legacy_builtin_is_preserved"),xrtValueBool(Refused));
- Rows=MdoExtensionsList("skills",Error);xrtValueObjectSetNew(R,XRT_STR_LITERAL("skill_directories"),xrtValueBool(Rows&&xrtValueCount(Rows)==2));xrtValueRelease(Rows);
+ Rows=MdoExtensionsList("skills",Error);xrtValueObjectSetNew(R,XRT_STR_LITERAL("skill_directories"),xrtValueBool(Rows&&xrtValueCount(Rows)==1&&!strcmp(MdoExtensionText(xrtValueArrayGet(Rows,0),"id",MDO_EXTENSION_REF_BYTES),"skill:skill-creator")));xrtValueRelease(Rows);
  MdoExtPut(R,"error",Error);MdoExtensionsUnit();if(Home)MdoHomeUnit();return R;
 }
 '''

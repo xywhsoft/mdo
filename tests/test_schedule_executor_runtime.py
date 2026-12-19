@@ -656,7 +656,7 @@ def write_site(site: Path, memory_enabled: bool = True) -> None:
     shutil.copytree(ROOT / "app", site, dirs_exist_ok=True)
     for relative in (
         "web", "default-home/config", "default-home/modules/tools",
-        "default-home/modules/agents", "default-home/skills/project-explorer/templates",
+        "default-home/modules/agents",
         "generated/module-sdk/mdo", "src/storage", "src/projects", "src/config", "src/security",
         "src/models", "src/skills", "src/memory", "src/modules", "src/agents", "src/asks",
         "src/schedules", "include/mdo",
@@ -666,8 +666,6 @@ def write_site(site: Path, memory_enabled: bool = True) -> None:
     for relative in (
         "default-home/config/defaults.json",
         "default-home/agents/default/agent.c",
-        "default-home/skills/project-explorer/SKILL.md",
-        "default-home/skills/project-explorer/templates/report.md",
         "src/storage/home.c", "src/storage/home_fs.inc.c", "src/storage/home_purge.inc.c", "src/storage/home_restore.inc.c", "src/projects/lifecycle.c",
         "src/config/config.c", "src/security/secrets.c",
         "src/models/catalog.c", "src/skills/manager.c", "src/memory/manager.c",

@@ -261,8 +261,16 @@ def write_site(site: Path) -> None:
 
 def run_probe(host: Path, site: Path, home: Path) -> str:
     authored = home / 'skills/qa-explorer'
-    authored.parent.mkdir(parents=True,exist_ok=True)
-    shutil.copytree(ROOT / 'app/default-home/skills/project-explorer',authored)
+    (authored / 'templates').mkdir(parents=True)
+    (authored / 'templates/report.md').write_text('QA report',encoding='utf-8')
+    (authored / 'SKILL.md').write_text('''---
+name: QA Explorer
+description: Fixture for catalog reload tests
+version: 1.0.0
+templates: [templates/report.md]
+---
+# QA Explorer
+''',encoding='utf-8')
     (authored / 'extension.json').write_text(json.dumps(dict(kind='skills',id='skill:qa.explorer',name='Explorer fixture',alias='qa-explorer',entry='SKILL.md',platforms=['any'])),encoding='utf-8')
     command = [str(host), "xs.json", "--", "--home", str(home)]
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -313,12 +321,12 @@ def main() -> int:
         write_site(site)
         output = run_probe(host, site, base / "home")
         assert "skill_init_error=" not in output, output
-        assert "initial_generation=1 count=3" in output, output
+        assert "initial_generation=1 count=2" in output, output
         assert "initial_skill=id:qa-explorer external:1 trust:1" in output, output
         assert "builtin_body=external:1 trust:1" in output, output
-        assert "# Project Explorer" in output, output
+        assert "# QA Explorer" in output, output
         assert "builtin_template=kind:2 external:1" in output, output
-        assert "external_v1_generation=2 count=3 old_count=3" in output, output
+        assert "external_v1_generation=2 count=2 old_count=2" in output, output
         assert "external_v1_skill=id:qa-explorer external:1 trust:1 version:2.0.0" in output, output
         assert "external_v1_body=external:1 trust:1 text:external-body-v1" in output, output
         assert "external_v1_script=kind:1 external:1 text:script-v1" in output, output
@@ -329,10 +337,10 @@ def main() -> int:
         assert "pinned_v1_body=external:1 trust:1 text:external-body-v1" in output, output
         assert "pinned_v1_script=kind:1 external:1 text:script-v1" in output, output
         assert "stale_v1_template=Skill resource changed; reload the Skill catalog" in output, output
-        assert "invalid_generation=4 count=2" in output, output
+        assert "invalid_generation=4 count=1" in output, output
         assert "invalid_diagnostic_count=1" in output, output
         assert "invalid_diagnostic=stage:3 id:qa-explorer" in output, output
-        assert "missing_generation=5 count=2" in output, output
+        assert "missing_generation=5 count=1" in output, output
         assert "missing_diagnostic_count=1" in output, output
         assert "missing_diagnostic=stage:4 id:qa-explorer" in output, output
         assert "probe_done=1" in output, output

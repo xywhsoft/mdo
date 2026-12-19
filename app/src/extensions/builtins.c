@@ -54,6 +54,30 @@ bool MdoExtensionsRestoreBuiltin(cstr Kind,cstr Directory,cstr Expected,bool Tru
     snprintf(Error,512,"No packaged builtin role matches this directory");return false;
 }
 
+/* Keep the first-install receipt for downgrades. Only retire an intact
+ * product copy when no active extension still depends on it. */
+static bool MdoExtRetireExplorer(const xvalue* Receipts,char Error[512])
+{
+    cstr Kind="skills",Id="project-explorer",Key="skills:project-explorer";
+    cstr Receipt=MdoExtensionText(Receipts,Key,64);
+    if(!Receipt||strlen(Receipt)!=64)return true;
+    if(!MdoExtLock)return false;
+    xrtMutexLock(MdoExtLock);
+    xvalue* State=MdoExtReadJson(MDO_EXT_STATE,MDO_EXT_STATE_LIMIT,true),*Result=NULL;
+    const xvalue* Record=xrtValueObjectGet(State,xrtStrView(Key));
+    cstr Source=MdoExtensionText(Record,"source",16),Hash=MdoExtensionText(Record,"sha256",64);
+    cstr Ref=MdoExtensionText(Record,"logical_id",MDO_EXTENSION_REF_BYTES);
+    char Why[512]={0};
+    bool Retire=Source&&!strcmp(Source,"builtin")&&Hash&&!strcmp(Hash,Receipt)&&
+        Ref&&!strcmp(Ref,"skill:project-explorer")&&!MdoGraphBool(Record,"pending_remove",false)&&
+        !MdoExtBusy(Kind,Id)&&MdoExtVerify(Kind,Id,State,NULL,Why)&&MdoExtRetireValidLocked(Kind,Id,Why);
+    bool Ok=!Retire||MdoExtUninstallLocked(Kind,Id,&Result,Error);
+    xrtValueRelease(Result);xrtValueRelease(State);
+    xrtMutexUnlock(MdoExtLock);
+    if(Ok)xrtClearError();
+    return Ok;
+}
+
 /* A separate receipt remembers first installation even after uninstall. It
  * prevents a packaged fallback from reviving removed/disabled extensions. */
 static bool MdoExtensionsSeedBuiltinsMode(bool Migrate,bool PluginsOnly,char Error[512])
@@ -62,7 +86,7 @@ static bool MdoExtensionsSeedBuiltinsMode(bool Migrate,bool PluginsOnly,char Err
     xvalue* Receipts=Text?xrtJsonParse(xrtStrView(Text)):Missing?xrtValueObject():NULL;xrtFree(Text);
     if(!Receipts||xrtValueType(Receipts)!=XVALUE_OBJECT){xrtValueRelease(Receipts);snprintf(Error,512,"Cannot read builtin extension installation receipts");return false;}
     xvalue* Rows=NULL;
-    bool Ok=true,Changed=Missing;
+    bool Ok=PluginsOnly||Migrate||MdoExtRetireExplorer(Receipts,Error),Changed=Missing;
     for(size_t I=0;Ok&&I<sizeof(MdoBuiltinExtensions)/sizeof(*MdoBuiltinExtensions);I++){
         cstr Kind=MdoBuiltinExtensions[I].Kind,Id=MdoBuiltinExtensions[I].Id,Sha=MdoBuiltinExtensions[I].Sha256;
         if(PluginsOnly&&strcmp(Kind,"plugins"))continue;

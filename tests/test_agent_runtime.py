@@ -605,7 +605,6 @@ def write_site(site: Path, memory_enabled: bool = True) -> None:
         "default-home/modules/tools",
         "default-home/modules/agents",
         "default-home/modules/subagents",
-        "default-home/skills/project-explorer/templates",
         "generated/module-sdk/mdo",
         "src/storage",
         "src/projects",
@@ -624,8 +623,6 @@ def write_site(site: Path, memory_enabled: bool = True) -> None:
     for relative in (
         "default-home/config/defaults.json",
         "default-home/agents/default/agent.c",
-        "default-home/skills/project-explorer/SKILL.md",
-        "default-home/skills/project-explorer/templates/report.md",
         "src/storage/home.c", "src/storage/home_fs.inc.c", "src/storage/home_purge.inc.c", "src/storage/home_restore.inc.c",
         "src/projects/lifecycle.c",
         "src/config/config.c",
