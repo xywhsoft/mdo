@@ -74,6 +74,7 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (Error->eCode == XLLM_ERROR_OUTPUT_LIMIT) return "output_limit";
     if (MdoModelsCode(Error, "empty_response")) return "empty_response";
     if (MdoModelsCode(Error, "mdo_retry_storage")) return "mdo_retry_storage";
+    if (MdoModelsCode(Error, "mdo_task_token_limit")) return "mdo_task_token_limit";
     if(!strncmp(Error->sProviderCode,"waiting_",8))return Error->sProviderCode;
     size_t Profile = MdoModelsProfileErrorIndex(Error);
     if (Profile != SIZE_MAX) return MdoModelsProfileErrors[Profile].Kind;
@@ -224,6 +225,7 @@ static bool MdoModelsStream(void* Data, const xllm_event* Event)
 cstr MdoModelRecoveryAction(cstr Kind)
 {
     if (!strcmp(Kind, "mdo_retry_storage")) return "check_storage";
+    if (!strcmp(Kind, "mdo_task_token_limit")) return "extend_tokens";
     if (!strcmp(Kind, "request_pending")) return "check_request";
     if (!strcmp(Kind, "insufficient_balance") || !strcmp(Kind, "quota_exceeded") ||
         !strcmp(Kind, "daily_token_limit") || !strcmp(Kind, "daily_spending_limit") ||

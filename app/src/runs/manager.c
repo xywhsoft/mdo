@@ -605,6 +605,9 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Entry->Info.Turn.Calls = AgentInfo.TurnCalls;
         Entry->Info.Turn.Retries = AgentInfo.TurnRetries;
         Entry->Info.Turn.Limit = AgentInfo.TurnCallLimit;
+        Entry->Info.Turn.Tokens = AgentInfo.TurnTokens;
+        Entry->Info.Turn.EstimatedTokens = AgentInfo.TurnEstimatedTokens;
+        Entry->Info.Turn.TokenLimit = AgentInfo.TurnTokenLimit;
         Entry->Info.Result = AgentInfo.Run.eResult;
         snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);
         snprintf(Entry->Info.ReasoningEffort, sizeof(Entry->Info.ReasoningEffort), "%s", AgentInfo.ReasoningEffort);
@@ -1076,6 +1079,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         goto publish;
     }
     Reserved.Turn.Limit = AgentInfo.TurnCallLimit;
+    Reserved.Turn.TokenLimit = AgentInfo.TurnTokenLimit;
     ImageRunId = AgentInfo.Run.uRunId;
     if ( !MdoSessionAttachmentPendingSet(Session, ImageRunId,
             Options->AttachmentIds, Options->AttachmentCount,

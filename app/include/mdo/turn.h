@@ -14,6 +14,8 @@ typedef struct MdoTurnRecovery {
     uint32 Calls;
     uint32 Retries; /* reserved transport retries, excluding the first attempt */
     uint32 Limit;
+    uint64 Tokens, EstimatedTokens;
+    uint32 TokenLimit;
     uint32 Resumes;
     uint32 Automatic;
     uint64 RetryAt;

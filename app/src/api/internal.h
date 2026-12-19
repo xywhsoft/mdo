@@ -327,6 +327,9 @@ static inline bool MdoApiTurnFields(xvalue* Data, const MdoTurnRecovery* Turn)
         MdoApiValueSetUInt(Data, "turn_calls", Turn->Calls) &&
         MdoApiValueSetUInt(Data, "turn_retries", Turn->Retries) &&
         MdoApiValueSetUInt(Data, "turn_call_limit", Turn->Limit) &&
+        MdoApiValueSetUInt(Data, "turn_tokens", Turn->Tokens) &&
+        MdoApiValueSetUInt(Data, "turn_estimated_tokens", Turn->EstimatedTokens) &&
+        MdoApiValueSetUInt(Data, "turn_token_limit", Turn->TokenLimit) &&
         MdoApiValueSetUInt(Data, "turn_resumes", Turn->Resumes) &&
         MdoApiValueSetUInt(Data, "turn_auto_resumes", Turn->Automatic) &&
         MdoApiValueSetUInt(Data, "turn_retry_at", Turn->RetryAt));

@@ -47,7 +47,7 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
     if (!Read) return false;
     xvalue* Data = xrtJsonParse(xrtStrViewN(Bytes, (size_t)Info.Size));
     uint64 Version, Calls, Limit, Resumes, Automatic;
-    uint64 Retries = 0;
+    uint64 Retries = 0, TokenLimit = 0;
     bool Ok = Data && MdoTurnNumber(Data, "version", &Version) && Version == 1u &&
         MdoTurnText(Data, "id", Turn->Id, sizeof(Turn->Id)) &&
         MdoTurnText(Data, "run", Turn->Attempt, sizeof(Turn->Attempt)) &&
@@ -58,6 +58,11 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
         (!xrtValueObjectGet(Data, XRT_STR_LITERAL("retries")) ||
             (MdoTurnNumber(Data, "retries", &Retries) && Retries <= UINT32_MAX)) &&
         MdoTurnNumber(Data, "limit", &Limit) && Limit <= UINT32_MAX &&
+        (!xrtValueObjectGet(Data, XRT_STR_LITERAL("tokens")) ||
+            (MdoTurnNumber(Data, "tokens", &Turn->Tokens) &&
+             MdoTurnNumber(Data, "estimated_tokens", &Turn->EstimatedTokens) &&
+             Turn->EstimatedTokens <= Turn->Tokens &&
+             MdoTurnNumber(Data, "token_limit", &TokenLimit) && TokenLimit <= 1000000000u)) &&
         MdoTurnNumber(Data, "resumes", &Resumes) && Resumes < UINT32_MAX &&
         MdoTurnNumber(Data, "automatic", &Automatic) && Automatic <= Resumes &&
         MdoTurnNumber(Data, "retry_at", &Turn->RetryAt) &&
@@ -72,6 +77,7 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
     Turn->Calls = (uint32)Calls;
     Turn->Retries = (uint32)Retries;
     Turn->Limit = (uint32)Limit;
+    Turn->TokenLimit = (uint32)TokenLimit;
     Turn->Resumes = (uint32)Resumes;
     Turn->Automatic = (uint32)Automatic;
     return true;
@@ -90,9 +96,12 @@ static bool MdoTurnSave(cstr Project, cstr Session, const MdoTurnRecovery* Turn)
     int Size = snprintf(Buffer, sizeof(Buffer),
         "{\"version\":1,\"id\":\"%s\",\"run\":\"%s\",\"state\":\"%s\","
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
+        "\"tokens\":%llu,\"estimated_tokens\":%llu,\"token_limit\":%u,"
         "\"retries\":%u,\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"guard\":\"%s\"}\n",
         Turn->Id, Turn->Attempt, Turn->State, Turn->Action, Turn->Reason,
-        Turn->Calls, Turn->Limit, Turn->Retries, Turn->Resumes, Turn->Automatic,
+        Turn->Calls, Turn->Limit, (unsigned long long)Turn->Tokens,
+        (unsigned long long)Turn->EstimatedTokens, Turn->TokenLimit,
+        Turn->Retries, Turn->Resumes, Turn->Automatic,
         (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, Turn->Guard);
     return Size > 0 && (size_t)Size < sizeof(Buffer) &&
         MdoHomeAtomicWrite(Path, Buffer, (size_t)Size, false);
@@ -146,6 +155,7 @@ static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
      * Retained requests already own their transport retries. */
     if (strcmp(Turn->Action, "retry_model") || !Turn->Sequence ||
         Turn->Calls >= Turn->Limit || Turn->Automatic >= 3u ||
+        (Turn->TokenLimit && Turn->Tokens >= Turn->TokenLimit) ||
         Turn->Automatic >= MdoRecoveryRetryLimit() ||
         Model->tDiagnostics.bModelDataDelivered ||
         (Model->iHttpStatus != 429 && (Model->iHttpStatus < 500 || Model->iHttpStatus >= 600)) ||
@@ -182,6 +192,7 @@ bool MdoTurnScheduled(const MdoTurnRecovery* Turn)
 {
     return Turn->RetryAt && Turn->Sequence && strlen(Turn->Guard) == 64u &&
         !strcmp(Turn->State, "waiting") && !strcmp(Turn->Action, "retry_model") &&
+        (!Turn->TokenLimit || Turn->Tokens < Turn->TokenLimit) &&
         Turn->Automatic < 3u && Turn->Calls < Turn->Limit;
 }
 

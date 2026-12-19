@@ -574,23 +574,13 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
        Native->ePhase==XWORK_AGENT_EXTENSION_REQUEST ||
        Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH){
         xrtMutexLock(Owner->InstanceLock);
+        if (Owner->TaskTokenLimit && Owner->Turn.Tokens >= Owner->TaskTokenLimit) {
+            xrtMutexUnlock(Owner->InstanceLock);
+            return MdoAgentsTaskLimit(Error, XWORK_ERROR_LIMIT, "mdo_task_token_limit",
+                "Shared task token budget exhausted. Increase the task budget to continue.");
+        }
         bool Available=Owner->TaskCalls<Owner->TaskCallLimit;
-        bool Saved = true;
-        if (Available && Native->ePhase == XWORK_AGENT_EXTENSION_MODEL_DISPATCH) {
-            /* Reserve on durable media before transport. A crash may consume
-             * one unused reservation, but can never refund a dispatched call. */
-            if (Owner->SaveTurn) {
-                Owner->Turn.Calls = Owner->TaskCalls + 1u;
-                Owner->Turn.Limit = Owner->TaskCallLimit;
-                Saved = Owner->SaveTurn(Owner->ProductProject, Owner->ProductSession, &Owner->Turn);
-            }
-            if (Saved) ++Owner->TaskCalls;
-        }
         xrtMutexUnlock(Owner->InstanceLock);
-        if (!Saved) {
-            MdoAgentsError(Error, XWORK_ERROR_IO, "cannot reserve a durable model call");
-            return XWORK_RESULT_ERROR;
-        }
         if(!Available){
             return MdoAgentsTaskLimit(Error,XWORK_ERROR_LIMIT,"mdo_task_call_limit",
                 "Shared task model-call limit reached across the main agent and subagents. Review progress before continuing.");

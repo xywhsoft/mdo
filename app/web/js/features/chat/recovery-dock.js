@@ -8,7 +8,7 @@ import { createRecoveryDecisions } from "../approvals/recovery-decisions.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 
 const actions = new Set(["check_account", "check_allowance", "check_request", "check_model",
-  "check_storage", "repair_context", "retry_model", "reconcile", "extend_budget",
+  "check_storage", "repair_context", "retry_model", "reconcile", "extend_budget", "extend_tokens",
   "review_limit", "revise_plan", "continue"]);
 
 export function turnRecoveryDetails(data) {
@@ -85,6 +85,9 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     writeUiText(summary, uiMessage("turnRecovery." + details.action));
     if (data.turn_call_limit > 0) container.append(element("div", {
       text: uiMessage("turnRecovery.calls", { used: data.turn_calls, limit: data.turn_call_limit }),
+    }));
+    if (data.turn_token_limit > 0) container.append(element("div", {
+      text: uiMessage("turnRecovery.tokens", { used: data.turn_tokens.toLocaleString(), limit: data.turn_token_limit.toLocaleString() }),
     }));
     if (details.unknown.length) container.append(element("div", {
       text: uiMessage("turnRecovery.unknown", { tools: details.unknown.join(", ") }),

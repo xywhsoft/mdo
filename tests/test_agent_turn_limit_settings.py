@@ -49,6 +49,11 @@ def main():
             _,boot=wait_bootstrap(process,port,path/'packed.log');assert boot['data']['ready'],boot
             _,_,doc=call(port,'GET','/api/v1/settings');assert doc['data']['agent']['max_turns']==0,doc
             assert doc['data']['agent']['max_task_model_calls']==256,doc
+            assert doc['data']['agent']['max_task_tokens']==2000000,doc
+            for value in (0,1000000000,100000):
+                assert save(port,value,'max_task_tokens')[0]==200
+            for value in (-1,1.5,1000000001,True,'5',None):
+                assert save(port,value,'max_task_tokens')[0] in (400,422),value
             for value in (1,4096,64):
                 assert save(port,value,'max_task_model_calls')[0]==200
             for value in (0,-1,1.5,4097,True,'5',None):
@@ -67,6 +72,7 @@ def main():
             stored=json.loads((home/'config/settings.json').read_text(encoding='utf-8'))
             assert stored['patch']['agent']['max_turns']==512
             assert stored['patch']['agent']['max_task_model_calls']==64
+            assert stored['patch']['agent']['max_task_tokens']==100000
             assert stored['patch']['agent']['memory'] is False
             status,_,doc=save(port,0);assert status==200,doc
             print('PASS zero default, builtin upgrade, valid/invalid settings, restart persistence and existing user preferences',flush=True)

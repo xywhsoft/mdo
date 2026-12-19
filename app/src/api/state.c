@@ -185,6 +185,7 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
             Service.Agent.SchedulesEnabled) &&
         MdoApiValueSetUInt(AgentValue, "max_turns", Service.Agent.MaxTurns) &&
         MdoApiValueSetUInt(AgentValue, "max_task_model_calls", Service.Agent.MaxTaskModelCalls) &&
+        MdoApiValueSetUInt(AgentValue, "max_task_tokens", Service.Agent.MaxTaskTokens) &&
         MdoApiValueSetUInt(AgentValue, "model_request_timeout_seconds",
             Service.Agent.ModelRequestTimeoutSeconds) &&
         /* Keep zero and read from this revision-checked effective snapshot.

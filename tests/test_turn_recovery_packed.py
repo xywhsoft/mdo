@@ -45,7 +45,11 @@ class Provider(BaseHTTPRequestHandler):
         body = dict(id=f'resp-{key}-{n}', object='response', model='fixture-followup',
                     status='completed', output=output,
                     usage=dict(input_tokens=12, output_tokens=4, total_tokens=16))
-        if key == 'restart' and n == 1:
+        if key == 'token-cap' and n == 1:
+            body['usage'] = dict(input_tokens=99999, output_tokens=1, total_tokens=100000)
+            body['output'] = [dict(type='function_call', name='write', call_id='token-marker',
+                arguments=json.dumps(dict(path='budget.txt', content='x', mode='append')))]
+        elif key == 'restart' and n == 1:
             body['output'] = [dict(type='function_call', name='write', call_id='append-once',
                 arguments=json.dumps(dict(path='once.txt', content='x', mode='append')))]
         elif key == 'restart' and n == 2:
@@ -206,6 +210,33 @@ def check_budget(port):
     print('PASS budget survives resumes and resets for a new turn', flush=True)
 
 
+def check_tokens(port, home):
+    def limit(value):
+        _, headers = api(port, 'GET', '/api/v1/settings')
+        api(port, 'PATCH', '/api/v1/settings/settings',
+            dict(schema_version=1, patch=dict(agent=dict(max_task_tokens=value))), headers['etag'])
+    limit(100000)
+    path = create(port)
+    first, _ = api(port, 'POST', path + '/runs', dict(prompt='token-cap'))
+    first = terminal(port, first)
+    assert first['turn_tokens'] == first['turn_token_limit'] == 100000, first
+    assert first['recovery_action'] == 'extend_tokens' and not first['turn_retry_at'], first
+    assert Provider.calls['token-cap'] == 1
+    for cap in [100001, 200000]:
+        limit(cap)
+        view, _ = api(port, 'GET', path + '/recovery')
+        assert view['turn_tokens'] == 100000, view
+        run, _ = api(port, 'POST', path + '/resume',
+                     dict(turn_run_id=view['turn_run_id'], recovery_token=view['recovery_token'], decisions=[]))
+        done = terminal(port, run)
+        if cap == 100001:
+            assert done['recovery_action'] == 'extend_tokens' and Provider.calls['token-cap'] == 1, done
+    assert done['turn_state'] == 'completed' and done['turn_tokens'] == 100016, done
+    assert done['turn_calls'] == 2 and (home / 'workspace' / 'budget.txt').read_text() == 'x'
+    limit(2000000)
+    print('PASS token budget survives resumes and preflight refuses oversized input', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--packed', type=Path, required=True)
@@ -242,6 +273,7 @@ def main():
                 assert short['turn_calls'] == 1 and short['turn_retries'] == 1, short
                 assert short['turn_state'] == 'completed' and Provider.calls['short-retry'] == 2
                 print('PASS single dispatch with separate transport retry', flush=True)
+                check_tokens(port, home)
                 check_budget(port)
             finally:
                 stop(process)

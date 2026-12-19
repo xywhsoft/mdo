@@ -35,6 +35,10 @@ static xllm_result Model(void* Data,const xllm_request* Request,const xllm_strea
     bool Read=(S->Depth||!S->Delegate)&&Call<S->Target;
     xllm_response* R=calloc(1,sizeof(*R));if(!R)return XLLM_RESULT_ERROR;
     R->sContent=strdup(Delegate||Read?"":"finished");R->sModel=strdup("fixture");R->uHttpStatus=200;
+    if(S->Target!=24){
+        R->tUsage.uInputTokens=32;R->tUsage.uOutputTokens=12;
+        R->tUsage.uTotalTokens=S->Target==7&&S->Depth?1999956:44;
+    }
     R->sFinishReason=strdup(Delegate||Read?"tool_calls":"stop");
     R->eFinish=Delegate||Read?XLLM_FINISH_TOOL_CALLS:XLLM_FINISH_STOP;
     if(Delegate||Read){
@@ -76,13 +80,18 @@ static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* 
     xwork_run_result Result={0};xwork_result Status=MdoAgentRunWait(Active,MdoDeadlineAfterUs(60000000u),&Result,&E);
     printf("CASE global=%u target=%u delegate=%u role=%s status=%u root=%u child=%u error=%s\n",Global,Target,Delegate,Role,(unsigned)Status,S.Root,S.Child,E.sMessage);fflush(stdout);
     CHECK(Status==Expected);CHECK(S.Root==ExpectedRoot);CHECK(S.Child==ExpectedChild);
+    MdoAgentRunInfo Usage={0};Usage.Size=sizeof(Usage);
+    CHECK(MdoAgentRunGetInfo(Active,&Usage));CHECK(Usage.TurnTokenLimit==2000000);
+    if(Target==24)CHECK(Usage.TurnTokens>0&&Usage.TurnEstimatedTokens==Usage.TurnTokens);
+    else CHECK(Usage.TurnTokens==(Target==7?2000000u:44u*(S.Root+S.Child))&&!Usage.TurnEstimatedTokens);
     if(Delegate){
-        bool Completes=Target!=24&&Target<Budget&&(!Global||Target<=Global);
+        bool Completes=Target!=24&&Target!=7&&Target<Budget&&(!Global||Target<=Global);
         if(Completes)CHECK(S.ChildDone&&S.ChildSuccess);
         else CHECK(!S.ChildSuccess); /* A limited child can end with ERROR rather than AGENT_DONE. */
     }
     if(Expected==XWORK_RESULT_LIMIT){
-        if(ExpectedRoot+ExpectedChild==Budget)CHECK(E.eCode==XWORK_ERROR_LIMIT&&strstr(E.sMessage,"Shared task"));
+        if(Target==7)CHECK(E.eCode==XWORK_ERROR_LIMIT);
+        else if(ExpectedRoot+ExpectedChild==Budget)CHECK(E.eCode==XWORK_ERROR_LIMIT&&strstr(E.sMessage,"Shared task"));
         else CHECK(E.eCode==XWORK_ERROR_LOOP_GUARD&&strstr(E.sMessage,Target==24?"without progress":"agent-turn limit"));
     }
     xworkRunResultUnit(&Result);MdoAgentRunDestroy(Active);MdoAgentSessionRelease(Session);xrtFree(Workspace);
@@ -106,6 +115,7 @@ void ServiceInit(XS_HostInfo* Host){
     RunBudget(0,8,true,"mdo.default",1,4,XWORK_RESULT_LIMIT,5);
     RunBudget(0,4,true,"mdo.default",2,4,XWORK_RESULT_OK,6);
     RunBudget(0,8,false,"mdo.default",3,0,XWORK_RESULT_LIMIT,3);
+    Run(0,7,true,"mdo.default",1,1,XWORK_RESULT_LIMIT);
     printf("turn_failed=%u\nprobe_done=1\n",Failed);fflush(stdout);
 }
 '''

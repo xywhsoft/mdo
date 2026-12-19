@@ -466,6 +466,13 @@ static bool MdoConfigTaskCalls(const xvalue* Agent, uint64* Calls)
     return MdoConfigUnsigned(Value,Calls) && *Calls>=1 && *Calls<=4096;
 }
 
+static bool MdoConfigTaskTokens(const xvalue* Agent, uint64* Tokens)
+{
+    const xvalue* Value = xrtValueObjectGet(Agent, MdoConfigKey("max_task_tokens"));
+    if (!Value) { *Tokens = 2000000u; return true; }
+    return MdoConfigUnsigned(Value, Tokens) && *Tokens <= 1000000000u;
+}
+
 static bool MdoConfigModelRequestTimeout(const xvalue* Agent, uint64* Seconds)
 {
     const xvalue* Value = xrtValueObjectGet(Agent, MdoConfigKey("model_request_timeout_seconds"));
@@ -566,6 +573,7 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
             MdoConfigKey("max_turns")), &iValue) ||
          iValue > 1024u ||
          !MdoConfigTaskCalls(pAgent, &iValue) ||
+         !MdoConfigTaskTokens(pAgent, &iValue) ||
          !MdoConfigModelRequestTimeout(pAgent, &iValue) ||
          (xrtValueObjectHas(pAgent,MdoConfigKey("recovery_retries")) &&
           (!MdoConfigUnsigned(xrtValueObjectGet(pAgent,MdoConfigKey("recovery_retries")),&iValue)||iValue>100u)) ||
@@ -1473,6 +1481,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
     uint64 MaxSubagents;
     uint64 MaxTurns;
     uint64 MaxTaskModelCalls;
+    uint64 MaxTaskTokens;
     uint64 ModelRequestTimeoutSeconds;
     bool MemoryEnabled;
     bool SchedulesEnabled;
@@ -1519,6 +1528,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
           MdoConfigUnsigned(xrtValueObjectGet(pAgent,
              MdoConfigKey("max_turns")), &MaxTurns) &&
          MdoConfigTaskCalls(pAgent, &MaxTaskModelCalls) &&
+         MdoConfigTaskTokens(pAgent, &MaxTaskTokens) &&
          MdoConfigModelRequestTimeout(pAgent, &ModelRequestTimeoutSeconds) &&
          Reasoning.Size < sizeof(pSettings->ReasoningEffort) &&
          Permission.Size < sizeof(pSettings->PermissionProfile) &&
@@ -1532,6 +1542,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
         pSettings->MaxParallelSubagents = (uint32)MaxSubagents;
         pSettings->MaxTurns = (uint32)MaxTurns;
         pSettings->MaxTaskModelCalls = (uint32)MaxTaskModelCalls;
+        pSettings->MaxTaskTokens = (uint32)MaxTaskTokens;
         pSettings->ModelRequestTimeoutSeconds = (uint32)ModelRequestTimeoutSeconds;
         memcpy(pSettings->ReasoningEffort, Reasoning.Data, Reasoning.Size);
         memcpy(pSettings->PermissionProfile, Permission.Data, Permission.Size);

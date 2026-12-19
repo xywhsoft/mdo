@@ -25,6 +25,7 @@
       "schedules": true,
       "max_turns": 0,
       "max_task_model_calls": 256,
+      "max_task_tokens": 2000000,
       "model_request_timeout_seconds": 600,
       "recovery_retries": 10,
       "max_parallel_tools": 4,

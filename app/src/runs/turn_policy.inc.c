@@ -31,10 +31,16 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
         MdoTurnDisposition(Turn, "paused", "continue", "deadline");
         return;
     }
+    if (!strcmp(Error->tModelError.sProviderCode, "mdo_task_call_limit")) {
+        MdoTurnDisposition(Turn, "paused", "extend_budget", "mdo_task_call_limit");
+        return;
+    }
+    if (!strcmp(Error->tModelError.sProviderCode, "mdo_task_token_limit")) {
+        MdoTurnDisposition(Turn, "paused", "extend_tokens", "mdo_task_token_limit");
+        return;
+    }
     if (Error->eCode == XWORK_ERROR_LIMIT || Error->eCode == XWORK_ERROR_LOOP_GUARD) {
-        if (!strcmp(Error->tModelError.sProviderCode, "mdo_task_call_limit"))
-            MdoTurnDisposition(Turn, "paused", "extend_budget", "mdo_task_call_limit");
-        else if (Error->eCode == XWORK_ERROR_LOOP_GUARD)
+        if (Error->eCode == XWORK_ERROR_LOOP_GUARD)
             MdoTurnDisposition(Turn, "paused", "revise_plan", "no_progress");
         else MdoTurnDisposition(Turn, "paused", "review_limit", "limit");
         return;
