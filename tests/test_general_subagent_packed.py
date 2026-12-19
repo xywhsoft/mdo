@@ -36,6 +36,7 @@ class Model(BaseHTTPRequestHandler):
     entered = threading.Event()
     release = threading.Event()
     parent_finishing = threading.Event()
+    report_ready = threading.Event()
     errors = []
 
     def log_message(self, *_):
@@ -63,7 +64,10 @@ class Model(BaseHTTPRequestHandler):
                 assert body['model'] == 'fixture-general-wire'
                 assert body.get('max_tokens', body.get('max_completion_tokens')) == 1024, body.keys()
                 assert body.get('reasoning_effort') == 'high'
-                if mode == 'notify':
+                if mode == 'interrupted':
+                    assert self.report_ready.wait(12)
+                    message = {'role': 'assistant', 'content': 'GENERAL_CHILD_DONE'}
+                elif mode == 'notify':
                     assert self.parent_finishing.wait(12), 'background delegation blocked parent work'
                     time.sleep(.25)
                     message = {'role': 'assistant', 'content': 'GENERAL_CHILD_DONE'}
@@ -94,8 +98,14 @@ class Model(BaseHTTPRequestHandler):
             else:
                 assert 'agent' in tools, 'general assistant tool missing from root'
                 if index == 1:
-                    message = call('agent', {'name': 'subagent.general', 'prompt': f'QA_ASSIGN_{mode}: Complete the assigned fixture task.', 'background': mode in ('background', 'notify')})
-                elif mode == 'notify':
+                    message = call('agent', {'name': 'subagent.general', 'prompt': f'QA_ASSIGN_{mode}: Complete the assigned fixture task.', 'background': mode in ('background', 'notify', 'interrupted')})
+                elif mode == 'interrupted' and index == 2:
+                    self.report_ready.set()
+                    time.sleep(1)
+                    self.reply(402, json.dumps({'error': {'code': 'insufficient_balance',
+                        'type': 'insufficient_balance', 'message': 'test'}}).encode())
+                    return
+                elif mode in ('notify', 'interrupted'):
                     if index == 2:
                         self.parent_finishing.set()
                         message = {'role': 'assistant', 'content': 'Early conclusion'}
@@ -244,7 +254,7 @@ def check(packed, previous=None, report=None):
         assert role['flags'] & 2 and not role['flags'] & 1 and not role['flags'] & 16, role
         evidence['ordinary_builtin_directory_registered_and_tool_available'] = True
         configure(port, f'http://127.0.0.1:{server.server_port}/v1/chat/completions')
-        for mode in ('foreground', 'background', 'notify', 'readonly', 'failure', 'cancel'):
+        for mode in ('foreground', 'background', 'notify', 'interrupted', 'readonly', 'failure', 'cancel'):
             permission = 'read-only' if mode == 'readonly' else 'full-access'
             status, body = request(port, 'POST', '/api/v1/sessions', dict(project_id='default',
                 title='General assistant '+mode, agent_id='mdo.default', model_id='general-fixture',
@@ -263,6 +273,17 @@ def check(packed, previous=None, report=None):
                 assert status == 200, body
                 Model.release.set()
             result = wait_run(port, run, approve_agent=mode == 'readonly')
+            if mode == 'interrupted':
+                assert result['resume_required'] and result['recovery_action'] == 'check_allowance', result
+                stop(process)
+                boot()
+                _, recovery = request(port, 'GET', path+'/recovery')
+                status, resumed = request(port, 'POST', path+'/resume',
+                    dict(recovery_token=recovery['data']['recovery_token'], decisions=[]))
+                assert status == 202, resumed
+                result = wait_run(port, resumed['data']['id'])
+                assert len(Model.requests[mode]['child']) == 1 and len(Model.requests[mode]['root']) == 3
+                evidence['report_replayed_once_after_restart'] = True
             assert result['state'] == ('cancelled' if mode == 'cancel' else 'succeeded'), (mode, result, Model.errors)
             assert not Model.errors, Model.errors
             assert Model.requests[mode]['child'], mode

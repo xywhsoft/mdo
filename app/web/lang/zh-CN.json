@@ -3918,6 +3918,7 @@
   "recovery.waiting.callback": "等待扩展恢复，任务已保留",
   "recovery.waiting.verification": "等待验证条件调整，任务已保留",
   "recovery.waiting.tools": "工具连续执行失败",
+  "recovery.waiting.delegate": "正在等待子 Agent 重试",
   "recovery.tools.delay": "{seconds} 秒后将结果交给模型，继续当前任务。",
   "recovery.tools.continue": "正在将工具结果交给模型…",
   "recovery.waiting.condition": "条件恢复后自动继续；可随时停止任务。",

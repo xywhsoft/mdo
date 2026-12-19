@@ -98,6 +98,7 @@ typedef struct MdoAgentInstance {
     uint64 ModelCalls;
     uint64 RunModelCalls;
     MdoObservationWindow Observations;
+    bool RestoreReports;
     xvalue* VisibleSkills;
     uint64 RunStartSequence,HistoryFloor;
     xllm_session_hooks HistoryHooks;
@@ -128,6 +129,7 @@ typedef struct MdoAgentOwner {
     xatomic32 Refs;
     xatomic32 StorageWait;
     const char* ModelWait; /* Root call only, guarded by InstanceLock. */
+    uint32 DelegateWaits;
     xwork_runtime* Runtime;
     MdoProjectLease* ProjectLease;
     MdoApprovalScope* ApprovalScope;
@@ -775,8 +777,9 @@ static xllm_result MdoAgentsComplete(void* UserData,
         .WaitForRecovery = RetainRecovery && (Root || Request->pCancel || Request->uDeadline != MDO_DEADLINE_NEVER),
         .BeginAttempt = MdoTokenReserve, .EndAttempt = MdoTokenSettle,
         .RejectedWithoutDelivery = Deferred ? &Rejected : NULL,
-        .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
-    Recovery.TrackWait = Observer.WaitForRecovery && Root;
+        .Delegate = !Root, .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
+    Recovery.TrackWait = Observer.WaitForRecovery;
+    Recovery.Delegate = !Root;
     if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)
         Observer.ReplaceRequest = MdoAgentsReplaceRequest;
     xrtMutexLock(Owner->RouteLock);
@@ -1574,6 +1577,7 @@ done:
 #include "../../include/mdo/tool_history.h"
 #include "history.inc.c"
 #include "tool_context.inc.c"
+#include "delegate_recovery.inc.c"
 #include "program.inc.c"
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options)
@@ -2876,7 +2880,8 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     memcpy(Info->TurnRepeat,Owner->Turn.Repeat,sizeof(Info->TurnRepeat));
     Info->RejectedWithoutDelivery = Owner->RejectedWithoutDelivery;
     Info->TurnCallLimit = Owner->TaskCallLimit;
-    Info->ModelWait = Owner->ModelWait;
+    Info->ModelWait = Owner->ModelWait ? Owner->ModelWait :
+        Owner->DelegateWaits ? "waiting_delegate" : NULL;
     if (Owner->LiveRoute) {
         Info->ModelId = Owner->LiveRoute->ModelId;
         Info->WireModel = Owner->LiveRoute->WireModel;

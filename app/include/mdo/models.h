@@ -86,6 +86,7 @@ typedef struct MdoModelRetryObserver {
     bool WaitForRecovery; /* Long-running Agent; probes keep their bounded result. */
     bool (*ReplaceRequest)(void*); /* Leave recovery so the caller can select a new route. */
     bool DeferRejected; /* durable interactive turn, no hard deadline */
+    bool Delegate; /* surface blocked child tasks to their parent */
     bool RetryFromTimer; /* don't repeat the original burst of retries */
     /* One reservation per transport attempt, including retries of a draft. */
     bool (*BeginAttempt)(void*, xllm_request*, bool Retry, xllm_error*);

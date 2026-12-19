@@ -587,6 +587,9 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             if (Observer->RejectedWithoutDelivery) *Observer->RejectedWithoutDelivery = true;
             break;
         }
+        /* A background task cannot resolve an account prompt or a long
+         * recovery timer on its own. Hand its failure back to the parent. */
+        if (Observer && Observer->Delegate && (ExternalWait || Exhausted)) break;
         if(!Retryable&&!ExternalWait)break;
         /* Allow the bounded compatibility probe for an opaque provider
          * response, but never keep retrying an unclassified error forever. */

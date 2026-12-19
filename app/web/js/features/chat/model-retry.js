@@ -9,6 +9,7 @@ const waitTitles = {
   waiting_model: "model", waiting_response: "response", waiting_forbidden: "forbidden", waiting_storage: "storage", waiting_context: "context",
   waiting_compaction: "compaction", waiting_callback: "callback",
   waiting_verification: "verification", waiting_tools: "tools",
+  waiting_delegate: "delegate",
 };
 const conditionWaits = new Set(["waiting_model", "waiting_allowance", "waiting_context",
   "waiting_compaction", "waiting_verification"]);

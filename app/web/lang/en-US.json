@@ -3918,6 +3918,7 @@
   "recovery.waiting.callback": "Waiting for extension recovery; task retained",
   "recovery.waiting.verification": "Waiting for verification changes; task retained",
   "recovery.waiting.tools": "Consecutive tool failures",
+  "recovery.waiting.delegate": "Waiting for a subagent to retry",
   "recovery.tools.delay": "Returning results to the model in {seconds}s to continue this task.",
   "recovery.tools.continue": "Returning tool results to the model…",
   "recovery.waiting.condition": "Resumes when conditions recover; you can stop the task at any time.",

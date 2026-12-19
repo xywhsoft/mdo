@@ -13,7 +13,7 @@ typedef struct MdoAgentRouteRecovery {
     MdoAgentModelProgress Progress;
     MdoAgentOwner* Owner;
     bool Replace;
-    bool TrackWait, Waiting;
+    bool TrackWait, Waiting, Delegate;
     bool Dispatched;
     uint64 Input, Reserved;
 } MdoAgentRouteRecovery;
@@ -24,7 +24,10 @@ static void MdoAgentsSetModelWait(MdoAgentRouteRecovery* Recovery, const char* K
 {
     if (!Recovery->TrackWait) return;
     xrtMutexLock(Recovery->Owner->InstanceLock);
-    Recovery->Owner->ModelWait = Kind;
+    if (Recovery->Delegate) {
+        if (!Recovery->Waiting && Kind) ++Recovery->Owner->DelegateWaits;
+        if (Recovery->Waiting && !Kind) --Recovery->Owner->DelegateWaits;
+    } else Recovery->Owner->ModelWait = Kind;
     Recovery->Waiting = Kind != NULL;
     xrtMutexUnlock(Recovery->Owner->InstanceLock);
 }

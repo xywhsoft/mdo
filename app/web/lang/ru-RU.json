@@ -3918,6 +3918,7 @@
   "recovery.waiting.callback": "Ожидание расширения; задача сохранена",
   "recovery.waiting.verification": "Ожидание изменений проверки; задача сохранена",
   "recovery.waiting.tools": "Несколько ошибок инструментов подряд",
+  "recovery.waiting.delegate": "Ожидание повторной попытки подагента",
   "recovery.tools.delay": "Через {seconds} с результаты будут переданы модели для продолжения задачи.",
   "recovery.tools.continue": "Передача результатов модели…",
   "recovery.waiting.condition": "Продолжится после восстановления условий; задачу можно остановить в любой момент.",

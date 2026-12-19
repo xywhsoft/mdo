@@ -64,6 +64,8 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
         MdoTurnNumber(Data, "automatic", &Automatic) && Automatic <= Resumes &&
         MdoTurnNumber(Data, "retry_at", &Turn->RetryAt) &&
         MdoTurnNumber(Data, "sequence", &Turn->Sequence) &&
+        (!xrtValueObjectGet(Data, XRT_STR_LITERAL("first_event")) ||
+            MdoTurnNumber(Data, "first_event", &Turn->EventFloor)) &&
         (!xrtValueObjectGet(Data, XRT_STR_LITERAL("repeat")) ||
             (MdoTurnText(Data, "repeat", Turn->Repeat, sizeof(Turn->Repeat)) &&
              strlen(Turn->Repeat)==64 && strspn(Turn->Repeat,"0123456789abcdef")==64)) &&
@@ -126,12 +128,12 @@ static int MdoTurnEncode(const MdoTurnRecovery* Turn, char Buffer[1024])
         "{\"version\":1,\"id\":\"%s\",\"run\":\"%s\",\"state\":\"%s\","
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
         "\"tokens\":%llu,\"estimated_tokens\":%llu,\"token_limit\":%u,"
-        "\"retries\":%u,\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"guard\":\"%s\"%s%s%s}\n",
+        "\"retries\":%u,\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"first_event\":%llu,\"guard\":\"%s\"%s%s%s}\n",
         Turn->Id, Turn->Attempt, Turn->State, Turn->Action, Turn->Reason,
         Turn->Calls, Turn->Limit, (unsigned long long)Turn->Tokens,
         (unsigned long long)Turn->EstimatedTokens, Turn->TokenLimit,
         Turn->Retries, Turn->Resumes, Turn->Automatic,
-        (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, Turn->Guard,
+        (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, (unsigned long long)Turn->EventFloor, Turn->Guard,
         Turn->Repeat[0] ? ",\"repeat\":\"" : "", Turn->Repeat, Turn->Repeat[0] ? "\"" : "");
     return Size > 0 && Size < 1024 ? Size : 0;
 }
@@ -275,7 +277,14 @@ static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunSt
             if (Options->AutomaticRecovery) ++Turn->Automatic;
         }
     }
-    if (!Turn->Id[0]) snprintf(Turn->Id, sizeof(Turn->Id), "%s", Run->Id);
+    if (!Turn->Id[0]) {
+        snprintf(Turn->Id, sizeof(Turn->Id), "%s", Run->Id);
+        xwork_error ReplayError;
+        MdoSessionEventSnapshot* Events=MdoSessionEventReplay(Run->ProjectId, Run->SessionId, 0, 1, &ReplayError);
+        Turn->EventFloor=Events ? MdoSessionEventSnapshotLatestId(Events)+1u : 1u;
+        if (Events) MdoSessionEventSnapshotRelease(Events);
+        else xrtClearError();
+    }
     snprintf(Turn->Attempt, sizeof(Turn->Attempt), "%s", Run->Id);
     Turn->Sequence = 0u;
     Turn->Guard[0] = 0;

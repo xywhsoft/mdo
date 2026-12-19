@@ -22,6 +22,7 @@ typedef struct MdoTurnRecovery {
     uint64 Sequence;
     char Guard[65];
     char Repeat[65]; /* digest of the batch that paused this turn */
+    uint64 EventFloor; /* first journal event of this logical turn */
 } MdoTurnRecovery;
 
 typedef bool (*MdoTurnSaveFn)(cstr Project, cstr Session, const MdoTurnRecovery* Turn);
