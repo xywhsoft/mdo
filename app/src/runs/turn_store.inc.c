@@ -30,22 +30,19 @@ static bool MdoTurnNumber(const xvalue* Data, cstr Key, uint64* Value)
     return true;
 }
 
-bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
+static bool MdoTurnLedgerPath(cstr Project, cstr Session, char Path[MDO_SESSION_PATH_CAPACITY])
 {
-    char Path[MDO_SESSION_PATH_CAPACITY], Bytes[1024];
-    xfileinfo Info;
-    bool Exists;
-    memset(Turn, 0, sizeof(*Turn));
-    if (!MdoTurnPath(Project, Session, Path) || !MdoHomeExternalStat(Path, &Exists, &Info)) return false;
-    if (!Exists) return true; /* Pre-upgrade history. */
-    if (Info.Type != XFILE_TYPE_FILE || !(Info.Available & XFILE_INFO_SIZE) ||
-        !Info.Size || Info.Size >= sizeof(Bytes)) return false;
-    xfile File = MdoHomeOpenRead(Path);
-    if (!File) return false;
-    bool Read = xrtReadFull(File, Bytes, (size_t)Info.Size, NULL);
-    xrtClose(File);
-    if (!Read) return false;
-    xvalue* Data = xrtJsonParse(xrtStrViewN(Bytes, (size_t)Info.Size));
+    if (!MdoRunsIdValid(Project, MDO_PROJECT_ID_CAPACITY) ||
+        !MdoRunsIdValid(Session, MDO_SESSION_ID_CAPACITY)) return false;
+    int Size = snprintf(Path, MDO_SESSION_PATH_CAPACITY, "sessions/%s/%s/turn-ledger.json",
+        Project, Session);
+    return Size > 0 && (size_t)Size < MDO_SESSION_PATH_CAPACITY;
+}
+
+/* The same codec validates live, archived and restored accounting. */
+bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
+{
+    memset(Turn,0,sizeof(*Turn));
     uint64 Version, Calls, Limit, Resumes, Automatic;
     uint64 Retries = 0, TokenLimit = 0;
     bool Ok = Data && MdoTurnNumber(Data, "version", &Version) && Version == 1u &&
@@ -68,8 +65,7 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
         MdoTurnNumber(Data, "retry_at", &Turn->RetryAt) &&
         MdoTurnNumber(Data, "sequence", &Turn->Sequence) &&
         (!Turn->RetryAt || (MdoTurnText(Data, "guard", Turn->Guard, sizeof(Turn->Guard)) &&
-            strlen(Turn->Guard) == 64u));
-    xrtValueRelease(Data);
+            strlen(Turn->Guard) == 64u && strspn(Turn->Guard,"0123456789abcdef")==64u));
     if (!Ok) {
         memset(Turn, 0, sizeof(*Turn));
         return false;
@@ -83,17 +79,47 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
     return true;
 }
 
-static bool MdoTurnSave(cstr Project, cstr Session, const MdoTurnRecovery* Turn)
+bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
 {
-    char Path[MDO_SESSION_PATH_CAPACITY], Buffer[1024];
+    char Path[MDO_SESSION_PATH_CAPACITY], Bytes[1024];
+    xfileinfo Info;
+    bool Exists;
+    memset(Turn, 0, sizeof(*Turn));
+    if (!MdoTurnPath(Project, Session, Path) || !MdoHomeExternalStat(Path, &Exists, &Info)) return false;
+    bool Fallback=!Exists;
+    if (Fallback) {
+        if (!MdoTurnLedgerPath(Project,Session,Path) || !MdoHomeExternalStat(Path,&Exists,&Info)) return false;
+        if (!Exists) return true; /* Old sessions without a persisted budget. */
+    }
+    if (Info.Type != XFILE_TYPE_FILE || !(Info.Available & XFILE_INFO_SIZE) ||
+        !Info.Size || Info.Size >= sizeof(Bytes)) return false;
+    xfile File = MdoHomeOpenRead(Path);
+    if (!File) return false;
+    bool Read = xrtReadFull(File, Bytes, (size_t)Info.Size, NULL);
+    xrtClose(File);
+    if (!Read) return false;
+    xvalue* Data = xrtJsonParse(xrtStrViewN(Bytes, (size_t)Info.Size));
+    bool Ok=MdoTurnDecode(Data,Turn);
+    xrtValueRelease(Data);
+    if (Ok && Fallback) {
+        Turn->RetryAt=0;
+        Turn->Guard[0]=0;
+        if (!strcmp(Turn->State,"waiting") || !strcmp(Turn->State,"running"))
+            MdoTurnDisposition(Turn,"paused","continue","automatic_paused");
+    }
+    return Ok;
+}
+
+static int MdoTurnEncode(const MdoTurnRecovery* Turn, char Buffer[1024])
+{
     /* Only validated identifiers, local classification constants and counters.
      * Never persist model output, exception text, credentials or tool arguments. */
-    if (!MdoTurnPath(Project, Session, Path) || !MdoRunsIdValid(Turn->Id, sizeof(Turn->Id)) ||
+    if (!MdoRunsIdValid(Turn->Id, sizeof(Turn->Id)) ||
         !MdoRunsIdValid(Turn->Attempt, sizeof(Turn->Attempt)) ||
         !MdoRunsIdValid(Turn->State, sizeof(Turn->State)) ||
         !MdoRunsIdValid(Turn->Action, sizeof(Turn->Action)) ||
-        !MdoRunsIdValid(Turn->Reason, sizeof(Turn->Reason))) return false;
-    int Size = snprintf(Buffer, sizeof(Buffer),
+        !MdoRunsIdValid(Turn->Reason, sizeof(Turn->Reason))) return 0;
+    int Size = snprintf(Buffer, 1024,
         "{\"version\":1,\"id\":\"%s\",\"run\":\"%s\",\"state\":\"%s\","
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
         "\"tokens\":%llu,\"estimated_tokens\":%llu,\"token_limit\":%u,"
@@ -103,8 +129,31 @@ static bool MdoTurnSave(cstr Project, cstr Session, const MdoTurnRecovery* Turn)
         (unsigned long long)Turn->EstimatedTokens, Turn->TokenLimit,
         Turn->Retries, Turn->Resumes, Turn->Automatic,
         (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, Turn->Guard);
-    return Size > 0 && (size_t)Size < sizeof(Buffer) &&
-        MdoHomeAtomicWrite(Path, Buffer, (size_t)Size, false);
+    return Size > 0 && Size < 1024 ? Size : 0;
+}
+
+/* Timers and route fingerprints belong only to the originating execution. */
+bool MdoTurnPortable(const MdoTurnRecovery* Source, char Buffer[1024])
+{
+    MdoTurnRecovery Turn=*Source;
+    if (Turn.RetryAt || !strcmp(Turn.State,"running"))
+        MdoTurnDisposition(&Turn,"paused","continue","automatic_paused");
+    Turn.RetryAt=0;
+    Turn.Guard[0]=0;
+    return MdoTurnEncode(&Turn,Buffer)>0;
+}
+
+static bool MdoTurnSave(cstr Project, cstr Session, const MdoTurnRecovery* Turn)
+{
+    char Path[MDO_SESSION_PATH_CAPACITY], Buffer[1024];
+    if (!MdoTurnPath(Project,Session,Path)) return false;
+    /* Keep an independent, inert accounting copy. A missing primary must
+     * not reset an active turn to an unmetered pre-upgrade session. */
+    char Ledger[MDO_SESSION_PATH_CAPACITY];
+    if (!MdoTurnLedgerPath(Project,Session,Ledger) || !MdoTurnPortable(Turn,Buffer) ||
+        !MdoHomeAtomicWrite(Ledger,Buffer,strlen(Buffer),false)) return false;
+    int Size=MdoTurnEncode(Turn,Buffer);
+    return Size && MdoHomeAtomicWrite(Path,Buffer,(size_t)Size,false);
 }
 
 /* Called under the exclusive session reservation, only after the journal

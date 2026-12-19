@@ -1,5 +1,6 @@
 """Run interrupted turns through the actual packed service and a loopback provider."""
 import argparse
+import base64
 import collections
 import json
 import os
@@ -210,6 +211,16 @@ def check_budget(port):
     print('PASS budget survives resumes and resets for a new turn', flush=True)
 
 
+def backup_turn(port, path):
+    status, _, raw = request(port, 'GET', path + '/backup')
+    assert status == 200, raw[:300]
+    files = {f['path']: f for f in json.loads(raw)['files']}
+    assert 'turn-ledger.json' not in files
+    value = json.loads(base64.b64decode(files['turn-recovery.json']['data']))
+    assert not value['retry_at'] and not value['guard'], value
+    return value
+
+
 def check_tokens(port, home):
     def limit(value):
         _, headers = api(port, 'GET', '/api/v1/settings')
@@ -222,6 +233,10 @@ def check_tokens(port, home):
     assert first['turn_tokens'] == first['turn_token_limit'] == 100000, first
     assert first['recovery_action'] == 'extend_tokens' and not first['turn_retry_at'], first
     assert Provider.calls['token-cap'] == 1
+    assert backup_turn(port, path)['tokens'] == 100000
+    checkpoint = home / 'sessions/default' / first['session_id'] / 'turn-recovery.json'
+    checkpoint.unlink()  # loss of the primary must not start a fresh budget
+    assert backup_turn(port, path)['tokens'] == 100000
     for cap in [100001, 200000]:
         limit(cap)
         view, _ = api(port, 'GET', path + '/recovery')
@@ -233,6 +248,9 @@ def check_tokens(port, home):
             assert done['recovery_action'] == 'extend_tokens' and Provider.calls['token-cap'] == 1, done
     assert done['turn_state'] == 'completed' and done['turn_tokens'] == 100016, done
     assert done['turn_calls'] == 2 and (home / 'workspace' / 'budget.txt').read_text() == 'x'
+    exported = backup_turn(port, path)
+    assert exported['state'] == 'completed' and exported['tokens'] == 100016
+    assert exported['id'] == first['turn_id'] and exported['resumes'] == 2
     limit(2000000)
     print('PASS token budget survives resumes and preflight refuses oversized input', flush=True)
 

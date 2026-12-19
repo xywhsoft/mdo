@@ -25,6 +25,8 @@ typedef struct MdoTurnRecovery {
 
 typedef bool (*MdoTurnSaveFn)(cstr Project, cstr Session, const MdoTurnRecovery* Turn);
 bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn);
+bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn);
+bool MdoTurnPortable(const MdoTurnRecovery* Source, char Buffer[1024]);
 bool MdoTurnScheduled(const MdoTurnRecovery* Turn);
 bool MdoTurnPause(cstr Project, cstr Session, cstr Attempt);
 void MdoTurnAbandoned(cstr Project, cstr Session, uint64 Sequence);

@@ -3,6 +3,24 @@
 #include "backup_internal.h"
 #include "internal.h"
 #include "sidecars/goal.h"
+#include "../../include/mdo/turn.h"
+
+static bool MdoRestoreTurn(MdoSessionBackup* Copy, const MdoSessionBackupLimits* Limits,
+    const xcancel* Cancel, xwork_error* Error)
+{
+    const MdoBackupOwnedFile* File=MdoBackupFind(Copy,"turn-recovery.json");
+    if (!File) return true;
+    MdoTurnRecovery Turn;
+    char Json[1024];
+    xvalue* Root=MdoBackupJson(File->Data,File->Bytes);
+    bool Ok=MdoTurnDecode(Root,&Turn) && MdoTurnPortable(&Turn,Json);
+    xrtValueRelease(Root);
+    if (!Ok) return MdoBackupError(Error,XWORK_ERROR_IO,"invalid restored checkpoint","turn-recovery.json");
+    char* Text=xrtStrDup(Json);
+    Ok=MdoBackupReplaceOwned(Copy,"turn-recovery.json",&Text,strlen(Json),Limits,Cancel,Error);
+    xrtFree(Text);
+    return Ok;
+}
 
 typedef struct MdoRestoreBuffer { char* Data; size_t Bytes, Capacity, Limit; } MdoRestoreBuffer;
 
@@ -214,6 +232,7 @@ MdoSessionBackup* MdoSessionBackupPrepareRestore(const MdoSessionBackup* Backup,
     Copy->Info = Parsed;
     if ( !MdoBackupReplaceOwned(Copy, "meta.json", &Meta, Bytes, &Budget, Cancel, Error) ||
          !MdoRestoreGoal(Copy, &Budget, Cancel, Error) ||
+         !MdoRestoreTurn(Copy, &Budget, Cancel, Error) ||
          !MdoRestoreUi(Backup, Copy, Paths, Result, &Budget, Cancel, Error) ||
          !MdoBackupOriginAppend(Backup, Copy, &Paths, Result, Target->PreserveLifecycle, &Budget, Cancel, Error) ||
          !MdoBackupValidate(Copy, &Budget, Cancel, &Copy->History, Error) ||

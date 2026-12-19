@@ -7,6 +7,7 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/session_file_policy.h"
 #include "../../include/mdo/session_backup.h"
+#include "../../include/mdo/turn.h"
 #include "../../include/mdo/session_external.h"
 #include "internal.h"
 #include "backup_internal.h"
@@ -106,6 +107,7 @@ static bool MdoBackupExcluded(const char* Path)
     char Base[MDO_SESSION_BACKUP_PATH_CAPACITY];
     size_t Size = strlen(Path), Tail = 0u;
     if ( strcmp(Path, ".runtime.lock") == 0 || strcmp(Path, "feedback.json") == 0 ) return true;
+    if (!strcmp(Path,"turn-ledger.json") || !strcmp(Path,"turn-ledger.json.tmp")) return true;
     if ( MdoBackupSuffix(Path, ".bak.tmp") ) Tail = 8u;
     else if ( MdoBackupSuffix(Path, ".bak") || MdoBackupSuffix(Path, ".tmp") ) Tail = 4u;
     if ( Tail == 0u || Size <= Tail || Size - Tail >= sizeof(Base) ) return false;
@@ -261,7 +263,17 @@ static bool MdoBackupCaptureRead(const MdoSessionInfo* Info, void* UserData, xwo
         return MdoBackupError(Error, XWORK_ERROR_LIMIT, "session backup path exceeds its budget", NULL);
     Backup->Info = *Info;
     Backup->CapturedAt = MdoUtcUs();
-    return MdoBackupScan(Backup, Base, "", 0u, Error);
+    if (!MdoBackupScan(Backup, Base, "", 0u, Error)) return false;
+    MdoTurnRecovery Turn;
+    char Json[1024];
+    if (!MdoTurnRead(Info->ProjectId,Info->Id,&Turn))
+        return MdoBackupError(Error,XWORK_ERROR_IO,"invalid turn checkpoint","turn-recovery.json");
+    if (!Turn.Id[0]) return true;
+    if (!MdoTurnPortable(&Turn,Json)) return false;
+    char* Text=xrtStrDup(Json);
+    bool Ok=MdoBackupReplaceOwned(Backup,"turn-recovery.json",&Text,strlen(Json),&Backup->Limits,NULL,Error);
+    xrtFree(Text);
+    return Ok;
 }
 
 MdoSessionBackup* MdoSessionBackupCapture(MdoSession* Session,
@@ -644,6 +656,10 @@ bool MdoBackupValidate(const MdoSessionBackup* Backup,
             if ( Ok && strcmp(File->Path, "restore-origin.json") == 0 &&
                  !MdoBackupOriginValid(Root, Limits, Cancel, Error) ) {
                 xrtValueRelease(Root); return false;
+            }
+            if (Ok && !strcmp(File->Path,"turn-recovery.json")) {
+                MdoTurnRecovery Turn;
+                Ok=MdoTurnDecode(Root,&Turn) && !Turn.RetryAt;
             }
             if ( Ok && !strcmp(File->Path, "goal.json") ) {
                 MdoGoal Goal;

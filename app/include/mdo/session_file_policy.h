@@ -81,6 +81,7 @@ static inline size_t MdoSessionFileLimit(const char* Path, bool Directory)
             !strcmp(Name+64u,".json") ? 32768u : 0u;
     }
     if ( strcmp(Path, "meta.json") == 0 ) return 64u * 1024u;
+    if ( strcmp(Path, "turn-recovery.json") == 0 ) return 1023u;
     /* Private rollback must retain the declaration. Portable capture/decoding
      * explicitly rejects it instead of treating these files as a full backup. */
     if ( strcmp(Path, "external-state.json") == 0 ) return 1024u;
