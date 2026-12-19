@@ -19,7 +19,7 @@ typedef struct MdoTurnCapture MdoTurnCapture;
 MdoTurnCapture* MdoApplicationTurnChangesBegin(const mdo_sdk_context_v1*,uint64,MdoAgentSession*,bool);
 void MdoApplicationTurnChangesFinish(const mdo_sdk_context_v1*,MdoTurnCapture*,bool);
 void MdoTurnCaptureFree(MdoTurnCapture*);
-void MdoTurnObserve(MdoTurnCapture*,const xwork_hook_event*,bool);
+bool MdoTurnObserve(MdoTurnCapture*,const xwork_hook_event*,bool);
 void MdoAgentTrackChanges(MdoAgentSession*,MdoTurnCapture*);
 typedef struct MdoSession MdoSession;
 typedef struct MdoSessionInfo MdoSessionInfo;

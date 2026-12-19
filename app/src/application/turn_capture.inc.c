@@ -334,27 +334,30 @@ static void TurnDropText(MdoTurnCapture* T, TurnFileVersion* V)
     memset(V,0,sizeof(*V));
 }
 
-static void TurnConfirmEdit(MdoTurnCapture* T, TurnFileEntry* Item, const xwork_hook_event* Event)
+static bool TurnConfirmEdit(MdoTurnCapture* T, TurnFileEntry* Item, const xwork_hook_event* Event)
 {
-    if (!Item || !Item->InFlight) return;
+    if (!Item || !Item->InFlight) return false;
     --Item->InFlight;
-    if (!Event->bSuccess) return;
+    if (!Event->bSuccess) return false;
+    char Last[65];
+    memcpy(Last,Item->Confirmed ? Item->After.Hash : Item->Before.Hash,sizeof(Last));
     TurnDropText(T,&Item->After);
     TurnDirectRead(T,Item,&Item->After,true);
     Item->Confirmed = true;
     if (Item->After.Info.Type != XFILE_TYPE_FILE || Item->After.Unknown)
         Item->Mixed = T->Partial = true;
     ++Item->Edits;
+    return Last[0] && !Item->Mixed && !strcmp(Last,Item->After.Hash);
 }
 
 /* Only resolved, explicitly authorized direct writes may use an external
  * path. The opaque display key is never used as a filesystem path. */
-static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool External)
+static bool TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool External)
 {
     xvalue* Args = SdkParse(Event->sArgumentsJson);
     cstr Input = SdkField(Args,"path");
     char *Full = NULL, *Path = NULL;
-    bool Outside = false;
+    bool Outside = false, Unchanged = false;
     /* @alias/ references an xwork mount, never a workspace subdirectory. */
     if (!Input || !*Input || (*Input=='@' && strchr(Input,'/'))) { T->Partial=true; goto done; }
     Full = xrtPathIsAbs(Input) ? xrtPathClean(xrtStrView(Input),XPATH_NATIVE) : xrtPathJoin(T->Workspace,Input);
@@ -382,7 +385,7 @@ static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool Ex
     if (!Path || !SdkGitPath(Path)) goto done;
     TurnFileEntry* Item = TurnLookup(T,Path);
     if (Event->ePhase==XWORK_HOOK_AFTER_TOOL) {
-        TurnConfirmEdit(T,Item,Event);
+        Unchanged=TurnConfirmEdit(T,Item,Event);
         goto done;
     }
     if (!Item) {
@@ -424,17 +427,19 @@ static void TurnDirect(MdoTurnCapture* T, const xwork_hook_event* Event, bool Ex
     Item->Direct=true;
 done:
     xrtFree(Full); xrtFree(Path); xrtValueRelease(Args);
+    return Unchanged;
 }
 
-void MdoTurnObserve(MdoTurnCapture* T, const xwork_hook_event* Event, bool External)
+bool MdoTurnObserve(MdoTurnCapture* T, const xwork_hook_event* Event, bool External)
 {
-    if (!T || !Event || !Event->sToolName) return;
+    if (!T || !Event || !Event->sToolName) return false;
     bool Direct = !strcmp(Event->sToolName,"write") || !strcmp(Event->sToolName,"edit");
     if (!Direct && (Event->ePhase!=XWORK_HOOK_BEFORE_TOOL ||
         !(Event->uEffects & (XWORK_TOOL_EFFECT_WORKSPACE_WRITE | XWORK_TOOL_EFFECT_PROCESS |
-            XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)))) return;
+            XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)))) return false;
     xerror* Saved = xrtTakeError();
-    if (Direct) TurnDirect(T,Event,External);
+    bool Unchanged=false;
+    if (Direct) Unchanged=TurnDirect(T,Event,External);
     else {
         ++T->EffectEpoch;
         if (!T->Scanned) {
@@ -444,4 +449,5 @@ void MdoTurnObserve(MdoTurnCapture* T, const xwork_hook_event* Event, bool Exter
     }
     xrtClearError();
     if (Saved) xrtSetErrorTake(Saved);
+    return Unchanged;
 }

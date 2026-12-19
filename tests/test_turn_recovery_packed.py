@@ -29,6 +29,7 @@ CASES = {
 
 class Provider(BaseHTTPRequestHandler):
     calls = collections.Counter()
+    warned = set()
 
     def log_message(self, *args):
         pass
@@ -46,7 +47,16 @@ class Provider(BaseHTTPRequestHandler):
         body = dict(id=f'resp-{key}-{n}', object='response', model='fixture-followup',
                     status='completed', output=output,
                     usage=dict(input_tokens=12, output_tokens=4, total_tokens=16))
-        if key in ('empty-cap', 'empty-with-usage') and n == 1:
+        if key in ('noop', 'mixed', 'loop'):
+            write = key == 'noop' or (key == 'mixed' and n % 4 == 0)
+            args = dict(path='same.txt')
+            if write:
+                args.update(mode='overwrite', content='same')
+            if 'Repeated tool results without progress' in json.dumps(request):
+                self.warned.add((key, n))
+            body['output'] = [dict(type='function_call', name='write' if write else 'read',
+                                   call_id=f'{key}-{n}', arguments=json.dumps(args))]
+        elif key in ('empty-cap', 'empty-with-usage') and n == 1:
             body['output'] = []
             body['usage'] = dict(input_tokens=4000, output_tokens=100, total_tokens=4100)
         elif key == 'partial-usage':
@@ -184,6 +194,24 @@ def change_limit(port, limit):
         dict(schema_version=1, patch=dict(agent=dict(max_task_model_calls=limit))), headers['etag'])
 
 
+def check_repetition(port, home):
+    change_limit(port, 18)
+    (home / 'workspace' / 'same.txt').write_bytes(b'same')
+    for key in ('noop', 'mixed', 'loop'):
+        path = create(port)
+        first, _ = api(port, 'POST', path + '/runs', dict(prompt=key))
+        paused = terminal(port, first)
+        assert paused['recovery_action'] == 'revise_plan' and Provider.calls[key] < 18, paused
+        if key == 'loop':
+            before = Provider.calls[key]
+            view, _ = api(port, 'GET', path + '/recovery')
+            run, _ = api(port, 'POST', path + '/resume',
+                         dict(recovery_token=view['recovery_token'], decisions=[]))
+            assert terminal(port, run)['recovery_action'] == 'revise_plan'
+            assert Provider.calls[key] == before + 1 and (key, before + 1) in Provider.warned
+    print('PASS unchanged writes, mixed checks and repeated resume', flush=True)
+
+
 def check_budget(port):
     change_limit(port, 2)
     path = create(port)
@@ -309,6 +337,7 @@ def main():
                 assert short['turn_state'] == 'completed' and Provider.calls['short-retry'] == 2
                 print('PASS single dispatch with separate transport retry', flush=True)
                 check_tokens(port, home)
+                check_repetition(port, home)
                 check_budget(port)
             finally:
                 stop(process)

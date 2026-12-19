@@ -74,6 +74,8 @@ typedef struct MdoObservationWindow {
     uint32 PendingCount;
     uint64 PollStarted;
     bool Observed,Fresh,Action;
+    xsha256 Batch;
+    char Stopped[65];
 } MdoObservationWindow;
 
 typedef struct MdoAgentInstance {
@@ -2871,6 +2873,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->TurnTokens = Owner->Turn.Tokens;
     Info->TurnEstimatedTokens = Owner->Turn.EstimatedTokens;
     Info->TurnTokenLimit = Owner->TaskTokenLimit;
+    memcpy(Info->TurnRepeat,Owner->Turn.Repeat,sizeof(Info->TurnRepeat));
     Info->RejectedWithoutDelivery = Owner->RejectedWithoutDelivery;
     Info->TurnCallLimit = Owner->TaskCallLimit;
     Info->ModelWait = Owner->ModelWait;

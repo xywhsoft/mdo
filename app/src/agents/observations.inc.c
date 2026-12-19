@@ -10,6 +10,9 @@ static void MdoObservationRecord(MdoObservationWindow* Window,cstr Tool,cstr Tar
     if (!MdoAgentRecoveryHashString(&Hash,Tool) ||
         !MdoAgentRecoveryHashString(&Hash,Target) ||
         !xrtSha256Final(&Hash,Key) || !xrtSha256(Output,strlen(Output),Value)) return;
+    if (!Window->Observed) xrtSha256Init(&Window->Batch);
+    xrtSha256Update(&Window->Batch,Key,sizeof(Key));
+    xrtSha256Update(&Window->Batch,Value,sizeof(Value));
     Window->Observed=true;
     MdoObservation* Item=NULL;
     for (size_t i=0;i<Window->Count;++i) {
@@ -97,7 +100,7 @@ static bool MdoObservationPoll(MdoObservationWindow* Window,bool Wait,cstr Outpu
     return Ok;
 }
 
-static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_event* Tool)
+static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_event* Tool,bool Unchanged)
 {
     if (!Tool || !Tool->sToolName) return;
     cstr Name=Tool->sToolName;
@@ -108,10 +111,9 @@ static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_eve
     }
     if (!Tool->bSuccess) return;
     bool Command=!strcmp(Name,"exec");
-    if (!Command && (Tool->uEffects & (XWORK_TOOL_EFFECT_WORKSPACE_WRITE |
+    if (!Unchanged && !Command && (Tool->uEffects & (XWORK_TOOL_EFFECT_WORKSPACE_WRITE |
         XWORK_TOOL_EFFECT_PROCESS | XWORK_TOOL_EFFECT_AGENT_DELEGATION | XWORK_TOOL_EFFECT_SCHEDULE))) {
-        /* A write and its verification may finish in the same parallel batch.
-         * Invalidate prior reads only at the boundary, independent of order. */
+        /* A verified identical write counts as an observation below. */
         Window->Action=true;
         return;
     }
@@ -135,7 +137,7 @@ static void MdoObservationTool(MdoObservationWindow* Window,const xwork_hook_eve
     if (Parsed) MdoObservationCommand(Parsed);
     char* Text=Parsed ? xrtJsonStringify(Parsed,false,NULL) : NULL;
     if (!strcmp(Name,"read")) Text=MdoObservationPage(Output);
-    MdoObservationRecord(Window,Name,Target ? Target : Args,Text ? Text : Output);
+    MdoObservationRecord(Window,Name,Target ? Target : Args,Unchanged ? "unchanged" : Text ? Text : Output);
     xrtFree(Text);xrtFree(Target);
     xrtValueRelease(Parsed);xrtValueRelease(Fields);
     xrtClearError();
@@ -157,17 +159,32 @@ static xwork_result MdoAgentsTaskLimit(xwork_error* Error,xwork_error_code Code,
 static xwork_result MdoObservationBoundary(MdoObservationWindow* Window,MdoAgentOwner* Owner,
     const xwork_agent_extension_context* Native,xwork_error* Error)
 {
-    if (Window->Action) {
-        memset(Window,0,sizeof(*Window));
-        return XWORK_RESULT_OK;
+    if (!Window->Observed && !Window->Action) return XWORK_RESULT_OK;
+    char Digest[65]={0};
+    uint8 Bytes[32];
+    if (Window->Observed && xrtSha256Final(&Window->Batch,Bytes)) {
+        static const char Hex[]="0123456789abcdef";
+        for (size_t i=0;i<sizeof(Bytes);++i) {
+            Digest[2*i]=Hex[Bytes[i]>>4];
+            Digest[2*i+1]=Hex[Bytes[i]&15];
+        }
     }
     uint32 Count=Window->PendingCount;
     uint64 Started=Window->PollStarted;
     Window->PendingCount=0;
     Window->PollStarted=0;
-    if (!Window->Observed) return XWORK_RESULT_OK;
-    Window->Repeats=Window->Fresh ? 0 : Window->Repeats+1;
-    Window->Observed=Window->Fresh=false;
+    bool Resumed=Window->Stopped[0] && !strcmp(Window->Stopped,Digest);
+    if (Window->Stopped[0]) {
+        Window->Stopped[0]=0;
+        xrtMutexLock(Owner->InstanceLock);
+        Owner->Turn.Repeat[0]=0;
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
+    /* Keep independent read digests across mutations. A changed result
+     * refreshes its own slot, even in a read/write/read sequence. */
+    Window->Repeats=Window->Action ? 0 : Resumed && !Count ? MDO_REPEAT_LIMIT :
+        Window->Fresh ? 0 : Window->Repeats+1;
+    Window->Observed=Window->Fresh=Window->Action=false;
     if (Count && Window->Repeats) {
         /* Wait outside callback/owner locks. Include time already spent in
          * the tool, so a real blocking wait incurs no second sleep. */
@@ -189,6 +206,11 @@ static xwork_result MdoObservationBoundary(MdoObservationWindow* Window,MdoAgent
         if (Result==XWORK_RESULT_TIMEOUT && Window->Repeats<12) return XWORK_RESULT_OK;
     }
     if (Window->Repeats<MDO_REPEAT_LIMIT) return XWORK_RESULT_OK;
+    if (Native->pAgent==Owner->RootAgent) {
+        xrtMutexLock(Owner->InstanceLock);
+        memcpy(Owner->Turn.Repeat,Digest,sizeof(Digest));
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
     return MdoAgentsTaskLimit(Error,XWORK_ERROR_LOOP_GUARD,"mdo_repeated_results",
         "Repeated tool results without progress. Stopped before the next model call. "
         "Review the completed steps and provide a different next step.");

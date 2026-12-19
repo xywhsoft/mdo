@@ -608,6 +608,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Entry->Info.Turn.Tokens = AgentInfo.TurnTokens;
         Entry->Info.Turn.EstimatedTokens = AgentInfo.TurnEstimatedTokens;
         Entry->Info.Turn.TokenLimit = AgentInfo.TurnTokenLimit;
+        memcpy(Entry->Info.Turn.Repeat, AgentInfo.TurnRepeat, sizeof(AgentInfo.TurnRepeat));
         Entry->Info.Result = AgentInfo.Run.eResult;
         snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);
         snprintf(Entry->Info.ReasoningEffort, sizeof(Entry->Info.ReasoningEffort), "%s", AgentInfo.ReasoningEffort);

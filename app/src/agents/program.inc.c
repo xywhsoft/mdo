@@ -137,6 +137,12 @@ static xwork_result MdoAgentsLifecycleRun(MdoAgentOwner* Owner,MdoAgentInstance*
     xrtValueRelease(Instance->ExtensionSettings);Instance->ExtensionSettings=NULL;
     Native->bHandled=true;Instance->RunModelCalls=0;xwork_result Status=XWORK_RESULT_ERROR;
     memset(&Instance->Observations,0,sizeof(Instance->Observations));
+    if(Instance->Agent==Owner->RootAgent){
+        xrtMutexLock(Owner->InstanceLock);
+        memcpy(Instance->Observations.Stopped,Owner->Turn.Repeat,sizeof(Owner->Turn.Repeat));
+        xrtMutexUnlock(Owner->InstanceLock);
+        if(Instance->Observations.Stopped[0])Instance->Observations.Repeats=4;
+    }
     if(MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_RUN_PREPARE,Error)&&
         MdoAgentsHistoryConfigure(Instance,Native,true)&&MdoAgentsRefreshContext(Owner,Instance,Native,true,Error)){
         if(Instance->Definition.HasDriver){
@@ -771,7 +777,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_AFTER_RESPONSE,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
     if(Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL || Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL){
         bool Before=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL;
-        MdoObservationTool(&Instance->Observations,Native->pToolEvent);
+        bool Unchanged=false;
         if(!Before && Native->pAgent==Owner->RootAgent && Native->pToolEvent &&
             !strcmp(Native->pToolEvent->sToolName,"load") && Native->pToolEvent->bSuccess)
             MdoAgentsRememberMcp(Owner,Native->pToolEvent);
@@ -787,9 +793,10 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             bool External=Owner->ApprovalScope ? xworkFileScopeExternal(Owner->ApprovalScope->Files) :
                 Owner->DelegationApproval==XWORK_APPROVAL_AUTO;
             xrtMutexLock(Owner->ReviewLock);
-            MdoTurnObserve(Owner->Review,Native->pToolEvent,External);
+            Unchanged=MdoTurnObserve(Owner->Review,Native->pToolEvent,External);
             xrtMutexUnlock(Owner->ReviewLock);
         }
+        MdoObservationTool(&Instance->Observations,Native->pToolEvent,Unchanged);
         /* Last consumer under the agent callback lock. Observers above see
          * the real result, so a receipt never resets the repetition guard.
          * Same-batch Skill calls are ordered by their serial group. */
