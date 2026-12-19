@@ -8,7 +8,7 @@
 #include "../../include/mdo/application.h"
 #include "../../include/mdo/goals.h"
 #include "../../include/mdo/home.h"
-
+#include "turn_policy.inc.c"
 #define MDO_RUN_POLL_DEFAULT 50u
 #define MDO_RUN_POLL_MIN 25u
 #define MDO_RUN_POLL_MAX 5000u
@@ -44,6 +44,7 @@ typedef struct MdoRunCleanup {
     bool Failed;
     bool RestartOnCancel;
     bool CancelRequested;
+    MdoTurnRecovery Turn;
 } MdoRunCleanup;
 
 typedef struct MdoRunManagerState {
@@ -435,6 +436,8 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
                 MdoAgentSessionRelease(Agent);
             }
         }
+        MdoTurnDecide(&Items[i].Turn, Items[i].State, &Items[i].Error,
+            Items[i].CancelRequested, RecoveryKnown, RecoveryRequired);
         MdoSessionInfo SessionInfo = {0}; SessionInfo.Size = sizeof(SessionInfo);
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
             bool KeepStop = Items[i].CancelRequested && (!RecoveryKnown || RecoveryRequired);
@@ -459,6 +462,7 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             Index = MdoRunsFindLocked(Items[i].Id);
             Entry = &g_MdoRuns.Entries[Index];
             Entry->Info.State = Items[i].State;
+            Entry->Info.Turn = Items[i].Turn;
             Entry->Info.RecoveryKnown = RecoveryKnown;
             Entry->Info.RecoveryRequired = RecoveryRequired;
             if (RecoveryKnown && !RecoveryRequired && Entry->Info.ContinuePending) {
@@ -582,7 +586,9 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
                  Entry->Info.ErrorCode == XWORK_ERROR_NONE )
                 Entry->Info.ErrorCode = XWORK_ERROR_OUT_OF_MEMORY;
         }
-        if(Entry->Route){Cleanup[CleanupCount].Result=Result;Cleanup[CleanupCount].Error=WaitError;Cleanup[CleanupCount].Status=WaitResult;}
+        Cleanup[CleanupCount].Turn = Entry->Info.Turn;
+        Cleanup[CleanupCount].Error = WaitError;
+        if(Entry->Route){Cleanup[CleanupCount].Result=Result;Cleanup[CleanupCount].Status=WaitResult;}
         else xworkRunResultUnit(&Result);
         Cleanup[CleanupCount].Run = Entry->Run;
         Cleanup[CleanupCount].Route = Entry->Route;
@@ -1097,6 +1103,9 @@ publish:
     Stopping = g_MdoRuns.Stopping;
     if ( Ready && Run != NULL && !Stopping ) {
         bool CancelRequested = Entry->Info.CancelRequested;
+        snprintf(Entry->Info.Turn.Id, sizeof(Entry->Info.Turn.Id), "%s", Reserved.Id);
+        snprintf(Entry->Info.Turn.Attempt, sizeof(Entry->Info.Turn.Attempt), "%s", Reserved.Id);
+        MdoTurnDisposition(&Entry->Info.Turn, "running", "none", "none");
         Entry->Info.AgentRunId = AgentInfo.Run.uRunId;
         Entry->Info.ConfigRevision = AgentInfo.ConfigRevision;
         Entry->Info.ModelGeneration = AgentInfo.ModelGeneration;

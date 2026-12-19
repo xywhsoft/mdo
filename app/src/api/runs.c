@@ -36,6 +36,7 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
     xvalue* Item = xrtValueObject();
     bool Ok = Item != NULL &&
         MdoApiValueSetString(Item, "id", Info->Id) &&
+        MdoApiTurnFields(Item, &Info->Turn) &&
         MdoApiValueSetString(Item, "project_id", Info->ProjectId) &&
         MdoApiValueSetString(Item, "session_id", Info->SessionId) &&
         MdoApiValueSetUInt(Item, "agent_run_id", Info->AgentRunId) &&

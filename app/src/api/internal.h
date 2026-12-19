@@ -7,6 +7,7 @@
 #include "../../include/mdo/api.h"
 #include "profile.h"
 #include "../../include/mdo/application.h"
+#include "../../include/mdo/runs.h"
 
 #define MDO_API_RESPONSE_MAX_BYTES (256u * 1024u)
 #define MDO_API_CONVERSATION_ITEMS_MAX_BYTES (4u * 1024u * 1024u)
@@ -314,6 +315,21 @@ bool MdoApiSessionRestoreRoute(MdoApiContext* pContext);
 bool MdoApiSessionPurgeRoute(MdoApiContext* pContext);
 bool MdoApiSessionHistoryRoute(MdoApiContext* pContext);
 bool MdoApiSessionRecoveryRoute(MdoApiContext* pContext);
+static inline bool MdoApiTurnFields(xvalue* Data, const MdoTurnRecovery* Turn)
+{
+    return !Turn->Id[0] || (
+        MdoApiValueSetString(Data, "turn_id", Turn->Id) &&
+        MdoApiValueSetString(Data, "turn_run_id", Turn->Attempt) &&
+        MdoApiValueSetString(Data, "turn_state", Turn->State) &&
+        MdoApiValueSetString(Data, "recovery_action", Turn->Action) &&
+        MdoApiValueSetString(Data, "recovery_reason", Turn->Reason) &&
+        MdoApiValueSetUInt(Data, "turn_calls", Turn->Calls) &&
+        MdoApiValueSetUInt(Data, "turn_call_limit", Turn->Limit) &&
+        MdoApiValueSetUInt(Data, "turn_resumes", Turn->Resumes) &&
+        MdoApiValueSetUInt(Data, "turn_auto_resumes", Turn->Automatic) &&
+        MdoApiValueSetUInt(Data, "turn_retry_at", Turn->RetryAt));
+}
+
 typedef struct MdoRecoveryView {
     MdoSessionInfo Info;
     xwork_recovery_snapshot* Snapshot;

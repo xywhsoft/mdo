@@ -10,6 +10,21 @@
 #define MDO_RUN_ID_CAPACITY 49u
 #define MDO_RUN_FINAL_TEXT_LIMIT (64u * 1024u)
 
+/* One user turn can span many attempts. State/Action describe the turn,
+ * while State/Terminal in MdoRunInfo describe a single worker. */
+typedef struct MdoTurnRecovery {
+    char Id[MDO_RUN_ID_CAPACITY];
+    char Attempt[MDO_RUN_ID_CAPACITY];
+    char State[24];
+    char Action[32];
+    char Reason[64];
+    uint32 Calls;
+    uint32 Limit;
+    uint32 Resumes;
+    uint32 Automatic;
+    uint64 RetryAt;
+} MdoTurnRecovery;
+
 typedef struct MdoRunSnapshot MdoRunSnapshot;
 
 typedef struct MdoRunManagerOptions {
@@ -121,6 +136,7 @@ typedef struct MdoRunInfo {
     bool ContinueBlocked;
     uint32 ContinueRevision;
     const char* ModelWait;
+    MdoTurnRecovery Turn;
 } MdoRunInfo;
 
 /* Preserve lifecycle State for cancellation and admission. Both the session
