@@ -657,6 +657,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(Instance->HistoryConfigured)xllmSessionSetHooks(Native->pSession,NULL);
         MdoHistoryDigestRelease(Instance->HistoryDigests);
         MdoContextCacheFree(Instance->ContextCache);
+        xrtValueRelease(Instance->VisibleSkills);
         xrtMutexLock(Owner->InstanceLock);MdoAgentInstance** At=&Owner->Instances;
         while(*At && *At!=Instance)At=&(*At)->Next;
         if(*At)*At=Instance->Next;
@@ -739,6 +740,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         /* A role may remove or replace a schema. Only collapse the exact
          * receipt when the final owned request still contains that schema. */
         if(PlanTools)MdoAgentsSchemaReceipts(Native->pRequest);
+        MdoContextSkills(Instance,Native->pRequest);
         xvalue* Preview=NULL;PrepareAttempt=0;
         MdoModelInputEstimate Estimate;
         while(!(Preview=MdoAgentsMeasuredPreview(Native->pRequest,&Estimate))){
@@ -784,6 +786,13 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             MdoTurnObserve(Owner->Review,Native->pToolEvent,External);
             xrtMutexUnlock(Owner->ReviewLock);
         }
+        /* Last consumer under the agent callback lock. Observers above see
+         * the real result, so a receipt never resets the repetition guard.
+         * Same-batch Skill calls are ordered by their serial group. */
+        if(!Before && Native->pToolEvent && !strcmp(Native->pToolEvent->sToolName,"skill") &&
+           Native->pToolEvent->bSuccess && Native->pToolOutput && Native->pToolOutput->bSuccess &&
+           MdoSkillAlreadyVisible(Instance,Native->pToolOutput->sContent))
+            xworkToolOutputSet(Native->pToolOutput,true,MDO_SKILL_RECEIPT);
     }
     return XWORK_RESULT_OK;
 }

@@ -62,6 +62,7 @@ static void MdoHistoryDigestRelease(MdoHistoryDigestCache* Cache);
 
 #define MDO_OBSERVATIONS 128u
 #define MDO_REPEAT_LIMIT 8u
+#define MDO_INLINE_TOOL_BYTES (12u * 1024u)
 typedef struct MdoObservation {
     uint8 Key[32],Value[32];
 } MdoObservation;
@@ -95,6 +96,7 @@ typedef struct MdoAgentInstance {
     uint64 ModelCalls;
     uint64 RunModelCalls;
     MdoObservationWindow Observations;
+    xvalue* VisibleSkills;
     uint64 RunStartSequence,HistoryFloor;
     xllm_session_hooks HistoryHooks;
     bool HistoryConfigured;
@@ -490,7 +492,7 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     if ( Previous == 0u ) abort();
     MdoModuleAgentIdentityEnd(Owner,0);
     MdoAgentsProgressUnit(Owner);
-    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);MdoContextCacheFree(I->ContextCache);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
+    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;MdoHistoryDigestRelease(I->HistoryDigests);MdoContextCacheFree(I->ContextCache);xrtValueRelease(I->VisibleSkills);xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
     if(Owner->ReviewLock)xrtMutexDestroy(Owner->ReviewLock);
     if(Owner->InstanceLock)xrtMutexDestroy(Owner->InstanceLock);
     if(Owner->LifecycleLock)xrtMutexDestroy(Owner->LifecycleLock);
@@ -1875,7 +1877,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     DefinitionConfig.uMaxConcurrentSubagents = Settings.MaxParallelSubagents;
     /* xllm-session admits at most 2000 bytes per tool result by default.
      * Leave room for xwork's status prefix and artifact locator. */
-    DefinitionConfig.iMaxInlineToolBytes = 12u * 1024u;
+    DefinitionConfig.iMaxInlineToolBytes = MDO_INLINE_TOOL_BYTES;
     DefinitionConfig.bRegisterBuiltinTools = true;
     DefinitionConfig.bAutoSaveSession =
         Options->SessionPath != NULL && Options->SessionPath[0] != '\0';

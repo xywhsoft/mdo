@@ -90,13 +90,26 @@ the model's Skill tool. Use the same zero-based indexing for every Skill; the
 one-based positions used by some other products' commands are not reinterpreted.
 The chat picker displays `argument-hint`. Catalog responses include `arguments`;
 the model's discovery/load results include `argument_names` and `argument_hint`.
-Loaded results also retain the raw `arguments` so unused input remains visible.
+Full results include the Skill name, version and raw `arguments` so unused input
+remains visible.
+
+The `skill` tool returns full instructions on the first successful load. A repeat
+with identical arguments and content returns a short `already_loaded` receipt
+while the original instructions are in that Agent's model context. Each Agent
+has its own view, including delegated children. Only complete results count.
+Once compaction or truncation removes the body, the next load supplies it again.
+Search, validation and paged resource reads always return their own results.
+Existing duplicate entries are shortened only in the outgoing model request.
+Stored conversation entries remain intact.
 
 SKILL.md is limited to 128 KiB in management and runtime. Resource text reads are
 48 KiB pages with UTF-8-aligned cursor, next_cursor and eof. Binary resources are
 not converted to text. XRTPACK resources are materialized on demand into a
-content-addressed Home cache; listing does not write files. File changes require
-catalog refresh; existing loaded generations retain their owned bytes.
+content-addressed Home cache. Listing does not write files. A live tool call
+checks the selected entry's file identity, size and timestamps. If it changed,
+the tool reopens that entry and checks its metadata and permissions again.
+Refresh the catalog to discover new Skills or update the selection list.
+Existing loaded generations retain their owned bytes.
 
 Startup reads only the front matter and file metadata. External directories
 completely shadow the corresponding built-in Skill; an invalid override never

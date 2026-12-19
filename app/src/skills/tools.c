@@ -74,7 +74,9 @@ static xwork_result MdoSkillExecute(void* Data, const xwork_tool_context* Contex
     if (Ok && Name.Size != 0u) {
         MdoSkillInfo Info = {0};
         Id = xrtStrDupN(Name.Data, Name.Size); Info.Size = sizeof(Info);
-        Ok = Id != NULL && MdoSkillCatalogFind(Catalog, Id, &Info);
+        MdoSkillCatalog* Live=MdoSkillCatalogForInvocation(Catalog,Id);
+        MdoSkillCatalogRelease(Catalog);Catalog=Live;
+        Ok = Catalog && MdoSkillCatalogFind(Catalog, Id, &Info);
         if (!Ok) Message = "Skill is missing or disabled; search installed Skills first";
         if(Ok&&Info.DirectoryId){
             char Why[512]={0};xvalue* Row=MdoExtensionsRead("skills",Info.DirectoryId,Why);cstr Ref=MdoExtensionText(Row,"id",MDO_EXTENSION_REF_BYTES);char* Project=MdoModuleAgentProject(Context?Context->pAgent:NULL,Context?Context->uAgentId:0);
@@ -101,6 +103,8 @@ static xwork_result MdoSkillExecute(void* Data, const xwork_tool_context* Contex
                 Ok=xrtValueArrayAppendNew(Files,xrtValueString(xrtStrView(Item.Path)));FileNamesBytes+=Cost;
             }
             if (Ok) Ok = MdoSkillParameterInfo(Result,&Info) &&
+                xrtValueObjectSetNew(Result, XRT_STR_LITERAL("name"),xrtValueString(xrtStrView(Info.Id))) &&
+                xrtValueObjectSetNew(Result, XRT_STR_LITERAL("version"),xrtValueString(xrtStrView(Info.Version?Info.Version:""))) &&
                 xrtValueObjectSetNew(Result, XRT_STR_LITERAL("arguments"),xrtValueString(xrtStrView(Parameters.Data?Parameters.Data:""))) &&
                 xrtValueObjectSetNew(Result, XRT_STR_LITERAL("instructions"), xrtValueString(xrtStrViewN(Body.Text, Body.Bytes))) &&
                 xrtValueObjectSet(Result, XRT_STR_LITERAL("files"), Files) &&
@@ -162,10 +166,11 @@ bool MdoSkillToolsRegister(xwork_runtime* Runtime)
 {
     xwork_tool_definition Tool = {0}; xwork_error Error;
     Tool.sName = "skill";
-    Tool.sDescription = "Discover Skills with query, load instructions with name, read references with name/path. Pass task input as the raw arguments string; quote multi-word positions. Supports $ARGUMENTS, zero-based $0 / $ARGUMENTS[0], optional named aliases. To build Skills, load skill-creator. Use action validate with content for a draft format check, OR name and scope user/project for a fresh on-disk format/resource check. Invalid Skill content returns valid=false with errors, so fix and recheck. Validation never runs scripts or tests model behavior. Bodies are lazy; normal permissions still apply.";
+    Tool.sDescription = "Discover Skills with query, load instructions with name, read references with name/path. Reuse instructions already in context for the same arguments. An unchanged repeat returns only already_loaded. Pass task input as the raw arguments string; quote multi-word positions. Supports $ARGUMENTS, zero-based $0 / $ARGUMENTS[0], optional named aliases. To build Skills, load skill-creator. Use action validate with content for a draft format check, OR name and scope user/project for a fresh on-disk format/resource check. Invalid Skill content returns valid=false with errors, so fix and recheck. Validation never runs scripts or tests model behavior. Bodies are lazy; normal permissions still apply.";
     Tool.sParametersJson = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"validate\"]},\"content\":{\"type\":\"string\",\"maxLength\":131072},\"scope\":{\"type\":\"string\",\"enum\":[\"user\",\"project\"]},\"query\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"arguments\":{\"type\":\"string\",\"maxLength\":16384},\"cursor\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":8388608},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":256},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":50}},\"required\":[],\"additionalProperties\":false}";
     Tool.bStrict = true; Tool.uEffects = XWORK_TOOL_EFFECT_READ;
     Tool.sSource = "mdo.skills"; Tool.OnExecuteV2 = MdoSkillExecute;
+    Tool.sSerialGroup = "mdo.skills";
     Tool.iMaxResultBytes = 1024u * 1024u; Tool.bParallelSafe = true;
     xworkErrorInit(&Error);
     return xworkRuntimeReplaceToolsBySource(Runtime, Tool.sSource, &Tool, 1u, NULL, &Error);

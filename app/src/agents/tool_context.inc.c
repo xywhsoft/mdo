@@ -65,6 +65,56 @@ static bool MdoContextLegacy(MdoAgentInstance* Instance,const xllm_tool_call* Ca
         !MdoAgentConfigGet(History,"tool_context");
 }
 
+#define MDO_SKILL_RECEIPT "{\"already_loaded\":true,\"message\":\"Reuse the previous Skill instructions for these arguments.\"}"
+
+/* Hash the complete successful returned JSON, including name, version, raw
+ * arguments, rendered instructions, resource list and source. A partial
+ * result, validation report, search page or receipt cannot stand in for it. */
+static bool MdoSkillAlreadyVisible(MdoAgentInstance* Instance,cstr Body)
+{
+    if(!Body || *Body!='{' || !strstr(Body,"\"instructions\":") || strlen(Body)>MDO_INLINE_TOOL_BYTES)return false;
+    xerror* Saved=xrtTakeError();
+    xvalue* Doc=xrtJsonParse(xrtStrView(Body));
+    char Hash[65];xstrview Text;
+    bool Seen=false;
+    if(Doc && xrtValueGetString(MdoAgentConfigGet(Doc,"instructions"),&Text) &&
+       xrtValueGetString(MdoAgentConfigGet(Doc,"arguments"),&Text) &&
+       xrtValueGetString(MdoAgentConfigGet(Doc,"source"),&Text) && MdoExtensionHash(Body,Hash)){
+        if(!Instance->VisibleSkills)Instance->VisibleSkills=xrtValueObject();
+        if(Instance->VisibleSkills){
+            Seen=xrtValueObjectHas(Instance->VisibleSkills,xrtStrView(Hash));
+            if(!Seen)xrtValueObjectSetNew(Instance->VisibleSkills,xrtStrView(Hash),xrtValueBool(true));
+        }
+    }
+    xrtValueRelease(Doc);
+    xrtClearError();
+    if(Saved)xrtSetErrorTake(Saved);
+    return Seen;
+}
+
+/* Rebuild after history rendering, compaction and all request hooks. Only
+ * the owned model view is shortened when replaying older duplicate results.
+ * Never carry a digest across requests on the strength of a receipt alone. */
+static void MdoContextSkills(MdoAgentInstance* Instance,xllm_request* Request)
+{
+    xrtValueRelease(Instance->VisibleSkills);Instance->VisibleSkills=NULL;
+    const xllm_message* Batch=NULL;
+    for(size_t I=0;I<Request->iMessageCount;I++){
+        xllm_message* M=&Request->pMessages[I];
+        if(M->eRole!=XLLM_ROLE_TOOL){
+            Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
+            continue;
+        }
+        if(!M->sContent || M->iPartCount || M->sNative)continue;
+        cstr Body=MdoHistoryPayload(M->sContent,"skill");
+        if(!Body || *Body!='{')continue;
+        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
+        if(!Call || strcmp(Call->sName,"skill") || !MdoSkillAlreadyVisible(Instance,Body))continue;
+        if((Request->pbMessageBorrowed && Request->pbMessageBorrowed[I]) || MdoContextPinned(Instance,Call->sId))continue;
+        xllmMessageSetContent(M,Body==M->sContent?MDO_SKILL_RECEIPT:"status: success\ntool: skill\n" MDO_SKILL_RECEIPT);
+    }
+}
+
 typedef struct MdoProjection {
     const mdo_tool_context_policy_v1* Policy;
     mdo_context_strategy Strategy;

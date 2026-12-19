@@ -121,6 +121,7 @@ uint64 MdoSkillManagerGeneration(void);
 
 MdoSkillCatalog* MdoSkillCatalogSnapshot(void);
 MdoSkillCatalog* MdoSkillCatalogForWorkspace(const char* Workspace);
+MdoSkillCatalog* MdoSkillCatalogForInvocation(MdoSkillCatalog* Selected,const char* Id);
 MdoSkillCatalog* MdoSkillCatalogDirectory(const char* Root,const char* Directory);
 MdoSkillCatalog* MdoSkillCatalogSingle(const char* Root,const char* Directory,const char* Id);
 char* MdoSkillCatalogDocument(const MdoSkillCatalog* Catalog,const char* Id);

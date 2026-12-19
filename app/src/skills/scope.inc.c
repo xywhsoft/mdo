@@ -53,6 +53,33 @@ static bool MdoSkillsProjectDirectory(MdoSkillCatalog* Catalog,cstr Root,cstr Di
     return Ok;
 }
 
+static bool MdoSkillsScopedCopy(MdoSkillCatalog* Catalog,const MdoSkillEntry* E)
+{
+    MdoSkillSource S={0};S.External=E->External;S.Id=E->Id;S.Scope=E->Scope;S.NativeRoot=E->NativeRoot;
+    S.DirectoryId=E->DirectoryId;S.EntryFile=E->EntryFile;S.VirtualDirectory=E->VirtualDirectory;S.RelativeDirectory=E->RelativeDirectory;
+    return MdoSkillsScopedPut(Catalog,&S,true);
+}
+
+/* A pinned catalog deliberately retains its old body. For a live tool call
+ * re-open just the selected entry if it changed, without mutating snapshots
+ * or importing any other directory into the workspace. */
+MdoSkillCatalog* MdoSkillCatalogForInvocation(MdoSkillCatalog* Selected,cstr Id)
+{
+    const MdoSkillEntry* E=Selected&&Id?MdoSkillsFind(Selected,Id):NULL;
+    if(!E)return NULL;
+    char* Path=NULL;xfileinfo Info={0};
+    xfile File=MdoSkillsOpenEntry(E,E->EntryFile,&Path);
+    bool Ok=File&&xrtFileStat(File,&Info);
+    if(File&&!xrtClose(File))Ok=false;
+    xrtFree(Path);
+    if(!Ok)return NULL;
+    if(MdoSkillsSameFile(&E->DocumentInfo,&Info))return MdoSkillCatalogRef(Selected);
+    MdoSkillCatalog* Fresh=MdoSkillsCatalogCreate(Selected->Generation);
+    if(Fresh)Fresh->Diagnostics=MdoSkillsDiagnosticsCreate();
+    if(Fresh&&Fresh->Diagnostics&&MdoSkillsScopedCopy(Fresh,E)&&Fresh->Count==1)return Fresh;
+    MdoSkillCatalogRelease(Fresh);return NULL;
+}
+
 MdoSkillCatalog* MdoSkillCatalogForWorkspace(cstr Workspace)
 {
     MdoSkillCatalog* Base=MdoSkillCatalogSnapshot();if(!Base||!Workspace||!Workspace[0])return Base;
@@ -78,9 +105,7 @@ MdoSkillCatalog* MdoSkillCatalogForWorkspace(cstr Workspace)
         const xvalue* Flag=Ref?xrtValueObjectGet(Settings,xrtStrView(Ref)):NULL;
         if(Flag)xrtValueGetBool(Flag,&Enabled);
         if(!Enabled)continue;
-        MdoSkillSource S={0};S.External=E->External;S.Id=E->Id;S.Scope=E->Scope;S.NativeRoot=E->NativeRoot;
-        S.DirectoryId=E->DirectoryId;S.EntryFile=E->EntryFile;S.VirtualDirectory=E->VirtualDirectory;S.RelativeDirectory=E->RelativeDirectory;
-        Ok=MdoSkillsScopedPut(Catalog,&S,true);
+        Ok=MdoSkillsScopedCopy(Catalog,E);
     }
     xrtValueRelease(Installed);xrtValueRelease(Settings);MdoSkillCatalogRelease(Base);
     if(!Ok){MdoSkillCatalogRelease(Catalog);MdoSkillsSetError("Cannot read project Skill selection; only installed Home directories can be selected");return NULL;}
