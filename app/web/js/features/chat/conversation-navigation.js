@@ -16,7 +16,7 @@ export function createConversationNavigation({ scroller, container, onReveal, on
   rail.append(marks, preview);
   workspace.append(rail);
   let data = null;
-  let signature = "";
+  let renderedTurns;
   let frame = 0;
   let hideTimer = 0;
   let selected = 0;
@@ -179,17 +179,17 @@ export function createConversationNavigation({ scroller, container, onReveal, on
     const identity = JSON.stringify([data?.projectId, data?.sessionId, data?.epoch]);
     if (owner !== identity) {
       owner = identity; ++ownerVersion; indexPending = false; blockedIndex = "";
-      signature = ""; selected = 0; hide(); rail.removeAttribute("aria-busy");
+      renderedTurns = undefined; selected = 0; hide(); rail.removeAttribute("aria-busy");
       marks.replaceChildren(); rows.clear(); summaries.clear();
     }
-    const key = JSON.stringify([data?.projectId, data?.sessionId, data?.turns]);
-    if (key !== signature) {
+    const turns = data?.turns ?? null;
+    if (turns !== renderedTurns) {
       const focused = marks.contains(document.activeElement) ? document.activeElement.dataset.turnId : "";
       const scroll = marks.scrollTop;
       const oldHeight = marks.scrollHeight;
       const retained = new Set();
       let cursor = marks.firstChild;
-      for (const turn of data?.turns ?? []) {
+      for (const turn of turns ?? []) {
         const id = turn.first_event_id;
         retained.add(id);
         summaries.set(id, turn);
@@ -214,9 +214,9 @@ export function createConversationNavigation({ scroller, container, onReveal, on
       for (const id of rows.keys()) if (!retained.has(id)) { rows.delete(id); summaries.delete(id); }
       if (!selected && data?.turns?.length) selected = data.turns.at(-1).first_event_id;
       layout();
-      marks.scrollTop = signature ? scroll + Math.max(0, marks.scrollHeight - oldHeight) : marks.scrollHeight;
+      marks.scrollTop = renderedTurns ? scroll + Math.max(0, marks.scrollHeight - oldHeight) : marks.scrollHeight;
       if (focused) marks.querySelector(`[data-turn-id="${focused}"]`)?.focus({ preventScroll: true });
-      signature = key;
+      renderedTurns = turns;
       // Reply/index refreshes update content only. Treating them as another
       // pointer entry cancels dismissal on every streamed reply fragment.
       if (previewFor && summaries.has(previewFor)) refreshPreview(rows.get(previewFor), summaries.get(previewFor));
@@ -253,7 +253,7 @@ export function createConversationNavigation({ scroller, container, onReveal, on
   overlapObserver?.observe(scroller, { attributes: true, attributeFilter: ["style"] });
   const locale = subscribeLocale(() => {
     writeUiAttribute(rail, "aria-label", t("timeline.historyNavigation", {}, "对话历史导航"));
-    signature = ""; update(data);
+    renderedTurns = undefined; update(data);
   });
   return Object.freeze({ update, destroy() {
     disposed = true; ++ownerVersion;

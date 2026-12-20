@@ -29,9 +29,13 @@ import { messageActionIcon as actionIcon, messageActionButton, messageCopyButton
 // Live disclosures keep their interactive shell while their contents change.
 // Replacing a summary between pointer press and release loses the activation.
 const liveRowUpdates = new WeakMap();
-function rowSignature(item, writable) {
-  const { turnState, ...renderedItem } = item;
-  return JSON.stringify([renderedItem, writable]);
+function sameRenderValue(previous, next, ignoreTurnState = false) {
+  if (previous === next) return true;
+  if (!previous || !next || typeof previous !== "object" || typeof next !== "object" ||
+      Array.isArray(previous) !== Array.isArray(next)) return false;
+  const keys = Object.keys(previous);
+  return keys.length === Object.keys(next).length && keys.every(key =>
+    (ignoreTurnState && key === "turnState") || (Object.hasOwn(next, key) && sameRenderValue(previous[key], next[key])));
 }
 
 export function searchResultTop(row, content, searchBottom, viewportBottom, lineHeight = 24) {
@@ -47,10 +51,6 @@ function eventRunKey(event) {
   // Delegated Agents can share the root's run ID while owning their own
   // output, retry notices, and terminal events.
   return event.agent_depth > 0 ? `${run}/agent/${event.agent_id || event.agent_depth}` : run;
-}
-
-function modelKey(event, epoch) {
-  return `${eventRunKey(event)}-${epoch}-${event.agent_turn || 0}`;
 }
 
 function durationLabel(seconds) {
@@ -96,11 +96,12 @@ function completeTextSpan(event, start = 0, end = (event.text || "").length) {
 }
 
 function appendOrCreate(items, streams, event, kind, role, key, section = "") {
-  let item = streams.get(key);
+  const rowKey = key + section;
+  let item = streams.get(rowKey);
   if (!item) {
-    item = { key: key + section, kind, role, text: "", time: event.time, state: "running", meta: "" };
+    item = { key: rowKey, kind, role, text: "", time: event.time, state: "running", meta: "" };
     items.push(item);
-    streams.set(key, item);
+    streams.set(rowKey, item);
   }
   const start = item.text.length;
   item.text += event.text ?? "";
@@ -129,20 +130,28 @@ export function eventsToTimeline(events, historyLost = false,
   const runEpochs = new Map();
   const terminalRuns = new Map();
   const compactions = new Map();
-  const scopedModelKey = (event, epoch) => {
-    const scope = `${eventRunKey(event)}:${epoch}`;
-    return modelKey(event, epoch) + (compactions.has(scope) ? `-compaction-${compactions.get(scope)}` : "");
+  const scopedModelKey = (event, runKey, epoch, scope) => {
+    const compaction = compactions.get(scope);
+    return `${runKey}-${epoch}-${event.agent_turn || 0}${compaction === undefined ? "" : `-compaction-${compaction}`}`;
   };
   const finalErrors = new Map();
   const retryNotices = new Map();
   const boundaries = [...new Set(historyNotices.map(notice => notice.before_event_id)
     .filter(id => Number.isSafeInteger(id) && id > 0))].sort((a, b) => a - b);
   let boundary = 0, streamSection = "";
-  function clearRetryNotice(event, wholeRun = false) {
-    const run = eventRunKey(event);
-    const key = scopedModelKey(event, runEpochs.get(run) ?? 0);
+  function clearRetryNotice(event, runKey, epoch, scope, wholeRun = false) {
+    if (!retryNotices.size) return;
+    if (!wholeRun) {
+      const key = scopedModelKey(event, runKey, epoch, scope);
+      const notice = retryNotices.get(key);
+      if (notice) {
+        notice.retryResolved = true;
+        retryNotices.delete(key);
+      }
+      return;
+    }
     for (const [id, notice] of retryNotices) {
-      if (wholeRun ? notice.runKey === run : id === key) {
+      if (notice.runKey === runKey) {
         notice.retryResolved = true;
         retryNotices.delete(id);
       }
@@ -175,7 +184,6 @@ export function eventsToTimeline(events, historyLost = false,
     // the two readable fragments, with distinct stable renderer keys.
     while (boundary < boundaries.length && boundaries[boundary] <= event.event_id) {
       streamSection = `-section-${boundaries[boundary++]}`;
-      streams.clear();
     }
     const sourceKey = event.source?.member ? `${event.source.namespace}/${event.source.member}` : "";
     latestMainPrompt = promptsBySource.get(sourceKey) || null;
@@ -186,12 +194,12 @@ export function eventsToTimeline(events, historyLost = false,
     if (event.kind === "compaction_start") compactions.set(scope, event.event_id);
     if ((["model_text_delta", "model_reasoning_delta"].includes(event.kind) && event.text) ||
         event.kind === "model_done" || event.kind === "tool_start" ||
-        event.kind === "tool_done" || event.kind === "compaction_done") clearRetryNotice(event);
-    if (["error", "agent_done", "agent_start"].includes(event.kind)) clearRetryNotice(event, true);
+        event.kind === "tool_done" || event.kind === "compaction_done") clearRetryNotice(event, runKey, epoch, scope);
+    if (["error", "agent_done", "agent_start"].includes(event.kind)) clearRetryNotice(event, runKey, epoch, scope, true);
     switch (event.kind) {
       case "model_retry": {
         if (terminalRuns.has(`${runKey}:${epoch}`)) break;
-        const key = scopedModelKey(event, epoch);
+        const key = scopedModelKey(event, runKey, epoch, scope);
         let notice = retryNotices.get(key);
         if (!notice) {
           notice = { key: `retry-${key}`, kind: "retry", state: "running", runKey, runEpoch: epoch };
@@ -280,7 +288,7 @@ export function eventsToTimeline(events, historyLost = false,
       case "model_reasoning_delta": {
         const thought = appendOrCreate(items, streams, event, "reasoning",
           t("timeline.reasoning", {}, "思考"),
-          `reasoning-${scopedModelKey(event, epoch)}`, streamSection);
+          `reasoning-${scopedModelKey(event, runKey, epoch, scope)}`, streamSection);
         thought.runKey = runKey;
         thought.runEpoch = epoch;
         break;
@@ -303,18 +311,19 @@ export function eventsToTimeline(events, historyLost = false,
               latestMainPrompt = prompt;
           }
           const answer = appendOrCreate(items, streams, event, "assistant", event.model || "Agent",
-            `assistant-${scopedModelKey(event, epoch)}`, streamSection);
+            `assistant-${scopedModelKey(event, runKey, epoch, scope)}`, streamSection);
           answer.runKey = runKey;
           answer.runEpoch = epoch;
           answer.retryPrompt = promptsByRun.get(runKey);
         }
         break;
       case "model_done": {
-        const usage = runUsages.get(`${runKey}:${epoch}`);
+        const key = scopedModelKey(event, runKey, epoch, scope);
+        const startedAt = modelStarts.get(key);
+        const usage = runUsages.get(scope);
         if (usage) {
           const input = Number(event.input_tokens);
           const output = Number(event.output_tokens);
-          const startedAt = modelStarts.get(scopedModelKey(event, epoch));
           const elapsed = (Number(event.time) - Number(startedAt)) / 1e6;
           usage.calls += 1;
           if (!Number.isSafeInteger(input) || input < 0 ||
@@ -329,20 +338,18 @@ export function eventsToTimeline(events, historyLost = false,
             usage.durationValid = false;
           else if (usage.durationValid) usage.modelSeconds += elapsed;
         }
-        for (const thought of items) {
-          if (thought.kind !== "reasoning" ||
-              thought.key !== `reasoning-${scopedModelKey(event, epoch)}`) continue;
+        const thought = streams.get(`reasoning-${key}`);
+        if (thought) {
           thought.state = event.success ? "done" : "failed";
           thought.durationSeconds = Math.max(0,
             (Number(event.time) - Number(thought.time)) / 1e6);
         }
-        const answer = [...items].reverse().find((item) => item.key === `assistant-${scopedModelKey(event, epoch)}`);
+        const answer = streams.get(`assistant-${key}`);
         if (answer) {
           answer.state = event.success ? "done" : "failed";
           if (!event.success) answer.interruptedDraft = true;
           answer.inputTokens = Number(event.input_tokens || 0);
           answer.outputTokens = Number(event.output_tokens || 0);
-          const startedAt = modelStarts.get(scopedModelKey(event, epoch));
           const elapsed = (Number(event.time) - Number(startedAt ?? answer.time)) / 1e6;
           if (startedAt != null && Number.isFinite(Number(startedAt)) && elapsed > 0)
             answer.modelDurationSeconds = elapsed;
@@ -368,7 +375,10 @@ export function eventsToTimeline(events, historyLost = false,
           const stopped = items.findIndex(item => item.kind === "assistant" &&
             item.state === "cancelled" && !item.text &&
             item.runKey === previous.runKey && item.runEpoch === previous.runEpoch);
-          if (stopped !== -1) items.splice(stopped, 1);
+          if (stopped !== -1) {
+            const [removed] = items.splice(stopped, 1);
+            if (streams.get(removed.key) === removed) streams.delete(removed.key);
+          }
         }
         const item = reuse ? previous : { key: `tool-${event.event_id}` };
         Object.assign(item, {
@@ -474,7 +484,7 @@ export function eventsToTimeline(events, historyLost = false,
       case "error": {
         terminalRuns.set(`${runKey}:${epoch}`, "failed");
         settleStreams(runKey, epoch, "failed");
-        const answer = [...items].reverse().find((item) => item.kind === "assistant" &&
+        const answer = items.findLast((item) => item.kind === "assistant" &&
           item.runKey === runKey && item.runEpoch === epoch);
         if (answer) answer.state = "failed";
         const text = modelErrorMessage(event.model_error_kind,
@@ -505,7 +515,7 @@ export function eventsToTimeline(events, historyLost = false,
         const terminalState = event.success ? "done" : "cancelled";
         terminalRuns.set(`${runKey}:${epoch}`, terminalState);
         settleStreams(runKey, epoch, terminalState);
-        let answer = [...items].reverse().find((item) => item.kind === "assistant" &&
+        let answer = items.findLast((item) => item.kind === "assistant" &&
           item.runKey === runKey && item.runEpoch === epoch && !item.executionDetail);
         if (!answer && (event.text || !event.success)) {
           answer = {
@@ -580,7 +590,7 @@ export function eventsToTimeline(events, historyLost = false,
         if (event.text === "stream_restart") {
           // A failed generation has not committed a response or dispatched
           // tools. Replace only its transient draft, keeping earlier work.
-          const key = scopedModelKey(event, epoch);
+          const key = scopedModelKey(event, runKey, epoch, scope) + streamSection;
           for (const prefix of ["reasoning-", "assistant-"]) {
             const draft = streams.get(prefix + key);
             if (draft) {
@@ -589,7 +599,7 @@ export function eventsToTimeline(events, historyLost = false,
               streams.delete(prefix + key);
             }
           }
-        } else modelStarts.set(scopedModelKey(event, epoch), event.time);
+        } else modelStarts.set(scopedModelKey(event, runKey, epoch, scope), event.time);
         break;
       default:
         items.push({ key: `event-${event.event_id}`, kind: "system",
@@ -915,9 +925,8 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
       let cursor = children.firstChild;
       for (const child of item.items.filter(child => child !== retry)) {
         retained.add(child.key);
-        const signature = rowSignature(child, false);
         let row = rows.get(child.key);
-        if (row?.signature !== signature) {
+        if (!row || !sameRenderValue(row.item, child, true)) {
           const update = row && liveRowUpdates.get(row.node);
           if (update) update(child);
           else {
@@ -927,7 +936,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
             mountIcons(row.node);
             rows.set(child.key, row);
           }
-          row.signature = signature;
+          row.item = child;
         }
         if (row.node !== cursor) children.insertBefore(row.node, cursor);
         cursor = row.node.nextSibling;
@@ -1090,6 +1099,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
   showReadError = true, getSubmissions = () => [], canEditMessages = () => true }) {
   const busySessions = new Set();
   const renderedRows = new Map();
+  let projection;
   let retryTimer = 0;
   const changes = createTurnChanges({ open: onOpenChanges, change: update => {
     const follow = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 48;
@@ -1194,13 +1204,13 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       retainMarkdown(item);
       retained.add(item.key);
       // Run completion affects process defaults, not already settled body rows.
-      const signature = rowSignature(item, writable);
       let row = renderedRows.get(item.key);
-      const update = row && liveRowUpdates.get(row.node);
-      if (row && row.signature !== signature && update) {
+      const changed = !row || row.writable !== writable || !sameRenderValue(row.item, item, true);
+      const update = row && row.writable === writable && liveRowUpdates.get(row.node);
+      if (changed && update) {
         update(item);
-        row.signature = signature;
-      } else if (!row || (row.signature !== signature && !row.node.dataset.inlineEditing)) {
+        row.item = item;
+      } else if (!row || (changed && !row.node.dataset.inlineEditing)) {
         const node = timelineNode(item, handlers, projectId,
           sessionId, writable, expanded.get(item.key),
           previewExpanded.get(`${item.key}/preview`) ?? false,
@@ -1212,7 +1222,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
         if (source) node.dataset.sourceEventId = source;
         if (item.kind === "user") node.dataset.turnId = item.sourceEventId;
         mountIcons(node);
-        row = { node, signature };
+        row = { node, item, writable };
         renderedRows.set(item.key, row);
       }
       if (row.node !== cursor) container.insertBefore(row.node, cursor);
@@ -1310,19 +1320,27 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
         for (const [key, value] of position.scroll) previewScroll.set(key, value);
       }
     }
-    const noticeText = code => t(code === "scan_limit" ? "timeline.historyScanLimited" :
-      code === "text_limit" ? "timeline.historyTextLimited" : code === "event_limit"
-        ? "timeline.historySectionLimited" : "timeline.historySectionUnreadable");
-    const items = appendTurnChanges(insertConversationNotices(eventsToTimeline(data?.events ?? [], data?.historyLost,
-      { showHistoryTruncations: false, historyNotices: data?.historyNotices }), data?.historyNotices, noticeText));
-    const groups = conversationGroups(items);
+    const events = data?.events, historyLost = data?.historyLost, historyNotices = data?.historyNotices;
+    // Cursor, loading and selection updates can reuse the same transcript.
+    if (!projection || projection.events !== events || projection.historyLost !== historyLost ||
+        projection.historyNotices !== historyNotices) {
+      const noticeText = code => t(code === "scan_limit" ? "timeline.historyScanLimited" :
+        code === "text_limit" ? "timeline.historyTextLimited" : code === "event_limit"
+          ? "timeline.historySectionLimited" : "timeline.historySectionUnreadable");
+      const items = appendTurnChanges(insertConversationNotices(eventsToTimeline(events ?? [], historyLost,
+        { showHistoryTruncations: false, historyNotices }), historyNotices, noticeText));
+      const groups = conversationGroups(items);
+      projection = { events, historyLost, historyNotices, items, groups,
+        loadedTurns: new Set(groups.map(group => group.firstEventId)) };
+    }
+    const { items, groups, loadedTurns } = projection;
     const projected = [];
     let previousTurn = 0;
     for (const [groupIndex, group] of groups.entries()) {
-      const skipped = (data?.turns ?? []).filter(turn => turn.first_event_id > previousTurn &&
-        turn.first_event_id < group.firstEventId && !groups.some(loaded => loaded.firstEventId === turn.first_event_id));
-      if (previousTurn && skipped.length) projected.push({ key: `gap-${group.firstEventId}`,
-        kind: "history-more", turnId: skipped.at(-1).first_event_id });
+      const skipped = previousTurn && (data?.turns ?? []).findLast(turn => turn.first_event_id > previousTurn &&
+        turn.first_event_id < group.firstEventId && !loadedTurns.has(turn.first_event_id));
+      if (skipped) projected.push({ key: `gap-${group.firstEventId}`,
+        kind: "history-more", turnId: skipped.first_event_id });
       previousTurn = group.firstEventId;
       if (group.user) projected.push(group.user);
       for (const entry of group.entries) {
@@ -1471,6 +1489,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
   const unsubscribeSession = sessionStore?.subscribe(() => queueRender(store.get()));
   const unsubscribeLocale = subscribeLocale(() => {
     markdown.relocalize();
+    projection = undefined;
     renderedRows.clear();
     queueRender(store.get());
   });

@@ -57,6 +57,27 @@ beforeEach(() => {
 });
 after(() => { clearTimeline(); Object.assign(globalThis, previous); });
 
+test("model completion looks up its streams without scanning earlier turns", () => {
+  const events = [];
+  const turns = 300;
+  let completionKeyReads = 0;
+  for (let index = 0; index < turns; index++) {
+    const eventId = index * 4 + 1;
+    const scope = { run_id: index + 1, agent_depth: 0, agent_turn: 1 };
+    events.push(
+      { ...scope, kind: "agent_start", event_id: eventId, text: "Question" },
+      { ...scope, kind: "model_reasoning_delta", event_id: eventId + 1, text: "Reasoning" },
+      { ...scope, kind: "model_text_delta", event_id: eventId + 2, text: "Answer" },
+      { ...scope, kind: "model_done", event_id: eventId + 3, success: true, output_tokens: 8,
+        get agent_turn() { completionKeyReads++; return 1; } },
+    );
+  }
+  const rows = eventsToTimeline(events);
+  assert.equal(rows.filter(row => row.kind === "reasoning" && row.state === "done").length, turns);
+  assert.equal(rows.filter(row => row.kind === "assistant" && row.outputTokens === 8).length, turns);
+  assert.ok(completionKeyReads <= turns * 2, `Completion key reads: ${completionKeyReads}`);
+});
+
 test("opening a session loads only the last four turns, preserving the full navigation index", async () => {
   await selectTimeline("qa", "a");
   const data = timelineStore.get().data;
