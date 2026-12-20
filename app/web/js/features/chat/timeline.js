@@ -1322,7 +1322,8 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
     }
     const events = data?.events, historyLost = data?.historyLost, historyNotices = data?.historyNotices;
     // Cursor, loading and selection updates can reuse the same transcript.
-    if (!projection || projection.events !== events || projection.historyLost !== historyLost ||
+    if (!projection || projection.events !== events || projection.eventCount !== events?.length ||
+        projection.lastEvent !== events?.at(-1) || projection.historyLost !== historyLost ||
         projection.historyNotices !== historyNotices) {
       const noticeText = code => t(code === "scan_limit" ? "timeline.historyScanLimited" :
         code === "text_limit" ? "timeline.historyTextLimited" : code === "event_limit"
@@ -1330,7 +1331,8 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       const items = appendTurnChanges(insertConversationNotices(eventsToTimeline(events ?? [], historyLost,
         { showHistoryTruncations: false, historyNotices }), historyNotices, noticeText));
       const groups = conversationGroups(items);
-      projection = { events, historyLost, historyNotices, items, groups,
+      projection = { events, eventCount: events?.length, lastEvent: events?.at(-1),
+        historyLost, historyNotices, items, groups,
         loadedTurns: new Set(groups.map(group => group.firstEventId)) };
     }
     const { items, groups, loadedTurns } = projection;
