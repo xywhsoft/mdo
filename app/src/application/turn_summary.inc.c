@@ -287,7 +287,8 @@ void MdoApplicationTurnChangesFinish(const mdo_sdk_context_v1* C,MdoTurnCapture*
                 if (TurnHeadPath(C,SdkField(V,"logical_turn"),Head)) {
                     int N=snprintf(Link,sizeof(Link),"{\"turn\":%llu,\"revision\":\"%s\"}",
                         (unsigned long long)Event,Revision);
-                    if (N>0 && N<sizeof(Link)) (void)MdoHomeAtomicWrite(Head,Link,(size_t)N,false);
+                    if (N > 0 && (size_t)N < sizeof(Link))
+                        (void)MdoHomeAtomicWrite(Head, Link, (size_t)N, false);
                 }
             }
             xrtFree(Json);
