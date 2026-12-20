@@ -209,7 +209,7 @@ static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
     /* Never resubmit a pending upstream operation or an uncertain timeout.
      * Retained requests already own their transport retries. */
     if (strcmp(Turn->Action, "retry_model") || !Turn->Sequence ||
-        Turn->Calls >= Turn->Limit || Turn->Automatic >= 3u ||
+        (Turn->Limit && Turn->Calls >= Turn->Limit) || Turn->Automatic >= 3u ||
         (Turn->TokenLimit && Turn->Tokens >= Turn->TokenLimit) ||
         Turn->Automatic >= MdoRecoveryRetryLimit() ||
         Model->tDiagnostics.bModelDataDelivered ||
@@ -248,7 +248,7 @@ bool MdoTurnScheduled(const MdoTurnRecovery* Turn)
     return Turn->RetryAt && Turn->Sequence && strlen(Turn->Guard) == 64u &&
         !strcmp(Turn->State, "waiting") && !strcmp(Turn->Action, "retry_model") &&
         (!Turn->TokenLimit || Turn->Tokens < Turn->TokenLimit) &&
-        Turn->Automatic < 3u && Turn->Calls < Turn->Limit;
+        Turn->Automatic < 3u && (!Turn->Limit || Turn->Calls < Turn->Limit);
 }
 
 static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunStartOptions* Options, xwork_error* Error)

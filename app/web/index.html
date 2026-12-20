@@ -502,11 +502,11 @@
                   <input id="setting-max-turns" name="max_turns" type="number" min="0" max="1024" step="1" required aria-describedby="setting-max-turns-description">
                 </div>
                 <div class="setting-row">
-                  <div><label for="setting-task-calls" data-i18n="settings.taskCalls">任务总调用上限</label><p id="setting-task-calls-description" data-i18n="settings.taskCallsDescription">主 Agent 与所有子 Agent 共用的模型调用次数，包含上下文压缩。默认 256 次，范围 1–4096。继续任务时沿用已用次数。</p></div>
-                  <input id="setting-task-calls" name="max_task_model_calls" type="number" min="1" max="4096" step="1" required aria-describedby="setting-task-calls-description">
+                  <div><label for="setting-task-calls" data-i18n="settings.taskCalls">任务总调用上限</label><p id="setting-task-calls-description" data-i18n="settings.taskCallsDescription">主 Agent 与所有子 Agent 共用的模型调用次数，包含上下文压缩。默认 0（不限），可设置 1–4096 次。继续任务时沿用已用次数。</p></div>
+                  <input id="setting-task-calls" name="max_task_model_calls" type="number" min="0" max="4096" step="1" required aria-describedby="setting-task-calls-description">
                 </div>
                 <div class="setting-row">
-                  <div><label for="setting-task-tokens" data-i18n="settings.taskTokens">任务 Token 上限</label><p id="setting-task-tokens-description" data-i18n="settings.taskTokensDescription">主 Agent、子 Agent 和上下文压缩共享输入与输出用量。默认 2,000,000，0 表示不限。继续任务保留已用量。</p></div>
+                  <div><label for="setting-task-tokens" data-i18n="settings.taskTokens">任务 Token 上限</label><p id="setting-task-tokens-description" data-i18n="settings.taskTokensDescription">主 Agent、子 Agent 和上下文压缩共享输入与输出用量。默认 0（不限）。继续任务保留已用量。</p></div>
                   <input id="setting-task-tokens" name="max_task_tokens" type="number" min="0" max="1000000000" step="1" required aria-describedby="setting-task-tokens-description">
                 </div>
                 <div class="setting-row">

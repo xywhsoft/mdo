@@ -586,7 +586,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             return MdoAgentsTaskLimit(Error, XWORK_ERROR_LIMIT, "mdo_task_token_limit",
                 "Shared task token budget exhausted. Increase the task budget to continue.");
         }
-        bool Available=Owner->TaskCalls<Owner->TaskCallLimit;
+        bool Available = !Owner->TaskCallLimit || Owner->TaskCalls < Owner->TaskCallLimit;
         xrtMutexUnlock(Owner->InstanceLock);
         if(!Available){
             return MdoAgentsTaskLimit(Error,XWORK_ERROR_LIMIT,"mdo_task_call_limit",

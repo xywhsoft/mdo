@@ -462,14 +462,14 @@ static bool MdoConfigReadSearch(const xvalue* Web, MdoConfigSearchSettings* Sear
 static bool MdoConfigTaskCalls(const xvalue* Agent, uint64* Calls)
 {
     const xvalue* Value=xrtValueObjectGet(Agent,MdoConfigKey("max_task_model_calls"));
-    if (!Value) { *Calls=256; return true; }
-    return MdoConfigUnsigned(Value,Calls) && *Calls>=1 && *Calls<=4096;
+    if (!Value) { *Calls=0; return true; }
+    return MdoConfigUnsigned(Value,Calls) && *Calls<=4096;
 }
 
 static bool MdoConfigTaskTokens(const xvalue* Agent, uint64* Tokens)
 {
     const xvalue* Value = xrtValueObjectGet(Agent, MdoConfigKey("max_task_tokens"));
-    if (!Value) { *Tokens = 2000000u; return true; }
+    if (!Value) { *Tokens = 0; return true; }
     return MdoConfigUnsigned(Value, Tokens) && *Tokens <= 1000000000u;
 }
 

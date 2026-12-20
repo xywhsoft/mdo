@@ -261,9 +261,9 @@ def check_budget(port):
     print('PASS stale attempt is rejected even with the current recovery token', flush=True)
     blocked = resume()
     assert blocked['recovery_action'] == 'extend_budget' and Provider.calls['metered'] == 2, blocked
-    change_limit(port, 3)
+    change_limit(port, 0)
     done = resume()
-    assert done['turn_calls'] == 3 and done['turn_state'] == 'completed', done
+    assert done['turn_calls'] == 3 and done['turn_call_limit'] == 0 and done['turn_state'] == 'completed', done
     new, _ = api(port, 'POST', path + '/runs', dict(prompt='new-turn'))
     new = terminal(port, new)
     assert new['turn_id'] != first['turn_id'] and new['turn_calls'] == 1, new
@@ -308,7 +308,7 @@ def check_tokens(port, home):
     checkpoint = home / 'sessions/default' / first['session_id'] / 'turn-recovery.json'
     checkpoint.unlink()  # loss of the primary must not start a fresh budget
     assert backup_turn(port, path)['tokens'] == 100000
-    for cap in [100001, 200000]:
+    for cap in [100001, 0]:
         limit(cap)
         view, _ = api(port, 'GET', path + '/recovery')
         assert view['turn_tokens'] == 100000, view
@@ -317,7 +317,7 @@ def check_tokens(port, home):
         done = terminal(port, run)
         if cap == 100001:
             assert done['recovery_action'] == 'extend_tokens' and Provider.calls['token-cap'] == 1, done
-    assert done['turn_state'] == 'completed' and done['turn_tokens'] == 100016, done
+    assert done['turn_state'] == 'completed' and done['turn_tokens'] == 100016 and done['turn_token_limit'] == 0, done
     assert done['turn_calls'] == 2 and (home / 'workspace' / 'budget.txt').read_text() == 'x'
     exported = backup_turn(port, path)
     from test_packed_backup_download import download
@@ -325,7 +325,6 @@ def check_tokens(port, home):
     assert json.loads(files['turn-recovery.json']) == exported
     assert exported['state'] == 'completed' and exported['tokens'] == 100016
     assert exported['id'] == first['turn_id'] and exported['resumes'] == 2
-    limit(2000000)
     print('PASS token budget survives resumes and preflight refuses oversized input', flush=True)
 
 

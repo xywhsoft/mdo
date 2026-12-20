@@ -648,7 +648,7 @@ static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_
     MdoTurnRecovery* Turn = &Owner->Turn;
     uint64 Left = Owner->TaskTokenLimit ?
         (Turn->Tokens < Owner->TaskTokenLimit ? Owner->TaskTokenLimit - Turn->Tokens : 0u) : UINT64_MAX;
-    bool Calls = !First || Owner->TaskCalls < Owner->TaskCallLimit;
+    bool Calls = !First || !Owner->TaskCallLimit || Owner->TaskCalls < Owner->TaskCallLimit;
     bool Fits = Input < Left && Calls;
     bool Ok = Fits;
     if (Fits) {
@@ -657,7 +657,8 @@ static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_
         Meter->Reserved = MdoTokenSum(Input, Request->uMaxOutputTokens);
         uint32 Previous=Turn->Retries;
         if (Retry && Turn->Retries<UINT32_MAX) ++Turn->Retries;
-        Turn->Calls = Owner->TaskCalls + (First ? 1u : 0u);
+        Turn->Calls = Owner->TaskCalls;
+        if (First && Turn->Calls < UINT32_MAX) ++Turn->Calls;
         Turn->Limit = Owner->TaskCallLimit;
         Turn->Tokens = MdoTokenSum(Turn->Tokens, Meter->Reserved);
         Turn->TokenLimit = Owner->TaskTokenLimit;

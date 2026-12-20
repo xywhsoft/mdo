@@ -60,7 +60,12 @@ test("Agent turn settings preserve unlimited zero and a finite integer in the sa
   assert.equal(settingsPatch(form).agent.max_task_model_calls, 128);
   assert.equal(settingsPatch(form).agent.max_turns, 0);
   form.elements.max_turns.value = "512";
-  assert.equal(settingsPatch(form).agent.max_turns, 512);
+  form.elements.max_task_model_calls.value = "0";
+  form.elements.max_task_tokens.value = "0";
+  const saved = settingsPatch(form).agent;
+  assert.equal(saved.max_turns, 512);
+  assert.equal(saved.max_task_model_calls, 0);
+  assert.equal(saved.max_task_tokens, 0);
 });
 
 test("recovery retries retain zero and configured counts in the settings form patch", () => {

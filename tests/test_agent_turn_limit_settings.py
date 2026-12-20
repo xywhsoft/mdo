@@ -48,15 +48,18 @@ def main():
             process=start(path,packed,home,env)
             _,boot=wait_bootstrap(process,port,path/'packed.log');assert boot['data']['ready'],boot
             _,_,doc=call(port,'GET','/api/v1/settings');assert doc['data']['agent']['max_turns']==0,doc
-            assert doc['data']['agent']['max_task_model_calls']==256,doc
-            assert doc['data']['agent']['max_task_tokens']==2000000,doc
+            assert doc['data']['agent']['max_task_model_calls']==0,doc
+            assert doc['data']['agent']['max_task_tokens']==0,doc
+            assert doc['data']['agent']['model_request_timeout_seconds']==600,doc
             for value in (0,1000000000,100000):
                 assert save(port,value,'max_task_tokens')[0]==200
             for value in (-1,1.5,1000000001,True,'5',None):
                 assert save(port,value,'max_task_tokens')[0] in (400,422),value
-            for value in (1,4096,64):
+            for value in (1,4096,0,64):
                 assert save(port,value,'max_task_model_calls')[0]==200
-            for value in (0,-1,1.5,4097,True,'5',None):
+                _,_,doc=call(port,'GET','/api/v1/settings')
+                assert doc['data']['agent']['max_task_model_calls']==value,doc
+            for value in (-1,1.5,4097,True,'5',None):
                 assert save(port,value,'max_task_model_calls')[0] in (400,422),value
             assert 'No role-specific turn ceiling' in (home/'agents/default/agent.c').read_text(encoding='utf-8')
             assert '"max_turns":0' in (home/'subagents/general/agent.md').read_text(encoding='utf-8')

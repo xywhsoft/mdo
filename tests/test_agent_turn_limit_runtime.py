@@ -50,8 +50,8 @@ static xllm_result Model(void* Data,const xllm_request* Request,const xllm_strea
     }
     *Out=R;xllmErrorInit(Error);return XLLM_RESULT_OK;
 }
-static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* Role,unsigned ExpectedRoot,unsigned ExpectedChild,xwork_result Expected,unsigned Budget){
-    char Document[256];snprintf(Document,sizeof(Document),"{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":%u,\"max_task_model_calls\":%u,\"memory\":false,\"web_search\":false}}}",Global,Budget);
+static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* Role,unsigned ExpectedRoot,unsigned ExpectedChild,xwork_result Expected,unsigned Budget,unsigned TokenBudget){
+    char Document[256];snprintf(Document,sizeof(Document),"{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":%u,\"max_task_model_calls\":%u,\"max_task_tokens\":%u,\"memory\":false,\"web_search\":false}}}",Global,Budget,TokenBudget);
     CHECK(MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(Document)));
     MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
     CHECK(MdoConfigGetAgentSettings(&Settings)&&Settings.MaxTurns==Global);
@@ -81,12 +81,13 @@ static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* 
     printf("CASE global=%u target=%u delegate=%u role=%s status=%u root=%u child=%u error=%s\n",Global,Target,Delegate,Role,(unsigned)Status,S.Root,S.Child,E.sMessage);fflush(stdout);
     CHECK(Status==Expected);CHECK(S.Root==ExpectedRoot);CHECK(S.Child==ExpectedChild);
     MdoAgentRunInfo Usage={0};Usage.Size=sizeof(Usage);
-    CHECK(MdoAgentRunGetInfo(Active,&Usage));CHECK(Usage.TurnTokenLimit==2000000);
+    CHECK(MdoAgentRunGetInfo(Active,&Usage));
+    CHECK(Usage.TurnCallLimit==Budget&&Usage.TurnCalls==ExpectedRoot+ExpectedChild);
+    CHECK(Usage.TurnTokenLimit==TokenBudget);
     if(Target==24)CHECK(Usage.TurnTokens>0&&Usage.TurnEstimatedTokens==Usage.TurnTokens);
-    else CHECK(Usage.TurnTokens==(Target==7?2000000u:44u*(S.Root+S.Child))&&!Usage.TurnEstimatedTokens);
+    else CHECK(Usage.TurnTokens==44u*S.Root+(Target==7?1999956u:44u)*S.Child&&!Usage.TurnEstimatedTokens);
     if(Delegate){
-        bool Completes=Target!=24&&Target!=7&&Target<Budget&&(!Global||Target<=Global);
-        if(Completes)CHECK(S.ChildDone&&S.ChildSuccess);
+        if(ExpectedChild==Target)CHECK(S.ChildDone&&S.ChildSuccess);
         else CHECK(!S.ChildSuccess); /* A limited child can end with ERROR rather than AGENT_DONE. */
     }
     if(Expected==XWORK_RESULT_LIMIT){
@@ -96,26 +97,27 @@ static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* 
     }
     xworkRunResultUnit(&Result);MdoAgentRunDestroy(Active);MdoAgentSessionRelease(Session);xrtFree(Workspace);
 }
-#define Run(a,b,c,d,e,f,g) RunBudget(a,b,c,d,e,f,g,256)
+#define Run(a,b,c,d,e,f,g) RunBudget(a,b,c,d,e,f,g,0,0)
 void ServiceInit(XS_HostInfo* Host){
     CHECK(MdoBootstrapInit(Host));if(!MdoBootstrapRuntime()){printf("turn_failed=%u\nprobe_done=1\n",Failed);fflush(stdout);return;}
     MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
-    CHECK(MdoConfigGetAgentSettings(&Settings)&&Settings.MaxTurns==0&&Settings.MaxTaskModelCalls==256);
+    CHECK(MdoConfigGetAgentSettings(&Settings)&&Settings.MaxTurns==0&&Settings.MaxTaskModelCalls==0&&Settings.MaxTaskTokens==0);
     CHECK(MdoAgentEffectiveTurnLimit(0,0)==0&&MdoAgentEffectiveTurnLimit(0,3)==3&&MdoAgentEffectiveTurnLimit(2,0)==2&&MdoAgentEffectiveTurnLimit(7,3)==3);
     MdoAgentFile File;char Error[1024]={0};
     CHECK(MdoAgentFileParse("unlimited","{\"schema\":\"mdo.agent.v1\",\"name\":\"Unlimited\",\"prompt\":\"Do the task\",\"runtime\":{\"max_turns\":0}}",true,&File,Error,sizeof(Error)));
     CHECK(File.Agent.MaxTurns==0);MdoAgentFileUnit(&File);
-    Run(0,130,false,"mdo.default",130,0,XWORK_RESULT_OK);
+    Run(0,260,false,"mdo.default",260,0,XWORK_RESULT_OK);
     Run(2,4,false,"mdo.default",2,0,XWORK_RESULT_LIMIT);
     Run(0,130,true,"mdo.default",2,130,XWORK_RESULT_OK);
     Run(0,24,false,"mdo.default",9,0,XWORK_RESULT_LIMIT);
     Run(0,24,true,"mdo.default",2,9,XWORK_RESULT_OK);
     Run(2,4,true,"mdo.default",2,2,XWORK_RESULT_OK);
     Run(0,5,false,"agent.limited",3,0,XWORK_RESULT_LIMIT);
-    RunBudget(0,8,true,"mdo.default",1,4,XWORK_RESULT_LIMIT,5);
-    RunBudget(0,4,true,"mdo.default",2,4,XWORK_RESULT_OK,6);
-    RunBudget(0,8,false,"mdo.default",3,0,XWORK_RESULT_LIMIT,3);
-    Run(0,7,true,"mdo.default",1,1,XWORK_RESULT_LIMIT);
+    RunBudget(0,8,true,"mdo.default",1,4,XWORK_RESULT_LIMIT,5,0);
+    RunBudget(0,4,true,"mdo.default",2,4,XWORK_RESULT_OK,6,0);
+    RunBudget(0,8,false,"mdo.default",3,0,XWORK_RESULT_LIMIT,3,0);
+    RunBudget(0,7,true,"mdo.default",1,1,XWORK_RESULT_LIMIT,0,2000000);
+    Run(0,7,true,"mdo.default",2,7,XWORK_RESULT_OK);
     printf("turn_failed=%u\nprobe_done=1\n",Failed);fflush(stdout);
 }
 '''
@@ -136,7 +138,7 @@ def main():
         role=home/'agents/limited';role.mkdir(parents=True)
         (role/'extension.json').write_text(json.dumps(dict(kind='agents',id='agent:limited',alias='limited',name='Limited',entry='agent.md',platforms=['any'])),encoding='utf-8')
         (role/'agent.md').write_text('---\nname: Limited\nmode: primary\ntools: [read]\nruntime: {"max_turns":3}\n---\nComplete the offline task.',encoding='utf-8')
-        workspace=base/'workspace';workspace.mkdir();(workspace/'marker.txt').write_text(''.join(f'page {n}\n' for n in range(200)),encoding='utf-8')
+        workspace=base/'workspace';workspace.mkdir();(workspace/'marker.txt').write_text(''.join(f'page {n}\n' for n in range(300)),encoding='utf-8')
         with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         probe.write_text(PROBE,encoding='utf-8')
         config.write_text(json.dumps({'engine':{'workers':1},'services':[{'enabled':True,'class':'http','name':'turn-limit','ip':'127.0.0.1','port':port,
@@ -156,7 +158,7 @@ def main():
         finally:
             if process and process.poll() is None:process.terminate();process.wait(timeout=8)
             probe.unlink(missing_ok=True);config.unlink(missing_ok=True)
-    print('PASS legacy settings default, 130-turn main and child, finite global/role ceilings, and SDK zero preservation')
+    print('PASS legacy settings defaults, unlimited shared calls and tokens, and finite shared and per-agent ceilings')
 
 
 if __name__=='__main__':main()
