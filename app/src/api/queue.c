@@ -27,6 +27,7 @@ static MdoQueueScan g_MdoQueueScans[MDO_QUEUE_MAX_ITEMS];
 static size_t g_MdoQueueNextScan;
 
 typedef struct MdoDispatchRetry {
+    uint64 InspectAfter;
     char Item[33];
     unsigned Failures;
     uint64 After;
@@ -81,7 +82,7 @@ static void MdoQueueScheduleWork(const char* Project, const char* Session, bool 
     if (Wake) {
         /* New input, stop/resume and terminal notifications take precedence
          * over a delayed restart check. Preserve its ownership guards. */
-        if (*Next) (*Next)->RestartAfter = 0u;
+        if (*Next) { (*Next)->RestartAfter = 0u; (*Next)->Retry.InspectAfter = 0u; }
         g_MdoQueuePending = true;
         xrtCondSignal(g_MdoQueueChanged);
     }

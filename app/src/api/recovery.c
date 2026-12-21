@@ -177,6 +177,7 @@ static bool MdoApiRecoveryInspectHistory(MdoRecoveryView* View)
     char Saved[MDO_RUN_ID_CAPACITY];
     bool Stopped, Shutdown;
     if (!MdoRunRestartRead(Session->ProjectId, Session->Id, Saved, &Stopped, &Shutdown)) {
+        View->CheckpointUnavailable = true;
         xrtClearError();
         return false;
     }
@@ -345,7 +346,7 @@ bool MdoApiRecoveryInspect(cstr Project, cstr SessionId, MdoRecoveryView* View, 
     if (Ok && View->Required) {
         View->Interrupted = MdoApiRecoveryInspectHistory(View);
         Ok = View->Epoch[0] != '\0';
-        if (!MdoTurnRead(Project, SessionId, &View->Turn)) {
+        if (View->CheckpointUnavailable || !MdoTurnRead(Project, SessionId, &View->Turn)) {
             /* A bad auxiliary checkpoint must not hide journal inspection. */
             xrtClearError();
             View->Interrupted = false;

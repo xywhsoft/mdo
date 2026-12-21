@@ -168,6 +168,9 @@ bool MdoRunStart(const MdoRunStartOptions* Options, MdoRunInfo* Info,
 /* An empty ID means there is no saved interactive execution. */
 bool MdoRunRestartRead(cstr Project, cstr Session,
     char Id[MDO_RUN_ID_CAPACITY], bool* Stopped, bool* Shutdown);
+/* Distinguish an unreadable restart record from absence of any work. */
+bool MdoRunReadIntent(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACITY],
+    bool* Stopped, bool* Continue, bool* Update);
 bool MdoRunUpdateRestartPending(cstr Project, cstr Session);
 bool MdoRunContinuePending(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACITY]);
 bool MdoRunRequestContinue(cstr RunId, MdoRunInfo* Info, xwork_error* Error);

@@ -518,7 +518,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
             return;
         }
         if (View.Required) {
-            if (!View.StableHistory) {
+            if (!View.StableHistory || View.CheckpointUnavailable) {
                 if (Run.RestartRun) *RetryRestart = true;
                 MdoApiRecoveryUnit(&View);
                 return;

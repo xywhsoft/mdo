@@ -156,7 +156,7 @@ def audit(port, home):
         print('PASS', key, action, flush=True)
 
 
-def check_timer(port):
+def check_timer(port, home):
     def interrupted(key):
         path = create(port)
         initial, _ = api(port, 'POST', path + '/runs', dict(prompt=key))
@@ -175,11 +175,20 @@ def check_timer(port):
     view, _ = api(port, 'GET', closed + '/recovery')
     assert not view['resume_required'] and not view.get('turn_retry_at'), view
     _, first = interrupted('auto')
+    # With no queue file, losing this wake used to leave the timer dormant.
+    checkpoint = home / 'sessions' / 'default' / first['session_id'] / 'turn-recovery.json'
+    original = checkpoint.read_bytes()
+    try:
+        checkpoint.write_bytes(b'{')
+        time.sleep(max(0, first['turn_retry_at'] / 1e6 - time.time()) + 1.2)
+        assert Provider.calls['auto'] == 1
+    finally:
+        checkpoint.write_bytes(original)
     done = await_timer(port, first)
     assert done['turn_calls'] == 2, done
     assert Provider.calls['pause'] == 1 and Provider.calls['auto'] == 2
     assert Provider.calls['abandon'] == 1
-    print('PASS timer, pause, abandon and automatic recovery', flush=True)
+    print('PASS timer survives an unreadable checkpoint, pause, abandon and automatic recovery', flush=True)
 
 
 def await_timer(port, first):
@@ -357,7 +366,7 @@ def main():
                 assert done['turn_calls'] == 3 and marker.read_text() == 'x', done
                 assert Provider.calls['restart'] == 3
                 print('PASS restart after write: no duplicate effect or user message', flush=True)
-                check_timer(port)
+                check_timer(port, home)
                 audit(port, home)
                 short, _ = api(port, 'POST', create(port) + '/runs', dict(prompt='short-retry'))
                 short = terminal(port, short)

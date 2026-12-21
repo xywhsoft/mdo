@@ -200,6 +200,22 @@ bool MdoRunContinuePending(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACI
         State == MDO_RUN_RESTART_CONTINUE;
 }
 
+bool MdoRunReadIntent(cstr Project, cstr Session, char Id[MDO_RUN_ID_CAPACITY],
+    bool* Stopped, bool* Continue, bool* Update)
+{
+    MdoRunRestartState State;
+    if (!MdoRunsRestartReadFile(Project, Session, false, Id, &State)) return false;
+    *Continue = State == MDO_RUN_RESTART_CONTINUE;
+    *Stopped = State == MDO_RUN_RESTART_STOPPED || *Continue;
+    *Update = false;
+    if (State == MDO_RUN_RESTART_SHUTDOWN) {
+        char Expected[MDO_RUN_ID_CAPACITY];
+        if (!MdoRunsRestartReadFile(Project, Session, true, Expected, &State)) return false;
+        *Update = !strcmp(Expected, Id);
+    }
+    return true;
+}
+
 bool MdoRunUpdateRestartPending(cstr Project, cstr Session)
 {
     char Update[MDO_RUN_ID_CAPACITY], Run[MDO_RUN_ID_CAPACITY];
