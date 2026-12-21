@@ -11,8 +11,7 @@ const waitTitles = {
   waiting_verification: "verification", waiting_tools: "tools",
   waiting_delegate: "delegate",
 };
-const conditionWaits = new Set(["waiting_model", "waiting_allowance", "waiting_context",
-  "waiting_compaction", "waiting_verification"]);
+const conditionWaits = new Set(["waiting_model", "waiting_allowance", "waiting_context"]);
 
 export function modelWaitKey(state) {
   if (state === "retrying") return "model.retry.temporary";
@@ -40,6 +39,7 @@ export function modelRetryCopy(item, now = Date.now()) {
   // Timed reconnects already describe the next step. Terminal error copy
   // would incorrectly tell the user to manually continue a running task.
   const automatic = waitKind === "waiting_network" || waitKind === "waiting_response" ||
+    waitKind === "waiting_compaction" || waitKind === "waiting_verification" ||
     (waitKind === "waiting_rate_limit" && item.errorKind === "rate_limited");
   const reason = item.retryWaiting && !automatic && waitKind !== "waiting_forbidden" &&
       (item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited")

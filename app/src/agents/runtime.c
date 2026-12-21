@@ -130,6 +130,7 @@ typedef struct MdoAgentOwner {
     xatomic32 StorageWait;
     const char* ModelWait; /* Root call only, guarded by InstanceLock. */
     uint32 DelegateWaits;
+    uint64 RootRecoveryAt; /* Only the root worker probes its pending summary or verification. */
     xwork_runtime* Runtime;
     MdoProjectLease* ProjectLease;
     MdoApprovalScope* ApprovalScope;

@@ -127,6 +127,7 @@ test("rate limit notices and countdowns use the UI language, without provider pr
       const progress = modelRetryCopy({ attempts: 2, retryWaiting: true, retryAt: 10000 }, 2000);
       for (const [waitKind, errorKind] of [["waiting_network", "network"], ["waiting_network", "timeout"],
         ["waiting_network", "invalid_response"], ["waiting_response", "invalid_response"],
+        ["waiting_compaction", "waiting_compaction"], ["waiting_verification", "waiting_verification"],
         ["waiting_rate_limit", "rate_limited"]]) {
         const recovering = modelRetryCopy({ waitKind, errorKind, attempts: 2,
           retryWaiting: true, retryAt: 10000 }, 2000);

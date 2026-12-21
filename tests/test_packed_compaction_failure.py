@@ -71,6 +71,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packed", type=Path, required=True)
     parser.add_argument("--record", type=Path)
+    parser.add_argument("--quality-timer", action="store_true",
+                        help="Wait for a real recovery interval after an invalid summary with short retries off")
     parser.add_argument("--serve-ui", action="store_true", help="Keep the passing fixture open until its stop file is created")
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
@@ -100,8 +102,8 @@ def main():
                         headers={"Content-Type": "application/json", **(headers or {})})
                     assert actual == status, (path, actual, value[:500])
                     return json.loads(value)["data"], fields
-                def wait(run):
-                    deadline = time.monotonic() + 20
+                def wait(run, timeout=20):
+                    deadline = time.monotonic() + timeout
                     while time.monotonic() < deadline:
                         value, _ = call("GET", "/runs/" + run["id"])
                         if value["terminal"]:
@@ -123,7 +125,11 @@ def main():
                 settings["items"].append(model)
                 settings.pop("runtime_override", None)
                 call("PUT", "/settings/models", {"schema_version": 1, "patch": settings}, {"If-Match": fields["etag"]})
-                for mode in ("quality", "quota", "wait"):
+                if args.quality_timer:
+                    _, fields = call("GET", "/settings")
+                    call("PATCH", "/settings/settings", {"schema_version": 1, "patch": {
+                        "agent": {"recovery_retries": 0}}}, {"If-Match": fields["etag"]})
+                for mode in (("quality",) if args.quality_timer else ("quality", "quota", "wait")):
                     Model.mode = "valid"
                     Model.calls = Counter()
                     Model.requests = []
@@ -138,7 +144,7 @@ def main():
                     assert wait(run)["state"] == "succeeded"
                     Model.mode = mode
                     run, _ = call("POST", path + "/runs", {"prompt": "Continue the original task. " + prompt}, status=202)
-                    expected_calls = 11 if mode == "quality" else 1
+                    expected_calls = 11 if mode == "quality" and not args.quality_timer else 1
                     deadline = time.monotonic() + 10
                     while Model.calls["summary"] < expected_calls:
                         assert time.monotonic() < deadline, Model.calls
@@ -175,7 +181,13 @@ def main():
                         assert resumed["state"] == "succeeded" and resumed["resume"], resumed
                     else:
                         Model.mode = "valid"
-                        if mode == "quality":
+                        if args.quality_timer:
+                            wait_event = next(e for e in events if e.get("model_error_kind") == "waiting_compaction")
+                            delay = wait_event["model_retry_after_ms"] / 1000
+                            assert delay > 0, wait_event
+                            started = time.monotonic()
+                            print("Waiting for the advertised summary retry interval", delay, flush=True)
+                        elif mode == "quality":
                             current, fields = call("GET", "/models/config")
                             current.pop("runtime_override", None)
                             # A cosmetic revision must not spend another summary attempt.
@@ -188,7 +200,10 @@ def main():
                             route = next(p for p in current["providers"] if p["id"] == "context-fixture")
                             route["endpoints"]["chat_completions"] = f"http://127.0.0.1:{server.server_port}/repaired/v1"
                             call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
-                        resumed = wait(run)
+                        resumed = wait(run, delay + 20 if args.quality_timer else 20)
+                        if args.quality_timer:
+                            assert time.monotonic() - started >= delay - 1
+                            assert Model.calls["summary"] == 2, Model.calls
                         assert resumed["state"] == "succeeded" and not resumed["resume"], resumed
                     recovery, _ = call("GET", path + "/recovery")
                     assert not recovery["resume_required"], recovery

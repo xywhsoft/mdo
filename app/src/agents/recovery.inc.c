@@ -15,8 +15,11 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
             MdoRecoveryDelay(Streak - MDO_TOOL_FAILURE_BACKOFF_START + 1u);
         return XWORK_RESULT_OK;
     }
-    /* UI preferences and unrelated providers cannot repair an invalid
-     * context. Wait for the live model route or a requested model switch. */
+    /* A rejected summary or missing verification can be corrected by the
+     * next generation with the same settings. Keep early wake on a real
+     * route change, but do not require human intervention to try again. */
+    bool Regenerate = Native->pAgent == Owner->RootAgent &&
+        (!strcmp(Stage, "compaction_quality") || !strcmp(Stage, "verification"));
     uint64 Revision = 0u;
     if (Native->bRecoveryProbe || !strcmp(Stage, "compaction_quality") ||
         !strcmp(Stage, "verification") || !strcmp(Stage, "context")) {
@@ -30,7 +33,8 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
         if (Pending) Revision ^= UINT64_C(0x8000000000000000);
     }
     if(Native->bRecoveryProbe){
-        Native->bRecoveryReady=Revision!=Native->uRecoveryRevision;
+        Native->bRecoveryReady = Revision != Native->uRecoveryRevision ||
+            (Regenerate && MdoDeadlineExpired(Owner->RootRecoveryAt));
         return XWORK_RESULT_OK;
     }
     if (Native->pAgent == Owner->RootAgent) {
@@ -49,6 +53,8 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
         Native->bRecoveryWaiting=true;Native->bRecoveryNeedsChange=true;
         Native->uRecoveryRevision=Revision;
         Native->uRecoveryDelayMs=MDO_RECOVERY_WAIT_MS;
+        if (Regenerate)
+            Owner->RootRecoveryAt = MdoDeadlineAfterUs((uint64)Native->uRecoveryDelayMs * 1000u);
     }
     return XWORK_RESULT_OK;
 }
