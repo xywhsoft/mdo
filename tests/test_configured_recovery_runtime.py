@@ -44,6 +44,10 @@ static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 N,uin
   ExpectedRetryAt=0;
   return true;
  }
+ if(IsCase("retained-429")||IsCase("retained-503")){
+  const char* Stage=IsCase("retained-429")?"waiting_rate_limit":"waiting_network";
+  return WaitKind&&!strcmp(WaitKind,Stage)&&Delay>=MDO_RECOVERY_WAIT_MS&&N==++Waits+1u;
+ }
  bool ResponseCase=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("output-zero");
  const char* Kind=ResponseCase?(IsCase("empty-zero")?"empty_response":IsCase("output-zero")?"output_limit":"invalid_response"):
      IsCase("transient-403")?"permission_denied":"authentication_failed";
@@ -77,6 +81,10 @@ void ServiceInit(XS_HostInfo* H){
  O.ModelId="fixture-model";O.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;O.MaxOutputTokens=64;
  O.RestartableStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("output-zero");
  MdoModelRetryObserver Observer={Notify,NULL,true};O.RetryObserver=&Observer;
+ bool Rejected=false;
+ if(IsCase("retained-429")||IsCase("retained-503")){
+  O.RestartableStream=true;Observer.DeferRejected=true;Observer.RejectedWithoutDelivery=&Rejected;
+ }
  xllm_error E;xllm_client* Old=MdoModelClientCreate(Pinned,&O,NULL,&E);
  xllm_request R;xllmRequestInit(&R);R.uMaxOutputTokens=64;R.bStream=false;
  R.bStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("output-zero");
@@ -87,6 +95,7 @@ void ServiceInit(XS_HostInfo* H){
   xllm_response* Out=NULL;
   uint64 Start=MdoMonotonicUs();
   xllm_result Code=MdoModelConfiguredComplete(Pinned,Old,&O,&R,NULL,&Out,&E);
+  Ok=Ok&&!Rejected;
   if(IsCase("invalid-cancel"))Ok=Ok&&Code==XLLM_RESULT_CANCELLED&&!Out;
   else if(Membership)Ok=Ok&&Code!=XLLM_RESULT_OK&&E.iHttpStatus==403&&
       !strcmp(MdoModelErrorKind(&E),"membership_required");
@@ -111,10 +120,12 @@ class Service(BaseHTTPRequestHandler):
         self.server.calls.append(fixed)
         status=self.server.status
         recover_after={'transient-403':2,'persistent-403':4,'zero-403':1,'retry-after-403':1,
+                       'retained-429':2,'retained-503':2,
                        'invalid-zero':1,'invalid-exhausted':4,'invalid-cancel':1,'empty-zero':1,'output-zero':1}
         if self.server.case in recover_after:
             fixed=len(self.server.calls)>recover_after[self.server.case]
         code='membership_required' if self.server.case == 'membership-403' else 'invalid_api_key'
+        if self.server.case.startswith('retained-'):code='rate_limited' if status==429 else 'server_error'
         data=({'id':'fixture','model':'fixture-model','choices':[{'index':0,'message':{'role':'assistant','content':'fixture ok'},'finish_reason':'stop'}]}
               if fixed else {'error':{'code':code,'message':'Fixture rejection'}})
         html_denial = not fixed and self.server.case == 'transient-403'
@@ -158,6 +169,8 @@ def main():
                 ('retry-after-403', 403, 0, 0, 1, [False, False]),
                 ('route-403', 403, 0, 0, 1, [False, True, True]),
                 ('membership-403', 403, 2, 0, 0, [False]),
+                ('retained-429', 429, 0, 0, 2, [False]*3),
+                ('retained-503', 503, 0, 0, 2, [False]*3),
                 ('invalid-zero', 200, 0, 0, 1, [False, False]),
                 ('invalid-exhausted', 200, 2, 2, 2, [False, False, False, False, False]),
                 ('invalid-cancel', 200, 0, 0, 1, [False]),

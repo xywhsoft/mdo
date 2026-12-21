@@ -243,11 +243,16 @@ cstr MdoModelRecoveryAction(cstr Kind)
     return "check_model";
 }
 
+static bool MdoModelsTransient(const char* Kind)
+{
+    return MdoModelsRateLimited(Kind) || !strcmp(Kind, "network") ||
+        !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "timeout");
+}
+
 static bool MdoModelsRetryable(const xllm_error* Error)
 {
     const char* Kind = MdoModelErrorKind(Error);
-    return MdoModelsRateLimited(Kind) || !strcmp(Kind, "network") ||
-        !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "timeout") ||
+    return MdoModelsTransient(Kind) ||
         (!strcmp(Kind, "unknown") && Error->eCode == XLLM_ERROR_UPSTREAM) ||
         Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE;
 }
@@ -498,8 +503,9 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         if (Result == XLLM_RESULT_OK) break;
         /* Diagnostics can miss callback delivery. Preserve this evidence
          * across every short retry of the same model request. */
-        if (*Response || Error.tDiagnostics.bModelDataDelivered ||
-            xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE) ||
+        bool Delivered = Error.tDiagnostics.bModelDataDelivered ||
+            xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE);
+        if (*Response || Delivered ||
             xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE)) DeliveryObserved = true;
         if (MdoModelsScope(Request, &Error) != XLLM_RESULT_OK) {
             Retryable = false;
@@ -580,9 +586,15 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             (!Error.tDiagnostics.bModelDataDelivered &&
              !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
-        /* Do not infer permission to resubmit from the last status alone.
-         * Only a known, undelivered rejection can be handed to a timer. */
-        if (Deferred && !ExternalWait && (!Retryable || Exhausted) &&
+        /* Stay inside the current Agent request for transient failures. Its
+         * streamed draft is replaceable and no draft tools have run. A timer
+         * cannot replay a delivered turn and may be disabled altogether. */
+        bool Interrupted = Delivered && Error.eCode == XLLM_ERROR_INCOMPLETE_RESPONSE &&
+            !strcmp(Kind, "invalid_response");
+        bool Reconnect = Retain && Restartable && Retryable &&
+            (MdoModelsTransient(Kind) || Interrupted);
+        /* Only a known, undelivered rejection can be handed to a timer. */
+        if (Deferred && !Reconnect && !ExternalWait && (!Retryable || Exhausted) &&
             (Error.iHttpStatus == 429 || (Error.iHttpStatus >= 500 &&
              Error.iHttpStatus < 600 && Error.iHttpStatus != 504)) &&
             (!strcmp(Kind, "service_configuration") || !strcmp(Kind, "service_unavailable") ||
@@ -600,12 +612,12 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* Permanent malformed responses or generic 403s must not keep
          * producing paid requests at every low-frequency wake forever. */
         if (Observer && Observer->DeferRejected && Exhausted && !ExternalWait &&
-            (RetryForbidden || !strcmp(Kind, "invalid_response") ||
+            !Reconnect && (RetryForbidden || !strcmp(Kind, "invalid_response") ||
              !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
              DeliveryObserved)) break;
         /* A failed draft can be regenerated without executing its tools. Keep
          * retrying it at the retained-run interval after short retries expire. */
-        bool RetryResponse = Restartable && Retryable &&
+        bool RetryResponse = Restartable && Retryable && !Interrupted &&
             (!strcmp(Kind, "invalid_response") || !strcmp(Kind, "empty_response") ||
              Error.eCode == XLLM_ERROR_OUTPUT_LIMIT);
         bool Waiting = Retain && (Exhausted || ExternalWait);

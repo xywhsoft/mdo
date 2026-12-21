@@ -21,6 +21,8 @@ class RecoveryService(Service):
     profile_unavailable=False
     relogin=False
     request_quota=False
+    stream_failure=None
+    stream_drops=0
     request_times=[]
     windows=[("quota_exceeded",None),("quota_exceeded",1),("minute_request_limit",1),
              ("daily_request_limit",1),("global_daily_request_limit",1)]
@@ -69,11 +71,32 @@ class RecoveryService(Service):
             delta={"role":"assistant","tool_calls":[{"index":0,"id":"fixture-ls","type":"function",
                    "function":{"name":"ls","arguments":'{"path":"."}'}}]}
         else:
-            if not cls.request_quota and self.headers.get("Authorization")!="Bearer fresh-fixture-token":
+            if not cls.request_quota and not cls.stream_failure and self.headers.get("Authorization")!="Bearer fresh-fixture-token":
                 return self.raw(401,{"error":{"code":"invalid_token","message":"Fixture bearer expired"}})
             count=sum(m.get("role")=="tool" for m in body["messages"])
             assert count==1,"A completed tool must not be replayed during authentication recovery"
             cls.tool_results=count
+            if cls.stream_failure:
+                assert all(text not in json.dumps(body["messages"]) for text in ("discarded draft","partial reply"))
+            if cls.stream_failure and cls.calls<=1+cls.stream_drops:
+                draft={"role":"assistant","reasoning_content":"discarded draft","content":"partial reply"}
+                part={"id":"interrupted","model":"startup-fixture","choices":[
+                    {"index":0,"delta":draft,"finish_reason":None}]}
+                data=("data: "+json.dumps(part)+"\n\n").encode()
+                self.protocol_version="HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type","text/event-stream")
+                self.send_header("Connection","close")
+                if cls.stream_failure=="eof":
+                    self.send_header("Content-Length",str(len(data)))
+                else:
+                    self.send_header("Transfer-Encoding","chunked")
+                    data=f"{len(data):x}\r\n".encode()+data+b"\r\n"
+                self.end_headers()
+                self.wfile.write(data)
+                self.wfile.flush()
+                self.close_connection=True
+                return
             delta={"role":"assistant","content":"Completed after account recovery."}
         assert body.get("stream")
         return self.raw(200,{"id":"fixture-reply","model":"startup-fixture","choices":[
@@ -90,6 +113,7 @@ def main():
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
+    parser.add_argument("--stream-failure",choices=("network","eof","stop"))
     parser.add_argument("--retries",type=int,default=10)
     args=parser.parse_args()
     if args.storage_cancel:args.storage_fault=True
@@ -99,6 +123,8 @@ def main():
     RecoveryService.profile_unavailable=args.relogin
     RecoveryService.relogin=args.relogin
     RecoveryService.request_quota=args.request_quota
+    RecoveryService.stream_failure=args.stream_failure
+    RecoveryService.stream_drops=args.retries+2
     RecoveryService.request_times=[]
     Service.login.set();Service.catalog.set()
     for e in (RecoveryService.first,RecoveryService.advance,RecoveryService.renewing,RecoveryService.renew):e.clear()
@@ -127,7 +153,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             settings=json.loads(defaults.read_text(encoding='utf-8'));settings['settings']['agent']['recovery_retries']=args.retries
             defaults.write_text(json.dumps(settings),encoding='utf-8')
             unity=site/'generated/mdo_unity.c'
-            recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota else ''
+            recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota or args.stream_failure else ''
+            if args.stream_failure=='stop':recovery_wait='#define MDO_RECOVERY_WAIT_MS 300000u\n'
             unity.write_text(recovery_wait+f'#define MDO_ACCOUNT_SERVICE_ORIGIN "http://127.0.0.1:{server.server_port}"\n'
                 '#define MDO_MODEL_RETRY_BASE_MS 10u\n#define MDO_MODEL_RETRY_MAX_MS 80u\n'
                 '#define MDO_ACCOUNT_REFRESH_RETRY_BASE_MS 10u\n'+unity.read_text(encoding='utf-8'),encoding='utf-8')
@@ -169,6 +196,29 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 print('startup_state',json.dumps(call('GET','/runs/'+run['id'])))
                 print(log.read_text(encoding='utf-8',errors='replace')[-7000:])
                 raise AssertionError('initial model request did not start')
+            if args.stream_failure:
+                RecoveryService.advance.set()
+                def current():return call('GET','/runs/'+run['id'])
+                live=until(lambda:(r if (r:=current())['terminal'] or r['execution_state']=='waiting_network' else None))
+                assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
+                stopping=args.stream_failure=='stop'
+                if stopping:call('DELETE','/runs/'+run['id'])
+                done=until(lambda:(r if (r:=current())['terminal'] else None))
+                assert done['state']==('cancelled' if stopping else 'succeeded'),done
+                events=session_events(port,'/api/v1'+path)
+                assert sum(e['kind']=='tool_done' for e in events)==1 and RecoveryService.tool_results==1
+                assert not any(e['kind']=='error' for e in events)
+                assert any(e['kind'] in ('model_text_delta','model_reasoning_delta') and
+                           e.get('text') in ('discarded draft','partial reply') for e in events)
+                waits=[e for e in events if e.get('model_wait_kind')=='waiting_network' and e.get('model_retry_after_ms')]
+                failures=args.retries+(1 if stopping else 2)
+                assert [e['model_attempts'] for e in waits]==list(range(args.retries+1,failures+1))
+                assert all(e['model_retry_after_ms']>=150 for e in waits)
+                restarts=sum(e['kind']=='model_start' and e['text']=='stream_restart' for e in events)
+                assert restarts==failures-int(stopping),restarts
+                assert RecoveryService.calls==2+restarts
+                print('PASS',args.stream_failure,done['state'],'requests',RecoveryService.calls,'tool once, no manual resume')
+                return
             if args.request_quota:
                 def goal_action(action,**fields):
                     _,headers,_=request(port,'GET','/api/v1'+path+'/goal')
