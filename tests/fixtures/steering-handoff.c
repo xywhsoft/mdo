@@ -63,10 +63,11 @@ void ServiceInit(XS_HostInfo* Host){
     xvalue* Resume=xrtValueObject(),*Abandon=xrtValueObject();SdkPut(Resume,"recovery_token",SdkField(Data,"recovery_token"));xrtValueObjectSetNew(Resume,XRT_STR_LITERAL("decisions"),xrtValueArray());
     xrtValueObjectSet(Abandon,XRT_STR_LITERAL("revision"),SdkGet(Data,"revision"));xrtValueObjectSet(Abandon,XRT_STR_LITERAL("last_sequence"),SdkGet(Data,"last_sequence"));xrtValueRelease(Reply);
     Paused(false);Reply=Route(MdoApiSessionResumeRoute,Resume,409);xrtValueRelease(Reply);Reply=Route(MdoApiSessionAbandonRoute,Abandon,409);xrtValueRelease(Reply);xrtValueRelease(Resume);xrtValueRelease(Abandon);
-    MdoQueueDispatchSession(&Info);
+    MdoDispatchRetry Retry={0};bool RetryRestart=false;
+    MdoQueueDispatchSession(&Info,0u,&RetryRestart,&Retry);CHECK(!RetryRestart);
     MdoRunSnapshot* Runs=MdoRunSnapshotCreate(&E);MdoRunInfo Next={0};
     for(size_t i=0;i<MdoRunSnapshotCount(Runs);i++){MdoRunInfo I={0};I.Size=sizeof(I);if(MdoRunSnapshotAt(Runs,i,&I)&&strcmp(I.Id,First.Id))Next=I;}MdoRunSnapshotRelease(Runs);
-    CHECK(Next.Id[0]);if(Next.Id[0])Wait(&Next,false);MdoQueueDispatchSession(&Info);CHECK(Calls==2);
+    CHECK(Next.Id[0]);if(Next.Id[0])Wait(&Next,false);MdoQueueDispatchSession(&Info,0u,&RetryRestart,&Retry);CHECK(!RetryRestart);CHECK(Calls==2);
     Reply=Recovery(200);bool Required=true;xrtValueGetBool(SdkGet(SdkGet(Reply,"data"),"resume_required"),&Required);CHECK(!Required);xrtValueRelease(Reply);
     /* Both captures are immutable and readable after cancellation/new input. */
     MdoSessionEventSnapshot* Events=MdoSessionEventReplay("qa","steering",0,256,&E);uint64 Turns[2]={0};unsigned Count=0;
@@ -76,7 +77,7 @@ void ServiceInit(XS_HostInfo* Host){
         bool Ok=SdkChangesCall(&C,"changes.list",Params,&Changes,&Err);if(!Ok)printf("CHANGES %s %s\n",Err.Code,Err.Message);CHECK(Ok);CHECK(xrtValueCount(SdkGet(Changes,"files"))==1);xrtValueRelease(Params);xrtValueRelease(Changes);}
     xrtAtomic32Store(&ModelEntered,0,XMEMORY_RELEASE);MdoRunInfo Manual=Start("Manual stop");Wait(&Manual,true);
     Reply=Recovery(200);Required=false;xrtValueGetBool(SdkGet(SdkGet(Reply,"data"),"resume_required"),&Required);CHECK(Required);xrtValueRelease(Reply);
-    /* A normal non-Git workspace has no review, not a broken review. */
+    /* Native turn receipts also work in a plain directory. */
     O.ProjectId="default";O.RequestedId="plain";O.Agent.WorkspaceRoot=NULL;
     S=MdoSessionCreate(&O,&E);CHECK(S!=NULL);MdoSessionRelease(S);
     MdoRunStartOptions Plain;MdoRunStartOptionsInit(&Plain);Plain.ProjectId="default";Plain.SessionId="plain";Plain.Prompt="Plain task";
@@ -84,19 +85,29 @@ void ServiceInit(XS_HostInfo* Host){
     Events=MdoSessionEventReplay("default","plain",0,1,&E);MdoSessionEventInfo Anchor={0};Anchor.Size=sizeof(Anchor);CHECK(MdoSessionEventSnapshotAt(Events,0,&Anchor));MdoSessionEventSnapshotRelease(Events);
     char* PlainWorkspace=MdoHomeDefaultWorkspacePath(false);MdoApplicationContext(&C,&Invocation,"local-client","qa-plain","default","plain","",PlainWorkspace,0);
     xvalue* Params=xrtValueObject(),*Changes=NULL;SdkPut(Params,"scope","turn");SdkPutUInt(Params,"turn",Anchor.EventId);mdo_error_v1 Err={0};
-    CHECK(!SdkChangesCall(&C,"changes.list",Params,&Changes,&Err));if(strcmp(Err.Code,"git_not_repository"))printf("PLAIN REVIEW ERROR %s %s\n",Err.Code,Err.Message);CHECK(!strcmp(Err.Code,"git_not_repository"));
+    uint64 Schema=0;
+    CHECK(SdkChangesCall(&C,"changes.list",Params,&Changes,&Err));
+    CHECK(SdkUInt(SdkGet(Changes,"schema_version"),&Schema)&&Schema==2);
+    CHECK(xrtValueType(SdkGet(Changes,"files"))==XVALUE_ARRAY&&xrtValueCount(SdkGet(Changes,"files"))==0);
+    xrtValueRelease(Changes);Changes=NULL;
+    /* Reconstruct an unavailable v1 receipt to exercise the legacy fallback. */
     char ReceiptPath[512];CHECK(SdkGitTurnPath(&C,Anchor.EventId,ReceiptPath));bool Missing=false;char* Old=MdoExtensionRead(ReceiptPath,true,16384,&Missing);xvalue* Legacy=SdkParse(Old);xrtFree(Old);
-    CHECK(Legacy!=NULL);SdkPut(Legacy,"reason","git_revision_invalid");char* Json=SdkJson(Legacy);CHECK(Json&&MdoHomeAtomicWrite(ReceiptPath,Json,strlen(Json),false));xrtFree(Json);xrtValueRelease(Legacy);
+    CHECK(Legacy!=NULL);SdkPutUInt(Legacy,"schema_version",1);
+    xrtValueObjectSetNew(Legacy,XRT_STR_LITERAL("available"),xrtValueBool(false));
+    SdkPut(Legacy,"repository","");SdkPut(Legacy,"base","");
+    SdkPut(Legacy,"reason","git_revision_invalid");char* Json=SdkJson(Legacy);CHECK(Json&&MdoHomeAtomicWrite(ReceiptPath,Json,strlen(Json),false));xrtFree(Json);xrtValueRelease(Legacy);
     memset(&Err,0,sizeof(Err));CHECK(!SdkChangesCall(&C,"changes.list",Params,&Changes,&Err));CHECK(!strcmp(Err.Code,"git_not_repository"));
     xrtValueRelease(Params);xrtValueRelease(Changes);xrtFree(PlainWorkspace);
-    /* Git is optional: even existing review receipts become unavailable
-     * quietly when the executable is absent. Missing workspaces are errors. */
+    /* Native turn receipts remain readable even without a Git executable. */
     char* SearchPath=xrtEnvGet("PATH");CHECK(xrtEnvSet("PATH",""));
     MdoApplicationContext(&C,&Invocation,"local-client","qa-no-git","qa","steering","",Workspace,0);
     Params=xrtValueObject();SdkPut(Params,"scope","turn");SdkPutUInt(Params,"turn",Turns[0]);Changes=NULL;memset(&Err,0,sizeof(Err));
-    CHECK(!SdkChangesCall(&C,"changes.list",Params,&Changes,&Err));if(strcmp(Err.Code,"git_unavailable"))printf("MISSING GIT ERROR %s %s\n",Err.Code,Err.Message);CHECK(!strcmp(Err.Code,"git_unavailable"));
+    CHECK(SdkChangesCall(&C,"changes.list",Params,&Changes,&Err));
+    CHECK(xrtValueCount(SdkGet(Changes,"files"))==1);
     xrtValueRelease(Params);xrtValueRelease(Changes);
     char* Absent=xrtPathJoin(Workspace,"does-not-exist");const cstr Version[]={"--version"};xprocessresult Process={0};memset(&Err,0,sizeof(Err));
+    CHECK(!SdkGitRun(&C,Workspace,Version,1,(xbytesview){0},1024,NULL,NULL,&Process,&Err));CHECK(!strcmp(Err.Code,"git_unavailable"));
+    xrtProcessResultUnit(&Process);memset(&Process,0,sizeof(Process));memset(&Err,0,sizeof(Err));
     CHECK(!SdkGitRun(&C,Absent,Version,1,(xbytesview){0},1024,NULL,NULL,&Process,&Err));CHECK(strcmp(Err.Code,"git_unavailable"));xrtProcessResultUnit(&Process);xrtFree(Absent);
     CHECK(xrtEnvSet("PATH",SearchPath));xrtFree(SearchPath);
     printf("steering_failed=%u calls=%u probe_done=1\n",Failed,Calls);fflush(stdout);
