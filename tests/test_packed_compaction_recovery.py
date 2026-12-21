@@ -1,8 +1,9 @@
 from model_fixture import conversation_catalog
 """Small serial context-compaction probe against the packed native runtime.
 
-Five conversation turns, one summary rate-limit, one deliberately rejected
-summary, then a valid summary. Restart the runtime and continue once more.
+Five conversation turns, a rate-limited summary, a truncated summary, one
+summary rejected by the quality policy, then a valid summary. Restart the
+runtime and continue once more.
 Only synthetic loopback data is used.
 """
 import argparse
@@ -50,6 +51,8 @@ Continue the user's latest request while retaining the original facts and comple
 PIXEL_KEEP: dimensions32 palette8 output pixels.png. No tools or production credentials are involved.
 """
 
+TRUNCATED_SUMMARY = 'fixture-incomplete-summary-should-never-become-chat-history'
+
 class Model(BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
     calls=Counter()
@@ -64,6 +67,7 @@ class Model(BaseHTTPRequestHandler):
         kind='summary' if summary else 'normal';self.calls[kind]+=1
         self.requests.append({'kind':kind,'message_bytes':len(json.dumps(body['messages'])),
             'has_marker':'PIXEL_KEEP' in json.dumps(body['messages']),
+            'shorter_summary':'The last summary reached the output limit.' in body['messages'][0]['content'],
             'tool_count':len(body.get('tools',[])),'max_tokens':body.get('max_tokens')})
         if summary and self.calls[kind]==1:
             value={'error':{'code':'rate_limit_exceeded','message':'Fixture summary retry'}};status=429
@@ -71,8 +75,15 @@ class Model(BaseHTTPRequestHandler):
             # Obey the higher-priority system format when it conflicts with
             # the user-side style; this reproduces the original product bug.
             generated=SUMMARY if 'Return exactly these populated headings: Objective' in body['messages'][0]['content'] else CODING_SUMMARY
-            text='too short' if summary and self.calls[kind]==2 else generated if summary else 'Reply complete; PIXEL_KEEP: dimensions32 palette8 output pixels.png.'
-            value={'id':'context-fixture','model':body['model'],'choices':[{'index':0,'message':{'role':'assistant','content':text},'finish_reason':'stop'}],
+            finish = 'stop'
+            if summary and self.calls[kind] == 2:
+                text, finish = TRUNCATED_SUMMARY, 'length'
+            elif summary and self.calls[kind] == 3:
+                text = 'too short'
+            else:
+                text = generated if summary else 'Reply complete; PIXEL_KEEP: dimensions32 palette8 output pixels.png.'
+            assert TRUNCATED_SUMMARY not in json.dumps(body['messages'])
+            value={'id':'context-fixture','model':body['model'],'choices':[{'index':0,'message':{'role':'assistant','content':text},'finish_reason':finish}],
                 'usage':{'prompt_tokens':max(1,len(json.dumps(body['messages']))//4),'completion_tokens':max(1,len(text)//4)}}
             status=200
         raw=json.dumps(value).encode();self.send_response(status)
@@ -147,7 +158,10 @@ def main():
                     'events':[{'kind':e['kind'],'text':e['text'][:160]} for e in events if e['kind'] in
                         ('error','compaction_start','compaction_rejected','compaction_done','model_done')],
                     'final_errors':sum(e['kind']=='error' for e in events)}
-                assert Model.calls['summary']>=3 and record['final_errors']==0,record
+                summaries = [r for r in Model.requests if r['kind']=='summary']
+                assert len(summaries)>=4 and record['final_errors']==0,record
+                assert not summaries[1]['shorter_summary'] and summaries[2]['shorter_summary'], summaries
+                assert Model.calls['normal'] == 6, record
                 assert any(r['compactions'] for r in runs),record
                 assert sum(e['kind']=='compaction_rejected' for e in events)==1,record
                 assert sum(e['kind']=='model_done' and e['success'] for e in events)==6,record

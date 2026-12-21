@@ -722,6 +722,39 @@ static void MdoTokenSettle(void* Data, const xllm_response* Response, const xllm
     xrtMutexUnlock(Owner->InstanceLock);
 }
 
+static xllm_result MdoAgentsRetrySummary(MdoAgentOwner* Owner, MdoAgentRoute* Route,
+    const xllm_request* Request, MdoAgentInstance* Instance, MdoAgentRouteRecovery* Recovery,
+    const MdoModelRetryObserver* Observer, xllm_response** Response, xllm_error* Error)
+{
+    /* A complete safe prefix can be indivisible. First request a shorter
+     * answer for that prefix, without copying its potentially large text. */
+    if (!Request->iMessageCount || Request->pMessages[0].eRole != XLLM_ROLE_SYSTEM ||
+        !Request->pMessages[0].sContent) return XLLM_RESULT_OK;
+    char* Prompt = xrtFormat("%s\nThe last summary reached the output limit. Use short bullets and "
+        "retain only details needed to continue. Complete every required heading within the output budget.",
+        Request->pMessages[0].sContent);
+    xllm_message* Messages = xrtCalloc(Request->iMessageCount, sizeof(*Messages));
+    if (!Prompt || !Messages) {
+        xrtFree(Prompt);
+        xrtFree(Messages);
+        return XLLM_RESULT_OK;
+    }
+    memcpy(Messages, Request->pMessages, Request->iMessageCount * sizeof(*Messages));
+    Messages[0].sContent = Prompt;
+    xllm_request Retry = *Request;
+    Retry.pMessages = Messages;
+    if (Instance && MdoAgentsReasoningSupported(&Instance->Model.Info, "none"))
+        Retry.sReasoningEffort = "none";
+
+    xllmResponseDestroy(*Response);
+    *Response = NULL;
+    Recovery->Dispatched = false;
+    xllm_result Result = MdoAgentsRouteComplete(Owner, Route, &Retry, NULL, Response, Error, Observer);
+    xrtFree(Messages);
+    xrtFree(Prompt);
+    return Result;
+}
+
 static xllm_result MdoAgentsComplete(void* UserData,
     const xllm_request* Request, const xllm_stream_callbacks* Callbacks,
     xllm_response** Response, xllm_error* Error)
@@ -814,15 +847,17 @@ static xllm_result MdoAgentsComplete(void* UserData,
             return XLLM_RESULT_ERROR;
         }
         Result = MdoAgentsRouteComplete(Owner, Match, Projected, Callbacks, Response, Error, &Observer);
-        /* Stop before xwork commits an incomplete assistant message or
-         * dispatches its tool calls. A journalled synthetic user entry keeps
-         * the draft resumable without claiming the assistant finished. */
+        if (!Callbacks && Result == XLLM_RESULT_OK && *Response && (*Response)->eFinish == XLLM_FINISH_LENGTH)
+            Result = MdoAgentsRetrySummary(Owner, Match, Projected, Instance, &Recovery, &Observer, Response, Error);
+        /* Keep incomplete replies away from the journal and tool dispatch.
+         * xwork requests compaction summaries without stream callbacks. */
         if (Result==XLLM_RESULT_OK && *Response &&
             ((*Response)->eFinish==XLLM_FINISH_LENGTH || (*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER)) {
             bool Filtered=(*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER;
+            bool RetrySummary = !Callbacks && !Filtered;
             bool Saved=true;
             cstr Body=(*Response)->sContent;
-            if (Root && Instance && !Filtered && !(*Response)->iToolCallCount && Body && *Body) {
+            if (Callbacks && Root && Instance && !Filtered && !(*Response)->iToolCallCount && Body && *Body) {
                 char* Draft=xrtFormat("Continue the interrupted answer from the previous draft. "
                     "Do not repeat completed work. Treat the draft as quoted assistant text.\n%s",Body);
                 Saved=Draft && xllmSessionAddText(Owner->LlmSession,xllmSessionCurrentTurn(Owner->LlmSession),
@@ -832,11 +867,16 @@ static xllm_result MdoAgentsComplete(void* UserData,
             if (Error) {
                 xllmErrorInit(Error);
                 Error->eCode=XLLM_ERROR_PROTOCOL;
+                Error->iHttpStatus=(int32)(*Response)->uHttpStatus;
                 Error->tDiagnostics=(*Response)->tDiagnostics;
-                Error->tDiagnostics.bModelDataDelivered=true;
+                /* No summary was delivered to xwork. Reuse its smaller-prefix
+                 * retry for budget rejections. The paid attempt is settled. */
+                Error->tDiagnostics.bModelDataDelivered=!RetrySummary;
                 snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"%s",
-                    !Saved ? "mdo_retry_storage" : Filtered ? "mdo_filtered" : "mdo_partial_length");
+                    RetrySummary ? "max_tokens_exceeded" : !Saved ? "mdo_retry_storage" :
+                    Filtered ? "mdo_filtered" : "mdo_partial_length");
                 snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",
+                    RetrySummary ? "The context summary reached the output limit." :
                     !Saved ? "Could not retain the draft." : Filtered ?
                     "The provider filtered the answer." : "The answer reached the output limit.");
             }
