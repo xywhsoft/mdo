@@ -120,6 +120,13 @@ const char* MdoModelErrorKind(const xllm_error* Error)
         Error->tCause.eDomain != XLLM_ERROR_DOMAIN_RESOURCE) return "network";
     if (Error->iHttpStatus >= 500 && Error->iHttpStatus <= 599)
         return "service_unavailable";
+    /* A provider may signal overload inside a successful HTTP event stream.
+     * Keep typed business errors and HTTP rejections authoritative. */
+    if (Error->eCode == XLLM_ERROR_UPSTREAM &&
+        (!Error->iHttpStatus || (Error->iHttpStatus >= 200 && Error->iHttpStatus < 300)) &&
+        (MdoModelsCode(Error, "server_error") || MdoModelsCode(Error, "overloaded_error") ||
+         MdoModelsCode(Error, "internal_server_error") || MdoModelsCode(Error, "service_unavailable")))
+        return "service_unavailable";
     if (Error->eCode == XLLM_ERROR_PARSE || Error->eCode == XLLM_ERROR_PROTOCOL ||
         Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE)
         return "invalid_response";
@@ -589,10 +596,15 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* Stay inside the current Agent request for transient failures. Its
          * streamed draft is replaceable and no draft tools have run. A timer
          * cannot replay a delivered turn and may be disabled altogether. */
-        bool Interrupted = Delivered && Error.eCode == XLLM_ERROR_INCOMPLETE_RESPONSE &&
-            !strcmp(Kind, "invalid_response");
+        /* EOF is also possible before the first delta. A model can return
+         * just thinking, an empty completion or a truncated event. Regenerate
+         * these replaceable drafts, never a completed tool or a filtered turn. */
+        bool Invalid = !strcmp(Kind, "invalid_response");
+        bool Interrupted = Invalid && Error.eCode == XLLM_ERROR_INCOMPLETE_RESPONSE;
+        bool Regenerate = !strcmp(Kind, "empty_response") ||
+            (Invalid && Request->bStream && (Delivered || Error.eCode == XLLM_ERROR_PARSE));
         bool Reconnect = Retain && Restartable && Retryable &&
-            (MdoModelsTransient(Kind) || Interrupted);
+            (MdoModelsTransient(Kind) || Interrupted || Regenerate);
         /* Only a known, undelivered rejection can be handed to a timer. */
         if (Deferred && !Reconnect && !ExternalWait && (!Retryable || Exhausted) &&
             (Error.iHttpStatus == 429 || (Error.iHttpStatus >= 500 &&
@@ -609,17 +621,15 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* Allow the bounded compatibility probe for an opaque provider
          * response, but never keep retrying an unclassified error forever. */
         if (Exhausted && !strcmp(Kind, "unknown")) break;
-        /* Permanent malformed responses or generic 403s must not keep
-         * producing paid requests at every low-frequency wake forever. */
+        /* Do not repeat permanent protocol or permission failures indefinitely. */
         if (Observer && Observer->DeferRejected && Exhausted && !ExternalWait &&
-            !Reconnect && (RetryForbidden || !strcmp(Kind, "invalid_response") ||
-             !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
+            !Reconnect && (RetryForbidden || Invalid || !strcmp(Kind, "empty_response") ||
+             Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
              DeliveryObserved)) break;
         /* A failed draft can be regenerated without executing its tools. Keep
          * retrying it at the retained-run interval after short retries expire. */
         bool RetryResponse = Restartable && Retryable && !Interrupted &&
-            (!strcmp(Kind, "invalid_response") || !strcmp(Kind, "empty_response") ||
-             Error.eCode == XLLM_ERROR_OUTPUT_LIMIT);
+            (Invalid || !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT);
         bool Waiting = Retain && (Exhausted || ExternalWait);
         bool NeedsRouteChange = WaitRoute || (Exhausted && !Resource && !RenewAuthentication && !RetryForbidden &&
             !RetryResponse && !MdoModelsRetryable(&Error) && !WaitAllowance && !WaitAccount && !WaitReset);

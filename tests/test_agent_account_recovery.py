@@ -87,7 +87,18 @@ class RecoveryService(Service):
                 self.send_response(200)
                 self.send_header("Content-Type","text/event-stream")
                 self.send_header("Connection","close")
-                if cls.stream_failure=="eof":
+                if cls.stream_failure=="early":
+                    data=b": heartbeat\n\n"
+                elif cls.stream_failure=="empty":
+                    data=b"data: [DONE]\n\n"
+                elif cls.stream_failure=="thought":
+                    part["choices"][0].update(delta={"reasoning_content":"discarded draft"},finish_reason="stop")
+                    data=("data: "+json.dumps(part)+"\n\ndata: [DONE]\n\n").encode()
+                elif cls.stream_failure=="cut":
+                    data+=b'data: {"choices":['
+                elif cls.stream_failure=="overload":
+                    data=b'data: {"error":{"code":"server_error","message":"fixture"}}\n\n'
+                if cls.stream_failure not in ("stop","network"):
                     self.send_header("Content-Length",str(len(data)))
                 else:
                     self.send_header("Transfer-Encoding","chunked")
@@ -113,7 +124,7 @@ def main():
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
-    parser.add_argument("--stream-failure",choices=("network","eof","stop"))
+    parser.add_argument("--stream-failure",choices=("network","eof","stop","early","empty","thought","cut","overload"))
     parser.add_argument("--retries",type=int,default=10)
     args=parser.parse_args()
     if args.storage_cancel:args.storage_fault=True
@@ -199,7 +210,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             if args.stream_failure:
                 RecoveryService.advance.set()
                 def current():return call('GET','/runs/'+run['id'])
-                live=until(lambda:(r if (r:=current())['terminal'] or r['execution_state']=='waiting_network' else None))
+                stage='waiting_response' if args.stream_failure in ('empty','thought','cut') else 'waiting_network'
+                live=until(lambda:(r if (r:=current())['terminal'] or r['execution_state']==stage else None))
                 assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
                 stopping=args.stream_failure=='stop'
                 if stopping:call('DELETE','/runs/'+run['id'])
@@ -208,15 +220,16 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 events=session_events(port,'/api/v1'+path)
                 assert sum(e['kind']=='tool_done' for e in events)==1 and RecoveryService.tool_results==1
                 assert not any(e['kind']=='error' for e in events)
+                delivered=args.stream_failure not in ('early','empty','overload')
                 assert any(e['kind'] in ('model_text_delta','model_reasoning_delta') and
-                           e.get('text') in ('discarded draft','partial reply') for e in events)
-                waits=[e for e in events if e.get('model_wait_kind')=='waiting_network' and e.get('model_retry_after_ms')]
+                           e.get('text') in ('discarded draft','partial reply') for e in events)==delivered
+                waits=[e for e in events if e.get('model_wait_kind')==stage and e.get('model_retry_after_ms')]
                 failures=args.retries+(1 if stopping else 2)
                 assert [e['model_attempts'] for e in waits]==list(range(args.retries+1,failures+1))
                 assert all(e['model_retry_after_ms']>=150 for e in waits)
                 restarts=sum(e['kind']=='model_start' and e['text']=='stream_restart' for e in events)
-                assert restarts==failures-int(stopping),restarts
-                assert RecoveryService.calls==2+restarts
+                if delivered:assert restarts==failures-int(stopping),restarts
+                assert RecoveryService.calls==2+failures-int(stopping)
                 print('PASS',args.stream_failure,done['state'],'requests',RecoveryService.calls,'tool once, no manual resume')
                 return
             if args.request_quota:
