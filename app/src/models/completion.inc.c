@@ -606,7 +606,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         bool Regenerate = !strcmp(Kind, "empty_response") ||
             (Invalid && Request->bStream && (Delivered || Error.eCode == XLLM_ERROR_PARSE));
         bool Reconnect = Retain && Restartable && Retryable &&
-            (MdoModelsTransient(Kind) || Interrupted || Regenerate);
+            (MdoModelsTransient(Kind) || Interrupted || Regenerate || RetryForbidden);
         /* Only a known, undelivered rejection can be handed to a timer. */
         if (Deferred && !Reconnect && !ExternalWait && (!Retryable || Exhausted) &&
             (Error.iHttpStatus == 429 || (Error.iHttpStatus >= 500 &&
@@ -623,7 +623,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* Allow the bounded compatibility probe for an opaque provider
          * response, but never keep retrying an unclassified error forever. */
         if (Exhausted && !strcmp(Kind, "unknown")) break;
-        /* Do not repeat permanent protocol or permission failures indefinitely. */
+        /* Preserve the bounded fallback for non-restartable requests. */
         if (Observer && Observer->DeferRejected && Exhausted && !ExternalWait &&
             !Reconnect && (RetryForbidden || Invalid || !strcmp(Kind, "empty_response") ||
              Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||

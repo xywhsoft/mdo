@@ -82,7 +82,8 @@ void ServiceInit(XS_HostInfo* H){
  O.RestartableStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("output-zero");
  MdoModelRetryObserver Observer={Notify,NULL,true};O.RetryObserver=&Observer;
  bool Rejected=false;
- if(IsCase("retained-429")||IsCase("retained-503")){
+ if(IsCase("retained-429")||IsCase("retained-503")||IsCase("zero-403")||
+    IsCase("persistent-403")||IsCase("membership-403")){
   O.RestartableStream=true;Observer.DeferRejected=true;Observer.RejectedWithoutDelivery=&Rejected;
  }
  xllm_error E;xllm_client* Old=MdoModelClientCreate(Pinned,&O,NULL,&E);
