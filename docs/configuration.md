@@ -29,7 +29,7 @@ mdo 配置 schema v1 由一份内置基线、三份可选用户 patch 和一层�
 
 所有读取、预览和提交经过同一 schema v1 验证器。保存使用同目录临时文件、flush 和原子替换；已有文件在替换或恢复之前复制为 `.bak`。写入失败时继续使用已发布的内存配置，原文件保持不变。只读介质上的导入失败，不会把 ephemeral 配置伪装成已保存。
 
-普通 JSON 配置不能保存 `api_key`、token、password、client secret、private key 或 Authorization 等敏感值。模型凭据只能保存为 provider 的 `credential.secret_ref`，v1 接受 `env:`、`file:`、`keychain:` 和 `prompt:` 引用。secret resolver 在使用模型时解析引用，配置导入和导出始终只处理引用文本。
+普通 JSON 配置不能保存 `api_key`、token、password、client secret、private key 或 Authorization 等敏感值。模型 API Key 保存为供应商的 `credential.secret_ref`，独立请求头凭据保存为 `headers[].secret_ref`。运行时支持 `vault:`、`env:` 和 `file:`。模型 API Key 也接受 `keychain:` 和 `prompt:` 引用语法，实际解析需要相应平台支持。参见[模型请求头](model-settings.md#自定义-http-请求头)。secret resolver 在使用模型时解析引用，配置导入和导出始终只处理引用文本。
 
 联网搜索只由账号登录和 `settings.agent.web_search` 决定，使用账号服务
 `https://ai.xywhsoft.com/api/v1/search`。搜索平台和密钥由 xadmin 服务端管理。
