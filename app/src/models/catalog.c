@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "../../include/mdo/config.h"
+#include "../../include/mdo/model_headers.h"
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/models.h"
 #include "../../include/mdo/model_sampling.h"
@@ -27,6 +28,7 @@ typedef struct MdoProviderEntry {
     char* Endpoints[3];
     char* CredentialReference;
     char* DraftCredential;
+    xvalue* Http;
     xvalue* Proxy;
     uint32 TimeoutMilliseconds; /* Zero inherits the Agent request timeout. */
     MdoModelProtocolFlags Protocols;
@@ -56,6 +58,7 @@ typedef struct MdoModelEntry {
     double Temperature;
     xvalue* Proxy;
     xvalue* Policy;
+    xvalue* Headers;
     MdoModelProtocolFlags Protocols;
     MdoModelProtocol DefaultProtocol;
     xllm_capability_flags Capabilities;
@@ -259,6 +262,7 @@ static void MdoModelsProviderUnit(MdoProviderEntry* pProvider)
     xrtFree(pProvider->CredentialReference);
     MdoSecretRelease(&pProvider->DraftCredential);
     xrtValueRelease(pProvider->Proxy);
+    xrtValueRelease(pProvider->Http);
     memset(pProvider, 0, sizeof(*pProvider));
 }
 
@@ -275,6 +279,7 @@ static void MdoModelsModelUnit(MdoModelEntry* pModel)
     xrtFree(pModel->ReasoningEfforts);
     xrtFree(pModel->DefaultReasoningEffort);
     xrtValueRelease(pModel->Proxy);
+    xrtValueRelease(pModel->Headers);
     xrtValueRelease(pModel->Policy);
     memset(pModel, 0, sizeof(*pModel));
 }
@@ -386,6 +391,18 @@ static bool MdoModelsParseProvider(const xvalue* pValue,
          !MdoModelsUnsigned(xrtValueObjectGet(pValue,
             MdoModelsKey("timeout_ms")), &Timeout) ||
          Timeout == 0u || Timeout > UINT32_MAX ) return false;
+    if (!MdoHeaderConfigValid(pValue,false)) return false;
+    const char* HttpFields[]={"auth_mode","auth_header","headers"};
+    for (i=0; i<3; ++i) {
+        xvalue* Field=xrtValueObjectGet(pValue,MdoModelsKey(HttpFields[i]));
+        if (!Field) continue;
+        if (pProvider->Builtin) return false;
+        if (!pProvider->Http) pProvider->Http=xrtValueObject();
+        xvalue* Copy=xrtValueDeepClone(Field);
+        if (!pProvider->Http || !Copy || !xrtValueObjectSetTake(pProvider->Http,MdoModelsKey(HttpFields[i]),&Copy)) {
+            xrtValueRelease(Copy); return false;
+        }
+    }
     pProvider->TimeoutMilliseconds = (uint32)Timeout;
     pEndpoints = xrtValueObjectGet(pValue, MdoModelsKey("endpoints"));
     if ( xrtValueType(pEndpoints) != XVALUE_OBJECT ) return false;
@@ -573,6 +590,13 @@ static bool MdoModelsParseModel(const xvalue* pValue,
     const xvalue* Temperature=xrtValueObjectGet(pValue,MdoModelsKey("temperature"));
     pModel->HasTemperature=Temperature!=NULL;
     if(Temperature&&!MdoModelTemperatureRead(Temperature,&pModel->Temperature))return false;
+    if (!MdoHeaderConfigValid(pValue,true)) return false;
+    const xvalue* Headers=xrtValueObjectGet(pValue,MdoModelsKey("headers"));
+    if (Headers) {
+        if (pModel->Builtin || MdoModelsFindProvider(pCatalog,pModel->ProviderId)->Builtin) return false;
+        pModel->Headers=xrtValueDeepClone(Headers);
+        if (!pModel->Headers) return false;
+    }
     const xvalue* Proxy = xrtValueObjectGet(pValue, MdoModelsKey("proxy"));
     if (Proxy) {
         if (!MdoConfigModelProxyValid(Proxy, true)) return false;
@@ -1113,6 +1137,7 @@ static char* MdoModelsResolveCredential(const MdoProviderEntry* pProvider,
 }
 
 #include "proxy.inc.c"
+#include "headers.inc.c"
 
 static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
     const MdoModelClientOptions* pOptions, MdoModelClientInfo* pInfo,
@@ -1129,6 +1154,7 @@ static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
     char* Endpoint = NULL;
     char* Secret = NULL;
     char* ProxyPassword = NULL;
+    char* UserAgent = NULL;
     XS_SystemProxyInfo SystemProxy = {0};
     xx509store* CaStore = NULL;
     MdoConfigTransportSettings Transport;
@@ -1217,7 +1243,12 @@ static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
     static const char* const Paths[]={"/api/v1/ai/chat/completions","/api/v1/ai/responses","/api/v1/ai/messages"};
     Endpoint=Managed?xrtStrDup(Local.Endpoint):Online?MdoModelsOnlineJoin(g_MdoModelsOnline.Origin,Paths[EndpointIndex]):MdoModelsResolveEndpoint(pProvider->Endpoints[EndpointIndex],pError);
     if ( Endpoint == NULL ) goto done;
-    Secret=Managed?xrtStrDup(Local.Key):Online?xrtStrDup(Access):MdoModelsResolveCredential(pProvider,pError);
+    if (!Online && !Managed && (pProvider->Http || pModel->Headers)) {
+        MdoHeaderContext HeaderContext={.Protocol=MdoModelProtocolName(Protocol)};
+        UserAgent=MdoHeadersUA(pProvider->Http,pModel->Headers,&HeaderContext);
+        if (!UserAgent) { MdoModelsProfileError(pError,"invalid User-Agent template"); goto done; }
+        Secret=xrtStrDup(""); /* The per-request builder owns authentication. */
+    } else Secret=Managed?xrtStrDup(Local.Key):Online?xrtStrDup(Access):MdoModelsResolveCredential(pProvider,pError);
     if ( Secret == NULL ) goto done;
     memset(&Transport, 0, sizeof(Transport));
     Transport.Size = sizeof(Transport);
@@ -1255,7 +1286,7 @@ static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
      * passing a nonempty effort would request an undeclared capability. */
     Config.sReasoningEffort = ReasoningEffort && (!strcmp(ReasoningEffort, "default") ||
         (!(Profile.uCapabilities & XLLM_CAP_REASONING_CONTROL) && !strcmp(ReasoningEffort, "none"))) ? NULL : ReasoningEffort;
-    Config.sUserAgent = "mdo/" MDO_VERSION_TEXT;
+    Config.sUserAgent = UserAgent ? UserAgent : "mdo/" MDO_VERSION_TEXT;
     Config.uMaxOutputTokens = MaxOutputTokens;
     Config.uTimeoutMs = MdoModelsProviderTimeout(pProvider);
     Config.bVerifyPeer = pProvider->VerifyPeer;
@@ -1299,6 +1330,7 @@ done:
     xrtSecureZero(&Local,sizeof(Local));
     xrtSecureZero(&SystemProxy, sizeof(SystemProxy));
     xrtX509StoreFree(CaStore);
+    xrtFree(UserAgent);
     MdoSecretRelease(&ProxyPassword);
     MdoSecretRelease(&Secret);
     xrtFree(Endpoint);

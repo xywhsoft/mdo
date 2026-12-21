@@ -57,11 +57,13 @@ class Model(BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"
     calls=Counter()
     requests=[]
+    headers_seen=[]
     def log_message(self,*_):pass
     def handle(self):
         try:super().handle()
         except (BrokenPipeError,ConnectionResetError):pass
     def do_POST(self):
+        self.headers_seen.append(self.headers)
         body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         summary=body['messages'][0]['content'].startswith('Create a precise continuation summary')
         kind='summary' if summary else 'normal';self.calls[kind]+=1
@@ -92,10 +94,11 @@ class Model(BaseHTTPRequestHandler):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--packed',type=Path,required=True)
+    parser.add_argument('--headers', action='store_true', help='Exercise provider and model headers across recovery')
     parser.add_argument('--record',type=Path)
     parser.add_argument('--serve-ui',action='store_true',help='Keep the passing fixture open until its stop file is created')
     args=parser.parse_args()
-    Model.calls=Counter();Model.requests=[]
+    Model.calls=Counter();Model.requests=[];Model.headers_seen=[]
     server=ThreadingHTTPServer(('127.0.0.1',0),Model)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
@@ -121,6 +124,17 @@ def main():
                     protocols=['openai-chat-completions'],default_protocol='openai-chat-completions')
                 model['window'].update(context_tokens=16384,max_input_tokens=16384,max_output_tokens=1024,
                     output_reserve_tokens=1024,summary_tokens=1024)
+                if args.headers:
+                    provider.update(auth_mode='bearer',headers=[
+                        {'name':'x-opencode-session','scope':'inference','value':'ses_${session.id}'},
+                        {'name':'X-Request','value':'${request.id}'},
+                        {'name':'X-Profile','value':'provider'},
+                        {'name':'User-Agent','value':'${app.ua} qa'},
+                        {'name':'X-Removed','secret_ref':'env:MDO_UNUSED_HEADER_NEVER_READ'},
+                        {'name':'X-Discovery','value':'discovery','scope':'discovery'},
+                        {'name':'X-Other','value':'other','protocol':'anthropic-messages'}])
+                    model['headers']=[{'name':'x-profile','value':'${model.id}/${provider.id}/${protocol}'},
+                                      {'name':'x-removed','enabled':False}]
                 settings['providers'].append(provider);settings['items'].append(model);settings.pop('runtime_override',None)
                 call('PUT','/settings/models',{'schema_version':1,'patch':settings},{'If-Match':head['etag']})
                 session,_=call('POST','/sessions',{'project_id':'default','title':'Context recovery fixture',
@@ -161,6 +175,19 @@ def main():
                 summaries = [r for r in Model.requests if r['kind']=='summary']
                 assert len(summaries)>=4 and record['final_errors']==0,record
                 assert not summaries[1]['shorter_summary'] and summaries[2]['shorter_summary'], summaries
+                if args.headers:
+                    import re
+                    values=Model.headers_seen
+                    assert len(values)==len(Model.requests)
+                    assert all(h.get_all('Authorization')==['Bearer fixture-only'] for h in values)
+                    assert all(len(h.get_all('User-Agent',[]))==1 and h['User-Agent'].endswith(' qa') for h in values)
+                    assert all(h.get_all('x-profile')==[model['wire_model']+'/context-fixture/openai-chat-completions'] for h in values)
+                    assert all(not any(n in h for n in ['X-Removed','X-Discovery','X-Other']) for h in values)
+                    sessions={h['x-opencode-session'] for h in values}
+                    assert len(sessions)==1 and re.fullmatch('ses_[a-f0-9]{32}',sessions.pop())
+                    ids=[h['X-Request'] for h in values]
+                    assert all(re.fullmatch('[a-f0-9]{32}',i) for i in ids)
+                    assert len(set(ids))==len(ids)-1,ids  # one 429 transport retry
                 assert Model.calls['normal'] == 6, record
                 assert any(r['compactions'] for r in runs),record
                 assert sum(e['kind']=='compaction_rejected' for e in events)==1,record

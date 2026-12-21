@@ -38,6 +38,12 @@ static void MdoModelsRouteStamp(const MdoModelClientOptions* Options,
             Transport.Revision = 0;
             (void)xrtSha256Update(&Hash, &Transport, sizeof(Transport));
         }
+        const xvalue* Http[]={Provider->Http,Model->Headers};
+        for (size_t i=0; i<2; ++i) if (Http[i]) {
+            char* Json=xrtJsonStringify(Http[i],false,NULL);
+            if (Json) (void)xrtSha256Update(&Hash,Json,strlen(Json)+1u);
+            xrtFree(Json);
+        }
         if (Model->Policy) {
             char* Policy = xrtJsonStringify(Model->Policy, false, NULL);
             if (Policy) (void)xrtSha256Update(&Hash, Policy, strlen(Policy));

@@ -183,6 +183,7 @@ typedef struct MdoModelsConfiguredCall {
     xllm_client* Replacement;
     const MdoModelClientOptions* Options;
     bool Attempted;
+    char RequestId[33];
 } MdoModelsConfiguredCall;
 
 static xllm_result MdoModelsConfiguredAttempt(void* Data,xllm_client** Client,
@@ -199,16 +200,21 @@ static xllm_result MdoModelsConfiguredAttempt(void* Data,xllm_client** Client,
         *Client=Call->Replacement;
     }
     xllm_request Defaulted=*Request;MdoModelApplyRequestDefaults(Current?Current:Call->Pinned,Call->Options->ModelId,&Defaulted);
+    MdoModelHeaderSet Headers={0};
+    xllm_result Result=XLLM_RESULT_ERROR;
+    if (*Client && MdoHeadersPrepare(Current?Current:Call->Pinned,Call->Options,
+            Call->RequestId,&Defaulted,&Headers,Error))
+        Result=MdoModelsClientComplete(*Client,&Defaulted,Callbacks,Response,Error);
+    MdoHeadersRelease(&Headers);
     MdoModelCatalogRelease(Current);
-    if(!*Client)return XLLM_RESULT_ERROR;
-    return MdoModelsClientComplete(*Client,&Defaulted,Callbacks,Response,Error);
+    return Result;
 }
 
 xllm_result MdoModelConfiguredComplete(const MdoModelCatalog* Pinned,xllm_client* First,const MdoModelClientOptions* Options,
     const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Response,xllm_error* Error)
 {
     if(!Options)return XLLM_RESULT_ERROR;
-    MdoModelsConfiguredCall Call={Pinned,First,NULL,Options,false};
+    MdoModelsConfiguredCall Call={Pinned,First,NULL,Options,false,{0}};
     xllm_result Result=MdoModelsComplete(First,Request,Callbacks,Response,Error,
         Options->RestartableStream,MdoModelsConfiguredAttempt,&Call,Options->RetryObserver,Options,0);
     xllmClientDestroy(Call.Replacement);return Result;

@@ -1,7 +1,7 @@
 #include "../../include/mdo/time.h"
 /* Settings probes never persist drafts or follow redirects with credentials.
  * Discovery verifies the catalog endpoint; only Test makes a model request. */
-#include "../../include/mdo/http_url.h"
+#include "../../include/mdo/model_headers.h"
 #include "../../include/mdo/model_http_sdk.h"
 #include <ctype.h>
 #include "../../include/mdo/account.h"
@@ -102,7 +102,7 @@ static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, 
 {
     xvalue* Provider; xvalue* Endpoints; xvalue* Data = NULL; xvalue* Items = NULL; xvalue* Parsed = NULL; xvalue* List = NULL;
     xhttprequest* Request = NULL; xhttpclient* Client = NULL; xhttpresult* Result = NULL;
-    cstr Endpoint = NULL, Key = NULL, Ref = NULL; char Url[2056], Authorization[4104]; char* Secret = NULL;
+    cstr Endpoint = NULL, Key = NULL, Ref = NULL; char Url[2056]; char* Secret = NULL;
     cstr Code = "connection_failed", Message = "Could not connect; check the address, network, proxy and TLS settings";
     uint16 Reply = 502u, HttpStatus = 0u; bool Verify = true, Anthropic = false, Ok = false; size_t i;
     bool RefreshCatalog = true, CatalogOnly = false;
@@ -125,21 +125,26 @@ static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, 
             if (!xrtValueGetString(xrtValueArrayGet(Selected, n), &Id) || !Id.Size || Id.Size > 256 || memchr(Id.Data, 0, Id.Size))
                 return MdoApiReplyError(Context, 422u, "parameters_invalid", "Model IDs must contain 1 to 256 characters", NULL);
         }
+    }
+    if (!Protocol) Protocol = MdoApiModelText(Endpoints,"chat_completions",2048u) ? "openai-chat-completions" :
+        MdoApiModelText(Endpoints,"responses",2048u) ? "openai-responses" : "anthropic-messages";
+    if (!strcmp(Protocol,"anthropic-messages") || !strcmp(Protocol,"openai-responses") || !strcmp(Protocol,"openai-chat-completions")) {
         Anthropic = !strcmp(Protocol, "anthropic-messages");
         Endpoint = MdoApiModelText(Endpoints, Anthropic ? "anthropic_messages" : !strcmp(Protocol, "openai-responses") ? "responses" : "chat_completions", 2048u);
-    } else Endpoint = MdoApiModelText(Endpoints, "chat_completions", 2048u);
-    if (!Parameters && !Endpoint) Endpoint = MdoApiModelText(Endpoints, "responses", 2048u);
-    if (!Parameters && !Endpoint) { Endpoint = MdoApiModelText(Endpoints, "anthropic_messages", 2048u); Anthropic = true; }
+    }
     if (!Endpoint || !MdoHttpUrlValid(xrtStrView(Endpoint), true) || strchr(Endpoint, '?')) {
         Reply = 422u; Code = "endpoint_invalid"; Message = "Enter a full model API endpoint URL"; goto done;
     }
-    snprintf(Url, sizeof(Url), "%s", Endpoint);
-    const char* Suffix = Anthropic ? "/messages" : ((Parameters ? !strcmp(Protocol, "openai-chat-completions") : MdoApiModelText(Endpoints, "chat_completions", 2048u) != NULL) ? "/chat/completions" : "/responses");
+    if (!MdoHeaderConfigValid(Provider,false))
+        return MdoApiReplyError(Context,422u,"headers_invalid","Check HTTP headers, authentication and the model list origin",NULL);
+    cstr ModelsUrl = MdoHeaderText(Provider,"models_url");
+    snprintf(Url, sizeof(Url), "%s", ModelsUrl ? ModelsUrl : Endpoint);
+    const char* Suffix = Anthropic ? "/messages" : (!strcmp(Protocol,"openai-chat-completions") ? "/chat/completions" : "/responses");
     size_t Length = strlen(Url), Tail = strlen(Suffix);
-    if (Length <= Tail || strcmp(Url + Length - Tail, Suffix)) {
+    if (!ModelsUrl && (Length <= Tail || strcmp(Url + Length - Tail, Suffix))) {
         Reply = 422u; Code = "catalog_unsupported"; Message = "This custom endpoint has no discoverable model catalog; add model IDs manually"; goto done;
     }
-    strcpy(Url + Length - Tail, "/models");
+    if (!ModelsUrl) strcpy(Url + Length - Tail, "/models");
     if (Parameters && CatalogOnly) { Code = "not_exposed"; goto done; }
     (void)xrtValueGetBool(xrtValueObjectGet(Provider, XRT_STR_LITERAL("verify_peer")), &Verify);
     Key = MdoApiModelText(Body.Value, "key", 4096u);
@@ -167,11 +172,9 @@ static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, 
     }
     Request = xrtHttpRequestCreate(XRT_STR_LITERAL("GET"), xrtStrView(Url));
     if (!Client || !Request) goto done;
-    if (Key) {
-        snprintf(Authorization, sizeof(Authorization), "%s%s", Anthropic ? "" : "Bearer ", Key);
-        if (!xrtHttpRequestAddHeader(Request, xrtStrView(Anthropic ? "x-api-key" : "Authorization"), xrtStrView(Authorization))) goto done;
+    if (!MdoModelDiscoveryHeaders(Request,Provider,Protocol,Key)) {
+        Reply=422u; Code="headers_invalid"; Message="Check HTTP header templates, secret references and API key"; goto done;
     }
-    if (Anthropic && !xrtHttpRequestAddHeader(Request, XRT_STR_LITERAL("anthropic-version"), XRT_STR_LITERAL("2023-06-01"))) goto done;
     xhttpcalloptions Options; xrtHttpCallOptionsInit(&Options);
     Options.Cancel = Context->SendCancel;
     Options.ResponseBodyLimit = MDO_API_RESPONSE_MAX_BYTES; Options.Redirect = XHTTP_REDIRECT_MANUAL; Options.Retry.Mode = XHTTP_RETRY_DISABLED;
@@ -197,8 +200,7 @@ static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, 
         MdoApiValueSetBool(Data, "truncated", xrtValueCount(List) > 2048u);
     if (Ok) {
         xvalue* Records = xrtValueArray();
-        cstr RecordProtocol = Protocol ? Protocol : Anthropic ? "anthropic-messages" :
-            MdoApiModelText(Endpoints, "chat_completions", 2048u) ? "openai-chat-completions" : "openai-responses";
+        cstr RecordProtocol = Protocol;
         Ok = Records != NULL;
         for (i = 0u; Ok && i < xrtValueCount(List) && i < 2048u; ++i) {
             const xvalue* Row = xrtValueArrayGet(List, i); cstr Id = MdoApiModelText(Row, "id", 256u);
@@ -209,7 +211,7 @@ static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, 
         Ok = Ok && MdoApiValueSetTake(Data, "parameters", &Records); xrtValueRelease(Records);
     }
 done:
-    if (Parameters && Endpoint && strcmp(Code, "endpoint_invalid") && strcmp(Code, "key_invalid") &&
+    if (Parameters && Endpoint && strcmp(Code, "headers_invalid") && strcmp(Code, "endpoint_invalid") && strcmp(Code, "key_invalid") &&
         strcmp(Code, "credential_unavailable") && strcmp(Code, "authentication_failed")) {
         /* Capability metadata does not describe the recommended request budget. */
         bool Stale = false;
@@ -229,7 +231,7 @@ done:
         }
         Ok = Ok && MdoApiValueSetTake(Data, "items", &Items); xrtValueRelease(Registry);
     }
-    xrtSecureZero(Authorization, sizeof(Authorization));
+
     if (Key && Key != Secret) xrtSecureZero((void*)Key, strlen(Key));
     MdoSecretRelease(&Secret); xrtValueRelease(Parsed); xrtValueRelease(Items);
     xrtHttpResultDestroy(Result); xrtHttpRequestDestroy(Request); xrtHttpClientDestroy(Client);
@@ -295,6 +297,9 @@ static bool MdoApiModelProbeTrace(MdoApiContext* Context, MdoModelCatalog* Catal
 {
     uint64 Started = MdoMonotonicUs(); xllm_request Request; xllm_response* Response = NULL;
     MdoModelClientOptions Options; MdoModelClientOptionsInit(&Options);
+    char ProbeSession[33];
+    if (!MdoModelRequestId(ProbeSession)) return false;
+    Options.SessionId = ProbeSession;
     Options.ModelId = Id; Options.MaxOutputTokens = Output;
     bool Online = MdoModelIsOnline(Catalog, Id);
     xllm_client* Client = Online ? NULL : MdoModelClientCreate(Catalog, &Options, NULL, Error);
@@ -309,7 +314,7 @@ static bool MdoApiModelProbeTrace(MdoApiContext* Context, MdoModelCatalog* Catal
     if (Prepared && (Client || Online) && xllmRequestAddTextMessage(&Request, XLLM_ROLE_USER,
         Tools ? "Call only mdo_connection_probe exactly once with empty arguments {}. Do not call other tools or answer in text before this call." : "Reply briefly with OK."))
         Ok = (Online ? MdoModelOnlineComplete(Catalog, &Options, &Request, NULL, &Response, Error) :
-            MdoModelComplete(Client, &Request, NULL, &Response, Error)) == XLLM_RESULT_OK;
+            MdoModelPinnedComplete(Catalog, Client, &Options, &Request, NULL, &Response, Error)) == XLLM_RESULT_OK;
     Ok = Ok && (Tools ? MdoApiModelProbeToolReply(Response) : MdoApiModelProbeVisibleReply(Response));
     if (Ok && Tools) {
         Trace->FirstMs = (MdoMonotonicUs() - Started) / 1000u;
@@ -323,7 +328,7 @@ static bool MdoApiModelProbeTrace(MdoApiContext* Context, MdoModelCatalog* Catal
             xllmRequestSetToolChoice(&Request, XLLM_TOOL_CHOICE_AUTO, NULL);
         xllmMessageUnit(&Assistant); xllmResponseDestroy(Response); Response = NULL;
         if (Ok) Ok = (Online ? MdoModelOnlineComplete(Catalog, &Options, &Request, NULL, &Response, Error) :
-            MdoModelComplete(Client, &Request, NULL, &Response, Error)) == XLLM_RESULT_OK;
+            MdoModelPinnedComplete(Catalog, Client, &Options, &Request, NULL, &Response, Error)) == XLLM_RESULT_OK;
         Ok = Ok && MdoApiModelProbeVisibleReply(Response) && Response->iToolCallCount == 0u;
     }
     *Latency = (MdoMonotonicUs() - Started) / 1000u;

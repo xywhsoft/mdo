@@ -102,7 +102,15 @@ typedef struct MdoModelClientOptions {
     uint32 MaxOutputTokens;       /* zero selects the model request budget. */
     bool RestartableStream;       /* Agent drafts can be replaced on recovery. */
     const MdoModelRetryObserver* RetryObserver;
+    const char* ProjectId;
+    const char* SessionId;
+    uint64 ChildAgent;
 } MdoModelClientOptions;
+
+bool MdoModelRequestId(char Id[33]);
+bool MdoModelDiscoveryHeaders(xhttprequest*, const xvalue*, cstr Protocol, cstr Key);
+xllm_result MdoModelPinnedComplete(const MdoModelCatalog*,xllm_client*,const MdoModelClientOptions*,
+    const xllm_request*,const xllm_stream_callbacks*,xllm_response**,xllm_error*);
 
 /* Agent recovery reopens a configured client after a failed attempt so edited
  * credentials/endpoints can take effect without replaying its tool history.

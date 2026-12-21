@@ -2566,6 +2566,7 @@
   "modelProxy.modelHelp": "可跟随全局或供应商设置；独立配置会覆盖整组代理参数。",
   "modelProxy.providerHelp": "默认跟随全局。模型选择跟随供应商后，使用此处设置；直连可绕过全局代理。",
   "modelProxy.secretHelp": "代理密码使用 env:、file: 或 vault: 等引用，不填写密码明文。",
+  "model.error.profile_headers_invalid": "无法生成模型请求头，请检查供应商和模型的请求头模板、凭据引用及认证方式。",
   "model.error.profile_proxy_invalid": "代理配置无效，请检查模型、供应商或全局的代理设置。",
   "ui.application.localApplicationServiceUnavailable": "本机应用服务不可用",
   "ui.application.localApplicationServiceIsNotReady": "本机应用服务尚未就绪",

@@ -3,7 +3,7 @@
 
 #include "../../include/mdo/config.h"
 #include "../../include/mdo/model_sampling.h"
-#include "../../include/mdo/http_url.h"
+#include "../../include/mdo/model_headers.h"
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/secrets.h"
 
@@ -740,7 +740,7 @@ static bool MdoConfigProviderValidate(const xvalue* pProvider,
          (xrtValueType(pCredential) != XVALUE_OBJECT ||
           !MdoConfigSecretReferenceValid(xrtValueObjectGet(pCredential,
             MdoConfigKey("secret_ref")))) ) return false;
-    return MdoConfigModelProxyValid(xrtValueObjectGet(pProvider, MdoConfigKey("proxy")), false);
+    return MdoHeaderConfigValid(pProvider, false) && MdoConfigModelProxyValid(xrtValueObjectGet(pProvider, MdoConfigKey("proxy")), false);
 }
 
 static bool MdoConfigModelParametersValid(const xvalue* Parameters)
@@ -894,7 +894,7 @@ static bool MdoConfigModelItemValidate(const xvalue* pItem,
             !MdoConfigUnsigned(xrtValueObjectGet(Budget,MdoConfigKey("tokens")),&Tokens)||!Tokens||Tokens>MaxOutput||
             (MdoModelPolicyText(xrtValueObjectGet(pWindow,MdoConfigKey("mode")),"shared-context")&&Tokens>=Context))return false;
     }
-    return MdoConfigModelProxyValid(xrtValueObjectGet(pItem, MdoConfigKey("proxy")), true);
+    return MdoHeaderConfigValid(pItem, true) && MdoConfigModelProxyValid(xrtValueObjectGet(pItem, MdoConfigKey("proxy")), true);
 }
 
 static bool MdoConfigRetiredModel(const xvalue* Item, bool Provider);

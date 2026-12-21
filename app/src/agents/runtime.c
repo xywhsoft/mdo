@@ -598,6 +598,10 @@ static xllm_result MdoAgentsRouteComplete(MdoAgentOwner* Owner,
      * the owner drains rather than replacing/freeing it under this lock. */
     if ( Match->Client && Match->ClientTransportRevision != Transport.Revision ) Owned = true;
     MdoModelClientOptionsInit(&Options);
+    Options.ProjectId = Owner->ProductProject;
+    Options.SessionId = Owner->ProductSession;
+    const MdoAgentRouteRecovery* Recovery = Observer->UserData;
+    if (Observer->Delegate) Options.ChildAgent = Recovery->Progress.Identity.uAgentId;
     Options.ModelId = Match->ModelId;
     Options.Protocol = Match->Protocol;
     Options.ReasoningEffort = Match->ReasoningEffort;

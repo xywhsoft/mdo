@@ -2566,6 +2566,7 @@
   "modelProxy.modelHelp": "Follow global or supplier settings, or override the complete proxy configuration for this model.",
   "modelProxy.providerHelp": "Global settings are the default. Models selecting provider settings use this proxy. Direct connection bypasses the global proxy.",
   "modelProxy.secretHelp": "Use an env:, file: or vault: reference for the proxy password, not a plaintext password.",
+  "model.error.profile_headers_invalid": "Check the supplier and model HTTP header templates, credential references and authentication mode.",
   "model.error.profile_proxy_invalid": "The proxy configuration is invalid. Check the model, provider or global proxy settings.",
   "ui.application.localApplicationServiceUnavailable": "Local application service unavailable",
   "ui.application.localApplicationServiceIsNotReady": "Local application service is not ready",
