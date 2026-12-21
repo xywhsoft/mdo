@@ -48,7 +48,7 @@ static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 N,uin
   const char* Stage=IsCase("retained-429")?"waiting_rate_limit":"waiting_network";
   return WaitKind&&!strcmp(WaitKind,Stage)&&Delay>=MDO_RECOVERY_WAIT_MS&&N==++Waits+1u;
  }
- bool ResponseCase=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("output-zero");
+ bool ResponseCase=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("broken-json")||IsCase("output-zero");
  const char* Kind=ResponseCase?(IsCase("empty-zero")?"empty_response":IsCase("output-zero")?"output_limit":"invalid_response"):
      IsCase("transient-403")?"permission_denied":"authentication_failed";
  if(strcmp(MdoModelErrorKind(E),Kind))return false;
@@ -79,10 +79,10 @@ void ServiceInit(XS_HostInfo* H){
  MdoModelCatalog* Pinned=MdoModelCatalogSnapshot();
  MdoModelClientOptions O;MdoModelClientOptionsInit(&O);
  O.ModelId="fixture-model";O.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;O.MaxOutputTokens=64;
- O.RestartableStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("output-zero");
+ O.RestartableStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("broken-json")||IsCase("output-zero");
  MdoModelRetryObserver Observer={Notify,NULL,true};O.RetryObserver=&Observer;
  bool Rejected=false;
- if(IsCase("retained-429")||IsCase("retained-503")||IsCase("zero-403")||
+ if(O.RestartableStream||IsCase("retained-429")||IsCase("retained-503")||IsCase("zero-403")||
     IsCase("persistent-403")||IsCase("membership-403")){
   O.RestartableStream=true;Observer.DeferRejected=true;Observer.RejectedWithoutDelivery=&Rejected;
  }
@@ -122,7 +122,7 @@ class Service(BaseHTTPRequestHandler):
         status=self.server.status
         recover_after={'transient-403':2,'persistent-403':4,'zero-403':1,'retry-after-403':1,
                        'retained-429':2,'retained-503':2,
-                       'invalid-zero':1,'invalid-exhausted':4,'invalid-cancel':1,'empty-zero':1,'output-zero':1}
+                       'invalid-zero':1,'invalid-exhausted':4,'invalid-cancel':1,'empty-zero':1,'broken-json':1,'output-zero':1}
         if self.server.case in recover_after:
             fixed=len(self.server.calls)>recover_after[self.server.case]
         code='membership_required' if self.server.case == 'membership-403' else 'invalid_api_key'
@@ -139,6 +139,8 @@ class Service(BaseHTTPRequestHandler):
                 event={'choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'draft',
                     'function':{'name':'write','arguments':'{"content":"unfinished'}}]},'finish_reason':'length' if self.server.case=='output-zero' else 'tool_calls'}]}
                 payload=('data: '+json.dumps(event)+'\n\ndata: [DONE]\n\n').encode()
+        elif not fixed and self.server.case=='broken-json':
+            payload=b'{"choices":[{"message":'
         elif not fixed and self.server.case=='empty-zero':
             payload=json.dumps({'id':'fixture','model':'fixture-model','choices':[{'index':0,'message':{'role':'assistant','content':''},'finish_reason':'stop'}]}).encode()
         else:
@@ -176,6 +178,7 @@ def main():
                 ('invalid-exhausted', 200, 2, 2, 2, [False, False, False, False, False]),
                 ('invalid-cancel', 200, 0, 0, 1, [False]),
                 ('empty-zero', 200, 0, 0, 1, [False, False]),
+                ('broken-json', 200, 0, 0, 1, [False, False]),
                 ('output-zero', 200, 0, 0, 1, [False, False]),
             ):
                 server.case,server.status,server.calls=case,status,[]

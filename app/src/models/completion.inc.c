@@ -488,9 +488,12 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* Preserve reported usage even if this reply is about to be rejected. */
         if (Observer && Observer->EndAttempt)
             Observer->EndAttempt(Observer->UserData,*Response,&Error);
+        /* Preserve filtered replies and the summary-specific shrink path.
+         * A reasoning-only LENGTH reply has no text for the user to resume. */
         if (Result == XLLM_RESULT_OK && Restartable &&
             !(Observer && Observer->BeginAttempt && *Response &&
-              ((*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER || (*Response)->eFinish==XLLM_FINISH_LENGTH)) &&
+              ((*Response)->eFinish == XLLM_FINISH_CONTENT_FILTER ||
+               (!Callbacks && (*Response)->eFinish == XLLM_FINISH_LENGTH))) &&
             !MdoModelsUsableResponse(*Response)) {
             xllmErrorInit(&Error);
             Error.eCode = XLLM_ERROR_PROTOCOL;
@@ -586,22 +589,25 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         bool ExternalWait=(WaitAccount||WaitAllowance||WaitRoute||WaitReset)&&Retain&&
             !*Response&&!xrtAtomic32Load(&Guard.Stopped,XMEMORY_ACQUIRE)&&
             (Restartable||(!Error.tDiagnostics.bModelDataDelivered&&!xrtAtomic32Load(&Guard.Delivered,XMEMORY_ACQUIRE)));
-        Retryable = (Resource&&!*Response&&!xrtAtomic32Load(&Guard.Stopped,XMEMORY_ACQUIRE)&&
-            (Restartable||!xrtAtomic32Load(&Guard.Delivered,XMEMORY_ACQUIRE))) || RenewAuthentication || RetryForbidden || ((MdoModelsRetryable(&Error) || (Restartable &&
-            (!strcmp(MdoModelErrorKind(&Error), "invalid_response") ||
-             !strcmp(MdoModelErrorKind(&Error), "empty_response") ||
-             Error.eCode == XLLM_ERROR_OUTPUT_LIMIT))) &&
-            !*Response && (Restartable ||
-            (!Error.tDiagnostics.bModelDataDelivered &&
-             !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) &&
-            !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
+        bool Invalid = !strcmp(Kind, "invalid_response");
+        bool Empty = !strcmp(Kind, "empty_response");
+        /* xllm reports OUTPUT_LIMIT only for unfinished tool generations.
+         * No tool from that draft has executed. Visible truncated prose
+         * follows the distinct continue_text path. */
+        bool RepairDraft = Empty || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT;
+        bool DraftError = Invalid || RepairDraft;
+        bool CanRetry = !*Response && !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE);
+        Retryable = RenewAuthentication || RetryForbidden || (CanRetry &&
+            ((Resource && (Restartable || !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) ||
+             (MdoModelsRetryable(&Error) && (Restartable || !Delivered)) ||
+             (Restartable && DraftError)));
         /* An earlier draft blocks whole-turn replay, not safe recovery of
          * the current request. Failures can change between attempts, e.g.
          * a broken stream followed by memory pressure or token renewal. */
-        bool Invalid = !strcmp(Kind, "invalid_response");
         bool Interrupted = Invalid && Error.eCode == XLLM_ERROR_INCOMPLETE_RESPONSE;
-        bool Regenerate = !strcmp(Kind, "empty_response") ||
-            (Invalid && Request->bStream && (Delivered || Error.eCode == XLLM_ERROR_PARSE));
+        bool ParseFailure = Error.eCode == XLLM_ERROR_PARSE &&
+            (!Error.iHttpStatus || (Error.iHttpStatus >= 200 && Error.iHttpStatus < 300));
+        bool Regenerate = RepairDraft || (Invalid && (ParseFailure || (Request->bStream && Delivered)));
         bool Reconnect = Retain && Restartable && Retryable &&
             (MdoModelsTransient(Kind) || Interrupted || Regenerate ||
              RetryForbidden || Resource || RenewAuthentication);
@@ -621,22 +627,18 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* Allow the bounded compatibility probe for an opaque provider
          * response, but never keep retrying an unclassified error forever. */
         if (Exhausted && !Resource && !strcmp(Kind, "unknown")) break;
-        /* Preserve the bounded fallback for non-restartable requests. */
+        /* Keep ambiguous protocol errors and non-restartable requests bounded. */
         if (Observer && Observer->DeferRejected && Exhausted && !ExternalWait &&
-            !Reconnect && (RetryForbidden || Invalid || !strcmp(Kind, "empty_response") ||
-             Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
-             DeliveryObserved)) break;
+            !Reconnect && (RetryForbidden || DraftError || DeliveryObserved)) break;
         /* A failed draft can be regenerated without executing its tools. Keep
          * retrying it at the retained-run interval after short retries expire. */
-        bool RetryResponse = Restartable && Retryable && !Interrupted &&
-            (Invalid || !strcmp(Kind, "empty_response") || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT);
+        bool RetryResponse = Restartable && Retryable && !Interrupted && DraftError;
         bool Waiting = Retain && (Exhausted || ExternalWait);
         bool NeedsRouteChange = WaitRoute || (Exhausted && !Resource && !RenewAuthentication && !RetryForbidden &&
             !RetryResponse && !MdoModelsRetryable(&Error) && !WaitAllowance && !WaitAccount && !WaitReset);
         if (NeedsRouteChange && !Route) Waiting = false;
         if(Exhausted&&!Waiting)break;
-        if ((Error.eCode == XLLM_ERROR_OUTPUT_LIMIT ||
-             MdoModelsCode(&Error, "empty_response"))) {
+        if (RepairDraft) {
             /* Add one ephemeral instruction to a borrowed message overlay.
              * Keep the user's token limit and persisted history unchanged;
              * the failed draft has never committed or dispatched tools. */
@@ -652,8 +654,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             if (Request->iMessageCount) memcpy(RepairMessages, Request->pMessages,
                 Request->iMessageCount * sizeof(*RepairMessages));
             RepairMessages[Request->iMessageCount].eRole = XLLM_ROLE_SYSTEM;
-            RepairMessages[Request->iMessageCount].sContent =
-                MdoModelsCode(&Error, "empty_response") ?
+            RepairMessages[Request->iMessageCount].sContent = Empty ?
                 "The previous generation returned only reasoning or no usable reply. "
                 "None of its draft tool calls executed. Continue from the existing "
                 "tool results. Keep reasoning brief and return either a visible "

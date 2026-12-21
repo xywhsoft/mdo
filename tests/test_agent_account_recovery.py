@@ -92,8 +92,15 @@ class RecoveryService(Service):
                     data=b": heartbeat\n\n"
                 elif cls.stream_failure=="empty":
                     data=b"data: [DONE]\n\n"
-                elif cls.stream_failure=="thought":
-                    part["choices"][0].update(delta={"reasoning_content":"discarded draft"},finish_reason="stop")
+                elif cls.stream_failure in ("thought","thought-length"):
+                    part["choices"][0].update(delta={"reasoning_content":"discarded draft"},
+                                              finish_reason="length" if cls.stream_failure=="thought-length" else "stop")
+                    data=("data: "+json.dumps(part)+"\n\ndata: [DONE]\n\n").encode()
+                elif cls.stream_failure in ("output","malformed"):
+                    step={"index":0,"id":"unfinished","type":"function",
+                          "function":{"name":"write","arguments":'{"content":"unfinished'}}
+                    reason="length" if cls.stream_failure=="output" else "tool_calls"
+                    part["choices"][0].update(delta={"tool_calls":[step]},finish_reason=reason)
                     data=("data: "+json.dumps(part)+"\n\ndata: [DONE]\n\n").encode()
                 elif cls.stream_failure=="cut":
                     data+=b'data: {"choices":['
@@ -126,7 +133,7 @@ def main():
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
-    parser.add_argument("--stream-failure",choices=("network","eof","stop","early","empty","thought","cut","overload"))
+    parser.add_argument("--stream-failure",choices=("network","eof","stop","early","empty","thought","thought-length","cut","overload","output","malformed"))
     parser.add_argument("--retries",type=int,default=10)
     args=parser.parse_args()
     if args.storage_cancel:args.storage_fault=True
@@ -243,7 +250,7 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             if args.stream_failure:
                 RecoveryService.advance.set()
                 def current():return call('GET','/runs/'+run['id'])
-                stage='waiting_response' if args.stream_failure in ('empty','thought','cut') else 'waiting_network'
+                stage='waiting_response' if args.stream_failure in ('empty','thought','thought-length','cut','output','malformed') else 'waiting_network'
                 live=until(lambda:(r if (r:=current())['terminal'] or r['execution_state']==stage else None))
                 assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
                 stopping=args.stream_failure=='stop'
@@ -253,7 +260,7 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 events=session_events(port,'/api/v1'+path)
                 assert sum(e['kind']=='tool_done' for e in events)==1 and RecoveryService.tool_results==1
                 assert not any(e['kind']=='error' for e in events)
-                delivered=args.stream_failure not in ('early','empty','overload')
+                delivered=args.stream_failure not in ('early','empty','overload','output','malformed')
                 assert any(e['kind'] in ('model_text_delta','model_reasoning_delta') and
                            e.get('text') in ('discarded draft','partial reply') for e in events)==delivered
                 waits=[e for e in events if e.get('model_wait_kind')==stage and e.get('model_retry_after_ms')]
