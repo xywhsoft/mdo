@@ -20,18 +20,40 @@
     assert(!advanced().open&&connectionFields().every(field=>field?.checkVisibility()&&!advanced().contains(field)),
       'Custom supplier name and service address are visible with advanced settings collapsed');
     assert(advanced().querySelector('[name="credential-ref"]'),'Custom supplier credential reference stays in advanced settings');
+    advanced().open=true;
+    const editor=()=>document.querySelector('.model-http-headers');
+    editor().open=true;
+    const importBox=editor().querySelector('details');importBox.open=true;
+    importBox.querySelector('textarea').value='X-Tenant: custom-fixture';
+    click('添加到列表');
+    assert(editor().querySelector('pre').textContent.includes('X-Tenant: custom-fixture'),'Bulk headers appear in the preview');
+    click('添加请求头');const last=editor().querySelector('.model-header-row:last-child');
+    const field=last.querySelector('input[type=text]');field.value='Host';field.dispatchEvent(new Event('input',{bubbles:true}));
+    assert(!field.checkValidity(),'Transport fields are rejected before submission');
+    last.querySelector('button').click();layout();
     input('connection-name','Custom fixture');input('base-url',globalThis.__qaSupplier+'/v1');input('api-key','browser-fixture-only');
     click('下一步');click('上一步');
     assert(connectionFields().map(field=>field?.value).join('|')==='Custom fixture|'+globalThis.__qaSupplier+'/v1',
       'Custom supplier name and address survive wizard navigation');
+    assert(editor().querySelector('pre').textContent.includes('custom-fixture'),'Supplier headers survive wizard navigation');
     click('取消');
     await until(()=>button('添加供应商')?.disabled===false,'supplier settings reloaded after cancel');
+    click('添加供应商');await until(()=>button('OpenCode'),'OpenCode preset');click('OpenCode');
+    const variant=()=>document.querySelector('[name="service-variant"]');
+    assert(variant().value==='go' && editor().querySelector('pre').textContent.includes('x-opencode-session: ses_'),'Go is the default product and sets a session header');
+    input('api-key','browser-fixture-only');
+    assert(!editor().querySelector('pre').textContent.includes('browser-fixture-only'),'Header preview omits API key');
+    variant().value='api';variant().dispatchEvent(new Event('change',{bubbles:true}));
+    assert(editor().querySelector('input[type=url]').value==='https://opencode.ai/inference/v1/models','Plan switch changes model discovery URL');
+    click('取消');await until(()=>button('添加供应商')?.disabled===false,'reload after Go');
     click('添加供应商');await until(()=>button('Fixture'),'supplier catalog');click('Fixture');
     assert(!advanced().open&&connectionFields().every(field=>field&&advanced().contains(field)),
       'Preset supplier name and service address stay in collapsed advanced settings');
     const groups=[...document.querySelectorAll('.model-proxy-inline h4')].map(n=>n.textContent);
     assert(groups[0].includes('供应商')&&groups[1].includes('新模型'),'Supplier and model proxy settings share one advanced group in order');
     assert(document.querySelector('[name="model_proxy_kind"]').value==='provider','New models inherit supplier proxy');
+    advanced().open=true;editor().open=true;
+    editor().querySelector('textarea').value='{"X-Team":"qa-fixture"}';click('添加到列表');
     input('api-key','browser-fixture-only');click('下一步');
     assert(document.querySelector('[role="tab"][aria-selected="true"]').textContent==='手动填写'&&document.querySelector('textarea'),'Manual input is selected by default');
     assert((await(await fetch(globalThis.__qaSupplier+'/stats')).json()).models===0,'Entering source step makes no model-list request');
@@ -67,6 +89,7 @@
     const makeDefault=document.querySelector('[name="make-default"]');makeDefault.checked=true;makeDefault.dispatchEvent(new Event('change',{bubbles:true}));
     click('添加并验证（2）');await until(()=>button('添加并验证（1）'),'partial validation failure');
     let saved=await current();
+    assert(saved.providers.find(p=>p.id==='fixture').headers[0].value==='qa-fixture','Wizard saves supplier header templates');
     assert(saved.items.some(n=>n.wire_model==='alpha')&&!saved.items.some(n=>n.wire_model==='beta'),'Only successful model committed');
     assert(document.querySelectorAll('[name="selected-model"]').length===1&&document.querySelector('[name="selected-model"]').value==='beta','Retry page retains only failed model');
     assert(Boolean(document.querySelector('.resource-error')?.textContent),'Failed model displays its error');
@@ -90,9 +113,14 @@
     await until(()=>document.querySelector('[name="output_budget_mode"]'),'advanced budget controls');
     assert(!document.querySelector('input[name="capability"][value="media-input"]'),'Image support has one control instead of two independent checkboxes');
     const image=document.querySelector('input[name="attachment"][value="image"]');image.checked=true;image.dispatchEvent(new Event('change',{bubbles:true}));
+    editor().open=true;editor().querySelector('textarea').value='x-team: override';click('添加到列表');
+    const toggle=editor().querySelector('input[type=checkbox]');toggle.click();
+    assert(!editor().querySelector('pre').textContent.toLowerCase().includes('x-team:'),'A disabled model header removes the inherited value');
+    toggle.click();assert(editor().querySelector('pre').textContent.includes('x-team: override'),'Model preview includes one override');
     input('output_budget_tokens','4096');click('保存');
     await until(async()=>{const c=await current();return c.items.find(m=>m.id===alphaId).output_budget?.tokens===4096;},'advanced settings saved');
     saved=await current();let alpha=saved.items.find(m=>m.id===alphaId);
+    assert(alpha.headers[0].name==='x-team' && alpha.headers[0].value==='override','Advanced model overrides persist');
     assert(alpha.capabilities.includes('media-input')&&alpha.attachments.includes('image'),'Image selection persists native capability and attachment together');
     assert(alpha.output_budget.mode==='custom'&&alpha.window.max_output_tokens===16000,'A custom request budget does not overwrite model capacity');
     await until(()=>document.querySelector('[name="attachment"]')&&!document.querySelector('form[aria-busy="true"]'),'saved form restored');

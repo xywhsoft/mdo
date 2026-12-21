@@ -9,6 +9,7 @@ import { providerPresets, presetVariant, presetProvider } from "./provider-prese
 import { normalizeMedia, outputLimit, outputPolicy } from "./model-policy.js";
 import { recommendedOutputBudget } from "./model-parameters.js";
 import { sameModelConfig } from "./model-config-state.js";
+import { createModelHeadersEditor } from "./model-headers.js";
 import { createModelProxyEditor } from "./model-proxy-editor.js";
 
 const protocols = [
@@ -207,6 +208,7 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
   let editVersion = 0;
   const rebaseForm = new WeakMap();
   const proxyEditors = new WeakMap();
+  const headerEditors = new WeakMap();
 
   function updateBusyState() {
     if (reading || writing) container.setAttribute("aria-busy", "true");
@@ -415,6 +417,8 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
     proxyEditors.set(form, proxy); form.append(proxy.element);
     const preset = providerPresets.find((entry) => entry.id === item.template_id);
     const variant = presetVariant(item.template_id, item.template_variant);
+    const headers = createModelHeadersEditor(item,{defaults:preset && variant?.base ? presetProvider(preset,variant) : {}});
+    headerEditors.set(form,headers); form.append(headers.element);
     if (preset && variant?.base) {
       const reset = copy("button", "modelSetup.restoreTemplate", uiText("modelSetup.restoreTemplate", {}, "恢复模板连接参数"), {},
         { className: "secondary-button", attrs: { type: "button" } });
@@ -422,6 +426,7 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
         const defaults = presetProvider(preset, variant);
         for (const name of ["chat_completions", "responses", "anthropic_messages"])
           form.elements[name].value = defaults.endpoints[name] || "";
+        headers.reset(defaults);
         form.elements.verify_peer.checked = true;
         form.elements.timeout_ms.value = defaults.timeout_ms;
         form.dispatchEvent(new Event("input", { bubbles: true }));
@@ -492,6 +497,10 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
     const proxy = createModelProxyEditor(item.proxy, { allowProvider: true });
     proxyEditors.set(form, proxy); form.append(proxy.element);
     const providerSelect = form.elements.provider;
+    const headers = createModelHeadersEditor(item,{model:true,
+      provider:()=>config.providers.find(entry=>entry.id===providerSelect.value)});
+    headerEditors.set(form,headers); form.append(headers.element);
+    providerSelect.addEventListener("change",headers.refresh);
     const defaultProtocol = form.elements.default_protocol;
     const syncProtocols = () => {
       const provider = config.providers.find((entry) => entry.id === providerSelect.value);
@@ -527,7 +536,7 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
     return { ...old, id: String(data.get("id") || "").trim(),
       name: String(data.get("name") || "").trim(), endpoints,
       credential: secret ? { secret_ref: secret } : undefined,
-      proxy: proxyEditors.get(form).read(),
+      proxy: proxyEditors.get(form).read(), ...headerEditors.get(form).read(),
       timeout_ms: Number(data.get("timeout_ms")),
       verify_peer: data.has("verify_peer") };
   }
@@ -541,7 +550,7 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
       name: String(data.get("name") || "").trim(),
       output_budget:{mode:data.get("output_budget_mode"),tokens:Number(data.get("output_budget_tokens"))},
       provider: data.get("provider"), wire_model: String(data.get("wire_model") || "").trim(),
-      proxy: proxyEditors.get(form).read(),
+      proxy: proxyEditors.get(form).read(), ...headerEditors.get(form).read(),
       protocols: selected(form, "protocol"), default_protocol: data.get("default_protocol"),
       capabilities: selected(form, "capability"), window,
       reasoning_efforts: selected(form, "effort"),
@@ -651,7 +660,7 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
         config.providers[0]) : providerDefault()));
     const form = element("form", { className: "model-config-form" });
     form.addEventListener("invalid", (event) => {
-      const details = event.target.closest("details"); if (details) details.open = true;
+      for (let node=event.target; node; node=node.parentElement) if (node.tagName==="DETAILS") node.open=true;
     }, true);
     if (kind === "model") renderModel(form, item);
     else renderProvider(form, item);

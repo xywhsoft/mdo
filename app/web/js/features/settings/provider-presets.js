@@ -68,7 +68,8 @@ export function presetProvider(preset, selected, entries = [], base = selected.b
     Object.assign(profile, { models_url: root + "/v1/models", auth_mode: "bearer",
       headers: [{ name: "x-opencode-session", value: "ses_${session.id}", scope: "inference" }] });
   }
-  return { ...profile, id: uniqueId(preset.id, entries), name: canonicalCatalogText(preset, "name"), builtin: false,
+  return { ...profile, id: uniqueId(preset.id, entries), name: preset.id === "opencode"
+    ? (selected.id === "go" ? "OpenCode Go" : "OpenCode API") : canonicalCatalogText(preset, "name"), builtin: false,
     editable: true, removable: true, verify_peer: true, timeout_ms: preset.id === "opencode" ? 600000 : 120000,
     template_id: preset.id, template_variant: selected.id, endpoints };
 }

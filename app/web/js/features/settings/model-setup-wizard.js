@@ -2,6 +2,7 @@ import { describeProbe } from "./model-verification.js";
 import { element, clear, errorMessage } from "../../utils/dom.js";
 import { t, subscribeLocale } from "../../i18n.js";
 import { api } from "../../api/client.js";
+import { createModelHeadersEditor } from "./model-headers.js";
 import { createModelProxyEditor } from "./model-proxy-editor.js";
 import { presetProvider, presetModel, suggestedModels } from "./provider-presets.js";
 import { parameterDraft, parameterIssues, applyParameters, createParameterEditor } from "./model-parameters.js";
@@ -37,6 +38,7 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
       if(!Object.keys(value.record.fields).length)records.delete(id);
     }
   }
+  const needsKey=()=>!preset.local&&!["custom","none"].includes(connection.auth_mode)&&!ref.trim();
   function endpoint() {
     const value=clone(connection);
     if(!existing&&ref.trim())value.credential={secret_ref:ref.trim()};
@@ -124,7 +126,7 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
   }
   function installed(model,shouldVerify=true) {
     const found=current.items.find(item=>item.id===model.id);
-    return found&&["provider","wire_model","default_protocol","default_reasoning_effort","temperature","window","proxy","capabilities","reasoning_efforts","attachments"]
+    return found&&["provider","wire_model","default_protocol","default_reasoning_effort","temperature","window","proxy","headers","capabilities","reasoning_efforts","attachments"]
       .every(key=>JSON.stringify(found[key])===JSON.stringify(model[key]))&&(!shouldVerify||current.verification?.[model.id]?.verified===true);
   }
   async function verify(shouldVerify=true) {
@@ -194,11 +196,18 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
       connectionFields.append(input(text("supplierName","供应商名称"),"connection-name",connection.name,value=>{connection.name=value;}));
       if (preset.id==="opencode") connectionFields.append(element("code",{text:choice.base}));
       else connectionFields.append(input(text("baseUrl","服务地址（含 /v1）"),"base-url",choice.base,value=>{
-        choice={...choice,base:value};const previous=connection;connection={...presetProvider(preset,choice,[],value),id:previous.id,name:previous.name,proxy:previous.proxy};invalidate();records.clear();
+        choice={...choice,base:value};const previous=connection;connection={...previous,endpoints:presetProvider(preset,choice,[],value).endpoints};invalidate();records.clear();
       },{type:"url",required:true}));
-      body.append(input("API Key","api-key",key,value=>{key=value;invalidate();},{type:"password",required:!preset.local&&!ref.trim()}));
+      body.append(input("API Key","api-key",key,value=>{key=value;invalidate();},{type:"password",required:needsKey()}));
       if(preset.keyUrl)body.append(element("a",{text:t("modelSetup.getKey",{},"获取 API Key"),attrs:{href:preset.keyUrl,target:"_blank",rel:"noopener noreferrer"}}));
-      advanced.append(input(t("modelSetup.credentialReference",{},"凭据引用（可代替 Key）"),"credential-ref",ref,value=>{ref=value;invalidate();const field=root.querySelector('input[name="api-key"]');if(field)field.required=!preset.local&&!ref.trim();}));
+      advanced.append(input(t("modelSetup.credentialReference",{},"凭据引用（可代替 Key）"),"credential-ref",ref,value=>{ref=value;invalidate();const field=root.querySelector('input[name="api-key"]');if(field)field.required=needsKey();}));
+    }
+    if (!existing) {
+      const headers=createModelHeadersEditor(connection,{defaults:presetProvider(preset,choice),onChange:settings=>{
+        Object.assign(connection,settings);invalidate();
+        const field=root.querySelector('input[name="api-key"]');if(field)field.required=needsKey();
+      }});
+      advanced.append(headers.element);
     }
     const proxy=createModelProxyEditor(connection.proxy,{collapsible:false,titleKey:"modelProxy.providerTitle",namePrefix:"provider_proxy_",onChange:value=>{connection.proxy=value;invalidate();}});
     if(existing)for(const node of proxy.element.querySelectorAll("input, select"))node.disabled=true;
@@ -270,7 +279,7 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
   async function next() {
     if(stage===1){
       const form=root.querySelector("form");if(!form.reportValidity())return;
-      if(!existing&&!preset.local&&!key.trim()&&!ref.trim()){notice=text("keyRequired","请填写 API Key 或凭据引用。");render();return;}
+      if(!existing&&needsKey()&&!key.trim()){notice=text("keyRequired","请填写 API Key 或凭据引用。");render();return;}
       stage=2;notice="";render();if(mode==="auto"&&!discovered)await discover();
     }else if(stage===2){
       if(!sourceReady())return;
@@ -288,7 +297,7 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
     root.append(element("h3",{text:connection.name}));
     if(notice)root.append(element("p",{className:"model-wizard-notice",text:notice,attrs:{role:"status"}}));
     const form=element("form",{className:"supplier-setup-form"});form.onsubmit=event=>{event.preventDefault();if(stage<3)void next();else if(stage===3&&canVerify())void verify();};
-    form.addEventListener("invalid",event=>{const group=event.target.closest("details");if(group)group.open=true;},true);
+    form.addEventListener("invalid",event=>{for(let node=event.target; node; node=node.parentElement)if(node.tagName==="DETAILS")node.open=true;},true);
     if(stage===1)connectionPage(form);else if(stage===2)sourcePage(form);else if(stage===3)parametersPage(form);
     else form.append(element("p",{className:"model-wizard-progress",text:progress||text("preparing","正在准备验证…"),attrs:{role:"status"}}));
     clear(actions);
