@@ -11,6 +11,7 @@ PROBE=r'''
 #define MDO_MODEL_RETRY_BASE_MS 1u
 #define MDO_MODEL_RETRY_MAX_MS 2u
 #define MDO_RECOVERY_WAIT_MS 200u
+#define MDO_RECOVERY_RESOURCE_BASE_MS 15u
 #include "src/storage/home.c"
 #include "src/config/config.c"
 #include "src/security/secrets.c"
@@ -30,6 +31,14 @@ static xllm_result Attempt(void* D,xllm_client** C,const xllm_request* R,
  const xllm_stream_callbacks* CB,xllm_response** Out,xllm_error* E){
  (void)D;(void)C;(void)R;(void)CB;(void)Out;++Calls;xllmErrorInit(E);
  if(Mode){
+  if(Mode>=11){
+   static xllm_response Reply;E->tDiagnostics.uAttemptCount=1u;
+   if(Calls==1){E->eCode=XLLM_ERROR_NETWORK;E->tDiagnostics.bModelDataDelivered=true;}
+   else if(Calls==2&&Mode==11)E->eCode=XLLM_ERROR_OUT_OF_MEMORY;
+   else if(Calls==2&&Mode==12){E->eCode=XLLM_ERROR_AUTH;strcpy(E->sProviderCode,"login_required");}
+   else{Reply.sContent="recovered";*Out=&Reply;return XLLM_RESULT_OK;}
+   return XLLM_RESULT_ERROR;
+  }
   if(Mode<4&&Calls==2)return XLLM_RESULT_OK;
   if(Mode==5){E->eCode=XLLM_ERROR_AUTH;E->iHttpStatus=401;E->tDiagnostics.uAttemptCount=1;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"login_required");}
   else if(Mode==4){E->eCode=XLLM_ERROR_PROTOCOL;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"empty_response");}
@@ -50,6 +59,14 @@ static xllm_result Attempt(void* D,xllm_client** C,const xllm_request* R,
 }
 static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 Next,uint32 Delay){
  (void)D;(void)Next;(void)E;
+ if(Mode>=11){
+  if(Delay){
+   cstr Expected=Calls==1?"waiting_network":Mode==11?"waiting_resource":"waiting_account";
+   if(!WaitKind||strcmp(WaitKind,Expected))return false;
+   ++Waiting;
+  }
+  return true;
+ }
  if(Mode&&Delay&&WaitKind&&(!strcmp(WaitKind,"waiting_allowance")||!strcmp(WaitKind,"waiting_account"))){
   ++Changes;
   if(Mode==2)++Balance;
@@ -130,6 +147,13 @@ void ServiceInit(XS_HostInfo* H){
  Mode=7;Calls=0;R.pCancel=NULL;
  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,NULL,1);
  Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==1;
+ Observer.DeferRejected=true;
+ for(Mode=11;Mode<=12;Mode++){
+  Calls=Waiting=0;R.uDeadline=MdoDeadlineAfterUs(2000000u);
+  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,true,Attempt,NULL,&Observer,NULL,1);
+  printf("mixed_case=%u result=%d calls=%u waits=%u\n",Mode,Result,Calls,Waiting);
+  Ok=Ok&&Result==XLLM_RESULT_OK&&Calls==3&&Waiting==2;
+ }
  xllmRequestUnit(&R);MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
  printf("policy_passed=%d\nprobe_done=1\n",Ok);
 }

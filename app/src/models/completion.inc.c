@@ -595,18 +595,16 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             (!Error.tDiagnostics.bModelDataDelivered &&
              !xrtAtomic32Load(&Guard.Delivered, XMEMORY_ACQUIRE))) &&
             !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE));
-        /* Stay inside the current Agent request for transient failures. Its
-         * streamed draft is replaceable and no draft tools have run. A timer
-         * cannot replay a delivered turn and may be disabled altogether. */
-        /* EOF is also possible before the first delta. A model can return
-         * just thinking, an empty completion or a truncated event. Regenerate
-         * these replaceable drafts, never a completed tool or a filtered turn. */
+        /* An earlier draft blocks whole-turn replay, not safe recovery of
+         * the current request. Failures can change between attempts, e.g.
+         * a broken stream followed by memory pressure or token renewal. */
         bool Invalid = !strcmp(Kind, "invalid_response");
         bool Interrupted = Invalid && Error.eCode == XLLM_ERROR_INCOMPLETE_RESPONSE;
         bool Regenerate = !strcmp(Kind, "empty_response") ||
             (Invalid && Request->bStream && (Delivered || Error.eCode == XLLM_ERROR_PARSE));
         bool Reconnect = Retain && Restartable && Retryable &&
-            (MdoModelsTransient(Kind) || Interrupted || Regenerate || RetryForbidden);
+            (MdoModelsTransient(Kind) || Interrupted || Regenerate ||
+             RetryForbidden || Resource || RenewAuthentication);
         /* Only a known, undelivered rejection can be handed to a timer. */
         if (Deferred && !Reconnect && !ExternalWait && (!Retryable || Exhausted) &&
             (Error.iHttpStatus == 429 || (Error.iHttpStatus >= 500 &&
@@ -622,7 +620,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         if(!Retryable&&!ExternalWait)break;
         /* Allow the bounded compatibility probe for an opaque provider
          * response, but never keep retrying an unclassified error forever. */
-        if (Exhausted && !strcmp(Kind, "unknown")) break;
+        if (Exhausted && !Resource && !strcmp(Kind, "unknown")) break;
         /* Preserve the bounded fallback for non-restartable requests. */
         if (Observer && Observer->DeferRejected && Exhausted && !ExternalWait &&
             !Reconnect && (RetryForbidden || Invalid || !strcmp(Kind, "empty_response") ||
