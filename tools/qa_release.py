@@ -148,8 +148,8 @@ def runtime_probes(host: Path, packed: Path, *, optional_tools_stage: Path | Non
     }
     probes = []
     inventory = list(TESTS.glob("test_*_runtime.py"))
-    inventory.extend(probe for probe in TESTS.glob("test_process_output_sdk.py")
-                     if probe.name == "test_process_output_sdk.py")
+    for name in ("test_process_output_sdk.py", "test_tool_timeout_sessions.py"):
+        inventory.extend(probe for probe in TESTS.glob(name) if probe.name == name)
     for probe in sorted(inventory, key=lambda path: path.name):
         if probe.name in device_probes:
             print(f"[qa] DEVICE CHECK NOT RUN: {probe.name}: {device_probes[probe.name]}", flush=True)
@@ -184,6 +184,8 @@ def packed_probe_commands(packed: Path, output: Path) -> list[list[str]]:
         "test_packed_home_lease.py", "test_packed_default_workspace.py",
         "test_packed_module_catalog.py", "test_live_runtime.py",
         "test_packed_queue_start_recovery.py", "test_packed_backup_download.py",
+        "test_turn_recovery_packed.py", "test_agent_continuation_packed.py",
+        "test_queue_failure_continuation_packed.py",
         "test_packed_restore.py", "test_packed_compaction_failure.py",
         "test_packed_compaction_recovery.py", "test_packed_fork_recovery.py",
         "test_packed_message_edit_recovery.py", "test_packed_recovery_ack.py",

@@ -122,7 +122,11 @@ class ReleaseGateTests(unittest.TestCase):
     def test_packed_recovery_probes_use_this_candidate_and_required_report(self):
         candidate = Path("final-candidate")
         commands = qa_release.packed_probe_commands(candidate, Path("qa-output"))
-        self.assertEqual(len(commands), 14)
+        names = {Path(c[1]).name for c in commands}
+        self.assertEqual(len(names), len(commands))
+        self.assertTrue({"test_turn_recovery_packed.py", "test_agent_continuation_packed.py",
+                         "test_queue_failure_continuation_packed.py"}.issubset(names))
+        self.assertEqual(len(commands), 17)
         self.assertTrue(any(c[1].endswith("test_packed_native_downloads.py") for c in commands))
         for command in commands:
             self.assertTrue(Path(command[1]).is_file())
@@ -175,6 +179,13 @@ class ReleaseGateTests(unittest.TestCase):
             # Packed probes must never silently test the old root executable.
             if "--packed" in command or "--packed-path" in command:
                 self.assertIn(str(packed), command)
+
+    def test_tool_timeout_session_gate_runs_once_on_candidate_host(self):
+        with patch.object(qa_release, "run") as run, patch("builtins.print"):
+            qa_release.runtime_probes(Path("candidate-host"), Path("candidate-packed"))
+        commands = [entry.args[0] for entry in run.call_args_list
+                    if Path(entry.args[0][1]).name == "test_tool_timeout_sessions.py"]
+        self.assertEqual([c[2:] for c in commands], [["--host", "candidate-host"]])
 
     def test_device_probes_are_reported_and_desktop_probes_still_run(self):
         class Inventory:
