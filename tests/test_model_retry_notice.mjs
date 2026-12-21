@@ -124,6 +124,14 @@ test("rate limit notices and countdowns use the UI language, without provider pr
       assert.match(copy.title, /429/);
       assert.match(copy.detail, /8/);
       assert.doesNotMatch(JSON.stringify(copy), /private-provider-prose/);
+      const progress = modelRetryCopy({ attempts: 2, retryWaiting: true, retryAt: 10000 }, 2000);
+      for (const [waitKind, errorKind] of [["waiting_network", "network"], ["waiting_network", "timeout"],
+        ["waiting_network", "invalid_response"], ["waiting_response", "invalid_response"],
+        ["waiting_rate_limit", "rate_limited"]]) {
+        const recovering = modelRetryCopy({ waitKind, errorKind, attempts: 2,
+          retryWaiting: true, retryAt: 10000 }, 2000);
+        assert.equal(recovering.detail, progress.detail, `${locale} ${waitKind} ${errorKind}`);
+      }
     }
   } finally { globalThis.fetch = fetch; }
 });
