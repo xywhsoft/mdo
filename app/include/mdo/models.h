@@ -3,6 +3,7 @@
 
 #include <xsbase.h>
 #include <xllm.h>
+#include "model_http_sdk.h"
 
 typedef struct MdoModelCatalog MdoModelCatalog;
 typedef struct MdoModelManagedEndpoint {char Endpoint[128],Key[96],Alias[128];} MdoModelManagedEndpoint;
