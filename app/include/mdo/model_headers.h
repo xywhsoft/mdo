@@ -88,6 +88,7 @@ static bool MdoHeaderRuleValid(const xvalue* Rule, bool Model)
         if (!End || MdoHeaderVariable(P+2,End) == MDO_HEADER_VARIABLES) return false;
         /* xllm owns a single User-Agent per connection pool. */
         if (MdoHeaderSame(Name,"User-Agent") && strncmp(P+2,"app.",4)) return false;
+        if (!Model && (!Scope || strcmp(Scope,"inference")) && !strncmp(P+2,"model.id}",9)) return false;
         P=End+1;
     }
     return true;

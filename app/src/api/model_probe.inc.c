@@ -171,7 +171,7 @@ static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, 
     if (xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("key")) && !Key) { Reply = 422u; Code = "key_invalid"; Message = "API key must be nonempty"; goto done; }
     if (Key) for (i = 0u; Key[i]; i++) if ((unsigned char)Key[i] < 33u || (unsigned char)Key[i] > 126u) { Reply = 422u; Code = "key_invalid"; Message = "API key contains invalid characters"; goto done; }
     Ref = MdoApiModelText(xrtValueObjectGet(Provider, XRT_STR_LITERAL("credential")), "secret_ref", 2048u);
-    if (!Key && Ref) {
+    if (!Key && Ref && MdoModelDiscoveryUsesKey(Provider, Protocol)) {
         if (!MdoSecretResolve(xrtStrView(Ref), 4096u, &Secret)) { Reply = 422u; Code = "credential_unavailable"; Message = "Saved key is unavailable; enter it again or check its reference"; goto done; }
         Key = Secret;
     }

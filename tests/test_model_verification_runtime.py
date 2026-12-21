@@ -29,6 +29,7 @@ class Supplier(BaseHTTPRequestHandler):
     catalog = None
     catalog_mode = 'ok'
     catalog_headers = []
+    route_checks = []
     def do_GET(self):
         if self.path.split('?')[0] == '/api/v1/ai/client-catalog':
             self.catalog_headers.append(dict(self.headers))
@@ -48,6 +49,12 @@ class Supplier(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.calls.append(body)
+        if getattr(self.server, "check_headers", False):
+            protocol = {"chat": "openai-chat-completions", "responses": "openai-responses",
+                        "messages": "anthropic-messages"}[body["model"]]
+            self.route_checks.append(self.headers.get_all("X-Protocol") == [protocol] and
+                len(self.headers.get_all("Authorization", [])) == 1 and "X-Api-Key" not in self.headers and
+                self.headers.get_all("anthropic-version") == (["2023-06-01"] if body["model"] == "messages" else None))
         normal_sampling='sampling-default-normal' in json.dumps(body.get('messages',[]))
         has_tools = bool(body.get('tools'))
         followup = any(row.get('role') == 'tool' or row.get('type') == 'function_call_output' or any(part.get('type') == 'tool_result' for part in row.get('content', []) if isinstance(part, dict)) for row in body.get('messages', body.get('input', [])))
@@ -326,12 +333,18 @@ def main():
                         editable=True, removable=True, protocols=[protocol], default_protocol=protocol,
                         reasoning_efforts=['default'], default_reasoning_effort='default', attachments=[],
                         proxy={'kind': 'provider'}, capabilities=['text-input', 'text-output', 'tool-result-input', 'tool-call-output', 'streaming'])
+                    provider.update(auth_mode="bearer", headers=[
+                        {"name": "X-Protocol", "value": "${protocol}", "scope": "inference"}])
                     config['providers'].append(provider); config['items'].append(model)
                 save(config, etag)
+                supplier.check_headers = True
                 for name in ('chat', 'responses', 'messages'):
                     result = probe(name)['data']; assert not result['verification']['verified'], result
                     result = probe(name, True)['data']; assert result['verification']['verified'], result
                     assert result['verification']['contract'] == 'runtime-tools-roundtrip-v4'
+                supplier.check_headers = False
+                assert len(Supplier.route_checks) == 9 and all(Supplier.route_checks), Supplier.route_checks
+                checks.append("single bearer header and protocol-scoped fields on all three streaming routes")
                 assert not Supplier.contract_errors
                 assert not list((base/'home/sessions').rglob('snapshot.json'))
                 checks.append('reply + tool call/result/next reply across Chat, Responses and Anthropic; rejected follow-ups cannot verify a model')
@@ -408,7 +421,7 @@ def main():
                 assert not get()[0]['verification'].get('chat', {}).get('verified')
                 checks.append('changing and restoring the same profile during a probe remains inconclusive')
                 config, etag = get(); original = copy.deepcopy(config['providers'][-2])
-                for field, value in [('proxy', {'kind': 'global'}),
+                for field, value in [('headers', [{'name': 'X-Tenant', 'value': 'changed'}]), ('proxy', {'kind': 'global'}),
                     ('credential', {'secret_ref': 'env:MDO_ONBOARDING_OTHER_KEY'}),
                     ('endpoints', {'responses': f'http://127.0.0.1:{supplier.server_port}/changed/responses'})]:
                     config['providers'][-2][field] = value; save(config, etag)

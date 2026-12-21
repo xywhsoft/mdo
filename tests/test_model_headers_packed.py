@@ -121,6 +121,14 @@ def verify(port, server):
         assert fields["context_tokens"] == 1000000 and fields["max_output_tokens"] == 131072
         assert fields["tools"] and fields["input_modalities"] == ["text", "image"]
         assert fields["reasoning"]["efforts"] == ["low", "high", "max"]
+    anonymous = dict(provider, auth_mode="none", credential={"secret_ref": "env:MDO_MISSING_QA_KEY"})
+    api("discover", {"provider": anonymous})
+    assert "Authorization" not in server.calls[-1][1]
+    anonymous["id"] = "anonymous"
+    _, revision = api("config")
+    before = len(server.calls)
+    api("add", {"provider": anonymous, "model": dict(model, id="anonymous", provider="anonymous")}, 201, revision)
+    assert len(server.calls) == before + 3 and all("Authorization" not in h for _, h in server.calls[before:])
     for mode in ["auto", "none", "custom", "api-key", "bearer"]:
         changed = dict(provider, endpoints={"anthropic_messages": base + "/v1/messages"}, auth_mode=mode)
         if mode == "custom":

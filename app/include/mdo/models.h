@@ -108,6 +108,7 @@ typedef struct MdoModelClientOptions {
 } MdoModelClientOptions;
 
 bool MdoModelRequestId(char Id[33]);
+bool MdoModelDiscoveryUsesKey(const xvalue*, cstr Protocol);
 bool MdoModelDiscoveryHeaders(xhttprequest*, const xvalue*, cstr Protocol, cstr Key);
 xllm_result MdoModelPinnedComplete(const MdoModelCatalog*,xllm_client*,const MdoModelClientOptions*,
     const xllm_request*,const xllm_stream_callbacks*,xllm_response**,xllm_error*);

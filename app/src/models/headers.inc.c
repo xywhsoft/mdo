@@ -131,6 +131,32 @@ static bool MdoHeadersPut(MdoModelHeaderSet* Set,cstr Name,char* Value)
     return true;
 }
 
+/* A stale saved key must not block an anonymous route or an unrelated
+ * header using its own secret. Only resolve the effective authentication. */
+static bool MdoHeadersUsesKey(const xvalue* Provider,const xvalue* Model,const MdoHeaderContext* C)
+{
+    const xvalue* Rules=xrtValueObjectGet(Provider,XRT_STR_LITERAL("headers"));
+    const xvalue* Layers[]={Model,Rules};
+    for (size_t l=0;l<2;++l) for (size_t i=0;i<xrtValueCount(Layers[l]);++i) {
+        const xvalue* Row=xrtValueArrayGet(Layers[l],i);
+        cstr Value=MdoHeaderText(Row,"value");
+        if (Value && strstr(Value,"${credential.api_key}") && MdoHeadersMatches(Row,C) &&
+            MdoHeadersEnabled(Row) && !(l && MdoHeadersFind(Model,MdoHeaderText(Row,"name"),C))) return true;
+    }
+    cstr Auth=MdoHeaderText(Provider,"auth_mode"), Field=MdoHeaderText(Provider,"auth_header");
+    if (!Auth) Auth="auto";
+    if (!strcmp(Auth,"custom") || !strcmp(Auth,"none")) return false;
+    bool Raw=!strcmp(Auth,"api-key") || (!strcmp(Auth,"auto") && !strcmp(C->Protocol,"anthropic-messages"));
+    cstr Name=Raw ? (Field?Field:"x-api-key") : "Authorization";
+    return !MdoHeadersFind(Model,Name,C) && !MdoHeadersFind(Rules,Name,C);
+}
+
+bool MdoModelDiscoveryUsesKey(const xvalue* Provider,cstr Protocol)
+{
+    MdoHeaderContext C={.Protocol=Protocol,.Discovery=true};
+    return MdoHeadersUsesKey(Provider,NULL,&C);
+}
+
 static bool MdoHeadersBuild(MdoModelHeaderSet* Set, const xvalue* Provider, const xvalue* Model,
     const MdoHeaderContext* C)
 {
@@ -194,11 +220,15 @@ static bool MdoHeadersPrepare(const MdoModelCatalog* Catalog, const MdoModelClie
         !MdoHeadersSession(Options,Provider->Id,RequestId,Session)) goto invalid;
     if (Request->iExtraHeaderCount>6) goto invalid;
     for (size_t i=0; i<Request->iExtraHeaderCount; ++i) Set->Fields[Set->Count++]=Request->pExtraHeaders[i];
-    char* Secret=MdoModelsResolveCredential(Provider,Error);
-    if (!Secret) return false;
+    char* Secret=NULL;
     MdoHeaderContext C={Provider->Id,Model->WireModel,
         MdoModelProtocolName(Options->Protocol ? Options->Protocol : Model->DefaultProtocol),
-        Secret,RequestId,Session,false};
+        NULL,RequestId,Session,false};
+    if (MdoHeadersUsesKey(Provider->Http,Model->Headers,&C)) {
+        Secret=MdoModelsResolveCredential(Provider,Error);
+        if (!Secret) return false;
+        C.Key=Secret;
+    }
     bool Ok=MdoHeadersBuild(Set,Provider->Http,Model->Headers,&C);
     MdoSecretRelease(&Secret);
     if (!Ok) goto invalid;
