@@ -3,9 +3,21 @@ import { validateCatalogLanguages, validateCatalogText, localizedCatalogEntity, 
 // an ordinary API key must never silently use a Coding Plan endpoint.
 const chat = "openai-chat-completions", messages = "anthropic-messages";
 const variant = (id, label, base, models, protocol = chat) => ({ id, label, base, models, protocol });
-// Only a manual escape hatch is bundled. Supplier/catalog data is maintained
-// by the public service and loaded on every Add Supplier action.
-export let providerPresets = [{ id: "custom", name: "Custom supplier", labelKey: "customSupplier", custom: true,
+// A server catalog may select a known profile but never supply arbitrary
+// request headers, secret references, or redirect targets.
+const openCodeBase = id => "https://opencode.ai/inference" + (id === "go" ? "/go" : "");
+const openCode = { id: "opencode", name: "OpenCode", keyUrl: "https://opencode.ai/console",
+  variants: ["go", "api"].map(id => ({
+    ...variant(id, id === "go" ? "OpenCode Go" : "openCodePayAsYouGo", openCodeBase(id) + "/openai/v1", []),
+    kind: id === "go" ? "subscription" : "api", request_profile: "opencode-" + id,
+    source_url: "https://opencode.ai/docs/console/" + (id === "go" ? "go" : "api/inference"),
+  })) };
+function trustedOpenCode(product) {
+  return ["go", "api"].includes(product.id) && product.request_profile === "opencode-" + product.id &&
+    product.protocol === chat && product.base === openCodeBase(product.id) + "/openai/v1";
+}
+// Keep setup available with older catalogs or while the catalog is offline.
+export let providerPresets = [openCode, { id: "custom", name: "Custom supplier", labelKey: "customSupplier", custom: true,
   variants: [variant("chat", "chatCompletions", "", []), variant("responses", "responses", "", [], "openai-responses"),
     variant("messages", "anthropicMessages", "", [], messages)] }];
 export function setProviderCatalog(items, metadata = {}) {
@@ -19,8 +31,13 @@ export function setProviderCatalog(items, metadata = {}) {
     validateCatalogText(provider, ["name", "description"], languages);
     for (const variant of provider.variants) validateCatalogText(variant, ["label", "description", "key_note"], languages);
   }
-  providerPresets = [...valid.map(provider => {
+  const products = valid.filter(p => p.id !== "opencode" ||
+    (p.variants.every(trustedOpenCode) && p.variants.some(v => v.id === "go")));
+  if (!products.some(p => p.id === "opencode")) products.push(openCode);
+  providerPresets = [...products.map(provider => {
+    if (provider === openCode) return openCode;
     const value = localizedCatalogEntity(provider, ["name", "description"], languages);
+    if (provider.id === "opencode") value.keyUrl = openCode.keyUrl;
     value.variants = provider.variants.map(variant => localizedCatalogEntity(variant, ["label", "description", "key_note"], languages));
     return value;
   }), providerPresets.find(item => item.id === "custom")];
@@ -43,8 +60,16 @@ export function presetProvider(preset, selected, entries = [], base = selected.b
   const endpoints = selected.protocol === messages ? { anthropic_messages: `${base}/messages` }
     : selected.protocol === "openai-responses" ? { responses: `${base}/responses`, ...(!preset.custom ? { chat_completions: `${base}/chat/completions` } : {}) }
       : { chat_completions: `${base}/chat/completions` };
-  return { id: uniqueId(preset.id, entries), name: canonicalCatalogText(preset, "name"), builtin: false,
-    editable: true, removable: true, verify_peer: true, timeout_ms: 120000,
+  const profile = {};
+  if (preset.id === "opencode" && trustedOpenCode(selected) && base === selected.base) {
+    const root = openCodeBase(selected.id);
+    endpoints.responses = root + "/openai/v1/responses";
+    endpoints.anthropic_messages = root + "/anthropic/v1/messages";
+    Object.assign(profile, { models_url: root + "/v1/models", auth_mode: "bearer",
+      headers: [{ name: "x-opencode-session", value: "ses_${session.id}", scope: "inference" }] });
+  }
+  return { ...profile, id: uniqueId(preset.id, entries), name: canonicalCatalogText(preset, "name"), builtin: false,
+    editable: true, removable: true, verify_peer: true, timeout_ms: preset.id === "opencode" ? 600000 : 120000,
     template_id: preset.id, template_variant: selected.id, endpoints };
 }
 

@@ -28,6 +28,15 @@ class Supplier(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.calls.append((self.path, self.headers))
+        if self.path == "/public/models":
+            common = {"type": "chat", "limit": {"context": 1000000, "output": 131072},
+                      "capabilities": {"tools": {"supported": True},
+                                       "reasoning": {"supported": True, "effort": ["low", "high", "max"]}},
+                      "modalities": {"input": ["text", "image/png", "image/jpeg"]}}
+            self.reply({"data": [dict(common, id=k, api={k: {"base_url": "https://ignored.invalid"}})
+                                 for k in ["chat-completions", "responses", "messages", "generate-content"]] +
+                                [{"id": "not-chat", "type": "embedding"}]})
+            return
         self.reply({"data": [{"id": "fixture"}]})
 
     def do_POST(self):
@@ -100,6 +109,18 @@ def verify(port, server):
     assert all(re.fullmatch("ses_[a-f0-9]{32}", s) for s in ids)
     assert ids[1] == ids[2] and ids[3] == ids[4] and len(set(ids)) == 3
     assert len({h["X-Trace"] for _, h in calls}) == len(calls)
+    profile = dict(provider, template_id="opencode", models_url=base + "/public/models",
+                   endpoints={**provider["endpoints"], "responses": base + "/go/openai/v1/responses",
+                              "anthropic_messages": base + "/go/anthropic/v1/messages"})
+    data, _ = api("discover", {"provider": profile, "key": key})
+    assert data["items"] == ["chat-completions", "responses", "messages"]
+    assert [r["protocol"] for r in data["parameters"]] == [
+        "openai-chat-completions", "openai-responses", "anthropic-messages"]
+    for row in data["parameters"]:
+        fields = {k: f["value"] for k, f in row["fields"].items()}
+        assert fields["context_tokens"] == 1000000 and fields["max_output_tokens"] == 131072
+        assert fields["tools"] and fields["input_modalities"] == ["text", "image"]
+        assert fields["reasoning"]["efforts"] == ["low", "high", "max"]
     for mode in ["auto", "none", "custom", "api-key", "bearer"]:
         changed = dict(provider, endpoints={"anthropic_messages": base + "/v1/messages"}, auth_mode=mode)
         if mode == "custom":

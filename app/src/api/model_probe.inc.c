@@ -98,6 +98,26 @@ done:
 
 #include "model_catalog_client.inc.c"
 
+/* Select only configured endpoints. Model-provided URLs are untrusted. */
+static cstr MdoApiDiscoveredProtocol(const xvalue* Provider,const xvalue* Row,cstr Fallback)
+{
+    if (!MdoParameterTextEqual(xrtValueObjectGet(Provider,XRT_STR_LITERAL("template_id")),"opencode")) return Fallback;
+    if (!MdoParameterTextEqual(xrtValueObjectGet(Row,XRT_STR_LITERAL("type")),"chat")) return NULL;
+    const xvalue* Api=xrtValueObjectGet(Row,XRT_STR_LITERAL("api"));
+    if (!Api) return Fallback;
+    cstr Recommended=MdoApiModelText(Row,"recommended_api",64);
+    const char* Keys[]={"chat-completions","responses","messages"};
+    const char* Protocols[]={"openai-chat-completions","openai-responses","anthropic-messages"};
+    const char* Fields[]={"chat_completions","responses","anthropic_messages"};
+    const xvalue* Endpoints=xrtValueObjectGet(Provider,XRT_STR_LITERAL("endpoints"));
+    for (size_t pass=0;pass<2;++pass) for (size_t i=0;i<3;++i) {
+        if (!pass && (!Recommended || strcmp(Recommended,Keys[i]))) continue;
+        if (xrtValueObjectHas(Api,xrtStrView(Keys[i])) && MdoApiModelText(Endpoints,Fields[i],2048u))
+            return Protocols[i];
+    }
+    return NULL;
+}
+
 static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, bool Parameters)
 {
     xvalue* Provider; xvalue* Endpoints; xvalue* Data = NULL; xvalue* Items = NULL; xvalue* Parsed = NULL; xvalue* List = NULL;
@@ -194,18 +214,21 @@ static bool MdoApiModelDiscoverRun(MdoApiContext* Context, MdoApiJsonBody Body, 
     Data = xrtValueObject(); Items = xrtValueArray(); if (!Data || !Items) goto done;
     for (i = 0u; i < xrtValueCount(List) && i < 2048u; i++) {
         cstr Id = MdoApiModelText(xrtValueArrayGet(List, i), "id", 256u);
-        if (Id && !MdoApiValueAppendString(Items, Id)) goto done;
+        if (Id && MdoApiDiscoveredProtocol(Provider,xrtValueArrayGet(List,i),Protocol) &&
+            !MdoApiValueAppendString(Items, Id)) goto done;
     }
     Ok = MdoApiValueSetTake(Data, "items", &Items) && MdoApiValueSetUInt(Data, "http_status", HttpStatus) &&
         MdoApiValueSetBool(Data, "truncated", xrtValueCount(List) > 2048u);
     if (Ok) {
         xvalue* Records = xrtValueArray();
-        cstr RecordProtocol = Protocol;
         Ok = Records != NULL;
         for (i = 0u; Ok && i < xrtValueCount(List) && i < 2048u; ++i) {
             const xvalue* Row = xrtValueArrayGet(List, i); cstr Id = MdoApiModelText(Row, "id", 256u);
-            if (!Id) continue;
-            xvalue* Record = MdoParameterResolve(NULL, Endpoint, RecordProtocol, Id, Row, "ok");
+            cstr RecordProtocol=MdoApiDiscoveredProtocol(Provider,Row,Protocol);
+            if (!Id || !RecordProtocol) continue;
+            cstr RecordEndpoint=MdoApiModelText(Endpoints,!strcmp(RecordProtocol,"anthropic-messages") ?
+                "anthropic_messages" : !strcmp(RecordProtocol,"openai-responses") ? "responses" : "chat_completions",2048);
+            xvalue* Record = MdoParameterResolve(NULL, RecordEndpoint, RecordProtocol, Id, Row, "ok");
             Ok = Record && MdoApiValueAppendTake(Records, &Record); xrtValueRelease(Record);
         }
         Ok = Ok && MdoApiValueSetTake(Data, "parameters", &Records); xrtValueRelease(Records);

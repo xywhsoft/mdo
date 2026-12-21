@@ -44,6 +44,10 @@ static xvalue* MdoParameterApiFields(const xvalue* Row)
     const xvalue* Output = xrtValueObjectGet(Top, XRT_STR_LITERAL("max_completion_tokens"));
     if (!MdoParameterTokenCount(Output)) Output = xrtValueObjectGet(Row, XRT_STR_LITERAL("max_tokens"));
     if (!MdoParameterTokenCount(Output)) Output = xrtValueObjectGet(Row, XRT_STR_LITERAL("max_output_tokens"));
+    const xvalue* Limit=xrtValueObjectGet(Row,XRT_STR_LITERAL("limit"));
+    if (!MdoParameterTokenCount(Context)) Context=xrtValueObjectGet(Limit,XRT_STR_LITERAL("context"));
+    if (!MdoParameterTokenCount(Input)) Input=xrtValueObjectGet(Limit,XRT_STR_LITERAL("input"));
+    if (!MdoParameterTokenCount(Output)) Output=xrtValueObjectGet(Limit,XRT_STR_LITERAL("output"));
     /* Anthropic publishes an input limit, not a shared input+output window. */
     if (MdoParameterTokenCount(Input)) {
         xrtValueObjectSet(Fields, XRT_STR_LITERAL("max_input_tokens"), (xvalue*)Input);
@@ -78,6 +82,7 @@ static xvalue* MdoParameterApiFields(const xvalue* Row)
     }
     if (Reasoning) { xrtValueObjectSet(Fields, XRT_STR_LITERAL("reasoning"), Reasoning); xrtValueRelease(Reasoning); }
     const xvalue* Tools = xrtValueObjectGet(Caps, XRT_STR_LITERAL("tool_calling"));
+    if (!Tools) Tools=xrtValueObjectGet(Caps,XRT_STR_LITERAL("tools"));
     if (xrtValueType(Tools) == XVALUE_OBJECT) Tools = xrtValueObjectGet(Tools, XRT_STR_LITERAL("supported"));
     if (xrtValueGetBool(Tools, &Supported)) xrtValueObjectSet(Fields, XRT_STR_LITERAL("tools"), (xvalue*)Tools);
     const xvalue* Modalities=xrtValueObjectGet(Row,XRT_STR_LITERAL("input_modalities"));
@@ -97,15 +102,47 @@ static xvalue* MdoParameterApiFields(const xvalue* Row)
             xrtValueObjectSet(Fields,XRT_STR_LITERAL("input_modalities"),List);xrtValueRelease(List);
         }
     }
+    /* OpenCode describes accepted MIME types and uses a nested effort list.
+     * Never import base URLs, credentials or SDK instructions from a model row. */
+    const xvalue* InputTypes=xrtValueObjectGet(xrtValueObjectGet(Row,XRT_STR_LITERAL("modalities")),XRT_STR_LITERAL("input"));
+    if (!Modalities && xrtValueType(InputTypes)==XVALUE_ARRAY && xrtValueCount(InputTypes)<=128) {
+        xvalue* List=xrtValueArray();
+        const char* Kinds[]={"text","image","audio","video","file"};
+        for (size_t k=0;k<5;++k) for (size_t i=0;i<xrtValueCount(InputTypes);++i) {
+            xstrview Type;
+            size_t N=strlen(Kinds[k]);
+            if (xrtValueGetString(xrtValueArrayGet(InputTypes,i),&Type) && Type.Size>=N &&
+                !memcmp(Type.Data,Kinds[k],N) && (Type.Size==N || Type.Data[N]=='/')) {
+                MdoApiValueAppendString(List,Kinds[k]);break;
+            }
+        }
+        if (xrtValueCount(List)) MdoApiValueSetTake(Fields,"input_modalities",&List);
+        xrtValueRelease(List);
+    }
+    const xvalue* Nested=xrtValueObjectGet(Caps,XRT_STR_LITERAL("reasoning"));
+    if (xrtValueGetBool(xrtValueObjectGet(Nested,XRT_STR_LITERAL("supported")),&Supported)) {
+        xvalue* R=xrtValueObject();bool Toggle=false;
+        xrtValueGetBool(xrtValueObjectGet(Nested,XRT_STR_LITERAL("toggle")),&Toggle);
+        MdoApiValueSetString(R,"kind",!Supported?"none":Toggle?"toggle":"provider-default");
+        MdoApiValueSetTake(Fields,"reasoning",&R);xrtValueRelease(R);
+    }
     /* DeepSeek declares effort at the top level, unlike Anthropic's flags. */
     const xvalue* Declared=xrtValueObjectGet(Row,XRT_STR_LITERAL("effort"));
     const xvalue* Levels=xrtValueObjectGet(Declared,XRT_STR_LITERAL("supported_levels"));
+    if (!Levels && MdoParameterTextEqual(xrtValueObjectGet(Row,XRT_STR_LITERAL("type")),"chat") &&
+        xrtValueGetBool(xrtValueObjectGet(Nested,XRT_STR_LITERAL("supported")),&Supported) && Supported)
+        Levels=xrtValueObjectGet(Nested,XRT_STR_LITERAL("effort"));
     if(xrtValueType(Levels)==XVALUE_ARRAY&&xrtValueCount(Levels)>0&&xrtValueCount(Levels)<=7){
         bool Valid=true;const char* Allowed[]={"none","minimal","low","medium","high","xhigh","max"};
         for(size_t I=0;I<xrtValueCount(Levels);I++){bool Found=false;for(size_t J=0;J<7;J++)if(MdoParameterTextEqual(xrtValueArrayGet(Levels,I),Allowed[J]))Found=true;if(!Found)Valid=false;}
         if(Valid){
             xvalue* R=xrtValueObject();MdoApiValueSetString(R,"kind","effort");xrtValueObjectSet(R,XRT_STR_LITERAL("efforts"),(xvalue*)Levels);
             const xvalue* Default=xrtValueObjectGet(Declared,XRT_STR_LITERAL("default_level"));
+            if (!Default) {
+                const xvalue* D=xrtValueObjectGet(Nested,XRT_STR_LITERAL("default"));
+                cstr Level=MdoApiModelText(D,"value",16);
+                if (Level && MdoParameterContains(Levels,Level)) MdoApiValueSetString(R,"default",Level);
+            }
             if(Default&&MdoParameterContains(Levels,MdoApiModelText(Declared,"default_level",16)))xrtValueObjectSet(R,XRT_STR_LITERAL("default"),(xvalue*)Default);
             xrtValueObjectSet(Fields,XRT_STR_LITERAL("reasoning"),R);xrtValueRelease(R);
         }
@@ -121,7 +158,8 @@ static xvalue* MdoParameterResolve(const xvalue* Registry, cstr Endpoint, cstr P
     xvalue* Api = MdoParameterApiFields(Row); xvalue* Now = xrtValueInt(MdoUtcUs() / 1000);
     const xvalue* Entries = xrtValueObjectGet(Registry, XRT_STR_LITERAL("entries"));
     const xvalue* Match = NULL; const xvalue* Upstream = NULL;
-    bool KnownHost = false, Ambiguous = false, UpstreamProtocolMatch = false;
+    bool OpenCode=!strncmp(Endpoint,"https://opencode.ai/inference/",strlen("https://opencode.ai/inference/"));
+    bool KnownHost = OpenCode, Ambiguous = false, UpstreamProtocolMatch = false;
     for (size_t i = 0; i < xrtValueCount(Entries); ++i) {
         const xvalue* Entry = xrtValueArrayGet(Entries, i);
         const xvalue* Bases = xrtValueObjectGet(Entry, XRT_STR_LITERAL("bases"));
@@ -202,6 +240,14 @@ static xvalue* MdoParameterResolve(const xvalue* Registry, cstr Endpoint, cstr P
     const xvalue* RequestDefaults = xrtValueObjectGet(Match, XRT_STR_LITERAL("request_defaults"));
     if (Ok && RequestDefaults)
         Ok = xrtValueObjectSet(Result, XRT_STR_LITERAL("request_defaults"), (xvalue*)RequestDefaults);
+    /* The advertised output ceiling may consume the entire context. Keep
+     * a conservative request budget separate from the advertised limit. */
+    if (Ok && OpenCode && !RequestDefaults) {
+        xvalue* Budget=xrtValueObject();
+        Ok=Budget && MdoApiValueSetUInt(Budget,"output_tokens",16384u) &&
+           MdoApiValueSetString(Budget,"basis","mdo-default") && MdoApiValueSetTake(Result,"request_defaults",&Budget);
+        xrtValueRelease(Budget);
+    }
     xrtValueRelease(Api); xrtValueRelease(Now); xrtValueRelease(Fields);
     if (!Ok) { xrtValueRelease(Result); return NULL; } return Result;
 }

@@ -15,7 +15,7 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
   let footerHost=null,renderedStage=0;
   let current=clone(config),revision=etag,connection=clone(provider||presetProvider(preset,choice,config.providers));
   let existing=Boolean(provider),key="",ref="",modelProxy={kind:"provider"},advancedOpen=false;
-  let stage=1,mode="manual",manual="",ids=[],records=new Map(),selected=new Set(),errors=new Map();
+  let stage=1,mode=preset.id==="opencode"?"auto":"manual",manual="",ids=[],records=new Map(),selected=new Set(),errors=new Map();
   let autoSelected=new Set(),autoSelectionReady=false,sourceQuery="";
   let discovered=null,loading=false,running=false,disposed=false,epoch=0,requestController=null,runController=null;
   let notice="",added=0,progress="",query="",defaultRequested=false,defaultApplied=false,parameterLoading=new Set();
@@ -42,7 +42,8 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
     if(!existing&&ref.trim())value.credential={secret_ref:ref.trim()};
     return value;
   }
-  const protocol=()=>existing?(connection.endpoints.responses?"openai-responses":connection.endpoints.chat_completions?"openai-chat-completions":"anthropic-messages"):choice.protocol;
+  let manualProtocol=choice.protocol;
+  const protocol=()=>preset.id==="opencode"?(mode==="manual"?manualProtocol:choice.protocol):existing?(connection.endpoints.responses?"openai-responses":connection.endpoints.chat_completions?"openai-chat-completions":"anthropic-messages"):choice.protocol;
   const chosen=()=>ids.filter(id=>selected.has(id));
   const configured=id=>current.items.some(model=>model.provider===connection.id&&model.wire_model===id);
   function normalized(record) {
@@ -54,7 +55,7 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
   function createRows() {
     ids=sourceIds().filter(id=>!configured(id)&&(mode==="manual"||autoSelected.has(id)));
     selected=new Set(ids);errors.clear();
-    for(const id of ids)if(!records.has(id))records.set(id,normalized({id,protocol:protocol(),fields:{}}));
+    for(const id of ids)if(!records.has(id)||(mode==="manual"&&records.get(id).record.protocol!==protocol()))records.set(id,normalized({id,protocol:protocol(),fields:{}}));
   }
   async function discover() {
     if(disposed||running)return;
@@ -88,6 +89,9 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
   function updateSourceNext(){const next=actions.querySelector('[data-wizard-next]');if(next)next.disabled=!sourceReady();}
   async function resolve() {
     requestController?.abort();const control=new AbortController();requestController=control;const token=++epoch;
+    // OpenCode lists the native protocol per model. A single catalog-only
+    // lookup would replace all mixed results with the selected base protocol.
+    if (preset.id==="opencode" && mode==="auto") return;
     const missing=ids.filter(id=>!records.get(id)?.record.request_defaults ||
       ["context_tokens","max_output_tokens","reasoning","temperature"].some(field=>!records.get(id)?.record.fields[field]));
     parameterLoading=new Set(missing);render();
@@ -178,6 +182,8 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
       });
       body.append(element("label",{className:"model-field"},[element("span",{text:text("apiProduct","API 产品")}),select]));
     }
+    if(preset.id==="opencode"&&!choice.key_note)body.append(element("p",{className:"model-parameter-warning",
+      text:choice.id==="go"?text("goPlan","使用 Go 套餐，自动为每个会话生成独立的会话标识。"):text("paidApi","使用按量付费接口，费用单独结算。")}));
     if(choice.key_note)body.append(element("p",{className:"model-parameter-warning",text:choice.key_note}));
     if(choice.source_url&&/^https:\/\//.test(choice.source_url))body.append(element("a",{text:text("productDocs","接口与套餐说明"),attrs:{href:choice.source_url,target:"_blank",rel:"noopener noreferrer"}}));
     const advanced=element("details",{className:"supplier-connection-advanced"},[element("summary",{text:t("modelSetup.advancedConnection",{},"高级设置")})]);advanced.open=advancedOpen;
@@ -186,7 +192,8 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
     else{
       const connectionFields=preset.custom?body:advanced;
       connectionFields.append(input(text("supplierName","供应商名称"),"connection-name",connection.name,value=>{connection.name=value;}));
-      connectionFields.append(input(text("baseUrl","服务地址（含 /v1）"),"base-url",choice.base,value=>{
+      if (preset.id==="opencode") connectionFields.append(element("code",{text:choice.base}));
+      else connectionFields.append(input(text("baseUrl","服务地址（含 /v1）"),"base-url",choice.base,value=>{
         choice={...choice,base:value};const previous=connection;connection={...presetProvider(preset,choice,[],value),id:previous.id,name:previous.name,proxy:previous.proxy};invalidate();records.clear();
       },{type:"url",required:true}));
       body.append(input("API Key","api-key",key,value=>{key=value;invalidate();},{type:"password",required:!preset.local&&!ref.trim()}));
@@ -227,7 +234,15 @@ export function createModelSetupWizard({preset,choice,provider=null,config,etag,
         }
         panel.append(list);
       }
-    }else panel.append(input(text("modelIds","模型 ID（每行一个，也可用逗号分隔）"),"manual-models",manual,value=>{manual=value;updateSourceNext();}, {area:true,required:true}));
+    }else {
+      if (preset.id==="opencode") {
+        const select=element("select",{attrs:{name:"manual-protocol","aria-label":"API"}});
+        for(const [value,label] of [["openai-chat-completions","Chat Completions"],["openai-responses","Responses"],["anthropic-messages","Anthropic Messages"]])
+          select.append(element("option",{text:label,attrs:{value}}));
+        select.value=manualProtocol;select.onchange=()=>{manualProtocol=select.value;records.clear();};panel.append(select);
+      }
+      panel.append(input(text("modelIds","模型 ID（每行一个，也可用逗号分隔）"),"manual-models",manual,value=>{manual=value;updateSourceNext();}, {area:true,required:true}));
+    }
   }
   function parametersPage(body) {
     const filter=input(text("search","搜索模型"),"model-query",query,value=>{query=value;
