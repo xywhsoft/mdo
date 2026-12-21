@@ -641,13 +641,11 @@ static uint64 MdoTaskInput(const xllm_request* Request)
     return Input;
 }
 
-static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_error* Error)
+static bool MdoTokenReserveOnce(MdoAgentRouteRecovery* Meter, xllm_request* Request, bool Retry, xllm_error* Error)
 {
-    MdoAgentRouteRecovery* Meter=Data;
     MdoAgentOwner* Owner=Meter->Owner;
     bool First=!Meter->Dispatched;
-    uint64 Input=MdoTaskInput(Request);
-    Meter->Input=Input;
+    uint64 Input=Meter->Input;
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn = &Owner->Turn;
     uint64 Left = Owner->TaskTokenLimit ?
@@ -659,6 +657,7 @@ static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_
         if (Owner->TaskTokenLimit && (!Request->uMaxOutputTokens || Request->uMaxOutputTokens > Left - Input))
             Request->uMaxOutputTokens = (uint32)(Left - Input);
         Meter->Reserved = MdoTokenSum(Input, Request->uMaxOutputTokens);
+        uint64 PreviousTokens=Turn->Tokens;
         uint32 Previous=Turn->Retries;
         if (Retry && Turn->Retries<UINT32_MAX) ++Turn->Retries;
         Turn->Calls = Owner->TaskCalls;
@@ -670,7 +669,7 @@ static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_
         if (Ok) { Owner->TaskCalls=Turn->Calls; Meter->Dispatched=true; }
         else {
             Turn->Calls = Owner->TaskCalls;
-            Turn->Tokens -= Meter->Reserved;
+            Turn->Tokens = PreviousTokens;
             Turn->Retries=Previous;
         }
     }
@@ -685,6 +684,30 @@ static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_
             "The remaining shared task token budget cannot cover the next request.");
     }
     return Ok;
+}
+
+static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_error* Error)
+{
+    MdoAgentRouteRecovery* Meter = Data;
+    Meter->Input = MdoTaskInput(Request);
+    uint32 Output = Request->uMaxOutputTokens, Failures = 0u;
+    for (;;) {
+        if (MdoTokenReserveOnce(Meter, Request, Retry, Error)) return true;
+        if (!Meter->TrackWait || Meter->Delegate || !Error ||
+            strcmp(Error->sProviderCode, "mdo_retry_storage")) return false;
+        /* No request has left the process. Wait without the shared budget
+         * lock, then recompute the allowance against concurrent tool work. */
+        xwork_error Failure;
+        xworkErrorInit(&Failure);
+        Failure.eCode = XWORK_ERROR_IO;
+        if (Failures < UINT32_MAX) ++Failures;
+        bool Ready = xworkAgentWaitRecovery(Meter->Owner->RootAgent, "storage", &Failure, Failures);
+        xrtAtomic32Store(&Meter->Owner->StorageWait, MDO_AGENT_STORAGE_READY, XMEMORY_RELEASE);
+        if (!Ready) return false;
+        Request->uMaxOutputTokens = Output;
+        xllmErrorInit(Error);
+        xrtClearError();
+    }
 }
 
 static void MdoTokenSettle(void* Data, const xllm_response* Response, const xllm_error* Error)

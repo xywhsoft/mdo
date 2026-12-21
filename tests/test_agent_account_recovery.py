@@ -20,6 +20,7 @@ class RecoveryService(Service):
     legacy_revocation=False
     profile_unavailable=False
     relogin=False
+    ledger_fault=None
     request_quota=False
     stream_failure=None
     stream_drops=0
@@ -71,7 +72,7 @@ class RecoveryService(Service):
             delta={"role":"assistant","tool_calls":[{"index":0,"id":"fixture-ls","type":"function",
                    "function":{"name":"ls","arguments":'{"path":"."}'}}]}
         else:
-            if not cls.request_quota and not cls.stream_failure and self.headers.get("Authorization")!="Bearer fresh-fixture-token":
+            if not cls.request_quota and not cls.stream_failure and not cls.ledger_fault and self.headers.get("Authorization")!="Bearer fresh-fixture-token":
                 return self.raw(401,{"error":{"code":"invalid_token","message":"Fixture bearer expired"}})
             count=sum(m.get("role")=="tool" for m in body["messages"])
             assert count==1,"A completed tool must not be replayed during authentication recovery"
@@ -121,6 +122,7 @@ def main():
     parser.add_argument("--refresh-failures",type=int,default=2)
     parser.add_argument("--exhausted",action="store_true")
     parser.add_argument("--relogin",action="store_true")
+    parser.add_argument("--ledger-fault",choices=("recover","stop"))
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
@@ -134,6 +136,7 @@ def main():
     RecoveryService.profile_unavailable=args.relogin
     RecoveryService.relogin=args.relogin
     RecoveryService.request_quota=args.request_quota
+    RecoveryService.ledger_fault=args.ledger_fault
     RecoveryService.stream_failure=args.stream_failure
     RecoveryService.stream_drops=args.retries+2
     RecoveryService.request_times=[]
@@ -146,6 +149,18 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='agent-account-recovery-',dir=ROOT/'.build') as raw, ExitStack() as lifetime:
             base=Path(raw);site=base/'site';shutil.copytree(ROOT/'app',site)
+            if args.ledger_fault:
+                store=site/'src/runs/turn_store.inc.c'
+                code=store.read_text(encoding='utf-8')
+                anchor='int Size=MdoTurnEncode(Turn,Buffer);'
+                assert code.count(anchor)==1
+                # Interrupt the second reservation after its portable copy was written.
+                fault="""static unsigned ProbeFailures=COUNT;
+    if(Turn->Calls==2 && ProbeFailures){
+        --ProbeFailures;xrtSetErrorKind(XERR_IO);printf("ledger_fault=1\\n");fflush(stdout);return false;
+    }
+    """.replace('COUNT','2' if args.ledger_fault=='recover' else '99')
+                store.write_text(code.replace(anchor,fault+anchor),encoding='utf-8')
             if args.storage_fault:
                 events_source=site/'src/sessions/events.c'
                 code=events_source.read_text(encoding='utf-8')
@@ -164,8 +179,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             settings=json.loads(defaults.read_text(encoding='utf-8'));settings['settings']['agent']['recovery_retries']=args.retries
             defaults.write_text(json.dumps(settings),encoding='utf-8')
             unity=site/'generated/mdo_unity.c'
-            recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota or args.stream_failure else ''
-            if args.stream_failure=='stop':recovery_wait='#define MDO_RECOVERY_WAIT_MS 300000u\n'
+            recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota or args.stream_failure or args.ledger_fault else ''
+            if args.stream_failure=='stop' or args.ledger_fault=='stop':recovery_wait='#define MDO_RECOVERY_WAIT_MS 300000u\n'
             unity.write_text(recovery_wait+f'#define MDO_ACCOUNT_SERVICE_ORIGIN "http://127.0.0.1:{server.server_port}"\n'
                 '#define MDO_MODEL_RETRY_BASE_MS 10u\n#define MDO_MODEL_RETRY_MAX_MS 80u\n'
                 '#define MDO_ACCOUNT_REFRESH_RETRY_BASE_MS 10u\n'+unity.read_text(encoding='utf-8'),encoding='utf-8')
@@ -207,6 +222,24 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 print('startup_state',json.dumps(call('GET','/runs/'+run['id'])))
                 print(log.read_text(encoding='utf-8',errors='replace')[-7000:])
                 raise AssertionError('initial model request did not start')
+            if args.ledger_fault:
+                RecoveryService.advance.set()
+                def current():return call('GET','/runs/'+run['id'])
+                live=until(lambda:(r if (r:=current())['terminal'] or r.get('storage_wait') else None))
+                assert not live['terminal'],(live['state'],live.get('error_code'),RecoveryService.calls)
+                assert RecoveryService.calls==1
+                stopping=args.ledger_fault=='stop'
+                if stopping:call('DELETE','/runs/'+run['id'])
+                done=until(lambda:(r if (r:=current())['terminal'] else None))
+                assert done['state']==('cancelled' if stopping else 'succeeded'),done
+                assert RecoveryService.calls==(1 if stopping else 2)
+                events=session_events(port,'/api/v1'+path)
+                assert sum(e['kind']=='tool_done' for e in events)==1
+                ledger=json.loads((base/'home/sessions/default'/session['id']/'turn-ledger.json').read_bytes())
+                assert ledger['calls']==RecoveryService.calls and ledger['retries']==0,ledger
+                assert log.read_text(encoding='utf-8',errors='replace').count('ledger_fault=1')==(1 if stopping else 2)
+                print('PASS ledger',args.ledger_fault,'tool once, no unreserved request or duplicate charge')
+                return
             if args.stream_failure:
                 RecoveryService.advance.set()
                 def current():return call('GET','/runs/'+run['id'])

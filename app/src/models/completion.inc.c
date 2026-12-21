@@ -474,7 +474,9 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         xllmErrorInit(&Error);
         if (Observer && Observer->BeginAttempt &&
             !Observer->BeginAttempt(Observer->UserData,&AttemptRequest,AttemptsMade!=0,&Error)) {
-            Result = XLLM_RESULT_ERROR;
+            /* A local reservation may have waited for storage until stopped. */
+            Result = MdoModelsScope(Request, &Error);
+            if (Result == XLLM_RESULT_OK) Result = XLLM_RESULT_ERROR;
             Retryable = false;
             break;
         }
