@@ -1141,7 +1141,8 @@ static char* MdoModelsResolveCredential(const MdoProviderEntry* pProvider,
 
 static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
     const MdoModelClientOptions* pOptions, MdoModelClientInfo* pInfo,
-    xllm_error* pError,const char* Access,const MdoModelManagedEndpoint* Bound)
+    xllm_error* pError,const char* Access,const MdoModelManagedEndpoint* Bound,
+    uint32* StreamWaitMs)
 {
     MdoModelClientOptions Defaults;
     const MdoModelEntry* pModel = NULL;
@@ -1289,6 +1290,12 @@ static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
     Config.sUserAgent = UserAgent ? UserAgent : "mdo/" MDO_VERSION_TEXT;
     Config.uMaxOutputTokens = MaxOutputTokens;
     Config.uTimeoutMs = MdoModelsProviderTimeout(pProvider);
+    /* Only per-attempt built-in streaming clients have a progress watchdog.
+     * An explicit task deadline remains on the request itself. */
+    if (StreamWaitMs && (Online || Managed)) {
+        *StreamWaitMs = Config.uTimeoutMs;
+        Config.uTimeoutMs = 0;
+    }
     Config.bVerifyPeer = pProvider->VerifyPeer;
     /* One transport attempt: product completion owns classification, backoff
      * and the recovery budget for both online and configured providers. */

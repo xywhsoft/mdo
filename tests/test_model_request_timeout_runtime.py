@@ -75,6 +75,33 @@ static bool Probe(MdoModelCatalog* Catalog,cstr Model,uint64 ExpectedMs,bool Slo
     return Ok;
 }
 
+static bool StreamProbe(MdoModelCatalog* Catalog,cstr Model,cstr Mode)
+{
+    MdoModelClientOptions Options; MdoModelClientOptionsInit(&Options);
+    Options.ModelId=Model;
+    xllm_request R; xllmRequestInit(&R); R.bStream=true;
+    bool Deadline=!strcmp(Mode,"deadline"), Slow=!strcmp(Mode,"cold")||!strcmp(Mode,"idle");
+    xllmRequestAddTextMessage(&R,XLLM_ROLE_USER,Mode);
+    if(Deadline) R.uDeadline=MdoDeadlineAfterUs(550000);
+    xllm_response* Out=NULL; xllm_error E; xllmErrorInit(&E);
+    uint64 Start=MdoMonotonicUs();
+    xllm_result Code;
+    if(MdoModelIsOnline(Catalog,Model))
+        Code=MdoModelOnlineComplete(Catalog,&Options,&R,NULL,&Out,&E);
+    else {
+        xllm_client* Client=MdoModelClientCreate(Catalog,&Options,NULL,&E);
+        Code=Client?MdoModelComplete(Client,&R,NULL,&Out,&E):XLLM_RESULT_ERROR;
+        xllmClientDestroy(Client);
+    }
+    uint64 Elapsed=(MdoMonotonicUs()-Start)/1000;
+    bool Ok=Deadline||Slow ?
+        E.eCode==XLLM_ERROR_TIMEOUT && Elapsed>=(Deadline?450:900) && Elapsed<(Deadline?1100:2400) :
+        Code==XLLM_RESULT_OK && Out && Elapsed>=1600 && Out->sContent &&
+        (!strcmp(Mode,"tool")?Out->iToolCallCount==1:!strcmp(Out->sContent,"OK"));
+    printf("stream %s %s elapsed=%llu code=%d error=%d pass=%d\n",Model,Mode,(unsigned long long)Elapsed,Code,E.eCode,Ok);
+    xllmResponseDestroy(Out);xllmRequestUnit(&R);return Ok;
+}
+
 void ServiceInit(XS_HostInfo* Host)
 {
     (void)Host;
@@ -98,6 +125,14 @@ void ServiceInit(XS_HostInfo* Host)
         Probe(Catalog,"mdo-online.fixture",1000u,true) &&
         Probe(Catalog,"local-model.fixture",1000u,true) &&
         Probe(Catalog,"fixture-model",2500u,false);
+    if(Ok) {
+        Ok=StreamProbe(Catalog,"mdo-online.fixture","progress") && Ok;
+        Ok=StreamProbe(Catalog,"local-model.fixture","progress") && Ok;
+        Ok=StreamProbe(Catalog,"mdo-online.fixture","tool") && Ok;
+        Ok=StreamProbe(Catalog,"mdo-online.fixture","cold") && Ok;
+        Ok=StreamProbe(Catalog,"mdo-online.fixture","idle") && Ok;
+        Ok=StreamProbe(Catalog,"mdo-online.fixture","deadline") && Ok;
+    }
     MdoModelCatalogRelease(Catalog); MdoModelManagerUnit(); MdoConfigUnit(); MdoHomeUnit();
     MdoModelManagerSetOnlineAuthority(NULL); MdoModelManagerSetLocalAuthority(NULL); xrtFree(Address);
     printf("model_request_timeout_pass=%d\nprobe_done=1\n",Ok);
@@ -111,6 +146,33 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if payload.get("stream"):
+            mode = payload["messages"][-1]["content"]
+            def frame(delta,finish=None):
+                return ("data: "+json.dumps({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]})+"\n\n").encode()
+            frames=[frame({"reasoning_content":"thinking"}),frame({"content":"O"}),
+                    frame({"reasoning_content":"checking"}),frame({"content":"K"}),frame({},"stop")]
+            if mode=="tool":
+                frames=[frame({"content":"OK"}),frame({"tool_calls":[{"id":"d","type":"function","index":0,
+                        "function":{"name":"ls","arguments":"{"}}]}),
+                        frame({"tool_calls":[{"index":0,"function":{"arguments":'"path":'}}]}),
+                        frame({"tool_calls":[{"index":0,"function":{"arguments":'"."}'}}]}),frame({},"tool_calls")]
+            if mode in ("idle","cold"):
+                frames=[frame({"content":"start"}) if mode=="idle" else b": ping\n\n",
+                        b": ping\n\n",frame({"content":"  "}),frame({}),frame({},"stop")]
+            frames[-1]+=b"data: [DONE]\n\n"
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type","text/event-stream")
+                self.send_header("Content-Length",str(sum(map(len,frames))))
+                self.end_headers()
+                for index,chunk in enumerate(frames):
+                    if index:time.sleep(.45)
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except OSError:
+                pass
+            return
         if payload["messages"][-1]["content"] == "slow":
             time.sleep(1.6)
         body = json.dumps({"id": "fixture", "model": payload["model"], "choices": [{
@@ -146,7 +208,7 @@ def main():
             defaults.write_text(json.dumps(config), encoding="utf-8")
             (site / "probe.c").write_text(PROBE, encoding="utf-8")
             output = run_probe(args.host.resolve(), site, base / "home",
-                               {"MDO_TIMEOUT_FIXTURE_ORIGIN": origin})
+                               {"MDO_TIMEOUT_FIXTURE_ORIGIN": origin}, timeout_seconds=35)
             assert "model_request_timeout_pass=1" in output, output
         finally:
             server.shutdown()

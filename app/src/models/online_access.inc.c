@@ -64,7 +64,7 @@ bool MdoModelIsOnline(const MdoModelCatalog* Catalog,const char* ModelId)
 }
 
 xllm_client* MdoModelClientCreate(const MdoModelCatalog* Catalog,const MdoModelClientOptions* Options,MdoModelClientInfo* Info,xllm_error* Error)
-{return MdoModelClientCreateAuth(Catalog,Options,Info,Error,NULL,NULL);}
+{return MdoModelClientCreateAuth(Catalog,Options,Info,Error,NULL,NULL,NULL);}
 
 typedef struct MdoModelsOnlineCall {
     const MdoModelCatalog* Catalog;
@@ -102,7 +102,9 @@ static xllm_result MdoModelsOnlineAttempt(void* Data,xllm_client** Client,
         return Result;
     }
     MdoModelCatalog* Current=MdoModelCatalogSnapshot();
-    Call->Client=MdoModelClientCreateAuth(Current?Current:Call->Catalog,Call->Options,NULL,Error,Access.Token,NULL);
+    uint32 StreamWaitMs=0;
+    Call->Client=MdoModelClientCreateAuth(Current?Current:Call->Catalog,Call->Options,NULL,Error,
+        Access.Token,NULL,Request->bStream ? &StreamWaitMs : NULL);
     xllm_request Defaulted=*Request;
     MdoModelApplyRequestDefaults(Current?Current:Call->Catalog,Call->Options->ModelId,&Defaulted);
     MdoModelCatalogRelease(Current);
@@ -111,7 +113,7 @@ static xllm_result MdoModelsOnlineAttempt(void* Data,xllm_client** Client,
         xllm_request Borrowed=Defaulted;Borrowed.pCancel=Access.Cancel;
         /* Match the mdo gateway's request body limit after wire serialization. */
         Result=MdoModelsClientCompleteInner(Call->Client,&Borrowed,Callbacks,Response,Error,
-            32u * 1024u * 1024u);
+            32u * 1024u * 1024u,StreamWaitMs);
         if(Error->iHttpStatus==401 &&
             !strcmp(MdoModelErrorKind(Error),"authentication_failed")){
             /* Online account authentication is distinct from a user-entered

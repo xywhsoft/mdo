@@ -340,19 +340,20 @@ static const xllm_request* MdoModelsClientRequest(xllm_client* Client,
 }
 
 #include "tool_schema.inc.c"
+#include "stream_progress.inc.c"
 
 static xllm_result MdoModelsClientCompleteInner(xllm_client* Client, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error,
-    size_t RequestBodyLimit)
+    size_t RequestBodyLimit, uint32 StreamWaitMs)
 {
     xllm_request View; MdoModelHooks Context; xllm_hooks Hooks;
     const xllm_request* Prepared = MdoModelsClientRequest(Client, Request, &View);
     if (!Client || !Request || Prepared != &View)
-        return xllmClientComplete(Client, Prepared, Callbacks, Response, Error);
+        return MdoProgressComplete(Client, Prepared, Callbacks, Response, Error, StreamWaitMs);
     xllm_model_profile Profile;bool Replay=xllmClientGetModelProfile(Client,&Profile)&&Profile.eProvider==XLLM_PROVIDER_OPENAI_COMPAT&&Profile.sModel&&!strncmp(Profile.sModel,"deepseek-",9u);
     MdoModelsRequestHooks(&View, &Context, &Hooks,
         Request->sReasoningEffort && !strcmp(Request->sReasoningEffort, "default"), Replay, RequestBodyLimit);
-    xllm_result Result = xllmClientComplete(Client, &View, Callbacks, Response, Error);
+    xllm_result Result = MdoProgressComplete(Client, &View, Callbacks, Response, Error, StreamWaitMs);
     if ( Context.RequestBodyTooLarge && Error ) {
         xllmErrorInit(Error);
         Error->eCode = XLLM_ERROR_UPSTREAM;
@@ -364,18 +365,19 @@ static xllm_result MdoModelsClientCompleteInner(xllm_client* Client, const xllm_
     return Result;
 }
 static xllm_result MdoModelsClientComplete(xllm_client* Client,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Response,xllm_error* Error){
- xllm_model_profile P;if(!Client||!Request||!xllmClientGetModelProfile(Client,&P)||!MdoModelsLocalOwned(P.sId))return MdoModelsClientCompleteInner(Client,Request,Callbacks,Response,Error,0u);
+ xllm_model_profile P;if(!Client||!Request||!xllmClientGetModelProfile(Client,&P)||!MdoModelsLocalOwned(P.sId))return MdoModelsClientCompleteInner(Client,Request,Callbacks,Response,Error,0u,0u);
  void* Handle=NULL;xcancel* Cancel=NULL;char Why[512]={0};MdoModelManagedEndpoint Endpoint={0};
  if (!g_MdoModelsLocal.Begin(P.sId,Request->pCancel,Request->uDeadline,&Endpoint,&Cancel,&Handle,Why)) {
   MdoModelProfileErrorInit(Error,"profile_local_model_stopped",Why);if(Response)*Response=NULL;return XLLM_RESULT_ERROR;
  }
  MdoModelCatalog* Current=MdoModelCatalogSnapshot();MdoModelClientOptions O;MdoModelClientOptionsInit(&O);O.ModelId=P.sId;O.ReasoningEffort=Request->sReasoningEffort;O.MaxOutputTokens=Request->uMaxOutputTokens;
- xllm_client* Fresh=MdoModelClientCreateAuth(Current,&O,NULL,Error,NULL,&Endpoint);MdoModelCatalogRelease(Current);
+ uint32 StreamWaitMs=0;
+ xllm_client* Fresh=MdoModelClientCreateAuth(Current,&O,NULL,Error,NULL,&Endpoint,Request->bStream ? &StreamWaitMs : NULL);MdoModelCatalogRelease(Current);
  xrtSecureZero(Endpoint.Key,sizeof(Endpoint.Key));
  if(!Fresh){g_MdoModelsLocal.End(Handle);if(Response)*Response=NULL;return XLLM_RESULT_ERROR;}
  /* Agent history keeps the stable model ID; only this request targets the
   * nonce-bound runtime alias. Raw Agent wire IDs must not escape to transport. */
- xllm_request View=*Request;View.sModel=Endpoint.Alias;View.pCancel=Cancel;xllm_result R=MdoModelsClientCompleteInner(Fresh,&View,Callbacks,Response,Error,0u);g_MdoModelsLocal.End(Handle);xllmClientDestroy(Fresh);return R;
+ xllm_request View=*Request;View.sModel=Endpoint.Alias;View.pCancel=Cancel;xllm_result R=MdoModelsClientCompleteInner(Fresh,&View,Callbacks,Response,Error,0u,StreamWaitMs);g_MdoModelsLocal.End(Handle);xllmClientDestroy(Fresh);return R;
 }
 
 static xllm_result MdoModelsWaitCooldown(const xllm_request* Request,
