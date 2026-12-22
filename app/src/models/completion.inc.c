@@ -205,7 +205,11 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "The model request could not be completed. Your conversation is saved.";
 }
 
+#include "stream_repetition.inc.c"
+
 typedef struct MdoModelStreamGuard {
+    MdoRepeatBlock* Block;
+    bool Repeated;
     const xllm_stream_callbacks* Callbacks;
     xatomic32 Delivered;
     xatomic32 Stopped;
@@ -218,6 +222,10 @@ static bool MdoModelsStream(void* Data, const xllm_event* Event)
         Event->eKind == XLLM_EVENT_REASONING_DELTA ||
         Event->eKind == XLLM_EVENT_TOOL_CALL_DELTA)
         xrtAtomic32Store(&Guard->Delivered, 1u, XMEMORY_RELEASE);
+    if (Guard->Repeated || MdoRepeatingDraft(Guard->Block, Event)) {
+        Guard->Repeated = true;
+        return false;
+    }
     if (Guard->Callbacks && Guard->Callbacks->OnEvent &&
         !Guard->Callbacks->OnEvent(Guard->Callbacks->pUserData, Event)) {
         xrtAtomic32Store(&Guard->Stopped, 1u, XMEMORY_RELEASE);
@@ -483,13 +491,28 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             break;
         }
         if (AttemptsMade != UINT32_MAX) ++AttemptsMade;
+        if (Callbacks && Retain && Restartable && AttemptRequest.bStream)
+            Guard.Block = calloc(1u, sizeof(*Guard.Block));
         Result = Complete ? Complete(Data, &Client, &AttemptRequest,
             Callbacks ? &Stream : NULL, Response, &Error) :
             MdoModelsClientComplete(Client, &AttemptRequest, Callbacks ? &Stream : NULL,
                 Response, &Error);
+        free(Guard.Block);
         /* Preserve reported usage even if this reply is about to be rejected. */
         if (Observer && Observer->EndAttempt)
             Observer->EndAttempt(Observer->UserData,*Response,&Error);
+        /* Our callback rejected a looping draft. This is distinct from a
+         * caller veto and never cancels the task or replays completed tools. */
+        bool Repeated = Guard.Repeated && !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE) &&
+            MdoModelsScope(Request, &Error) == XLLM_RESULT_OK;
+        if (Repeated) {
+            xllmResponseDestroy(*Response);
+            *Response = NULL;
+            Error.eCode = XLLM_ERROR_PROTOCOL;
+            snprintf(Error.sProviderCode, sizeof(Error.sProviderCode), "mdo_repeated_output");
+            snprintf(Error.sMessage, sizeof(Error.sMessage), "Model repeated the same output continuously");
+            Result = XLLM_RESULT_ERROR;
+        }
         /* Preserve filtered replies and the summary-specific shrink path.
          * A reasoning-only LENGTH reply has no text for the user to resume. */
         if (Result == XLLM_RESULT_OK && Restartable &&
@@ -596,7 +619,7 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* xllm reports OUTPUT_LIMIT only for unfinished tool generations.
          * No tool from that draft has executed. Visible truncated prose
          * follows the distinct continue_text path. */
-        bool RepairDraft = Empty || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT;
+        bool RepairDraft = Repeated || Empty || Error.eCode == XLLM_ERROR_OUTPUT_LIMIT;
         bool DraftError = Invalid || RepairDraft;
         bool CanRetry = !*Response && !xrtAtomic32Load(&Guard.Stopped, XMEMORY_ACQUIRE);
         Retryable = RenewAuthentication || RetryForbidden || (CanRetry &&
@@ -656,7 +679,11 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
             if (Request->iMessageCount) memcpy(RepairMessages, Request->pMessages,
                 Request->iMessageCount * sizeof(*RepairMessages));
             RepairMessages[Request->iMessageCount].eRole = XLLM_ROLE_SYSTEM;
-            RepairMessages[Request->iMessageCount].sContent = Empty ?
+            RepairMessages[Request->iMessageCount].sContent = Repeated ?
+                "The previous generation repeated the same output continuously. "
+                "None of its draft tool calls executed. Keep reasoning brief, use "
+                "the existing tool results and give a concise answer or one small "
+                "complete tool call. Avoid repeating earlier output or actions." : Empty ?
                 "The previous generation returned only reasoning or no usable reply. "
                 "None of its draft tool calls executed. Continue from the existing "
                 "tool results. Keep reasoning brief and return either a visible "

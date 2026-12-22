@@ -102,6 +102,27 @@ static bool StreamProbe(MdoModelCatalog* Catalog,cstr Model,cstr Mode)
     xllmResponseDestroy(Out);xllmRequestUnit(&R);return Ok;
 }
 
+static bool RepeatProbe(void)
+{
+    MdoRepeatBlock Block = {0};
+    xllm_event E = {0};
+    E.eKind = XLLM_EVENT_TEXT_DELTA;
+    char Bytes[8192]; memset(Bytes, 'A', sizeof(Bytes));
+    E.as.tText.sData = Bytes;
+    E.as.tText.iLen = sizeof(Bytes);
+    Bytes[4096] = 'B';
+    if (MdoRepeatingDraft(&Block, &E)) return false;
+    Bytes[4096] = 'A';
+    E.as.tText.iLen = 5000;
+    if (MdoRepeatingDraft(&Block, &E)) return false;
+    E.eKind = XLLM_EVENT_REASONING_DELTA;
+    if (MdoRepeatingDraft(&Block, &E)) return false;
+    E.eKind = XLLM_EVENT_TOOL_CALL_DELTA;
+    if (MdoRepeatingDraft(&Block, &E)) return false;
+    E.eKind = XLLM_EVENT_REASONING_DELTA;
+    return !MdoRepeatingDraft(&Block, &E) && MdoRepeatingDraft(&Block, &E);
+}
+
 void ServiceInit(XS_HostInfo* Host)
 {
     (void)Host;
@@ -114,7 +135,7 @@ void ServiceInit(XS_HostInfo* Host)
         "\"available\":true,\"member_only\":false,\"free\":true,\"tool_calling\":false,\"vision\":false,"
         "\"context_window\":4096,\"max_output\":256,\"reasoning_efforts\":\"none\","
         "\"output_limit_field\":\"max_tokens\",\"default_protocol\":\"chat\",\"protocols\":[\"chat\"]}]}"));
-    bool Ok=Origin && OnlineCatalog && MdoHomeInit() && MdoConfigInit() && MdoModelManagerInit() &&
+    bool Ok=RepeatProbe() && Origin && OnlineCatalog && MdoHomeInit() && MdoConfigInit() && MdoModelManagerInit() &&
         MdoModelManagerSetOnlineCatalog(OnlineCatalog);
     xrtValueRelease(OnlineCatalog);
     MdoModelCatalog* Catalog=MdoModelCatalogSnapshot();

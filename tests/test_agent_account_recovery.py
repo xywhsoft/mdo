@@ -78,7 +78,9 @@ class RecoveryService(Service):
             assert count==1,"A completed tool must not be replayed during authentication recovery"
             cls.tool_results=count
             if cls.stream_failure:
-                assert all(text not in json.dumps(body["messages"]) for text in ("discarded draft","partial reply"))
+                assert all(text not in json.dumps(body["messages"]) for text in ("discarded draft","partial reply","looping phrase"))
+                if cls.stream_failure=="repeat" and cls.calls>2:
+                    assert json.dumps(body["messages"]).count("repeated the same output continuously")==1
             if cls.stream_failure and cls.calls<=1+cls.stream_drops:
                 draft={"role":"assistant","reasoning_content":"discarded draft","content":"partial reply"}
                 part={"id":"interrupted","model":"startup-fixture","choices":[
@@ -90,9 +92,16 @@ class RecoveryService(Service):
                 self.send_header("Connection","close")
                 if cls.stream_failure=="early":
                     data=b": heartbeat\n\n"
+                elif cls.stream_failure=="repeat":
+                    # A valid terminal would otherwise commit the looping draft.
+                    key="reasoning_content" if cls.calls==2 else "content"
+                    part["choices"][0]["delta"]={key:"looping phrase. "*35}
+                    data+=("data: "+json.dumps(part)+"\n\n").encode()*36
+                    part["choices"][0].update(delta={"content":"wrong terminal"},finish_reason="stop")
+                    data+=("data: "+json.dumps(part)+"\n\ndata: [DONE]\n\n").encode()
                 elif cls.stream_failure=="timeout":
                     # Stall once, then send regular SSE frames without a
-                    # terminal event. Both must hit the client's total timer.
+                    # terminal event. Neither can refresh the progress timer.
                     part["choices"][0]["delta"]={"reasoning_content":"discarded draft"}
                     data=("data: "+json.dumps(part)+"\n\n").encode()
                     self.send_header("Content-Length",str(len(data)+65536))
@@ -152,7 +161,7 @@ def main():
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
-    parser.add_argument("--stream-failure",choices=("network","timeout","eof","stop","early","empty","thought","thought-length","cut","overload","output","malformed"))
+    parser.add_argument("--stream-failure",choices=("network","timeout","eof","stop","early","empty","thought","thought-length","cut","overload","output","malformed","repeat"))
     parser.add_argument("--retries",type=int,default=10)
     args=parser.parse_args()
     if args.storage_cancel:args.storage_fault=True
@@ -273,7 +282,7 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                     call('POST',path+'/queue',{'id':'e'*32,'text':'Queued follow-up','first':False,'managed':True},201)
                 RecoveryService.advance.set()
                 def current():return call('GET','/runs/'+run['id'])
-                stage='waiting_response' if args.stream_failure in ('empty','thought','thought-length','cut','output','malformed') else 'waiting_network'
+                stage='waiting_response' if args.stream_failure in ('empty','thought','thought-length','cut','output','malformed','repeat') else 'waiting_network'
                 live=until(lambda:(r if (r:=current())['terminal'] or r['execution_state']==stage else None))
                 assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
                 if args.stream_failure=='timeout':
@@ -293,13 +302,15 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 assert not any(e['kind']=='error' for e in events)
                 delivered=args.stream_failure not in ('early','empty','overload','output','malformed')
                 assert any(e['kind'] in ('model_text_delta','model_reasoning_delta') and
-                           e.get('text') in ('discarded draft','partial reply') for e in events)==delivered
+                           (e.get('text') or '').startswith(('discarded draft','partial reply')) for e in events)==delivered
                 waits=[e for e in events if e.get('model_wait_kind')==stage and e.get('model_retry_after_ms')]
                 failures=args.retries+(1 if stopping else 2)
                 assert [e['model_attempts'] for e in waits]==list(range(args.retries+1,failures+1))
                 assert all(e['model_retry_after_ms']>=150 for e in waits)
                 restarts=sum(e['kind']=='model_start' and e['text']=='stream_restart' for e in events)
                 if delivered:assert restarts==failures-int(stopping),restarts
+                if args.stream_failure=='repeat':
+                    assert all(e.get('model_error_kind')=='invalid_response' for e in waits)
                 if args.stream_failure=='timeout':
                     assert all(e.get('model_error_kind')=='timeout' for e in waits)
                     assert sum(e['kind']=='agent_done' and e['success'] for e in events)==2
