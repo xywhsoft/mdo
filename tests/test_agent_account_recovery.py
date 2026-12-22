@@ -90,6 +90,25 @@ class RecoveryService(Service):
                 self.send_header("Connection","close")
                 if cls.stream_failure=="early":
                     data=b": heartbeat\n\n"
+                elif cls.stream_failure=="timeout":
+                    # Stall once, then send regular SSE frames without a
+                    # terminal event. Both must hit the client's total timer.
+                    part["choices"][0]["delta"]={"reasoning_content":"discarded draft"}
+                    data=("data: "+json.dumps(part)+"\n\n").encode()
+                    self.send_header("Content-Length",str(len(data)+65536))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    self.wfile.flush()
+                    self.close_connection=True
+                    if cls.calls==2:
+                        self.connection.settimeout(8)
+                        self.connection.recv(1)
+                    else:
+                        for _ in range(80):
+                            time.sleep(.1)
+                            self.wfile.write(b": keep-alive\n\n")
+                            self.wfile.flush()
+                    return
                 elif cls.stream_failure=="empty":
                     data=b"data: [DONE]\n\n"
                 elif cls.stream_failure in ("thought","thought-length"):
@@ -133,7 +152,7 @@ def main():
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
-    parser.add_argument("--stream-failure",choices=("network","eof","stop","early","empty","thought","thought-length","cut","overload","output","malformed"))
+    parser.add_argument("--stream-failure",choices=("network","timeout","eof","stop","early","empty","thought","thought-length","cut","overload","output","malformed"))
     parser.add_argument("--retries",type=int,default=10)
     args=parser.parse_args()
     if args.storage_cancel:args.storage_fault=True
@@ -184,6 +203,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 events_source.write_text(code,encoding='utf-8')
             defaults=site/'default-home/config/defaults.json'
             settings=json.loads(defaults.read_text(encoding='utf-8'));settings['settings']['agent']['recovery_retries']=args.retries
+            if args.stream_failure=='timeout':
+                settings['settings']['agent']['model_request_timeout_seconds']=1
             defaults.write_text(json.dumps(settings),encoding='utf-8')
             unity=site/'generated/mdo_unity.c'
             recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota or args.stream_failure or args.ledger_fault else ''
@@ -248,15 +269,25 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 print('PASS ledger',args.ledger_fault,'tool once, no unreserved request or duplicate charge')
                 return
             if args.stream_failure:
+                if args.stream_failure=='timeout':
+                    call('POST',path+'/queue',{'id':'e'*32,'text':'Queued follow-up','first':False,'managed':True},201)
                 RecoveryService.advance.set()
                 def current():return call('GET','/runs/'+run['id'])
                 stage='waiting_response' if args.stream_failure in ('empty','thought','thought-length','cut','output','malformed') else 'waiting_network'
                 live=until(lambda:(r if (r:=current())['terminal'] or r['execution_state']==stage else None))
                 assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
+                if args.stream_failure=='timeout':
+                    queued=call('GET',path+'/queue')
+                    assert not queued['paused'] and len(queued['items'])==1
                 stopping=args.stream_failure=='stop'
                 if stopping:call('DELETE','/runs/'+run['id'])
                 done=until(lambda:(r if (r:=current())['terminal'] else None))
                 assert done['state']==('cancelled' if stopping else 'succeeded'),done
+                if args.stream_failure=='timeout':
+                    until(lambda:RecoveryService.calls==3+RecoveryService.stream_drops and
+                          all(r['terminal'] for r in call('GET','/runs')['items']))
+                    queued=call('GET',path+'/queue')
+                    assert not queued['paused'] and not queued['items']
                 events=session_events(port,'/api/v1'+path)
                 assert sum(e['kind']=='tool_done' for e in events)==1 and RecoveryService.tool_results==1
                 assert not any(e['kind']=='error' for e in events)
@@ -269,7 +300,11 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 assert all(e['model_retry_after_ms']>=150 for e in waits)
                 restarts=sum(e['kind']=='model_start' and e['text']=='stream_restart' for e in events)
                 if delivered:assert restarts==failures-int(stopping),restarts
-                assert RecoveryService.calls==2+failures-int(stopping)
+                if args.stream_failure=='timeout':
+                    assert all(e.get('model_error_kind')=='timeout' for e in waits)
+                    assert sum(e['kind']=='agent_done' and e['success'] for e in events)==2
+                    assert sum(e['kind']=='agent_start' and e.get('queue_item_id')=='e'*32 for e in events)==1
+                assert RecoveryService.calls==2+failures-int(stopping)+int(args.stream_failure=='timeout')
                 print('PASS',args.stream_failure,done['state'],'requests',RecoveryService.calls,'tool once, no manual resume')
                 return
             if args.request_quota:
