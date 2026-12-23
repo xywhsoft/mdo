@@ -82,6 +82,7 @@ page("Messages",model("Message","message_id role source text created_at truncate
      text=STR,created_at=TIME,truncated=BOOL,run_id=ID),before=STR,after=STR,incomplete=BOOL)
 model("NewRun","input",closed=True,session_id=ID,project_id=STR,external_id=STR,input=dict(STR,minLength=1),
       attachments=dict(array(ID),minItems=1,maxItems=4,uniqueItems=True),
+      response_format=dict(STR,enum=["text","json_object"]),
       expected_revision=history,if_busy=dict(STR,enum=["queue","reject"]),wait_ms=dict(UINT,maximum=30000),client_request_id=STR)
 SCHEMAS["NewRun"]["dependentRequired"]={"attachments":["session_id"],"expected_revision":["session_id"]}
 SCHEMAS["NewRun"]["not"]={"required":["session_id"],"anyOf":[{"required":["project_id"]},{"required":["external_id"]}]}
@@ -92,7 +93,7 @@ run = dict(run_id=ID,session_id=ID,app_id=ID,model_id=STR,client_request_id=STR,
 run_fields = "run_id session_id status terminal"
 page("Runs",model("RunSummary",run_fields,**run))
 reply("Run",run_fields,**run,output=model("Output","bytes text truncated",bytes=UINT,
-      text=STR,truncated=BOOL,artifact_id=ID,href=STR))
+      text=STR,truncated=BOOL,artifact_id=ID,href=STR,json={"type":"object"}))
 model("Empty",closed=True)
 page("Questions",model("Question","id question options created_at expires_at",
      id=UINT,question=STR,options=array(STR),created_at=TIME,expires_at=TIME))

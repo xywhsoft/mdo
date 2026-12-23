@@ -114,6 +114,8 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         memcpy(Work->Id,Id,sizeof(Work->Id));
         memcpy(Work->Application,P.Application,sizeof(Work->Application));
         Work->ActiveLimit=P.ActiveLimit;
+        cstr Format=SdkField(Record,"response_format");
+        Work->Json=Format && !strcmp(Format,"json_object");
     }
     Work->HistoryChanged=!Ok && !strcmp(Failure.Code,"history_changed");
     Work->Busy=!Ok && (Failure.Status==503u || !strcmp(Failure.Code,"session_taken_over"));
@@ -144,6 +146,27 @@ static xvalue* MdoServiceOutput(cstr Id, cstr Text)
     return NULL;
 }
 
+/* Parse the complete reply before preview truncation. Preserve raw text and
+ * usage even if the provider ignored the requested contract. Never resubmit. */
+static bool MdoServiceStructured(xvalue* Record, xvalue* Output, cstr Text)
+{
+    xjsonreadconfig Config;
+    xrtJsonReadConfigInit(&Config);
+    Config.Duplicate=XJSON_DUPLICATE_REJECT;
+    Config.MaxDepth=24u;
+    Config.MaxValues=8192u;
+    Config.MaxInputBytes=Config.MaxStringBytes=32768u;
+    size_t Size=Text ? strlen(Text) : 0;
+    xvalue* Object=Size && Size<=Config.MaxInputBytes ? xrtJsonRead(xrtStrViewN(Text,Size),&Config) : NULL;
+    bool Valid=xrtValueType(Object)==XVALUE_OBJECT;
+    bool Ok=Valid ? xrtValueObjectSet(Output,XRT_STR_LITERAL("json"),Object) :
+        SdkPut(Record,"status","failed") && SdkPut(Record,"reason",
+            Size>Config.MaxInputBytes ? "structured_output_too_large" : "invalid_structured_output");
+    xrtValueRelease(Object);
+    if (!Valid) xrtClearError();
+    return Ok;
+}
+
 bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
     const xwork_run_result* Result)
 {
@@ -161,7 +184,9 @@ bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
         xrtValueObjectSet(Record,XRT_STR_LITERAL("usage"),Usage);
     if (Ok && State==XWORK_RUN_SUCCEEDED) {
         xvalue* Output=MdoServiceOutput(Work->Id,Result->sFinalText);
-        Ok=Output && xrtValueObjectSetNew(Record,XRT_STR_LITERAL("output"),Output);
+        Ok=Output && (!Work->Json || MdoServiceStructured(Record,Output,Result->sFinalText)) &&
+            xrtValueObjectSet(Record,XRT_STR_LITERAL("output"),Output);
+        xrtValueRelease(Output);
     }
     Ok = Ok && MdoServiceJobWrite(Work->Id,true,Record);
     if (Ok) MdoServiceAuditTerminal(Work->Application,Work->Id,Record);

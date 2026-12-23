@@ -160,6 +160,9 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
     const MdoServicePrincipal* P=T->Principal;
     cstr Prompt=SdkField(R->Input,"input"), Busy=SdkField(R->Input,"if_busy");
     cstr Client=SdkField(R->Input,"client_request_id");
+    cstr Format=SdkField(R->Input,"response_format");
+    if (SdkGet(R->Input,"response_format") && (!Format || (strcmp(Format,"text") && strcmp(Format,"json_object"))))
+        return MdoServiceInvalid(Failure,"Expected text or json_object");
     cstr Expected=SdkField(R->Input,"expected_revision");
     if (SdkGet(R->Input,"expected_revision") && (!MdoServiceHexId(Expected,64u) || !SdkField(R->Input,"session_id")))
         return MdoServiceInvalid(Failure,"Specify session_id and its history_revision");
@@ -231,6 +234,18 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
     }
     char Hash[65];
     if (!MdoServiceSharedInput(T,Info->Id,Id,&Prompt,Failure)) return false;
+    if (Format && !strcmp(Format,"json_object")) {
+        static const char Suffix[]="\n\n[Response format] Return only a single valid JSON object. Do not use Markdown fences.";
+        size_t Size=strlen(Prompt)+sizeof(Suffix);
+        char* Combined=xrtMalloc(Size);
+        if (!Combined) return MdoServiceUnavailable(Failure);
+        snprintf(Combined,Size,"%s%s",Prompt,Suffix);
+        xrtFree(T->Combined);
+        Prompt=T->Combined=Combined;
+        if (!MdoQueueText(xrtStrView(Prompt),false))
+            return MdoServiceInvalid(Failure,"The formatted prompt exceeds the input limit");
+        if (!SdkPut(T->Intent,"response_format",Format)) return false;
+    }
     if (!MdoServiceDigest(Prompt,strlen(Prompt),Hash) || !SdkPut(T->Intent,"hash",Hash) ||
         !SdkPut(T->Intent,"app_id",P->Application) || !SdkPut(T->Intent,"model_id",P->Model) ||
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
@@ -271,7 +286,7 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
 {
     uint64 Wait=0;
     if (R->Target.Query.Size || !MdoServiceFields(R->Input,
-        "project_id external_id session_id input attachments expected_revision if_busy client_request_id wait_ms") ||
+        "project_id external_id session_id input attachments expected_revision response_format if_busy client_request_id wait_ms") ||
         (SdkGet(R->Input,"wait_ms") && (!SdkUInt(SdkGet(R->Input,"wait_ms"),&Wait) || Wait>30000u)))
         return MdoServiceInvalid(Failure,"Unexpected run field or wait_ms outside 0..30000");
     MdoServiceTransaction T;

@@ -1272,6 +1272,13 @@
             "maxItems": 4,
             "uniqueItems": true
           },
+          "response_format": {
+            "type": "string",
+            "enum": [
+              "text",
+              "json_object"
+            ]
+          },
           "expected_revision": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
@@ -1445,6 +1452,9 @@
           },
           "href": {
             "type": "string"
+          },
+          "json": {
+            "type": "object"
           }
         },
         "required": [

@@ -6,7 +6,7 @@
 
 typedef struct MdoServiceWork {
     char Id[33];
-    bool Busy, HistoryChanged;
+    bool Busy, HistoryChanged, Json;
     char Application[33];
     uint32 ActiveLimit, Dispatched, Resumes;
     uint64 InputTokens, OutputTokens;

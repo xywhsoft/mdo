@@ -48,7 +48,7 @@ def check(host):
 
     listener.http=instrument
     try:
-        for suite in ("listener","sessions","runs","collaboration","artifacts"):
+        for suite in ("listener","sessions","runs","collaboration","artifacts","structured"):
             module=importlib.import_module(f"test_service_{suite}_runtime")
             module.check(host)
         events=importlib.import_module("test_service_events_runtime")
