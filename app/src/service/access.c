@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <string.h>
-#include "ledger.h"
+#include "sessions.h"
 #include "../../include/mdo/account.h"
 #include "../../include/mdo/projects.h"
 
@@ -18,6 +18,8 @@ typedef struct MdoRequestBucket {
 
 typedef struct MdoServiceAccess {
     xmutex* Lock;
+    xmutex* Audit;
+    xatomic32 AuditErrors, Unauthorized, Throttled;
     xvalue* Config;
     bool Moved, StartupError;
     xnetengine* Engine;
@@ -123,7 +125,11 @@ bool MdoServiceAccessInit(xnetengine* Engine)
 {
     if (g_MdoAccess.Lock) return g_MdoAccess.Config != NULL;
     g_MdoAccess.Lock = xrtMutexCreate();
-    if (!g_MdoAccess.Lock || !MdoServiceLedgerInit()) return false;
+    g_MdoAccess.Audit = xrtMutexCreate();
+    xrtAtomic32Init(&g_MdoAccess.AuditErrors, 0u);
+    xrtAtomic32Init(&g_MdoAccess.Unauthorized, 0u);
+    xrtAtomic32Init(&g_MdoAccess.Throttled, 0u);
+    if (!g_MdoAccess.Lock || !g_MdoAccess.Audit || !MdoServiceLedgerInit()) return false;
     xvalue* Config = NULL;
     char Location[65];
     if (!MdoServiceRead(MDO_SERVICE_ACCESS_PATH, MDO_SERVICE_ACCESS_LIMIT, &Config)) return false;
@@ -146,6 +152,7 @@ bool MdoServiceAccessInit(xnetengine* Engine)
 void MdoServiceAccessUnit(void)
 {
     MdoServiceLedgerUnit();
+    if (g_MdoAccess.Audit) xrtMutexDestroy(g_MdoAccess.Audit);
     xrtValueRelease(g_MdoAccess.Config);
     if (g_MdoAccess.Lock) xrtMutexDestroy(g_MdoAccess.Lock);
     memset(&g_MdoAccess, 0, sizeof(g_MdoAccess));
@@ -265,6 +272,7 @@ bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)
     return Ok;
 }
 
+#include "audit.inc.c"
 #include "admin.inc.c"
 
 bool MdoServiceIdentity(const MdoServicePrincipal* P, xvalue** Result, MdoOperationFailure* Failure)

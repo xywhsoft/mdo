@@ -41,4 +41,7 @@ bool MdoServiceDispatch(MdoServiceRequest* Request, uint16* Status, xvalue** Res
     MdoOperationFailure* Failure);
 bool MdoServiceSend(MdoServiceConnection* Connection, const void* Data, size_t Size, uint64 Until);
 
+void MdoServiceAuditRequest(const MdoServiceRequest* R, uint64 Started, uint16 Status,
+    const xvalue* Result, const MdoOperationFailure* Failure);
+void MdoServiceAuditTerminal(cstr App, cstr Id, const xvalue* Result);
 #endif

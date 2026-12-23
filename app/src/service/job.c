@@ -134,6 +134,7 @@ bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
         Ok=Output && xrtValueObjectSetNew(Record,XRT_STR_LITERAL("output"),Output);
     }
     Ok = Ok && MdoServiceJobWrite(Work->Id,true,Record);
+    if (Ok) MdoServiceAuditTerminal(Work->Application,Work->Id,Record);
     xrtValueRelease(Record);
     xrtValueRelease(Usage);
     return Ok;

@@ -197,6 +197,7 @@ static bool MdoServiceParse(MdoServiceRequest* R, const char* Body, size_t Have,
 
 static bool MdoServiceExchange(MdoServiceConnection* C)
 {
+    uint64 Started=MdoMonotonicUs();
     MdoServiceRequest Request = {.Connection = C};
     char Input[MDO_SERVICE_HEAD_MAX];
     xhttp1head Head;
@@ -228,6 +229,7 @@ static bool MdoServiceExchange(MdoServiceConnection* C)
         else if (MdoServiceParse(&Request, Input + Head.Bytes, Have-Head.Bytes, Until, &Failure) &&
             !xrtCancelRequested(C->Stop) && !MdoServiceDispatch(&Request, &Status, &Result, &Failure) &&
             !Failure.Status) MdoServiceUnavailable(&Failure);
+        MdoServiceAuditRequest(&Request,Started,Status,Result,&Failure);
         Ok = Request.Streaming ? Request.Delivered : MdoServiceRespond(&Request, Status, Result, &Failure);
     }
     xrtValueRelease(Request.Input);

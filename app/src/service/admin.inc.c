@@ -190,11 +190,18 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     uint64 Owner = MdoAccountMemberIdentity();
     *Result = NULL;
     cstr Action = Input ? SdkField(Input, "action") : NULL;
+    if (Action && !strcmp(Action,"audit")) return MdoAuditRecent(Input,Result,Failure);
     if (Action && (!strcmp(Action,"bindings") || !strcmp(Action,"takeover") ||
         !strcmp(Action,"handback") || !strcmp(Action,"share") || !strcmp(Action,"unshare")))
-        return MdoServiceConsent(Input,Result,Failure);
+    {
+        bool Changed=MdoServiceConsent(Input,Result,Failure);
+        if (Changed && strcmp(Action,"bindings"))
+            MdoAuditLocal(SdkField(Input,"app_id"),Action,NULL,SdkField(Input,"session_id"));
+        return Changed;
+    }
     if (Input && !Action) return MdoServiceInvalid(Failure, "Missing management action");
     if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return MdoServiceUnavailable(Failure);
+    char AuditApp[33]={0}, AuditKey[33]={0};
     MdoServiceServer* Candidate = NULL;
     bool Switch = false;
     xvalue* Current = g_MdoAccess.Config;
@@ -266,6 +273,17 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
             g_MdoAccess.Moved=false;
             memset(g_MdoAccess.Buckets,0,sizeof(g_MdoAccess.Buckets));
         }
+        if (!Reset && strcmp(Action,"configure")) {
+            cstr AppId=SdkField(Input,"app_id"), KeyId=SdkField(Input,"key_id");
+            if (!AppId && KeyId) AppId=SdkField(MdoAccessFind(Next,"keys",KeyId),"app_id");
+            if (!strcmp(Action,"create_app")) {
+                const xvalue* Apps=SdkGet(Next,"applications");
+                AppId=SdkField(xrtValueArrayGet(Apps,xrtValueCount(Apps)-1u),"id");
+            }
+            if (AppId) memcpy(AuditApp,AppId,33);
+            if (KeyId) memcpy(AuditKey,KeyId,33);
+            else if (Plain[0]) memcpy(AuditKey,Plain+4,32);
+        }
         g_MdoAccess.Config = Next;
         Next = NULL;
         xrtValueRelease(Current);
@@ -281,6 +299,7 @@ done:
     xrtSecureZero(Plain, sizeof(Plain));
     xrtValueRelease(Next);
     xrtMutexUnlock(g_MdoAccess.Lock);
+    if (AuditApp[0]) MdoAuditLocal(AuditApp,Action,AuditKey,NULL);
     if (!Ok) {
         xrtValueRelease(*Result);
         *Result = NULL;
