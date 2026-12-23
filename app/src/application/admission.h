@@ -2,6 +2,8 @@
 #define MDO_APPLICATION_ADMISSION_H
 
 #include <xsbase.h>
+#include "operation.h"
+#include "../../include/mdo/project_lifecycle.h"
 
 #define MDO_WRITE_TOKEN_CAPACITY 64u
 
@@ -29,5 +31,20 @@ bool MdoApiWriteToken(char Token[MDO_WRITE_TOKEN_CAPACITY]);
 MdoWriteStatus MdoWriteAcquire(bool Exclusive, const MdoWriteProof* Proof);
 void MdoWriteRelease(bool Exclusive);
 MdoWriteStatus MdoWriteAdvance(const MdoWriteProof* Proof);
+bool MdoWriteFailure(MdoWriteStatus Result, MdoOperationFailure* Failure);
+bool MdoWriteCheckUpdate(bool AllowRequired, MdoOperationFailure* Failure);
+bool MdoWriteCheckHome(MdoOperationFailure* Failure);
+MdoProjectLease* MdoOperationProjectLease(cstr Project, MdoOperationFailure* Failure);
+
+typedef struct MdoMutationGuard {
+    MdoProjectLease* Project;
+    bool Admitted;
+} MdoMutationGuard;
+
+/* For ordinary in-process operations. The transport authorizes the caller
+ * first. Stop skips page freshness and the mandatory upgrade prompt only. */
+bool MdoMutationEnter(MdoMutationGuard* Guard, const MdoWriteProof* Proof,
+    cstr Project, bool Stop, MdoOperationFailure* Failure);
+void MdoMutationLeave(MdoMutationGuard* Guard);
 
 #endif

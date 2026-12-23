@@ -25,14 +25,9 @@ static void MdoWriteReadProof(const MdoApiContext* Context, MdoWriteProof* Proof
 
 static bool MdoWriteReject(MdoApiContext* Context, MdoWriteStatus Result)
 {
-    int Status = Result == MDO_WRITE_REQUIRED ? 428 : Result == MDO_WRITE_INVALID ? 400 :
-        Result == MDO_WRITE_STALE ? 412 : Result == MDO_WRITE_BUSY ? 409 : 503;
-    cstr Code = Status == 428 ? "write_token_required" : Status == 400 ? "write_token_invalid" :
-        Status == 412 ? "write_token_conflict" : Status == 409 ? "write_admission_busy" : "write_admission_unavailable";
-    (void)MdoApiReplyError(Context, (uint16)Status, Code,
-        Status == 409 ? "Wait for accepted writes before removing a project" :
-        Status == 412 ? "This page predates project removal or a host restart; reload before writing" :
-        "Use the current write token before changing data", NULL);
+    MdoOperationFailure Failure = {0};
+    MdoWriteFailure(Result, &Failure);
+    (void)MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     return false;
 }
 

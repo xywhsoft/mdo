@@ -601,23 +601,15 @@ static bool MdoApiRouteInvokeData(MdoApiContext* Context,
 {
     char ProjectId[MDO_PROJECT_ID_CAPACITY];
     MdoProjectLease* Lease;
-    xwork_error Error;
+    MdoOperationFailure Failure = {0};
     bool Ok;
-    MdoHomeSnapshot Home;
-    memset(&Home, 0, sizeof(Home)); Home.Size = sizeof(Home);
-    if ( (Context->Request->head->MethodCode &
-            (XHTTP_METHOD_GET | XHTTP_METHOD_HEAD)) == 0u && MdoHomeGetSnapshot(&Home) ) {
-        /* These request handlers must replay committed/pending facts even when
-         * the failure deliberately froze Home. Its storage boundary still
-         * refuses every new mutation until recovery; import fencing stays. */
-        if ( Home.RestartRequired && Route->Proc != MdoApiProjectPurgeRoute &&
-             Route->Proc != MdoApiProjectPurgeCancelRoute &&
-             Route->Proc != MdoApiProjectPurgeIntentPrepareRoute &&
-             Route->Proc != MdoApiProjectPurgeIntentRoute &&
-             Route->Proc != MdoApiBackupRestoreApplyRoute &&
-             Route->Proc != MdoApiBackupRestoreRoute ) return MdoApiReplyError(Context, 503u,
-            "home_restart_required", "Restart mdo before changing data", NULL);
-    }
+    /* Recovery handlers may replay committed facts even with a frozen Home. */
+    if (!(Context->Request->head->MethodCode & (XHTTP_METHOD_GET | XHTTP_METHOD_HEAD)) &&
+        Route->Proc != MdoApiProjectPurgeRoute && Route->Proc != MdoApiProjectPurgeCancelRoute &&
+        Route->Proc != MdoApiProjectPurgeIntentPrepareRoute && Route->Proc != MdoApiProjectPurgeIntentRoute &&
+        Route->Proc != MdoApiBackupRestoreApplyRoute && Route->Proc != MdoApiBackupRestoreRoute &&
+        !MdoWriteCheckHome(&Failure))
+        return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     if ( !Route->ProjectLease ) return Route->Proc(Context);
     /* Invalid captures retain each endpoint's existing validation response.
      * They cannot pass its path validation or reach a durable write. */
@@ -626,16 +618,10 @@ static bool MdoApiRouteInvokeData(MdoApiContext* Context,
         return Route->Proc(Context);
     memcpy(ProjectId, Context->Params[0].Data, Context->Params[0].Size);
     ProjectId[Context->Params[0].Size] = '\0';
-    Lease = MdoProjectLeaseAcquire(ProjectId, MDO_PROJECT_LEASE_SHARED, &Error);
-    if ( Lease == NULL ) {
-        if ( Error.eCode == XWORK_ERROR_INVALID_ARGUMENT )
-            return Route->Proc(Context);
-        if ( Error.eCode == XWORK_ERROR_CONTEXT &&
-             strcmp(Error.sMessage, "project lifecycle is busy") == 0 )
-            return MdoApiReplyError(Context, 409u, "project_busy",
-                "Project data is being changed; try again later", NULL);
-        return MdoApiReplyError(Context, 503u, "project_unavailable",
-            "Project data is unavailable", NULL);
+    Lease = MdoOperationProjectLease(ProjectId, &Failure);
+    if (!Lease) {
+        if (Failure.Status == 400u) return Route->Proc(Context);
+        return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     }
     Ok = Route->Proc(Context);
     MdoProjectLeaseRelease(Lease);
@@ -659,18 +645,13 @@ static bool MdoApiRouteInvoke(MdoApiContext* Context, const MdoApiRoute* Route)
     bool Update = Route->Proc == MdoApiUpdateRoute || Route->Proc == MdoApiUpdateDownloadRoute ||
         Route->Proc == MdoApiUpdateInstallRoute || Route->Proc == MdoApiUpdateExitRoute;
     bool Ok;
-    if (!Read && MdoUpdateInstalling())
-        return MdoApiReplyError(Context,409,"update_installing","Native update confirmation or installation is in progress",NULL);
-    if (!Read && !Update && !Stop && MdoUpdateBlocked())
-        return MdoApiReplyError(Context,409,"update_required","Install the required update before continuing",NULL);
+    MdoOperationFailure Failure = {0};
+    if (!Read && !MdoWriteCheckUpdate(Update || Stop, &Failure))
+        return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     if ( !Read && !Recovery && !MdoApiWriteEnter(Context, Exclusive, Stop) ) return true;
-    if (!Read && MdoUpdateInstalling()) {
+    if (!Read && !MdoWriteCheckUpdate(Update || Stop, &Failure)) {
         MdoApiWriteLeave(Context);
-        return MdoApiReplyError(Context,409,"update_installing","Installation is in progress",NULL);
-    }
-    if (!Read && !Update && !Stop && MdoUpdateBlocked()) {
-        MdoApiWriteLeave(Context);
-        return MdoApiReplyError(Context,409,"update_required","Install the required update before continuing",NULL);
+        return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     }
     Ok = MdoApiRouteInvokeData(Context, Route);
     MdoApiWriteLeave(Context);
