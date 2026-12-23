@@ -152,11 +152,41 @@ static bool MdoAccessKey(xvalue* Config, const xvalue* Doc, uint64 Owner, cstr A
     return Ok;
 }
 
+/* Snapshot the owner and current app revision. Do not hold the settings
+ * mutex when entering the application stripe or session storage. */
+bool MdoServiceLocalApp(cstr Id, uint64 Revision, MdoServicePrincipal* P, MdoOperationFailure* F)
+{
+    uint64 Owner=MdoAccountMemberIdentity();
+    if (!MdoServiceHexId(Id,32)) return MdoServiceInvalid(F,"Specify the application");
+    if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return MdoServiceUnavailable(F);
+    xvalue* Config=g_MdoAccess.Config;
+    const xvalue* App=Config ? MdoAccessFind(Config,"applications",Id) : NULL;
+    bool Ok=App && !g_MdoAccess.Moved && MdoServiceNumber(App,"owner")==Owner;
+    if (!Ok) MdoServiceMissing(F);
+    else if (!Revision || Revision!=MdoServiceNumber(Config,"revision"))
+        Ok=MdoOperationFail(F,409,"service_revision_conflict","Reload the service settings");
+    if (Ok) {
+        memset(P,0,sizeof(*P));
+        P->Owner=Owner;
+        P->Policy=Revision;
+        P->ProjectCreated=MdoServiceNumber(App,"project_created");
+        memcpy(P->Application,Id,33);
+        snprintf(P->Project,sizeof(P->Project),"%s",SdkField(App,"project_id"));
+        snprintf(P->Model,sizeof(P->Model),"%s",SdkField(App,"model_id"));
+        snprintf(P->Agent,sizeof(P->Agent),"%s",SdkField(App,"agent_id"));
+    }
+    xrtMutexUnlock(g_MdoAccess.Lock);
+    return Ok;
+}
+
 bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure)
 {
     uint64 Owner = MdoAccountMemberIdentity();
     *Result = NULL;
     cstr Action = Input ? SdkField(Input, "action") : NULL;
+    if (Action && (!strcmp(Action,"bindings") || !strcmp(Action,"takeover") ||
+        !strcmp(Action,"handback") || !strcmp(Action,"share") || !strcmp(Action,"unshare")))
+        return MdoServiceConsent(Input,Result,Failure);
     if (Input && !Action) return MdoServiceInvalid(Failure, "Missing management action");
     if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return MdoServiceUnavailable(Failure);
     MdoServiceServer* Candidate = NULL;

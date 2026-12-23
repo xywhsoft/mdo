@@ -9,6 +9,7 @@
 typedef struct MdoServiceTransaction {
     MdoMutationGuard Guard;
     xmutex* Stripe;
+    uint32 Required;
     const MdoServicePrincipal* Principal;
     xvalue* Sessions;
     xvalue* Intent;

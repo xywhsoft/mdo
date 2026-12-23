@@ -23,6 +23,18 @@ bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record)
     return MdoServiceJobPath(Id,Result,Path) && MdoServiceWrite(Path,Result ? 128u*1024u : 8192u,Record);
 }
 
+bool MdoServiceJobCompleted(cstr Id, cstr Session)
+{
+    xvalue* Job=NULL, *Final=NULL;
+    bool Done=MdoServiceJobRead(Id,false,&Job) && SdkField(Job,"session_id") &&
+        !strcmp(Session,SdkField(Job,"session_id")) &&
+        MdoServiceJobRead(Id,true,&Final) && MdoServiceBool(Final,"terminal") &&
+        SdkField(Final,"status") && !strcmp(SdkField(Final,"status"),"succeeded");
+    xrtValueRelease(Job);
+    xrtValueRelease(Final);
+    return Done;
+}
+
 bool MdoServiceSealJob(cstr Id, xvalue* Record)
 {
     if (!MdoServiceBool(Record,"staging")) return true;
@@ -74,7 +86,7 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         memcpy(Work->Application,P.Application,sizeof(Work->Application));
         Work->ActiveLimit=P.ActiveLimit;
     }
-    Work->Busy=!Ok && Failure.Status==503u;
+    Work->Busy=!Ok && (Failure.Status==503u || !strcmp(Failure.Code,"session_taken_over"));
     MdoServiceEnd(&T);
     xrtValueRelease(Record);
     xrtValueRelease(Final);

@@ -25,6 +25,8 @@ typedef struct MdoServicePrincipal {
 
 bool MdoServiceAccessInit(xnetengine* Engine);
 void MdoServiceAccessUnit(void);
+bool MdoServiceLocalApp(cstr App, uint64 Revision, MdoServicePrincipal* P, MdoOperationFailure* F);
+bool MdoServiceConsent(const xvalue* Input, xvalue** Result, MdoOperationFailure* F);
 bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Principal,
     MdoOperationFailure* Failure);

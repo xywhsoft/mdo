@@ -55,7 +55,12 @@ bool MdoServiceBeginEx(bool Try, MdoServiceTransaction* T, const MdoServicePrinc
     }
     T->Stripe = Lock;
     T->Principal = P;
-    if (!MdoServiceAllowed(P, Required) || !MdoServiceProject(P, Failure)) {
+    T->Required=Required;
+    MdoServicePrincipal Check;
+    bool Local=!Required && !P->Key[0];
+    bool Allowed=Local ? MdoServiceLocalApp(P->Application,P->Policy,&Check,Failure) &&
+        P->Owner==Check.Owner : MdoServiceAllowed(P,Required);
+    if (!Allowed || !MdoServiceProject(P, Failure)) {
         MdoServiceEnd(T);
         return Failure->Status ? false : MdoServiceMissing(Failure);
     }

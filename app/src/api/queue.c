@@ -8,7 +8,7 @@
 #include "../sessions/sidecars/queue.h"
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/runs.h"
-#include "../../include/mdo/service_identity.h"
+#include "../service/job.h"
 #include "../../include/mdo/sessions.h"
 #include "../../include/mdo/project_lifecycle.h"
 #include "../../include/mdo/goals.h"

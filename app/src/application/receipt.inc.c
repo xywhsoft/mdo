@@ -116,3 +116,24 @@ bool MdoCancelSubmission(const MdoSubmissionTarget* Target, cstr Id,
     }
     return true;
 }
+
+/* Consent is the durable authorization boundary. This queue marker also
+ * prevents repeated dispatch attempts and never clears an independent stop. */
+bool MdoSubmissionServiceHold(cstr Project, cstr Session, bool Hold)
+{
+    char Path[MDO_SESSION_PATH_CAPACITY];
+    MdoQueue Q={0};
+    if (!MdoQueueRunPath(Path,Project,Session)) return false;
+    xrtMutexLock(g_MdoQueueLock);
+    bool Ok=MdoQueueRead(Path,Project,Session,&Q);
+    if (Ok && ((Hold && !Q.Paused && Q.Count && MdoServiceReservedRun(Q.Items[0].Id)) ||
+        (!Hold && Q.Paused && !strcmp(Q.Error,"session_taken_over")))) {
+        Q.Paused=Hold;
+        snprintf(Q.Error,sizeof(Q.Error),"%s",Hold ? "session_taken_over" : "");
+        Ok=MdoQueueWrite(Path,&Q);
+    }
+    MdoQueueRelease(&Q);
+    xrtMutexUnlock(g_MdoQueueLock);
+    if (Ok) MdoApiQueueSchedule(Project,Session,true);
+    return Ok;
+}

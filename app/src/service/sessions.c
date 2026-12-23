@@ -58,13 +58,20 @@ static bool MdoServiceSessionVisible(const MdoServicePrincipal* P, const xvalue*
     return Ok;
 }
 
+static bool MdoServiceSessionAccess(MdoServiceTransaction* T, const xvalue* Entry, MdoOperationFailure* F)
+{
+    if (MdoServiceBool(Entry,"taken"))
+        return MdoOperationFail(F,409,"session_taken_over","The local owner has taken over this session");
+    return true;
+}
+
 bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
     MdoSessionInfo* Info, MdoOperationFailure* Failure)
 {
     if (!MdoServiceSessionsOpen(T, Failure)) return false;
-    return (MdoServiceHexId(Id, 32u) &&
-        MdoServiceSessionVisible(T->Principal, MdoServiceBinding(T, "session_id", Id), Info)) ||
-        MdoServiceMissing(Failure);
+    const xvalue* Entry=MdoServiceHexId(Id,32) ? MdoServiceBinding(T,"session_id",Id) : NULL;
+    return MdoServiceSessionVisible(T->Principal,Entry,Info) ?
+        MdoServiceSessionAccess(T,Entry,Failure) : MdoServiceMissing(Failure);
 }
 
 /* Persist the selected ID before creating the native session. A deleted
@@ -93,6 +100,7 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
         External ? MdoServiceBinding(T, "external_id", External) : NULL;
     if (Entry && MdoServiceNumber(Entry, "created")) {
         if (!MdoServiceSessionVisible(P, Entry, Info)) return MdoServiceMissing(Failure);
+        if (!MdoServiceSessionAccess(T,Entry,Failure)) return false;
         return T->Repeated || (SdkPut(T->Intent, "session_id", Info->Id) && MdoServiceSaveIntent(T, Failure));
     }
     if (Entry && !Reserved)
@@ -169,7 +177,7 @@ static bool MdoServiceSessionsList(MdoServiceTransaction* T, xstrview Query,
         if (!Ready) { Ready = Id && !strcmp(Id,Cursor); continue; }
         if (External && (!SdkField(Entry,"external_id") || strcmp(External,SdkField(Entry,"external_id")))) continue;
         MdoSessionInfo Info;
-        if (!MdoServiceSessionVisible(T->Principal,Entry,&Info)) continue;
+        if (MdoServiceBool(Entry,"taken") || !MdoServiceSessionVisible(T->Principal,Entry,&Info)) continue;
         xvalue* Item = MdoServiceSessionView(&Info,Entry);
         Ok = Item && xrtValueArrayAppendNew(List,Item);
         if (Ok && xrtValueCount(List)==Limit) {
@@ -208,3 +216,5 @@ bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
     MdoServiceEnd(&T);
     return Ok;
 }
+
+#include "consent.inc.c"

@@ -181,6 +181,11 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         if (!*RetryRestart) Retry->InspectAfter = MdoDeadlineAfterUs(3000000u);
         return !*RetryRestart;
     }
+    /* A takeover may span a process restart. Only the exact completed
+     * predecessor with its durable public result can replace a lost live ID. */
+    bool Completed=!Saved[0] && MdoServiceReservedSession(Session->Id) &&
+        MdoServiceReservedRun(Timer.Id) && !strcmp(Timer.State,"completed") &&
+        MdoServiceJobCompleted(Timer.Id,Session->Id);
     bool Scheduled = MdoTurnScheduled(&Timer);
     if (!QueueExists && !GoalExists && !UpdateRestart && !Continue && !Scheduled) return false;
     if (UpdateRestart && !RestartAttempt) {
@@ -252,6 +257,7 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
     if (RestartAttempt && !Active.Id[0] && !ExplicitStop && !Queue.CancelRunId[0]) {
         Last.Size = sizeof(Last);
         bool UnknownPredecessor = Queue.Managed && Queue.LastRunId[0] &&
+            !(Completed && !strcmp(Queue.LastRunId,Timer.Attempt)) &&
             !MdoRunGetInfo(Queue.LastRunId, &Last);
         bool RecoveryQueue = Queue.Managed && Queue.Count &&
             Queue.Items[0].State == MDO_QUEUE_PENDING &&
@@ -347,6 +353,11 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         } else if (strcmp(Retry->Item, Head->Id) || MdoDeadlineExpired(Retry->After)) {
             Last.Size = sizeof(Last);
             bool Found = Queue.LastRunId[0] && MdoRunGetInfo(Queue.LastRunId, &Last);
+            if (!Found && Completed && !strcmp(Queue.LastRunId,Timer.Attempt)) {
+                Found=true;
+                Last.Terminal=true;
+                Last.State=XWORK_RUN_SUCCEEDED;
+            }
             MdoRunManagerStatus Status = {.Size = sizeof(Status)};
             if (Queue.LastRunId[0] && !Found && MdoQueueWaitForEvidence(Retry, Head)) {
                 /* Keep both the predecessor and the pending input intact. */

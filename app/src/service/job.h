@@ -12,6 +12,7 @@ typedef struct MdoServiceWork {
     uint64 InputTokens, OutputTokens;
 } MdoServiceWork;
 
+bool MdoServiceJobCompleted(cstr Id, cstr Session);
 bool MdoServiceJobRead(cstr Id, bool Result, xvalue** Record);
 bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record);
 bool MdoServiceSealJob(cstr Id, xvalue* Record);

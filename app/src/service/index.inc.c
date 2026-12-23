@@ -73,7 +73,7 @@ static bool MdoServiceIndexPage(MdoServiceTransaction* T, const xvalue* Query,
         uint64 Native;
         MdoOperationFailure Check={0};
         if (!MdoServiceRunRead(T,Id,&View,&Native,&Check)) {
-            if (Check.Status!=404u) { *Failure=Check; Ok=false; }
+            if (Check.Status!=404u && strcmp(Check.Code,"session_taken_over")) { *Failure=Check; Ok=false; }
         } else if (MdoServiceNumber(View,"created_at")>=Since && MdoServiceNumber(View,"created_at")<Before &&
             MdoServiceRunMatches(View,"status",Query) && MdoServiceRunMatches(View,"session_id",Query) &&
             MdoServiceRunMatches(View,"client_request_id",Query)) {
