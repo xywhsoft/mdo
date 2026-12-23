@@ -132,6 +132,7 @@
     "src/api/directories.c",
     "src/application/turn_start.c",
     "src/application/run_control.c",
+    "src/application/history.c",
     "src/api/runs.c",
     "src/api/recovery.c",
     "src/api/schedules.c",

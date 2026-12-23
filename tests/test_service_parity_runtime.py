@@ -60,6 +60,16 @@ def check(host):
         assert f.sdk("run.get", {"path": {"run": run}})["data"] == result
         history = f.ui("GET", path + "/conversation")
         assert f.sdk("session.history", {"path": ids})["data"]["items_hash"] == history["items_hash"]
+        # A stale delta request returns a new base. A positional scan or
+        # raw event cursor on the wrong journal must instead be rejected.
+        reset = f.ui("GET", path + "/conversation?after=1&epoch=" + "0" * 64)
+        assert not reset["delta"] and reset["epoch"] == history["epoch"]
+        for endpoint in ("/conversation", "/events"):
+            wrong_epoch = endpoint + "?epoch=" + "0" * 64
+            if endpoint == "/conversation":
+                wrong_epoch += "&scan_before=0"
+            assert f.ui("GET", path + wrong_epoch, expected=409)["code"] == "conversation_changed"
+            assert f.ui("GET", path + endpoint + "?limit=0", expected=400)["code"] == "invalid_query"
         items = json.loads(history["items_json"])
         for text in ("ui-turn-1", "queue-turn-2", "sdk-turn-3"):
             assert text in str(items), text

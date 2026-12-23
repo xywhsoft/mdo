@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "../application/history.h"
 #include "../../include/mdo/attachments.h"
 #include "../../include/mdo/sessions.h"
 
@@ -300,11 +301,7 @@ bool MdoApiSessionEventsRoute(MdoApiContext* Context)
     char Epoch[65];
     char ProjectId[MDO_PROJECT_ID_CAPACITY];
     char SessionId[MDO_SESSION_ID_CAPACITY];
-    xwork_error Error;
-    MdoSession* Session;
-    MdoSessionEventSnapshot* Snapshot;
-    xvalue* Data = xrtValueObject();
-    xvalue* Items = xrtValueArray();
+    MdoOperationFailure Failure = {0};
     uint64 After;
     size_t Limit;
     bool FullText;
@@ -320,22 +317,11 @@ bool MdoApiSessionEventsRoute(MdoApiContext* Context)
         return MdoApiReplyError(Context, 400u, "invalid_query",
             "Only bounded event queries are accepted",
             NULL);
-    memset(&Error, 0, sizeof(Error));
-    Session = MdoSessionLoad(ProjectId, SessionId, &Error);
-    if ( Session == NULL ) return MdoApiReplyError(Context, 404u,
-        "session_not_found", "The requested session does not exist", NULL);
-    MdoSessionRelease(Session);
-    memset(&Error, 0, sizeof(Error));
-    Snapshot = MdoSessionEventReplay(ProjectId, SessionId, After, Limit, &Error);
-    if ( Snapshot == NULL ) {
-        xrtValueRelease(Data); xrtValueRelease(Items);
-        return MdoApiReplyError(Context, 404u, "session_events_unavailable",
-            "The session event stream does not exist or cannot be read", NULL);
-    }
-    if (Epoch[0] && strcmp(Epoch, MdoSessionEventSnapshotEpoch(Snapshot))) {
-        xrtValueRelease(Data); xrtValueRelease(Items); MdoSessionEventSnapshotRelease(Snapshot);
-        return MdoApiReplyError(Context, 409u, "conversation_changed", "Conversation history changed", NULL);
-    }
+    MdoHistoryWindow Window = {.After = After, .Limit = Limit, .Epoch = Epoch};
+    MdoSessionEventSnapshot* Snapshot = MdoReadEvents(ProjectId, SessionId, &Window, &Failure);
+    if (!Snapshot) return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
+    xvalue* Data = xrtValueObject();
+    xvalue* Items = xrtValueArray();
     Ok = Data != NULL && Items != NULL;
     for ( Index = 0u; Ok && Index < MdoSessionEventSnapshotCount(Snapshot);
           Index++ ) {
@@ -459,8 +445,8 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
     char Project[MDO_PROJECT_ID_CAPACITY], Session[MDO_SESSION_ID_CAPACITY], Epoch[65] = "", Hash[65];
     uint64 Before = 0u, After = 0u, Limit = 4u, ScanBefore = 0u; unsigned Seen = 0u;
     xstrview Query = Context->Target.Query;
-    xwork_error Error; MdoConversationPageInfo Page;
-    MdoSession* Loaded = NULL; MdoSessionEventSnapshot* Snapshot = NULL;
+    MdoOperationFailure Failure = {0};
+    MdoConversationPageInfo Page;
     xvalue *Items = NULL, *Data = NULL, *Notices = NULL; char* Json = NULL;
     size_t JsonSize = 0u, ItemsBytes = 2u;
     if (Context->ParamCount != 2u ||
@@ -498,13 +484,9 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
         if (Position == Query.Size && End < Query.Size) goto invalid;
     }
     if ((Before && After) || ((Seen & 16u) && (!(Seen & 8u) || (Seen & 2u)))) goto invalid;
-    Loaded = MdoSessionLoad(Project, Session, &Error);
-    if (!Loaded) return MdoApiReplyError(Context, 404u, "session_not_found", "The requested session does not exist", NULL);
-    Snapshot = MdoSessionConversationReplyPageAt(Project, Session, Before, After, Epoch,
-        (size_t)Limit, (Seen & 16u) != 0u, ScanBefore, &Page, &Error);
-    MdoSessionRelease(Loaded);
-    if (!Snapshot) return MdoApiReplyError(Context, Error.eCode == XWORK_ERROR_CONTEXT ? 409u : 503u,
-        "conversation_changed", "Conversation changed while reading; retry the snapshot", NULL);
+    MdoHistoryWindow Window = {Before, After, Epoch, (size_t)Limit, (Seen & 16u) != 0u, ScanBefore};
+    MdoSessionEventSnapshot* Snapshot = MdoReadMessages(Project, Session, &Window, &Page, &Failure);
+    if (!Snapshot) return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     Items = xrtValueArray(); Data = xrtValueObject();
     if (!Items || !Data) goto fail;
     bool NeedsActionPrompt = Page.ActionPrompt.UserMessageSequence != 0u;
