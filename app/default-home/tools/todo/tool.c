@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include "mdo/sdk.h"
 
@@ -29,19 +30,66 @@ static bool TodoTextValid(const char* Text)
     return true;
 }
 
-static bool TodoArgumentsValid(const mdo_values_v1* V, const xvalue* Root)
+/* The strict JSON parser rejects duplicate keys before it can expose an
+ * object. Inspect only known keys for diagnostics, never accept recovered
+ * input or copy plan content into a failure message. */
+static const char* TodoParseReason(const mdo_values_v1* V, const char* Json, size_t* Index)
+{
+    size_t Depth=0, Item=0;
+    unsigned Seen=0;
+    bool Items=false;
+    for (const char* P=Json; *P; ++P) {
+        if (*P=='{' || *P=='[') {
+            if (++Depth==3 && *P=='{') { ++Item; Seen=0; }
+        } else if (*P=='}' || *P==']') {
+            if (!Depth) break;
+            --Depth;
+        } else if (*P=='"') {
+            const char* Start=P++;
+            while (*P && *P!='"') { if (*P=='\\' && P[1]) ++P; ++P; }
+            if (!*P) break;
+            const char* Next=P+1;
+            while (*Next && strchr(" \r\n\t",*Next)) ++Next;
+            size_t Length=(size_t)(P-Start)+1u;
+            if (*Next!=':' || Length>32u || (Depth!=1 && Depth!=3)) continue;
+            char Key[33];
+            memcpy(Key,Start,Length); Key[Length]=0;
+            xvalue* Parsed=V->Parse(Key);
+            const char* Name=Parsed ? V->Text(Parsed) : NULL;
+            unsigned Field=!Name ? 0 : !strcmp(Name,"items") ? 1 :
+                !strcmp(Name,"text") ? 2 : !strcmp(Name,"done") ? 4 : 0;
+            V->Release(Parsed);
+            if (Depth==1 && Field==1) {
+                if (Items) return "duplicate 'items' field";
+                Items=true;
+            } else if (Items && Depth==3 && Item && (Field==2 || Field==4)) {
+                if (Seen & Field) {
+                    *Index=Item;
+                    return Field==2 ? "duplicate 'text' field" : "duplicate 'done' field";
+                }
+                Seen|=Field;
+            }
+        }
+    }
+    return "invalid JSON, check syntax and duplicate keys";
+}
+
+static const char* TodoArgumentsError(const mdo_values_v1* V, const xvalue* Root, size_t* Index)
 {
     const xvalue* Items = V->Get(Root, "items");
     if ( V->Kind(Root) != MDO_VALUE_OBJECT || V->Count(Root) != 1u ||
-         V->Kind(Items) != MDO_VALUE_ARRAY || V->Count(Items) > 24u ) return false;
+         V->Kind(Items) != MDO_VALUE_ARRAY ) return "expected only the 'items' array";
+    if ( V->Count(Items) > 24u ) return "more than 24 items";
     for ( size_t I = 0u; I < V->Count(Items); ++I ) {
         const xvalue* Item = V->At(Items, I);
         bool Done;
-        if ( V->Kind(Item) != MDO_VALUE_OBJECT || V->Count(Item) != 2u ||
-             !TodoTextValid(V->Text(V->Get(Item, "text"))) ||
-             !V->Boolean(V->Get(Item, "done"), &Done) ) return false;
+        *Index=I+1u;
+        if ( V->Kind(Item) != MDO_VALUE_OBJECT ) return "expected an object";
+        if ( !TodoTextValid(V->Text(V->Get(Item, "text"))) ) return "'text' must be a string of 1-240 characters";
+        if ( !V->Boolean(V->Get(Item, "done"), &Done) ) return "'done' must be true or false";
+        if ( V->Count(Item) != 2u ) return "unexpected field, keep only 'text' and 'done'";
     }
-    return true;
+    return NULL;
 }
 
 static mdo_result TodoExecute(void* UserData,
@@ -61,11 +109,20 @@ static mdo_result TodoExecute(void* UserData,
     if ( ArgumentsJson != NULL )
         while ( Size <= 12288u && ArgumentsJson[Size] != '\0' ) ++Size;
     if ( Size > 0u && Size <= 12288u ) Root = V->Parse(ArgumentsJson);
-    Valid = Root != NULL && TodoArgumentsValid(V, Root);
+    size_t Index=0;
+    const char* Reason=Root ? TodoArgumentsError(V,Root,&Index) :
+        !Size ? "empty arguments" : Size>12288u ? "JSON exceeds 12288 bytes" :
+        TodoParseReason(V,ArgumentsJson,&Index);
+    Valid = Reason == NULL;
     V->Release(Root);
     if ( Valid ) Written = Writer->Write(Writer->Context, ArgumentsJson, Size);
     else {
-        const char* Correction = "Invalid todo arguments. Send {\"items\":[{\"text\":\"Task\",\"done\":false}]} with the complete plan (at most 24 items, each text 1-240 characters, done a boolean, no extra fields; maximum JSON size 12288 bytes). Use {\"items\":[]} to clear it.";
+        char Correction[512], Where[48]={0};
+        if (Index) snprintf(Where,sizeof(Where)," at item %u",(unsigned)Index);
+        snprintf(Correction,sizeof(Correction),"Invalid todo arguments%s. %s. "
+            "Send {\"items\":[{\"text\":\"Task\",\"done\":false}]} with the complete plan "
+            "(at most 24 items, each text 1-240 characters, done a boolean, each key once, no extra fields, "
+            "maximum JSON size 12288 bytes). Use {\"items\":[]} to clear it.",Where,Reason);
         Written = Writer->Write(Writer->Context, Correction, strlen(Correction));
     }
     /* Invalid input is a correctable tool failure, never a successful malformed

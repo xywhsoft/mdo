@@ -14,21 +14,27 @@ CONTRACT = r'''
 typedef struct QaTodoOutput { char Text[13000];size_t Size;bool Success,Set; } QaTodoOutput;
 static bool QaTodoWrite(void* P,cstr Text,size_t N){QaTodoOutput* O=P;if(N>=sizeof(O->Text)-O->Size)return false;memcpy(O->Text+O->Size,Text,N);O->Size+=N;O->Text[O->Size]=0;return true;}
 static bool QaTodoSuccess(void* P,bool Success){QaTodoOutput* O=P;O->Success=Success;O->Set=true;return true;}
-static bool QaTodoCall(cstr Json,bool Expected){
+static bool QaTodoResult(cstr Json,bool Expected,cstr Reason){
  QaTodoOutput Out={0};mdo_sdk_context_v1 App={0};App.Size=sizeof(App);App.Version=MDO_SDK_VERSION;App.Api=MdoApplicationApi();
  mdo_tool_context_v1 C={MDO_V1_HEADER(mdo_tool_context_v1)};C.Application=&App;
  mdo_result_writer_v1 W={MDO_V1_HEADER(mdo_result_writer_v1)};W.Context=&Out;W.Write=QaTodoWrite;W.SetSuccess=QaTodoSuccess;
  char Error[512]={0};mdo_result Code=TODO_TOOL.Execute(NULL,&C,Json,&W,Error,sizeof(Error));
  xvalue* Parsed=MdoSessionsInternalTodoParse(xrtStrViewN(Out.Text,Out.Size),false);
  bool Ok=Code==MDO_RESULT_OK&&Out.Set&&Out.Success==Expected&&(Expected?Parsed!=NULL:strstr(Out.Text,"Invalid todo arguments")!=NULL);
- xrtValueRelease(Parsed);return Ok;
+ xrtValueRelease(Parsed);return Ok&&(!Reason||strstr(Out.Text,Reason))&&!strstr(Out.Text,"private-plan");
 }
+static bool QaTodoCall(cstr Json,bool Expected){return QaTodoResult(Json,Expected,NULL);}
 xvalue* QaProductContract(const xvalue* P,xvfs V){
  (void)P;(void)V;xvalue* R=xrtValueObject();
  #define CHECK(K,X) xrtValueObjectSetNew(R,xrtStrView(K),xrtValueBool(X))
  CHECK("canonical_module",!strcmp(QaTodoEntry()->Id,"todo")&&!strcmp(TODO_TOOL.Id,"todo")&&!strcmp(TODO_TOOL.SerialGroup,"todo"));
  CHECK("valid_plan",QaTodoCall("{\"items\":[{\"text\":\"Inspect code\",\"done\":false},{\"text\":\"Verify\",\"done\":true}]}",true));
  CHECK("empty_plan_clears",QaTodoCall("{\"items\":[]}",true));
+ CHECK("duplicate_root",QaTodoResult("{\"items\":[],\"items\":[]}",false,"duplicate 'items'"));
+ CHECK("duplicate_done",QaTodoResult("{\"items\":[{\"text\":\"a\",\"done\":true},{\"text\":\"private-plan\",\"done\":true,\"done\":false}]}",false,"item 2. duplicate 'done'"));
+ CHECK("duplicate_escape",QaTodoResult("{\"items\":[{\"text\":\"x\",\"t\\u0065xt\":\"b\",\"done\":true}]}",false,"item 1. duplicate 'text'"));
+ CHECK("wrong_done",QaTodoResult("{\"items\":[{\"text\":\"a\",\"done\":1}]}",false,"item 1. 'done' must"));
+ CHECK("quoted_key_inside_value",QaTodoCall("{\"items\":[{\"text\":\"\\\"done\\\": false\",\"done\":true}]}",true));
  cstr Invalid[]={NULL,"","null","[]","{","{}","{\"items\":false}","{\"items\":[],\"extra\":true}","{\"items\":[{\"text\":\"x\"}]}","{\"items\":[{\"text\":\"\",\"done\":false}]}","{\"items\":[{\"text\":\"x\",\"done\":0}]}","{\"items\":[{\"text\":\"x\",\"done\":false,\"extra\":0}]}","{\"items\":[{\"text\":\"a\\u0000b\",\"done\":false}]}"};
  bool Reject=true;for(size_t I=0;I<sizeof(Invalid)/sizeof(*Invalid);I++)Reject=QaTodoCall(Invalid[I],false)&&Reject;
  CHECK("invalid_arguments_are_correctable",Reject);

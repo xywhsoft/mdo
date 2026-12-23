@@ -59,6 +59,8 @@ class Model(BaseHTTPRequestHandler):
                 else:
                     arguments["task_ids"] = [int(match[1])]
             output = [call(name, arguments, label + "-" + str(index))]
+            if label == "todo-duplicate":
+                output[0]["arguments"] = '{"items":[{"text":"a","done":true},{"text":"b","done":false,"done":true}]}'
         body = json.dumps({"id": "diagnostic-response", "status": "completed",
             "model": "ornith-1.5-35b", "output": output,
             "usage": {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}}).encode()
@@ -75,6 +77,9 @@ def cases(workspace):
     def add(label, steps, contains=(), success=False, **options):
         result[label] = dict(steps=steps, contains=contains, success=success, **options)
 
+    add("todo-duplicate", [("todo", {})], contains=("item 2", "duplicate 'done'"))
+    add("todo-bad-flag", [("todo", {"items": [{"text": "test", "done": 1}]})],
+        contains=("item 1", "'done' must"))
     for tool in ("exec", "spawn"):
         add(tool + "-missing-program", [(tool, {"argv": [str(workspace / "missing.exe"), SECRET],
             "env": ["MDO_DIAGNOSTIC_SECRET=" + SECRET]})], contains=("process_failure:", "reason=not_found", "system_code=", "operation=spawn.command" if os.name == "nt" else "operation=spawn.exec", "program:", "missing.exe"))
