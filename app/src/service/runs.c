@@ -234,29 +234,33 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
     MdoSessionInfo Info;
     char Id[33];
     bool Ok=MdoServicePublishInput(&T,R,&Info,Id,Failure);
+    bool Repeated = T.Repeated;
     MdoServiceEnd(&T);
     if (!Ok) return false;
     Failure->MayHaveExecuted=true;
     *Status=202u;
-    if (!Wait || !(R->Caller.Scopes & MDO_SERVICE_READ)) {
+    if ((!Wait && !Repeated) || !(R->Caller.Scopes & MDO_SERVICE_READ)) {
         *Result=xrtValueObject();
         return *Result && SdkPut(*Result,"session_id",Info.Id) && SdkPut(*Result,"run_id",Id) &&
             SdkPut(*Result,"status","queued") && MdoServicePutBool(*Result,"terminal",false);
     }
-    bool Held=xrtAtomic32FetchAdd(&g_MdoServiceWaiting,1u,XMEMORY_RELAXED)<2u;
+    bool Held=Wait && xrtAtomic32FetchAdd(&g_MdoServiceWaiting,1u,XMEMORY_RELAXED)<2u;
     uint64 Until=MdoDeadlineAfterUs(Wait*1000u);
     for (;;) {
         xrtValueRelease(*Result);
         *Result=NULL;
         Ok=MdoServiceViewRun(&R->Caller,Id,Result,Failure);
         if (!Ok) break;
-        if (MdoServiceBool(*Result,"terminal")) { *Status=200u; break; }
+        if (MdoServiceBool(*Result,"terminal")) {
+            *Status=200u;
+            break;
+        }
         cstr State=SdkField(*Result,"status");
         if (!Held || !State || !strcmp(State,"waiting_input") || !strcmp(State,"paused") ||
             xrtCancelRequested(R->Connection->Stop) || MdoDeadlineExpired(Until)) break;
         xrtSleep(50);
     }
-    xrtAtomic32FetchSub(&g_MdoServiceWaiting,1u,XMEMORY_RELAXED);
+    if (Wait) xrtAtomic32FetchSub(&g_MdoServiceWaiting,1u,XMEMORY_RELAXED);
     return Ok;
 }
 

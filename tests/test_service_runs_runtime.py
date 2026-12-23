@@ -64,6 +64,7 @@ def check(host):
         assert done["status"] == "succeeded" and done["output"]["text"] == "Done.", done
         assert done["usage"] == {"model_calls":1,"tool_calls":0,"input_tokens":20,"output_tokens":2}, done
         assert done["client_request_id"] == "first"
+        assert submit(port,key,"one",first,200)["status"] == "succeeded"
         assert submit(port,key,"one",dict(first,wait_ms=20),200)["run_id"] == run
         assert len(f.model.calls) == 1
         f.model.started.clear()
