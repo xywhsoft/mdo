@@ -60,3 +60,17 @@
 | 前端 | Node 运行 `test_prompt_queue*.mjs`、`test_submission*.mjs`、`test_queue_*.mjs` 及 `test_frontend_session_runtime.mjs` 共 109 项通过 |
 
 这些结果仅覆盖本机产品、队列和 SDK。外部接口的并发首次请求、鉴权隔离与故障验收另计。
+
+## 阶段 3 · 本机服务预览（进行中）
+
+| 已验证范围 | 隔离实例上的证据 |
+| --- | --- |
+| 本机管理 | `test_service_access_runtime.py` 校验写令牌、配置修订、密钥摘要、权限、损坏配置及重启。管理入口不进入远程控制或 SDK 目录 |
+| 独立监听 | `test_service_listener_runtime.py` 使用真实 HTTP 连接验证端口冲突、热切换、密钥失效、仅授权目录、并发读取、重启与关闭 |
+| 设置页 | `test_service_settings_runtime.py` 运行本地 Chromium 和 xs，1366 与 390 像素窗口均可建应用、签发、轮换及撤销密钥，再开启监听。切换页面丢弃明文 |
+| 会话 | `test_service_sessions_runtime.py` 验证不同应用使用同一业务编号、并发复用、分页、密钥轮换、重启及移入回收站后恢复。原 API 全量回归也通过 |
+| 权限 | `test_service_confinement_runtime.py` 检验发给模拟模型的真实请求。服务会话只提供 ask，排除本机指令和路由钩子。本机普通会话保留原工具。复测覆盖重启 |
+| 委托 | `test_service_runs_runtime.py` 使用 12 个客户端线程并发重发 100 次，只有一组任务与会话编号、一次模型请求。另测排队取消、活动取消、延迟取消、用量、短等和重启后确认 |
+| 协作 | `test_service_collaboration_runtime.py` 上游发起，本机回答，本机继续，上游再发起并回答。旧问题、越权和异内容重放被拒绝，跨两次模型调用的累计用量为输入 40、输出 4 |
+
+使用仓库锁定的 xs 与本机模拟模型。以上用例不代表已经通过稳定版的故障注入、网络监听或性能验收。阶段 3 尚需消息、长输出、任务分页、来源和公开契约等验证。
