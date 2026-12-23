@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "sessions.h"
+#include "../../include/mdo/secrets.h"
 #include "../../include/mdo/account.h"
 #include "../../include/mdo/projects.h"
 
@@ -39,6 +40,8 @@ static xvalue* MdoAccessFind(const xvalue* Config, cstr Table, cstr Id)
     }
     return NULL;
 }
+
+#include "webhook_admin.inc.c"
 
 static const char* const MdoAccessScopes[] = {"read", "submit", "answer", "cancel", "files"};
 
@@ -95,7 +98,7 @@ static bool MdoAccessValid(const xvalue* Config)
         const xvalue* App = xrtValueArrayGet(Apps, i);
         uint64 Owner, Created;
         if (MdoAccessFind(Config, "applications", SdkField(App, "id")) != App ||
-            !MdoServiceText(SdkField(App, "name"), 96u) ||
+            !MdoHookConfig(App) || !MdoServiceText(SdkField(App, "name"), 96u) ||
             !SdkUInt(SdkGet(App, "owner"), &Owner) || !SdkUInt(SdkGet(App, "project_created"), &Created) ||
             !xrtValueGetBool(SdkGet(App, "enabled"), &Enabled) ||
             !MdoServiceNumber(App, "policy") || !MdoAccessMask(SdkGet(App, "scopes")) ||
@@ -185,6 +188,9 @@ static bool MdoAccessPrincipal(const xvalue* Key, uint64 Owner, MdoServicePrinci
     if (!Out->Rate) Out->Rate=MDO_SERVICE_DEFAULT_RPM;
     Out->Owner = Owner;
     Out->Scopes = MdoAccessMask(SdkGet(App, "scopes")) & MdoAccessMask(SdkGet(Key, "scopes"));
+    cstr Webhook=SdkField(App,"webhook_id");
+    Out->Webhook[0]=0;
+    if (Webhook) memcpy(Out->Webhook,Webhook,33);
     Out->Dispatch=MdoServiceNumber(g_MdoAccess.Config,"dispatch");
     Out->Policy = MdoServiceNumber(App, "policy");
     Out->ProjectCreated = MdoServiceNumber(App, "project_created");

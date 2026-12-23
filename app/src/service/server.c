@@ -19,6 +19,7 @@ static MdoServiceServer* g_MdoServiceRetired;
 
 #include "network.inc.c"
 #include "http.inc.c"
+#include "webhook_transport.inc.c"
 
 static int32 MdoServiceWorker(void* Data)
 {

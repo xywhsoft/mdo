@@ -12,7 +12,7 @@
 
 typedef struct MdoServicePrincipal {
     char Application[33];
-    char Key[33];
+    char Key[33], Webhook[33];
     uint64 Owner;
     uint64 Policy, Dispatch;
     uint32 Scopes;

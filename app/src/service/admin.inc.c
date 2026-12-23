@@ -27,6 +27,7 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
         const xvalue* Row = xrtValueArrayGet(Rows, i);
         if (!MdoAccessOwned(Row, Owner)) continue;
         xvalue* Item = xrtValueClone(Row);
+        if (Item) xrtValueObjectRemove(Item,XRT_STR_LITERAL("webhook_ref"));
         Ok = Item && xrtValueObjectRemove(Item, XRT_STR_LITERAL("owner")) &&
             xrtValueObjectRemove(Item, XRT_STR_LITERAL("project_created")) &&
             xrtValueArrayAppend(Apps, Item);
@@ -252,7 +253,8 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     bool Switch = false;
     xvalue* Current = g_MdoAccess.Config;
     xvalue* Next = NULL;
-    char Plain[102] = {0};
+    char Plain[102] = {0}, Added[71]={0}, Retired[71]={0};
+    bool Saved=false;
     bool Ok = false;
     if (!Current) goto done;
     if (!Input) {
@@ -274,6 +276,8 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     Next = Reset ? MdoAccessDefault() : xrtValueDeepClone(Current);
     if (!Next) goto done;
     if (Reset) Ok=true;
+    else if (!strcmp(Action,"webhook"))
+        Ok=MdoHookConfigure(Next,Input,Owner,Plain,Added,Retired,Failure);
     else if (!strcmp(Action,"create_app") || !strcmp(Action,"update_app"))
         Ok = MdoAccessApp(Next, Input, Owner, !strcmp(Action,"create_app"), Failure);
     else if (!strcmp(Action,"issue_key") || !strcmp(Action,"rotate_key") || !strcmp(Action,"revoke_key"))
@@ -329,8 +333,9 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
             }
             if (AppId) memcpy(AuditApp,AppId,33);
             if (KeyId) memcpy(AuditKey,KeyId,33);
-            else if (Plain[0]) memcpy(AuditKey,Plain+4,32);
+            else if (Plain[0] && !strcmp(Action,"issue_key")) memcpy(AuditKey,Plain+4,32);
         }
+        Saved=true;
         g_MdoAccess.Config = Next;
         Next = NULL;
         xrtValueRelease(Current);
@@ -346,6 +351,8 @@ done:
     xrtSecureZero(Plain, sizeof(Plain));
     xrtValueRelease(Next);
     xrtMutexUnlock(g_MdoAccess.Lock);
+    if (Saved && Retired[0]) (void)MdoSecretDiscard(Retired);
+    if (!Saved && Added[0]) (void)MdoSecretDiscard(Added);
     if (AuditApp[0]) {
         MdoAuditLocal(AuditApp,Action,AuditKey,NULL);
         if (!strcmp(Action,"update_app") || !strcmp(Action,"revoke_key") || !strcmp(Action,"rotate_key"))

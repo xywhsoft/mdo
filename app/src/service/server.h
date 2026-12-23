@@ -31,6 +31,8 @@ typedef struct MdoServiceRequest {
 
 /* Configuration is serialized by the control plane. Do not join workers
  * holding the settings lock or on a transport callback thread. */
+bool MdoServiceWebhookUrl(cstr Url, bool Loopback);
+uint16 MdoServiceDeliver(xnetengine* Engine, xcancel* Stop, cstr Url, cstr Key, cstr Id, cstr Body);
 bool MdoServiceNetworkValid(const xvalue* Config);
 MdoServiceServer* MdoServicePrepare(xnetengine* Engine, const xvalue* Config);
 void MdoServicePublish(MdoServiceServer* Candidate);

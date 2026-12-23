@@ -123,6 +123,7 @@ bool MdoServiceIntent(MdoServiceTransaction* T, MdoServiceRequest* R,
     }
     T->Intent = xrtValueObject();
     return T->Intent && SdkPut(T->Intent, "fingerprint", Hash) && SdkPut(T->Intent, "key_id", T->Principal->Key) &&
+        (!T->Principal->Webhook[0] || SdkPut(T->Intent,"webhook_id",T->Principal->Webhook)) &&
         SdkPutUInt(T->Intent, "dispatch", T->Principal->Dispatch) &&
         SdkPutUInt(T->Intent, "policy", T->Principal->Policy) &&
         SdkPutUInt(T->Intent, "created_at", (uint64)MdoUtcUs());
