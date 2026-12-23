@@ -22,7 +22,7 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
         MdoServicePutBool(Result,"https",MdoServiceBool(Config,"https")) &&
         MdoServicePutBool(Result, "enabled", !g_MdoAccess.Moved && MdoServiceBool(Config, "enabled")) &&
         MdoServicePutBool(Result, "moved", g_MdoAccess.Moved);
-    const xvalue* Rows = SdkGet(Config, "applications");
+    const xvalue* Rows = g_MdoAccess.Moved ? NULL : SdkGet(Config, "applications");
     for (size_t i = 0; Ok && i < xrtValueCount(Rows); ++i) {
         const xvalue* Row = xrtValueArrayGet(Rows, i);
         if (!MdoAccessOwned(Row, Owner)) continue;
@@ -32,7 +32,7 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
             xrtValueArrayAppend(Apps, Item);
         xrtValueRelease(Item);
     }
-    Rows = SdkGet(Config, "keys");
+    Rows = g_MdoAccess.Moved ? NULL : SdkGet(Config, "keys");
     for (size_t i = 0; Ok && i < xrtValueCount(Rows); ++i) {
         const xvalue* Row = xrtValueArrayGet(Rows, i);
         if (!MdoAccessOwned(MdoAccessFind(Config, "applications", SdkField(Row, "app_id")), Owner)) continue;
@@ -203,7 +203,9 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
         Ok = *Result != NULL;
         goto done;
     }
-    if (g_MdoAccess.Moved) {
+    bool Reset=g_MdoAccess.Moved && !strcmp(Action,"reset_after_move") &&
+        MdoServiceFields(Input,"revision action confirm") && MdoServiceBool(Input,"confirm");
+    if (g_MdoAccess.Moved && !Reset) {
         MdoOperationFail(Failure, 409u, "service_moved", "Service access must be reset after moving Home");
         goto done;
     }
@@ -212,9 +214,10 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
         MdoOperationFail(Failure, 409u, "service_revision_conflict", "Reload the latest service settings");
         goto done;
     }
-    Next = xrtValueDeepClone(Current);
+    Next = Reset ? MdoAccessDefault() : xrtValueDeepClone(Current);
     if (!Next) goto done;
-    if (!strcmp(Action,"create_app") || !strcmp(Action,"update_app"))
+    if (Reset) Ok=true;
+    else if (!strcmp(Action,"create_app") || !strcmp(Action,"update_app"))
         Ok = MdoAccessApp(Next, Input, Owner, !strcmp(Action,"create_app"), Failure);
     else if (!strcmp(Action,"issue_key") || !strcmp(Action,"rotate_key") || !strcmp(Action,"revoke_key"))
         Ok = MdoAccessKey(Next, Input, Owner, Action, Plain, Failure);
@@ -251,9 +254,11 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     } else MdoServiceInvalid(Failure, "Unknown service action");
     if (!Ok) goto done;
     Ok = SdkPutUInt(Next, "revision", Revision+1u) && MdoAccessValid(Next) &&
-        (*Result = MdoAccessView(Next, Owner)) && (!Plain[0] || SdkPut(*Result, "secret", Plain)) &&
+        (*Result = MdoAccessView(Next, Owner)) && (!Reset || MdoServicePutBool(*Result,"moved",false)) &&
+        (!Plain[0] || SdkPut(*Result, "secret", Plain)) &&
         MdoServiceWrite(MDO_SERVICE_ACCESS_PATH, MDO_SERVICE_ACCESS_LIMIT, Next);
     if (Ok) {
+        if (Reset) g_MdoAccess.Moved=false;
         g_MdoAccess.Config = Next;
         Next = NULL;
         xrtValueRelease(Current);

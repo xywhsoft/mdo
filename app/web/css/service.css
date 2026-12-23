@@ -64,3 +64,6 @@
 #service-panel .service-sharing form { border-top: 1px solid var(--border); padding-top: 12px; }
 #service-panel .service-sharing label, #service-panel .service-sharing small { max-width: 100%; }
 #service-panel .service-sharing .service-row .service-row { width: auto; flex: 0 1 auto; justify-content: flex-start; }
+#service-panel .service-network { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
+#service-panel .service-network > :not(summary) { margin-top: 10px; }
+#service-panel .service-network input:not([type=checkbox]) { flex: 1 1 150px; }

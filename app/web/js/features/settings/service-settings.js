@@ -70,7 +70,10 @@ function editor(title, action, build, save) {
     }
     for (const key of ["port", "max_active", "max_pending"]) if (key in fields) fields[key] = Number(fields[key]);
     if ("expires_at" in fields) fields.expires_at = fields.expires_at ? Date.parse(fields.expires_at) / 1000 : 0;
-    if (action === "configure") fields.enabled = data.has("enabled");
+    if (action === "configure") {
+      fields.enabled = data.has("enabled");
+      fields.https = data.has("https");
+    }
     save(action, fields);
   };
   return title ? node("details", node("summary", tr(title)), form) : form;
@@ -158,13 +161,33 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     const s = state;
     const status = node("strong", tr(s.moved ? "moved" : s.error ? "failure" : s.listening ? "online" : "offline"));
     status.classList.toggle("service-online", s.listening);
-    content.replaceChildren(node("article", row(status, node("code", "http://" + s.address + ":" + s.port + "/service/v1")),
+    if (s.moved) {
+      const buttons = row();
+      function reset() {
+        buttons.replaceChildren(button("resetAccess", () => buttons.replaceChildren(
+          button("confirm", () => load("reset_after_move", { confirm: true })), button("abort", reset))));
+      }
+      reset();
+      content.replaceChildren(node("article", status, node("p", tr("resetWarning")), buttons));
+      return;
+    }
+    const host = s.address.includes(":") ? "[" + s.address + "]" : s.address;
+    const url = (s.https ? "https://" : "http://") + host + ":" + s.port + "/service/v1";
+    content.replaceChildren(node("article", row(status, node("code", url)),
       node("small", tr("requests") + " " + s.requests + " · " + tr("connections") + " " + s.connections),
       editor("", "configure", form => {
         field(form, "enabled", "enabled", s.enabled, "checkbox");
         field(form, "port", "port", s.port, "number", 65535);
+        const net = node("details", node("summary", tr("network")), node("small", tr("networkHint")));
+        net.className = "service-network";
+        field(net, "address", "address", s.address);
+        field(net, "https", "https", s.https, "checkbox");
+        const range = field(net, "cidr", "cidr", s.cidr);
+        range.required = false;
+        range.placeholder = "192.168.1.0/24";
+        net.append(node("small", tr("tlsHint")));
+        form.append(net);
       }, load)));
-    if (s.moved) return;
     for (const app of s.applications) {
       const toggle = button(app.enabled ? "disable" : "enable", () => load("update_app", { app_id: app.id, enabled: !app.enabled }));
       const card = node("article", row(node("strong", app.name), toggle),
