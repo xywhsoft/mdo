@@ -13,6 +13,7 @@ typedef struct MdoServiceTransaction {
     const MdoServicePrincipal* Principal;
     xvalue* Sessions;
     xvalue* Intent;
+    char* Combined;
     bool Repeated;
     char SessionsPath[144];
     char IntentPath[192];

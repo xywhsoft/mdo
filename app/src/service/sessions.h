@@ -10,5 +10,7 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
     MdoSessionInfo* Info, bool* Created, MdoOperationFailure* Failure);
 bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
     MdoSessionInfo* Info, MdoOperationFailure* Failure);
+bool MdoServiceSharedInput(MdoServiceTransaction* T, cstr Session, cstr Run,
+    cstr* Prompt, MdoOperationFailure* F);
 bool MdoServiceRouteId(xstrview Path, cstr Prefix, char Id[33], xstrview* Rest);
 #endif

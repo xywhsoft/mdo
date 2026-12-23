@@ -72,7 +72,7 @@ reply("Identity","app_id key_id version scopes project_id agent_id model_id max_
       max_active=UINT,max_pending=UINT)
 page("Catalog",model("Resource","id",id=STR))
 model("NewSession",closed=True,title=dict(STR,maxLength=256),project_id=STR,external_id=dict(STR,maxLength=256))
-session = dict(session_id=ID,project_id=STR,revision=UINT,status=STR,title=STR,external_id=STR)
+session = dict(mode=dict(STR,enum=["read","continue","control"]),session_id=ID,project_id=STR,revision=UINT,status=STR,title=STR,external_id=STR)
 session_fields = "session_id project_id revision status title"
 page("Sessions",model("Session",session_fields,**session))
 reply("SessionReply",session_fields,**session)

@@ -33,6 +33,7 @@ void MdoServiceEnd(MdoServiceTransaction* T)
 {
     xrtValueRelease(T->Sessions);
     xrtValueRelease(T->Intent);
+    xrtFree(T->Combined);
     if (T->Stripe) xrtMutexUnlock(T->Stripe);
     MdoMutationLeave(&T->Guard);
     memset(T, 0, sizeof(*T));

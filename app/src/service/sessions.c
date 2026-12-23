@@ -40,28 +40,65 @@ static xvalue* MdoServiceBinding(MdoServiceTransaction* T, cstr Field, cstr Valu
     return NULL;
 }
 
+static bool MdoServiceNativeSession(const MdoServicePrincipal* P, cstr Id, cstr Title,
+    MdoSessionInfo* Info, bool* Matched, MdoOperationFailure* Failure)
+{
+    MdoSessionCreateOptions Options;
+    MdoSessionCreateOptionsInit(&Options);
+    Options.ProjectId = P->Project;
+    Options.RequestedId = Id;
+    Options.Title = Title ? Title : "Service";
+    Options.Agent.AgentId = P->Agent;
+    Options.Agent.ModelId = P->Model;
+    Options.Agent.PermissionProfile = "read-only";
+    return MdoResolveSession(&Options,Info,Matched,Failure);
+}
+
+static bool MdoConsentLoad(const MdoServicePrincipal* P, cstr Id, MdoSessionInfo* Info)
+{
+    xwork_error Error={0};
+    MdoSession* Session=MdoSessionLoad(P->Project,Id,&Error);
+    if (!Session) return false;
+    Info->Size=sizeof(*Info);
+    bool Ok=MdoSessionGetInfo(Session,Info) && Info->Status!=MDO_SESSION_TRASH &&
+        !strcmp(Info->ProjectId,P->Project) && !strcmp(Info->Id,Id);
+    MdoSessionRelease(Session);
+    return Ok;
+}
+
 static bool MdoServiceSessionVisible(const MdoServicePrincipal* P, const xvalue* Entry,
     MdoSessionInfo* Info)
 {
     cstr Id = SdkField(Entry, "session_id");
-    if (!MdoServiceHexId(Id,32u) || !MdoServiceReservedSession(Id) ||
-        !MdoServiceNumber(Entry, "created") || !SdkGet(Entry, "epoch")) return false;
-    xwork_error Error = {0};
-    MdoSession* Session = MdoSessionLoad(P->Project, Id, &Error);
-    if (!Session) return false;
-    Info->Size = sizeof(*Info);
-    bool Ok = MdoSessionGetInfo(Session, Info) && Info->Status != MDO_SESSION_TRASH &&
-        Info->AccessEpoch == MdoServiceNumber(Entry, "epoch") &&
-        (uint64)Info->CreatedAt == MdoServiceNumber(Entry, "created") &&
-        !strcmp(Info->ProjectId, P->Project) && !strcmp(Info->Id, Id);
-    MdoSessionRelease(Session);
-    return Ok;
+    cstr Mode=SdkField(Entry,"mode"), Source=SdkField(Entry,"source_id");
+    if (MdoServiceBool(Entry,"revoked") || !MdoServiceHexId(Id,32u) ||
+        (!MdoServiceReservedSession(Id) && (!Mode || strcmp(Mode,"read"))) ||
+        !MdoServiceNumber(Entry,"created") || !SdkGet(Entry,"epoch")) return false;
+    if (Mode && !strcmp(Mode,"read")) {
+        Id=SdkField(Entry,"local_id");
+        if (!Id || MdoServiceReservedSession(Id)) return false;
+    }
+    if (Source) {
+        MdoSessionInfo Origin;
+        if (!MdoConsentLoad(P,Source,&Origin) ||
+            Origin.AccessEpoch!=MdoServiceNumber(Entry,"source_epoch") ||
+            (uint64)Origin.CreatedAt!=MdoServiceNumber(Entry,"source_created")) return false;
+    }
+    return MdoConsentLoad(P,Id,Info) && Info->AccessEpoch==MdoServiceNumber(Entry,"epoch") &&
+        (uint64)Info->CreatedAt==MdoServiceNumber(Entry,"created");
 }
 
 static bool MdoServiceSessionAccess(MdoServiceTransaction* T, const xvalue* Entry, MdoOperationFailure* F)
 {
     if (MdoServiceBool(Entry,"taken"))
         return MdoOperationFail(F,409,"session_taken_over","The local owner has taken over this session");
+    cstr Mode=SdkField(Entry,"mode");
+    if (Mode && strcmp(Mode,"control")) {
+        uint32 Allowed=MDO_SERVICE_READ;
+        if (!strcmp(Mode,"continue")) Allowed|=MDO_SERVICE_SUBMIT|MDO_SERVICE_FILES;
+        if (T->Required & ~Allowed)
+            return MdoOperationFail(F,403,"session_scope_required","The session grant does not allow this action");
+    }
     return true;
 }
 
@@ -125,16 +162,8 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
         if (!Entry || !SdkPut(Entry, "session_id", Id) || (External && !SdkPut(Entry, "external_id", External)) ||
             !MdoServiceWrite(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, T->Sessions)) return false;
     }
-    MdoSessionCreateOptions Options;
-    MdoSessionCreateOptionsInit(&Options);
-    Options.ProjectId = P->Project;
-    Options.RequestedId = Id;
-    Options.Title = Title ? Title : "Service";
-    Options.Agent.AgentId = P->Agent;
-    Options.Agent.ModelId = P->Model;
-    Options.Agent.PermissionProfile = "read-only";
-    bool Matched = false;
-    if (!MdoResolveSession(&Options, Info, &Matched, Failure)) return false;
+    bool Matched=false;
+    if (!MdoServiceNativeSession(P,Id,Title,Info,&Matched,Failure)) return false;
     if (Matched && (!Reserved || Info->AccessEpoch || Info->Status != MDO_SESSION_ACTIVE))
         return MdoServiceMissing(Failure);
     if (!SdkPutUInt(Entry, "created", (uint64)Info->CreatedAt) || !SdkPutUInt(Entry, "epoch", Info->AccessEpoch) ||
@@ -148,7 +177,8 @@ static xvalue* MdoServiceSessionView(const MdoSessionInfo* Info, const xvalue* E
 {
     xvalue* View = xrtValueObject();
     cstr External = SdkField(Entry, "external_id");
-    if (View && SdkPut(View,"session_id",Info->Id) && SdkPut(View,"project_id",Info->ProjectId) &&
+    if (View && SdkPut(View,"session_id",SdkField(Entry,"session_id")) && SdkPut(View,"project_id",Info->ProjectId) &&
+        (!SdkField(Entry,"mode") || SdkPut(View,"mode",SdkField(Entry,"mode"))) &&
         SdkPutUInt(View,"revision",Info->Revision) && SdkPut(View,"title",Info->Title) &&
         SdkPut(View,"status",Info->Status==MDO_SESSION_ACTIVE ? "active" : "archived") &&
         (!External || SdkPut(View,"external_id",External))) return View;
@@ -208,7 +238,7 @@ bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
             MdoServiceSelectSession(&T,R->Input,&Info,&Created,Failure) :
             MdoServiceFindSession(&T,Id,&Info,Failure);
         if (Ok) {
-            *Result = MdoServiceSessionView(&Info,MdoServiceBinding(&T,"session_id",Info.Id));
+            *Result = MdoServiceSessionView(&Info,MdoServiceBinding(&T,"session_id",Id ? Id : Info.Id));
             Ok = *Result != NULL;
             if (Created) *Status = 201u;
         }

@@ -1,5 +1,7 @@
 #include "../application/submission.h"
 
+#include "sharing.inc.c"
+
 /* Only invoked from the local connector, never via a service token. The
  * application stripe serializes consent with lookup, submission and replay. */
 static bool MdoConsentList(MdoServiceTransaction* T, const xvalue* Input, xvalue* Result)
@@ -18,7 +20,8 @@ static bool MdoConsentList(MdoServiceTransaction* T, const xvalue* Input, xvalue
         xvalue* Row=MdoServiceSessionView(&Info,Entry);
         MdoRunInfo Run={.Size=sizeof(Run)};
         bool Running=MdoRunGetActive(Info.ProjectId,Info.Id,&Run) && MdoServiceReservedRun(Run.Turn.Id);
-        Ok=Row && MdoServicePutBool(Row,"taken",MdoServiceBool(Entry,"taken")) &&
+        Ok=Row && MdoServicePutBool(Row,"explicit",SdkField(Entry,"mode")!=NULL) &&
+            MdoServicePutBool(Row,"taken",MdoServiceBool(Entry,"taken")) &&
             MdoServicePutBool(Row,"running",Running) && xrtValueArrayAppend(Rows,Row);
         xrtValueRelease(Row);
     }
@@ -32,25 +35,30 @@ static bool MdoConsentChange(MdoServiceTransaction* T, cstr Action, const xvalue
     xvalue* Result, MdoOperationFailure* F)
 {
     cstr Id=SdkField(Input,"session_id");
-    if (!MdoServiceHexId(Id,32)) return MdoServiceInvalid(F,"Specify the session");
+    if (!Id || !*Id || strlen(Id)>=MDO_SESSION_ID_CAPACITY || (strcmp(Action,"share") && !MdoServiceHexId(Id,32))) return MdoServiceInvalid(F,"Specify the session");
     uint64 Version=MdoServiceNumber(T->Sessions,"consent_revision"), Expected=0;
     if (!SdkUInt(SdkGet(Input,"consent_revision"),&Expected) || Expected!=Version)
         return MdoOperationFail(F,409,"consent_changed","Refresh this application's shared sessions");
-    bool Hold=!strcmp(Action,"takeover"), Release=!strcmp(Action,"handback");
+    if (!strcmp(Action,"share")) return MdoConsentShare(T,Id,Input,Version,Result,F);
+    bool Revoke=!strcmp(Action,"unshare");
+    bool Hold=!strcmp(Action,"takeover") || Revoke, Release=!strcmp(Action,"handback");
     bool Stop=MdoServiceBool(Input,"stop");
     if ((!Hold && !Release) || (Release && !MdoServiceBool(Input,"confirm")) || (!Hold && Stop))
         return MdoServiceInvalid(F,"Confirm sharing the full session before returning control");
     xvalue* Entry=MdoServiceBinding(T,"session_id",Id);
     MdoSessionInfo Info;
     if (!MdoServiceSessionVisible(T->Principal,Entry,&Info)) return MdoServiceMissing(F);
-    if (MdoServiceBool(Entry,"taken")==Hold)
+    if (Revoke && !SdkField(Entry,"mode"))
+        return MdoServiceInvalid(F,"Only explicit shares may be revoked");
+    if (!Revoke && MdoServiceBool(Entry,"taken")==Hold)
         return MdoOperationFail(F,409,"consent_changed","The session state changed");
-    if (!MdoServicePutBool(Entry,"taken",Hold) ||
+    if ((Revoke && !MdoServicePutBool(Entry,"revoked",true)) ||
+        !MdoServicePutBool(Entry,"taken",Hold) ||
         !SdkPutUInt(T->Sessions,"consent_revision",Version+1u) ||
         !MdoServiceWrite(T->SessionsPath,MDO_SERVICE_SESSIONS_LIMIT,T->Sessions)) return false;
     F->MayHaveExecuted=true;
-    if (!MdoSubmissionServiceHold(Info.ProjectId,Id,Hold)) return MdoServiceUnavailable(F);
-    if (Stop) {
+    if (MdoServiceReservedSession(Id) && !MdoSubmissionServiceHold(Info.ProjectId,Id,Hold)) return MdoServiceUnavailable(F);
+    if (MdoServiceReservedSession(Id) && (Stop || Revoke)) {
         MdoRunInfo Active={.Size=sizeof(Active)};
         xwork_error Error={0};
         if (MdoRunGetActive(Info.ProjectId,Id,&Active) && MdoServiceReservedRun(Active.Turn.Id) &&

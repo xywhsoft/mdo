@@ -115,7 +115,7 @@ static bool MdoServiceMessages(MdoServiceRequest* R, cstr Session, xvalue** Resu
     if (!MdoServiceBegin(&T,&R->Caller,MDO_SERVICE_READ,false,false,Failure)) return false;
     MdoSessionInfo Info;
     Ok=MdoServiceFindSession(&T,Session,&Info,Failure) &&
-        MdoServiceProjectMessages(&T,Session,&Window,Result,Failure);
+        MdoServiceProjectMessages(&T,Info.Id,&Window,Result,Failure);
     MdoServiceEnd(&T);
     return Ok;
 }

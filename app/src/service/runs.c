@@ -222,6 +222,7 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         if (MdoRunGetActive(P->Project,Info->Id,&Active)) return MdoOperationFail(Failure,409,"session_busy","Session is busy");
     }
     char Hash[65];
+    if (!MdoServiceSharedInput(T,Info->Id,Id,&Prompt,Failure)) return false;
     if (!MdoServiceDigest(Prompt,strlen(Prompt),Hash) || !SdkPut(T->Intent,"hash",Hash) ||
         !SdkPut(T->Intent,"app_id",P->Application) || !SdkPut(T->Intent,"model_id",P->Model) ||
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||

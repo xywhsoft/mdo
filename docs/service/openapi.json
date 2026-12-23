@@ -1055,6 +1055,14 @@
       "Session": {
         "type": "object",
         "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "read",
+              "continue",
+              "control"
+            ]
+          },
           "session_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$"
@@ -1112,6 +1120,14 @@
           "request_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "read",
+              "continue",
+              "control"
+            ]
           },
           "session_id": {
             "type": "string",
