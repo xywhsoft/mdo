@@ -150,6 +150,7 @@ typedef struct MdoSessionInfo {
     int64 LastMessageAt;         /* User submissions and completed root replies only. */
     int64 LastRunAt;
     MdoSessionOutcome LastRunOutcome;
+    uint64 AccessEpoch; /* changes on trash and clear, retained across restore */
 } MdoSessionInfo;
 
 typedef struct MdoSessionDiagnostic {

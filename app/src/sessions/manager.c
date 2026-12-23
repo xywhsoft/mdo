@@ -441,6 +441,7 @@ char* MdoSessionsInternalMetaJson(const MdoSessionInfo* Info, size_t* Size)
             xrtValueInt(Info->LastActivatedAt >= Info->CreatedAt ? Info->LastActivatedAt : Info->CreatedAt)) ||
          !MdoSessionsObjectTake(Object, "last_message_at_us",
             xrtValueInt(Info->LastMessageAt >= Info->CreatedAt ? Info->LastMessageAt : Info->UpdatedAt)) ||
+         (Info->AccessEpoch && !MdoSessionsObjectTake(Object, "access_epoch", xrtValueUInt(Info->AccessEpoch))) ||
          !MdoSessionsObjectTake(Object, "last_run_at_us", xrtValueInt(Info->LastRunAt)) ||
          !MdoSessionsObjectTake(Object, "last_run_outcome", xrtValueUInt(Info->LastRunOutcome)) ||
          !MdoSessionsObjectString(Object, "status", Status) ||
@@ -572,6 +573,7 @@ bool MdoSessionsInternalMetaParse(const char* ExpectedProject,
           (Schema == MDO_SESSION_SCHEMA_VERSION &&
            xrtValueCount(Root) != (xrtValueObjectGet(Root, XRT_STR_LITERAL("last_activated_at_us")) ? 24u : 23u) +
                (xrtValueObjectGet(Root,XRT_STR_LITERAL("title_state"))?1u:0u) +
+               (xrtValueObjectGet(Root,XRT_STR_LITERAL("access_epoch"))?1u:0u) +
                (xrtValueObjectGet(Root,XRT_STR_LITERAL("last_message_at_us"))?1u:0u) +
                (xrtValueObjectGet(Root,XRT_STR_LITERAL("last_run_at_us"))?1u:0u) +
                (xrtValueObjectGet(Root,XRT_STR_LITERAL("last_run_outcome"))?1u:0u))) ||
@@ -645,6 +647,10 @@ bool MdoSessionsInternalMetaParse(const char* ExpectedProject,
          (!MdoSessionsValueUInt(Root, "last_activated_at_us", &Activated) ||
           Activated > INT64_MAX || Activated < Created) ) goto done;
     Info->LastActivatedAt = (int64)Activated;
+    Info->AccessEpoch = 0;
+    if (xrtValueObjectGet(Root, XRT_STR_LITERAL("access_epoch")) &&
+        (!MdoSessionsValueUInt(Root, "access_epoch", &Info->AccessEpoch) ||
+         Info->AccessEpoch > Revision)) goto done;
     /* Legacy metadata has no message clock. Seed it once from the old update
      * time; never scan the potentially enormous event log for sidebar reads. */
     uint64 MessageAt=Updated, RunAt=0u, Outcome=0u;
@@ -2358,6 +2364,7 @@ bool MdoSessionMoveToTrash(MdoSession* Session, xwork_error* Error)
     else if ( MdoSessionsCandidate(Session, &Candidate, Error) ) {
         Candidate.PreviousStatus = Candidate.Status;
         Candidate.Status = MDO_SESSION_TRASH;
+        Candidate.AccessEpoch = Candidate.Revision;
         Candidate.Pinned = false;
         Ok = MdoSessionsCommit(Session, &Candidate, Error);
     } else Ok = false;
@@ -2486,8 +2493,9 @@ static bool MdoSessionsLedgerMutation(MdoSession* Session,
         Ok = false;
         goto done;
     }
-    if ( !MdoSessionsCandidate(Session, &Candidate, Error) ||
-         !MdoSessionsCommit(Session, &Candidate, Error) ) Ok = false;
+    Ok = MdoSessionsCandidate(Session, &Candidate, Error);
+    if ( Ok && Clear ) Candidate.AccessEpoch = Candidate.Revision;
+    if ( Ok ) Ok = MdoSessionsCommit(Session, &Candidate, Error);
 done:
     MdoSessionEventTrimPlanRelease(Trim);
     xrtMutexUnlock(g_MdoSessions.Lock);
