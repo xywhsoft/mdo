@@ -1,0 +1,78 @@
+"""Stop disposable TCC hosts at durable boundaries. No test hooks in product."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import time
+
+from service_fixture import free_port, isolated, until
+from test_service_access_runtime import change, provision
+from test_service_runs_runtime import submit, task, finished
+
+
+# Markers are added to a temporary copy of the unity build only.
+POINTS = {
+    "intent": ("service/runs.c", "    if (T->Repeated) {\n        xvalue* Prior=NULL;"),
+    "staging": ("service/runs.c", "    MdoTurnSubmission Input="),
+    "published": ("service/runs.c", "    return MdoServiceSealJob(Id,T->Intent)"),
+    "claim": ("application/turn_start.c", "    bool Started = MdoRunStartWithOutcome("),
+    "reserved": ("runs/manager.c", "    RuntimeOptions.PrepareNewTurn ="),
+    "prepared": ("runs/manager.c", "    if (!Member && !MdoTurnSave(Reserved.ProjectId"),
+    "launch": ("runs/manager.c", "    if ( !MdoAgentRunStart(Run, Error) )"),
+    "settling": ("service/job.c", "    Ok = Ok && MdoServiceJobWrite(Work->Id,true,Record);"),
+    "settled": ("service/job.c", "    xrtValueRelease(Usage);"),
+}
+
+
+def inject(f):
+    for name, (file, anchor) in POINTS.items():
+        path = f.base / "src" / file
+        source = path.read_text(encoding="utf-8")
+        assert source.count(anchor) == 1, anchor
+        hook = f'''    {{ xfileinfo stat; bool exists=false;
+      if (MdoHomeExternalStat("service/break-{name}", &exists, &stat) && exists) {{
+        (void)MdoHomeAtomicWrite("service/paused-{name}","1",1,false);
+        xrtSleep(30000);
+      }}
+    }}
+'''
+        path.write_text(source.replace(anchor, hook + anchor), encoding="utf-8")
+
+
+def check(host, names):
+    with isolated(host, prepare=inject) as f, ThreadPoolExecutor(max_workers=1) as pool:
+        port = free_port()
+        _, _, key = provision(f)
+        change(f,"configure",enabled=True,port=port)
+        for name in names:
+            before = len(f.model.calls)
+            marker = f.home / "service" / ("break-"+name)
+            marker.touch()
+            body = dict(input="fixture "+name, external_id=name)
+            pending = pool.submit(submit, port,key,name,body)
+            until((f.home / "service" / ("paused-"+name)).exists)
+            f.stop()
+            pending.exception(timeout=3)  # Connection closed or reply already sent.
+            marker.unlink()
+            f.start()
+            complete = name == "settled"
+            resp = submit(port,key,name,body,200 if complete else 202)
+            run = resp["run_id"]
+            if name in {"intent", "staging", "published", "settled"}:
+                view = finished(port,key,run)
+                assert view["status"] == "succeeded", view
+                assert view["usage"]["model_calls"] == 1
+            else:
+                time.sleep(.5)
+                view = task(port,key,run)
+                assert view["status"] in {"paused","reconciling"}, view
+            assert len(f.model.calls)-before == int(name in {
+                "intent","staging","published","settling","settled"}), name
+            print(name,view["status"],"PASS", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", type=Path, required=True)
+    parser.add_argument("points", nargs="*")
+    args = parser.parse_args()
+    check(args.host, args.points or POINTS)

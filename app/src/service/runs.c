@@ -179,12 +179,26 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         if (Prior) {
             bool Same=MdoServiceJobOwned(P,Prior) && SdkField(Prior,"session_id") &&
                 !strcmp(SdkField(Prior,"session_id"),Info->Id);
+            bool Staging=MdoServiceBool(Prior,"staging");
             xrtValueRelease(Prior);
-            /* A published request may already have run even if the caller
-             * never saw the response. Only inspect the durable receipt. */
-            return Same || MdoServiceMissing(Failure);
+            if (!Same) return MdoServiceMissing(Failure);
+            xvalue* Final=NULL;
+            if (!MdoServiceJobRead(Id,true,&Final)) return MdoServiceUnavailable(Failure);
+            if (Final) {
+                cstr State=SdkField(Final,"status"), Reason=SdkField(Final,"reason");
+                bool Accepted=!State || strcmp(State,"rejected") ||
+                    MdoOperationFail(Failure,(uint16)MdoServiceNumber(Final,"http_status"),
+                        Reason ? Reason : "rejected","The original submission was rejected");
+                xrtValueRelease(Final);
+                return Accepted;
+            }
+            /* Only fill an interrupted pre-publication gap. Queue insertion
+             * checks cancellation, withdrawal and prior claims under its lock.
+             * Workers seal staging before they can reserve execution. */
+            if (!Staging) return true;
         }
-        if (P->Policy!=MdoServiceNumber(T->Intent,"policy")) return MdoServiceMissing(Failure);
+        if (P->Policy!=MdoServiceNumber(T->Intent,"policy") ||
+            !SdkField(T->Intent,"key_id") || strcmp(P->Key,SdkField(T->Intent,"key_id"))) return MdoServiceMissing(Failure);
     }
     if (strcmp(P->Model,Info->ModelId) || strcmp(P->Agent,Info->AgentId))
         return MdoOperationFail(Failure,409,"profile_changed","Session profile no longer matches the application");
@@ -199,7 +213,7 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         !SdkPut(T->Intent,"app_id",P->Application) || !SdkPut(T->Intent,"model_id",P->Model) ||
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
         !MdoServicePending(P,Id,Failure) || !MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) ||
-        !MdoServiceJobWrite(Id,false,T->Intent)) return false;
+        !MdoServicePutBool(T->Intent,"staging",true) || !MdoServiceJobWrite(Id,false,T->Intent)) return false;
     MdoTurnSubmission Input={.Managed=true,.RejectBusy=Reject};
     Input.Text=xrtStrView(Prompt);
     memcpy(Input.Id,Id,33);
@@ -209,14 +223,17 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         if (!Failure->MayHaveExecuted) {
             xvalue* Rejected=xrtValueObject();
             if (Rejected && SdkPut(Rejected,"status","rejected") &&
-                MdoServicePutBool(Rejected,"terminal",true) && SdkPut(Rejected,"reason",Failure->Code))
+                MdoServicePutBool(Rejected,"terminal",true) &&
+                SdkPutUInt(Rejected,"http_status",Failure->Status ? Failure->Status : 503u) &&
+                SdkPut(Rejected,"reason",Failure->Code))
                 (void)MdoServiceJobWrite(Id,true,Rejected);
             xrtValueRelease(Rejected);
         }
         return false;
     }
     MdoQueueRelease(&Queue);
-    return true;
+    Failure->MayHaveExecuted=true;
+    return MdoServiceSealJob(Id,T->Intent) || MdoServiceUnavailable(Failure);
 }
 
 static bool MdoServiceViewRun(const MdoServicePrincipal* P, cstr Id, xvalue** Result, MdoOperationFailure* Failure)

@@ -22,6 +22,13 @@ bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record)
     return MdoServiceJobPath(Id,Result,Path) && MdoServiceWrite(Path,Result ? 128u*1024u : 8192u,Record);
 }
 
+bool MdoServiceSealJob(cstr Id, xvalue* Record)
+{
+    if (!MdoServiceBool(Record,"staging")) return true;
+    xrtValueObjectRemove(Record,XRT_STR_LITERAL("staging"));
+    return MdoServiceJobWrite(Id,false,Record);
+}
+
 /* Run after native selection, without either the queue or run-manager mutex.
  * A copied queue file, stale application policy or amended prompt cannot
  * acquire local-user credentials by being picked up by the native worker. */
@@ -52,7 +59,7 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         !O->AttachmentCount && !O->MemberRoute && !O->ProfileModelId &&
         MdoServiceBegin(&T,&P,MDO_SERVICE_SUBMIT,false,false,&Failure) &&
         MdoServiceFindSession(&T,O->SessionId,&Info,&Failure) &&
-        Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && !strcmp(Info.AgentId,P.Agent);
+        Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && !strcmp(Info.AgentId,P.Agent) && MdoServiceSealJob(Id,Record);
     if (Ok) {
         memcpy(Work->Id,Id,sizeof(Work->Id));
         memcpy(Work->Application,P.Application,sizeof(Work->Application));

@@ -13,6 +13,7 @@ typedef struct MdoServiceWork {
 
 bool MdoServiceJobRead(cstr Id, bool Result, xvalue** Record);
 bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record);
+bool MdoServiceSealJob(cstr Id, xvalue* Record);
 bool MdoServiceWorkCheck(const MdoRunStartOptions* Options, MdoServiceWork* Work);
 bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
     const xwork_run_result* Result);
