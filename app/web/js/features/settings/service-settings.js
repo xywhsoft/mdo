@@ -1,3 +1,4 @@
+import { sharingPanel } from "./service-sharing.js";
 import { t, subscribeLocale } from "../../i18n.js";
 
 const admin = "/connector/service";
@@ -75,7 +76,7 @@ function editor(title, action, build, save) {
   return title ? node("details", node("summary", tr(title)), form) : form;
 }
 
-export function createServiceSettings(panel, { api, projectsStore, modelsStore, subscribeTarget, isRemoteTarget, copyText }) {
+export function createServiceSettings(panel, { api, projectsStore, modelsStore, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText }) {
   let active = false, version = 0, busy = false, state = null;
   const content = node("div"), notice = node("div");
   notice.setAttribute("role", "status");
@@ -168,6 +169,9 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       const toggle = button(app.enabled ? "disable" : "enable", () => load("update_app", { app_id: app.id, enabled: !app.enabled }));
       const card = node("article", row(node("strong", app.name), toggle),
         node("small", [app.id.slice(0, 8), app.project_id, app.model_id, ...app.scopes.map(tr)].join(" · ")), appForm(app));
+      const ticket = version;
+      card.append(sharingPanel(app, { node, row, tr, button, api, loadSessions, sessionsStore, revision: s.revision,
+        current: () => ticket === version && active && !isRemoteTarget() }));
       for (const key of s.keys) if (key.app_id === app.id) card.append(credential(key));
       if (app.enabled) card.append(editor("issue", "issue_key", form => {
         field(form, "name", "name", "");

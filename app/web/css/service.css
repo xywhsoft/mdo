@@ -46,3 +46,21 @@
   #service-panel details label:not(:has([type=checkbox])) { width: 100%; flex-wrap: wrap; }
 }
 .timeline-item-header .service-origin { margin-left: auto; color: var(--muted); font-size: 12px; }
+
+#service-panel .service-sharing { display: grid; gap: 12px; margin-block: 12px; min-width: 0; }
+#service-panel .service-sharing > div { min-width: 0; }
+#service-panel .service-sharing textarea {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: inherit;
+  padding: 10px;
+  border-radius: 8px;
+}
+#service-panel .service-sharing form { border-top: 1px solid var(--border); padding-top: 12px; }
+#service-panel .service-sharing label, #service-panel .service-sharing small { max-width: 100%; }
+#service-panel .service-sharing .service-row .service-row { width: auto; flex: 0 1 auto; justify-content: flex-start; }

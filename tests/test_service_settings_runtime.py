@@ -10,6 +10,7 @@ from test_service_access_runtime import ADMIN
 
 def check(host, browser, width):
     with isolated(host) as f:
+        f.session()
         script = f.base / 'service-settings.js'
         port = free_port()
         source = Path(__file__).with_name('service_settings_browser.js').read_text()
