@@ -1,0 +1,59 @@
+addEventListener("load", async () => {
+  let step = "load";
+  const find = sel => document.querySelector("#service-panel " + sel);
+  const action = value => find('[data-action="' + value + '"]');
+  async function wait(label, fn) {
+    step = label;
+    for (let i = 0; i < 100; i++) {
+      if (fn()) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error(label);
+  }
+  const result = document.createElement("pre");
+  try {
+    await wait("catalog", () => action("create_app")?.elements.model_id.value);
+    const form = action("create_app");
+    form.parentNode.open = true;
+    form.elements.name.value = "Service UI";
+    form.requestSubmit();
+    await wait("create", () => action("issue_key"));
+    const issue = action("issue_key");
+    issue.parentNode.open = true;
+    issue.elements.name.value = "Automation";
+    issue.requestSubmit();
+    await wait("issue", () => action("dismiss"));
+    const secret = find("[role=status] code").textContent;
+    step = "one-time";
+    if (secret.length !== 101) throw Error();
+    action("dismiss").click();
+    if (document.body.textContent.includes(secret)) throw Error();
+    action("rotate").click();
+    action("confirm").click();
+    await wait("rotate", () => action("dismiss"));
+    if (find("[role=status] code").textContent === secret) throw Error();
+    location.hash = "#/settings/remote";
+    await wait("hidden", () => !find("code"));
+    location.hash = "#/settings/service";
+    await wait("return", () => action("revoke"));
+    if (find("[role=status] code")) throw Error();
+    action("revoke").click(); action("confirm").click();
+    await wait("revoke", () => !action("revoke") && !action("confirm") && action("configure") && !action("configure").closest("[inert]"));
+    const config = action("configure");
+    config.elements.port.value = __TEST_PORT__;
+    config.elements.enabled.checked = true;
+    config.requestSubmit();
+    await wait("enable", () => find(".service-online"));
+    step = "layout";
+    const panel = document.querySelector("#service-panel");
+    if (!panel.clientWidth || panel.scrollWidth > panel.clientWidth + 1) throw Error();
+    result.textContent = JSON.stringify({ passed: true, width: panel.clientWidth });
+  } catch {
+    document.querySelector("#service-panel [role=status] article")?.remove();
+    result.textContent = JSON.stringify({ passed: false, step, error: Boolean(find("[role=status] p")),
+      alert: find("[role=status] p")?.textContent, valid:action("configure")?.checkValidity(), enabled: action("configure")?.elements.enabled.checked, port:action("configure")?.elements.port.value, panel: Boolean(find("h2")), path: location.hash, text: find("form")?.dataset.action });
+  }
+  result.id = "result";
+  result.hidden = true;
+  document.body.append(result);
+});

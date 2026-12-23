@@ -1,0 +1,184 @@
+import { t, subscribeLocale } from "../../i18n.js";
+
+const admin = "/connector/service";
+const tr = key => t("service." + key);
+const scopes = ["read", "submit", "answer", "cancel", "files"];
+function node(tag, ...children) {
+  const el = document.createElement(tag);
+  el.append(...children);
+  return el;
+}
+function row(...nodes) {
+  const result = node("div", ...nodes);
+  result.className = "service-row";
+  return result;
+}
+function button(key, action) {
+  const el = node("button", tr(key));
+  el.dataset.action = key;
+  el.type = action ? "button" : "submit";
+  el.className = action ? "secondary-button" : "primary-button";
+  if (action) el.onclick = action;
+  return el;
+}
+function field(form, label, name, value, type = "text", max) {
+  const input = node("input");
+  input.name = name;
+  input.type = type;
+  input.autocomplete = "off";
+  input.required = type !== "checkbox" && type !== "datetime-local";
+  if (type === "checkbox") input.checked = value;
+  else input.value = value;
+  if (type === "number") { input.min = 1; input.max = max; }
+  if (type === "text") input.maxLength = 96;
+  form.append(type === "checkbox" ? node("label", input, tr(label)) : node("label", tr(label), input));
+  return input;
+}
+function select(form, label, name, items, value) {
+  const input = node("select");
+  input.name = name;
+  input.required = true;
+  for (const entry of items) input.add(new Option(entry.name || entry.id, entry.id));
+  if (value) input.value = value;
+  form.append(node("label", tr(label), input));
+}
+function permissions(form, choices, checked) {
+  const box = node("fieldset", node("legend", tr("scopes")));
+  const inputs = choices.map(key => {
+    const input = field(box, key, "scope", checked.includes(key), "checkbox");
+    input.value = key;
+    return input;
+  });
+  const sync = () => { inputs[0].required = !inputs.some(input => input.checked); };
+  box.onchange = sync;
+  sync();
+  form.append(box);
+}
+function editor(title, action, build, save) {
+  const form = node("form");
+  form.dataset.action = action;
+  build(form);
+  form.append(button("save"));
+  form.onsubmit = event => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const fields = Object.fromEntries(data);
+    if (data.has("scope")) {
+      fields.scopes = data.getAll("scope");
+      delete fields.scope;
+    }
+    for (const key of ["port", "max_active", "max_pending"]) if (key in fields) fields[key] = Number(fields[key]);
+    if ("expires_at" in fields) fields.expires_at = fields.expires_at ? Date.parse(fields.expires_at) / 1000 : 0;
+    if (action === "configure") fields.enabled = data.has("enabled");
+    save(action, fields);
+  };
+  return title ? node("details", node("summary", tr(title)), form) : form;
+}
+
+export function createServiceSettings(panel, { api, projectsStore, modelsStore, subscribeTarget, isRemoteTarget, copyText }) {
+  let active = false, version = 0, busy = false, state = null;
+  const content = node("div"), notice = node("div");
+  notice.setAttribute("role", "status");
+  function clear() {
+    ++version;
+    busy = false;
+    state = null;
+    notice.replaceChildren();
+    content.replaceChildren();
+    panel.replaceChildren();
+  }
+  function refresh() {
+    clear();
+    if (!active) return;
+    if (isRemoteTarget()) return panel.append(node("p", tr("local")));
+    const header = node("div", row(node("h2", tr("title")), button("refresh", refresh)), node("p", tr("intro")));
+    header.className = "settings-section-heading";
+    panel.append(header, notice, content);
+    load();
+  }
+  async function load(action, fields) {
+    if (!active || busy || isRemoteTarget() || (action && !state)) return;
+    const ticket = version;
+    busy = true;
+    content.inert = true;
+    notice.replaceChildren();
+    try {
+      const reply = action ? await api.post(admin, { revision: state.revision, action, ...fields }) : await api.get(admin);
+      if (version !== ticket || isRemoteTarget()) return;
+      const { secret, ...view } = reply.data;
+      state = view;
+      if (secret) {
+        const code = node("code", secret);
+        const copy = button("copy", async () => {
+          try { await copyText(code.textContent); copy.textContent = tr("copied"); }
+          catch { code.focus(); window.getSelection()?.selectAllChildren(code); }
+        });
+        code.tabIndex = 0;
+        const close = button("dismiss", () => { notice.replaceChildren(); content.inert = false; });
+        notice.append(node("article", node("strong", tr("secret")), code, row(copy, close)));
+        copy.focus();
+      }
+      render();
+    } catch (error) {
+      if (version === ticket) notice.append(node("p", error.code === "listen_failed" ? tr("failure") : tr("error")));
+    } finally {
+      if (version === ticket) { busy = false; content.inert = Boolean(notice.querySelector("code")); }
+    }
+  }
+  function appForm(app) {
+    return editor(app ? "settings" : "newApp", app ? "update_app" : "create_app", form => {
+      field(form, "name", "name", app?.name || "");
+      if (!app) {
+        const projects = projectsStore.get().data?.items || [];
+        select(form, "project", "project_id", projects.some(p => p.id === "default") ? projects :
+          [{ id: "default" }, ...projects], "default");
+      }
+      select(form, "model", "model_id", modelsStore.get().data?.models || [], app?.model_id);
+      field(form, "active", "max_active", app?.max_active ?? 2, "number", 16);
+      field(form, "pending", "max_pending", app?.max_pending ?? 100, "number", 1000);
+      permissions(form, scopes, app?.scopes ?? ["read", "submit"]);
+    }, (action, data) => load(action, app ? { ...data, app_id: app.id } : data));
+  }
+  function credential(key) {
+    const actions = row();
+    function confirm(action) {
+      actions.replaceChildren(button("confirm", () => load(action, { key_id: key.id })), button("abort", reset));
+    }
+    function reset() {
+      actions.replaceChildren(button("rotate", () => confirm("rotate_key")), button("revoke", () => confirm("revoke_key")));
+    }
+    if (key.active) reset();
+    else actions.append(tr("inactive"));
+    const name = node("div", node("strong", key.name), node("small", key.id.slice(0, 8) + " · " + key.scopes.map(tr).join(" · ")));
+    if (key.last_used_at) name.append(node("small", tr("last") + " " + new Date(key.last_used_at * 1000).toLocaleString()));
+    return row(name, actions);
+  }
+  function render() {
+    const s = state;
+    const status = node("strong", tr(s.moved ? "moved" : s.error ? "failure" : s.listening ? "online" : "offline"));
+    status.classList.toggle("service-online", s.listening);
+    content.replaceChildren(node("article", row(status, node("code", "http://" + s.address + ":" + s.port + "/service/v1")),
+      node("small", tr("requests") + " " + s.requests + " · " + tr("connections") + " " + s.connections),
+      editor("", "configure", form => {
+        field(form, "enabled", "enabled", s.enabled, "checkbox");
+        field(form, "port", "port", s.port, "number", 65535);
+      }, load)));
+    if (s.moved) return;
+    for (const app of s.applications) {
+      const toggle = button(app.enabled ? "disable" : "enable", () => load("update_app", { app_id: app.id, enabled: !app.enabled }));
+      const card = node("article", row(node("strong", app.name), toggle),
+        node("small", [app.project_id, app.model_id, ...app.scopes.map(tr)].join(" · ")), appForm(app));
+      for (const key of s.keys) if (key.app_id === app.id) card.append(credential(key));
+      if (app.enabled) card.append(editor("issue", "issue_key", form => {
+        field(form, "name", "name", "");
+        field(form, "expire", "expires_at", "", "datetime-local");
+        permissions(form, app.scopes, app.scopes);
+      }, (action, data) => load(action, { ...data, app_id: app.id })));
+      content.append(card);
+    }
+    content.append(node("article", appForm()));
+  }
+  subscribeTarget(refresh);
+  subscribeLocale(refresh);
+  return { setActive(value) { if (value !== active) { active = value; refresh(); } } };
+}

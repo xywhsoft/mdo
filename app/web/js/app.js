@@ -102,6 +102,7 @@ import { createTaskDialog } from "./features/tasks/task-dialog.js";
 import { createRecoveryDock } from "./features/chat/recovery-dock.js";
 import { createGoals } from "./features/chat/goals.js";
 import { recoveryMatchesWorkspace } from "./features/approvals/recovery-decisions.js";
+import { createServiceSettings } from "./features/settings/service-settings.js";
 import { createWebSearchSettings } from "./features/settings/web-search-settings.js";
 import { openAboutWindow } from "./features/settings/about-window.js";
 import { createSchedulePanel } from "./features/schedules/schedule-panel.js";
@@ -1571,6 +1572,8 @@ export async function boot() {
   const account = createAccount({ navigation, onModelsChange: loadModels });
   window.addEventListener("pagehide", () => account.dispose(), { once: true });
   const remotePanel = createRemotePanel();
+  const serviceSettings = createServiceSettings($("#service-panel"), { api, modelsStore, projectsStore,
+    isRemoteTarget, subscribeTarget, copyText });
   const webSearchSettings = createWebSearchSettings($('[data-settings-panel="web-search"]'), {
     onApplied: () => Promise.allSettled([loadSettings(), loadBootstrap(), loadCatalogs()]),
   });
@@ -2438,6 +2441,7 @@ export async function boot() {
       for (const region of agentWorkspaceRegions) region.hidden = true;
       settingsView?.setActive(false);
       webSearchSettings.setActive(false);
+      serviceSettings.setActive(false);
       memoryManagement.setActive(false);
       settingsActive = false;
       skipLink.href = "#schedules-content";
@@ -2468,6 +2472,7 @@ export async function boot() {
       settingsView.setActive(true);
       const selectedSection = settingsView.selectSection(settingsSection);
       webSearchSettings.setActive(selectedSection === "web-search");
+      serviceSettings.setActive(selectedSection === "service");
       if (selectedSection === "account") void account.refresh();
       memoryManagement.setActive(selectedSection === "memory");
       resourcePanels.selectSection(selectedSection);
@@ -2478,6 +2483,7 @@ export async function boot() {
       settingsWorkspace.contains(document.activeElement);
     memoryManagement.setActive(false);
     webSearchSettings.setActive(false);
+    serviceSettings.setActive(false);
     resourcePanels.selectSection("");
     settingsWorkspace.hidden = true;
     for (const region of agentWorkspaceRegions) region.hidden = false;

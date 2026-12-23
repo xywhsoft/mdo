@@ -1,0 +1,47 @@
+#service-panel article {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+#service-panel .service-row, #service-panel form, #service-panel fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  width: auto;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+#service-panel .service-row { justify-content: space-between; }
+#service-panel small { display: block; font-size: 12px; color: var(--muted); }
+#service-panel label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#service-panel input:not([type=checkbox]), #service-panel select {
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  color: inherit;
+  border-radius: 7px;
+  padding: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+#service-panel input[type=number] { width: 88px; }
+#service-panel input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
+#service-panel fieldset { flex-basis: 100%; border: 0; }
+#service-panel legend { margin-bottom: 6px; color: var(--muted); }
+#service-panel summary { cursor: pointer; font-weight: 550; }
+#service-panel details form { margin-top: 14px; }
+#service-panel article > .service-row:not(:first-child) { border-top: 1px solid var(--border); padding-top: 10px; }
+#service-panel [role=status] article { margin-top: 14px; border-color: var(--focus); }
+#service-panel code { user-select: text; overflow-wrap: anywhere; white-space: normal; }
+#service-panel .service-online::before { content: "●"; color: #46ab75; margin-right: 7px; }
+#service-panel [inert] { opacity: .6; }
+@media (max-width: 600px) {
+  #service-panel article { padding: 12px; }
+  #service-panel details label:not(:has([type=checkbox])) { width: 100%; flex-wrap: wrap; }
+}

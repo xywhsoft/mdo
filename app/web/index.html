@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/css/external-tools.css">
   <link rel="stylesheet" href="/css/account.css">
   <link rel="stylesheet" href="/css/remote.css">
+  <link rel="stylesheet" href="/css/service.css">
   <link rel="stylesheet" href="/css/device-transfer.css">
   <link rel="stylesheet" href="/css/extensions.css">
   <link rel="stylesheet" href="/css/layers.css">
@@ -414,6 +415,7 @@
                 data-settings-external="creator" aria-label="创作中心（在浏览器中打开）" data-i18n-aria-label="settings.creatorExternal">
                 <span data-i18n="extensionBrowser.creator">创作中心</span><span class="icon" data-icon="arrow-up-right" aria-hidden="true"></span>
               </a>
+              <button type="button" data-settings-section="service" data-i18n="service.title">服务 API</button>
               <button type="button" data-settings-section="remote" data-i18n="devices.remoteTitle">远程控制</button>
             </div>
           </nav>
@@ -612,6 +614,7 @@
               <section class="settings-section resource-section" data-settings-panel="knowledge" hidden><div class="settings-section-heading"><h2 data-i18n="settings.knowledge">知识库</h2></div><div data-extension-manager="knowledge"></div></section>
               <section class="settings-section resource-section" data-settings-panel="extensions" hidden><div class="settings-section-heading"><h2 data-i18n="settings.extensions">插件</h2><p data-i18n="resource.extensionsDescription">管理应用文件覆盖、可选 JS/C 入口与插件组合。</p></div><div id="settings-extensions-list"></div></section>
               <section class="settings-section resource-section" data-settings-panel="toolpacks" hidden><div class="settings-section-heading"><h2 data-i18n="settings.toolpacks">外部工具</h2><p data-i18n="settings.toolpacksDescription">查看当前设备的命令行工具和安装方式。</p></div><div data-settings-toolpacks></div></section>
+            <section class="settings-section resource-section" id="service-panel" data-settings-panel="service" hidden></section>
             <section class="settings-section resource-section" id="remote-panel" data-settings-panel="remote" hidden>
               <div class="settings-section-heading"><h2 data-i18n="devices.remoteTitle">远程控制</h2><p data-remote-target></p></div>
               <form class="remote-form">
