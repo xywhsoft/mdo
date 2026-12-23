@@ -56,6 +56,8 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
 
 static xvalue* MdoServiceOutput(cstr Id, cstr Text)
 {
+    char Href[96];
+    snprintf(Href,sizeof(Href),"/service/v1/artifacts/%s",Id);
     size_t Size = Text ? strlen(Text) : 0u;
     size_t Preview = Size > 16384u ? 16384u : Size;
     if (Size > Preview) {
@@ -68,7 +70,7 @@ static xvalue* MdoServiceOutput(cstr Id, cstr Text)
     if (Output && SdkPutUInt(Output,"bytes",Size) &&
         MdoServicePutBool(Output,"truncated",Preview < Size) &&
         xrtValueObjectSetNew(Output,XRT_STR_LITERAL("text"),xrtValueString(xrtStrViewN(Text ? Text : "", Preview))) &&
-        (Preview==Size || SdkPut(Output,"artifact_id",Id))) return Output;
+        (Preview==Size || (SdkPut(Output,"artifact_id",Id) && SdkPut(Output,"href",Href)))) return Output;
     xrtValueRelease(Output);
     return NULL;
 }

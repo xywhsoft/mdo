@@ -260,6 +260,7 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
     return Ok;
 }
 
+#include "artifacts.inc.c"
 #include "questions.inc.c"
 
 bool MdoServiceRunResource(MdoServiceRequest* R, cstr Id, xstrview Tail, uint16* Status,
