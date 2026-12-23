@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <string.h>
-#include "access.h"
+#include "server.h"
 #include "../../include/mdo/account.h"
 #include "../../include/mdo/projects.h"
 
@@ -12,7 +12,8 @@
 typedef struct MdoServiceAccess {
     xmutex* Lock;
     xvalue* Config;
-    bool Moved;
+    bool Moved, StartupError;
+    xnetengine* Engine;
 } MdoServiceAccess;
 
 static MdoServiceAccess g_MdoAccess;
@@ -108,7 +109,7 @@ static bool MdoAccessValid(const xvalue* Config)
     return true;
 }
 
-bool MdoServiceAccessInit(void)
+bool MdoServiceAccessInit(xnetengine* Engine)
 {
     if (g_MdoAccess.Lock) return g_MdoAccess.Config != NULL;
     g_MdoAccess.Lock = xrtMutexCreate();
@@ -123,6 +124,12 @@ bool MdoServiceAccessInit(void)
     }
     g_MdoAccess.Moved = strcmp(Location, SdkField(Config, "location")) != 0;
     g_MdoAccess.Config = Config;
+    g_MdoAccess.Engine = Engine;
+    if (!g_MdoAccess.Moved && MdoServiceBool(Config, "enabled")) {
+        MdoServiceServer* Server = MdoServicePrepare(Engine, Config);
+        g_MdoAccess.StartupError = !Server;
+        if (Server) MdoServicePublish(Server);
+    }
     return true;
 }
 
@@ -183,7 +190,7 @@ bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Princip
     uint64 Owner = MdoAccountMemberIdentity();
     if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return MdoServiceUnavailable(Failure);
     xvalue* Key = MdoAccessFind(g_MdoAccess.Config, "keys", Id);
-    bool Ok = Key && MdoAccessEqual(SdkField(Key, "digest"), Digest) &&
+    bool Ok = MdoServiceBool(g_MdoAccess.Config,"enabled") && Key && MdoAccessEqual(SdkField(Key, "digest"), Digest) &&
         MdoAccessPrincipal(Key, Owner, Principal);
     if (Ok) (void)SdkPutUInt(Key, "last_used_at", (uint64)MdoUtcUs()/1000000u);
     xrtMutexUnlock(g_MdoAccess.Lock);
@@ -204,3 +211,29 @@ bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)
 }
 
 #include "admin.inc.c"
+
+bool MdoServiceDispatch(MdoServiceRequest* Request, uint16* Status, xvalue** Result,
+    MdoOperationFailure* Failure)
+{
+    (void)Status;
+    const MdoServicePrincipal* P = &Request->Caller;
+    if (Request->Head->MethodCode == XHTTP_METHOD_GET &&
+        xrtStrEqual(Request->Target.Path, XRT_STR_LITERAL("/service/v1/me"))) {
+        if (Request->Target.Query.Size) return MdoServiceInvalid(Failure, "Unexpected query");
+        xvalue* Data = xrtValueObject();
+        xvalue* Scopes = xrtValueArray();
+        bool Ok = Data && Scopes;
+        for (size_t i = 0; Ok && i < sizeof(MdoAccessScopes)/sizeof(*MdoAccessScopes); ++i)
+            if (P->Scopes & (1u << i)) Ok = xrtValueArrayAppendNew(Scopes, SdkString(MdoAccessScopes[i]));
+        Ok = Ok && SdkPut(Data, "app_id", P->Application) && SdkPut(Data, "key_id", P->Key) &&
+            SdkPut(Data, "version", "v1") && SdkPut(Data, "project_id", P->Project) &&
+            SdkPut(Data, "model_id", P->Model) && SdkPut(Data, "agent_id", P->Agent) &&
+            SdkPutUInt(Data, "max_active", P->ActiveLimit) && SdkPutUInt(Data, "max_pending", P->QueueLimit) &&
+            xrtValueObjectSet(Data, XRT_STR_LITERAL("scopes"), Scopes);
+        xrtValueRelease(Scopes);
+        if (!Ok) { xrtValueRelease(Data); return MdoServiceUnavailable(Failure); }
+        *Result = Data;
+        return true;
+    }
+    return MdoOperationFail(Failure, 404u, "route_not_found", "Unknown service endpoint");
+}

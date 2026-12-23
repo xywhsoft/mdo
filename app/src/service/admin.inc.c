@@ -159,6 +159,8 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     cstr Action = Input ? SdkField(Input, "action") : NULL;
     if (Input && !Action) return MdoServiceInvalid(Failure, "Missing management action");
     if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return MdoServiceUnavailable(Failure);
+    MdoServiceServer* Candidate = NULL;
+    bool Switch = false;
     xvalue* Current = g_MdoAccess.Config;
     xvalue* Next = NULL;
     char Plain[102] = {0};
@@ -184,7 +186,24 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
         Ok = MdoAccessApp(Next, Input, Owner, !strcmp(Action,"create_app"), Failure);
     else if (!strcmp(Action,"issue_key") || !strcmp(Action,"rotate_key") || !strcmp(Action,"revoke_key"))
         Ok = MdoAccessKey(Next, Input, Owner, Action, Plain, Failure);
-    else MdoServiceInvalid(Failure, "Unknown service action");
+    else if (!strcmp(Action, "configure")) {
+        uint64 Port = 0u;
+        bool Enabled = false;
+        if (!MdoServiceFields(Input, "revision action enabled port") ||
+            !xrtValueGetBool(SdkGet(Input, "enabled"), &Enabled) ||
+            !SdkUInt(SdkGet(Input, "port"), &Port) || !Port || Port > 65535u) {
+            MdoServiceInvalid(Failure, "Expected enabled and a port in 1..65535");
+            goto done;
+        }
+        Switch = Enabled != MdoServiceBool(Current, "enabled") || g_MdoAccess.StartupError ||
+            Port != MdoServiceNumber(Current, "port");
+        if (!SdkPutUInt(Next, "port", Port) || !MdoServicePutBool(Next, "enabled", Enabled)) goto done;
+        if (Switch && Enabled && !(Candidate = MdoServicePrepare(g_MdoAccess.Engine, Next))) {
+            MdoOperationFail(Failure, 409u, "listen_failed", "Could not bind the requested service port");
+            goto done;
+        }
+        Ok = true;
+    } else MdoServiceInvalid(Failure, "Unknown service action");
     if (!Ok) goto done;
     Ok = SdkPutUInt(Next, "revision", Revision+1u) && MdoAccessValid(Next) &&
         (*Result = MdoAccessView(Next, Owner)) && (!Plain[0] || SdkPut(*Result, "secret", Plain)) &&
@@ -193,8 +212,15 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
         g_MdoAccess.Config = Next;
         Next = NULL;
         xrtValueRelease(Current);
+        if (Switch) {
+            MdoServicePublish(Candidate);
+            Candidate = NULL;
+            g_MdoAccess.StartupError = false;
+        }
     }
 done:
+    if (Candidate) MdoServiceDiscard(Candidate);
+    if (Ok) Ok = MdoServiceServerView(*Result, g_MdoAccess.StartupError);
     xrtSecureZero(Plain, sizeof(Plain));
     xrtValueRelease(Next);
     xrtMutexUnlock(g_MdoAccess.Lock);

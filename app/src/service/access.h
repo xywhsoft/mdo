@@ -23,7 +23,7 @@ typedef struct MdoServicePrincipal {
     uint32 ActiveLimit, QueueLimit;
 } MdoServicePrincipal;
 
-bool MdoServiceAccessInit(void);
+bool MdoServiceAccessInit(xnetengine* Engine);
 void MdoServiceAccessUnit(void);
 bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Principal,
