@@ -661,6 +661,8 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Cleanup[CleanupCount].Turn = Entry->Info.Turn;
         Cleanup[CleanupCount].Error = WaitError;
         Cleanup[CleanupCount].Service = Entry->Service;
+        Cleanup[CleanupCount].Service.Dispatched = AgentInfo.TurnCalls;
+        Cleanup[CleanupCount].Service.Resumes = Entry->Info.Turn.Resumes;
         Cleanup[CleanupCount].Service.InputTokens = AgentInfo.InputTokens;
         Cleanup[CleanupCount].Service.OutputTokens = AgentInfo.OutputTokens;
         if(Entry->Route || Entry->Service.Id[0]){Cleanup[CleanupCount].Result=Result;Cleanup[CleanupCount].Status=WaitResult;}
@@ -931,7 +933,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         return false;
     }
     MdoServiceWork Service = {0};
-    if (MdoServiceReservedRun(Options->QueueItemId) &&
+    if ((MdoServiceReservedRun(Options->QueueItemId) ||
+        (Options->Resume && MdoServiceReservedSession(Options->SessionId))) &&
         !MdoServiceWorkCheck(Options, &Service)) {
         MdoRunsError(Error, XWORK_ERROR_POLICY, "service_dispatch_denied");
         return false;
@@ -1106,6 +1109,11 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     RunOptions.ResumeOptions = Options->ResumeOptions;
     if (!Member) {
         if (!MdoTurnBegin(&Reserved, Agent, Options, Error)) goto publish;
+        if ((Service.Id[0] || MdoServiceReservedRun(Reserved.Turn.Id)) &&
+            strcmp(Service.Id,Reserved.Turn.Id)) {
+            MdoRunsError(Error, XWORK_ERROR_POLICY, "service_turn_changed");
+            goto publish;
+        }
         RunOptions.Turn = &Reserved.Turn;
         RunOptions.SaveTurn = MdoTurnSave;
         RunOptions.DeferRejected = !Options->TimeoutMilliseconds && !RuntimeOptions.OnModelComplete &&

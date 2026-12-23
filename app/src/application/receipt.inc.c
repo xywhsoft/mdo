@@ -70,6 +70,10 @@ bool MdoCancelSubmission(const MdoSubmissionTarget* Target, cstr Id,
     /* A delayed stop for a previously accepted input must not fence its
      * successful receipt or change the next turn's pause/priority state.
      * A pre-admission stop still fences an as-yet unseen message ID. */
+    if (Busy && Exists && MdoServiceReservedRun(Id) && !strcmp(Id,Active.Turn.Id)) {
+        Current = true;
+        Identity = Active.Id;
+    }
     bool Stale = Exists && Run[0] && Index == SIZE_MAX && !Current;
     if (Ok && !Stale && !Fenced) {
         Ok = MdoQueueCancelFence(Project, Session, Id);

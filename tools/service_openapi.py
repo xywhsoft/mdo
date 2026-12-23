@@ -84,7 +84,7 @@ model("NewRun","input",closed=True,session_id=ID,project_id=STR,external_id=STR,
 SCHEMAS["NewRun"]["not"]={"required":["session_id"],"anyOf":[{"required":["project_id"]},{"required":["external_id"]}]}
 run = dict(run_id=ID,session_id=ID,app_id=ID,model_id=STR,client_request_id=STR,status=STR,
            terminal=BOOL,reason=STR,created_at=TIME,ended_at=TIME,
-           usage=model("Usage","input_tokens output_tokens model_calls tool_calls",input_tokens=UINT,
+           resumes=UINT,usage=model("Usage","input_tokens output_tokens model_calls tool_calls",input_tokens=UINT,
                        output_tokens=UINT,model_calls=UINT,tool_calls=UINT))
 run_fields = "run_id session_id status terminal"
 page("Runs",model("RunSummary",run_fields,**run))

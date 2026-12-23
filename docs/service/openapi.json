@@ -1205,6 +1205,10 @@
             "minimum": 0,
             "description": "UTC microseconds since the Unix epoch"
           },
+          "resumes": {
+            "type": "integer",
+            "minimum": 0
+          },
           "usage": {
             "$ref": "#/components/schemas/Usage"
           }
@@ -1308,6 +1312,10 @@
             "type": "integer",
             "minimum": 0,
             "description": "UTC microseconds since the Unix epoch"
+          },
+          "resumes": {
+            "type": "integer",
+            "minimum": 0
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"

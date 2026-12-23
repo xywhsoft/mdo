@@ -270,7 +270,9 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         if (Queue.Count && Queue.Items[0].State == MDO_QUEUE_SENDING && !Queue.Paused &&
             (Saved[0] || UnknownPredecessor || Queue.Items[0].RunId[0]))
             *RetryRestart = true;
-        else if (UpdateRestart) {
+        else if (UpdateRestart || (!Queue.Count && !Queue.Paused &&
+            MdoServiceReservedRun(Timer.Id) && MdoServiceReservedSession(Session->Id) &&
+            !strcmp(Timer.State,"running") && !strcmp(Timer.Attempt,Saved))) {
             if (GoalExists && MdoGoalOwnsQueueRecovery(Session, Saved))
                 MdoGoalDispatch(Session, MdoQueueIdleForGoal(&Queue), "", NULL, Saved, RetryRestart, Retry);
             else *RetryRestart = MdoQueueTryRecovery(Session, NULL, NULL);

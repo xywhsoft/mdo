@@ -278,7 +278,9 @@ static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunSt
         }
     }
     if (!Turn->Id[0]) {
-        snprintf(Turn->Id, sizeof(Turn->Id), "%s", Run->Id);
+        /* Service clients observe one logical turn across worker restarts. */
+        snprintf(Turn->Id, sizeof(Turn->Id), "%s",
+            MdoServiceReservedRun(Options->QueueItemId) ? Options->QueueItemId : Run->Id);
         xwork_error ReplayError;
         MdoSessionEventSnapshot* Events=MdoSessionEventReplay(Run->ProjectId, Run->SessionId, 0, 1, &ReplayError);
         Turn->EventFloor=Events ? MdoSessionEventSnapshotLatestId(Events)+1u : 1u;

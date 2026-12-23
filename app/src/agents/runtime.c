@@ -3020,6 +3020,8 @@ bool MdoAgentRunStart(MdoAgentRun* Run, xwork_error* Error)
     MdoAgentOwner* Owner = Run->Session->Owner;
     xrtMutexLock(Owner->InstanceLock);
     Owner->Turn = Run->Turn;
+    /* Recovery can dispatch without a fresh root RUN extension event. */
+    Owner->TaskCalls = Owner->Turn.Calls;
     Owner->Turn.TokenLimit = Owner->TaskTokenLimit;
     Owner->SaveTurn = Run->SaveTurn;
     Owner->DeferRejected = Run->DeferRejected;

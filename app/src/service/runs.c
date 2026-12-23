@@ -44,6 +44,13 @@ static bool MdoServiceRunState(const MdoServicePrincipal* P, cstr Session, cstr 
         MdoRunInfo Info = {.Size=sizeof(Info)};
         bool Known = Receipt.RunId[0] && MdoRunGetInfo(Receipt.RunId,&Info) &&
             !strcmp(Info.SessionId,Session) && !strcmp(Info.ProjectId,P->Project);
+        if (!Known || Info.Terminal) {
+            MdoRunInfo Active={.Size=sizeof(Active)};
+            if (MdoRunGetActive(P->Project,Session,&Active) && !strcmp(Active.Turn.Id,Id)) {
+                Info=Active;
+                Known=true;
+            }
+        }
         if (Receipt.Cancelled && (!Known || Info.Terminal)) State="cancelled";
         else if (Known && !Info.Terminal) {
             *Native=Info.AgentRunId;

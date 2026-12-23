@@ -33,24 +33,34 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
     MdoServiceTransaction T = {0};
     MdoSessionInfo Info;
     char Hash[65];
-    bool Ok = MdoServiceJobRead(O->QueueItemId,false,&Record) && Record &&
+    MdoTurnRecovery Turn;
+    cstr Id=O->QueueItemId;
+    if (O->Resume) {
+        if (!MdoTurnRead(O->ProjectId,O->SessionId,&Turn)) return false;
+        if (!MdoServiceReservedRun(Turn.Id)) return true; /* local UI turn */
+        Id=Turn.Id;
+    }
+    xvalue* Final=NULL;
+    bool Ok = MdoServiceJobRead(Id,false,&Record) && Record &&
+        MdoServiceJobRead(Id,true,&Final) && !Final &&
         MdoServiceReauthorize(SdkField(Record,"app_id"), SdkField(Record,"key_id"),
             MdoServiceNumber(Record,"policy"), &P) &&
         MdoServiceReservedSession(O->SessionId) && !strcmp(P.Project,O->ProjectId) &&
         SdkField(Record,"session_id") && !strcmp(O->SessionId,SdkField(Record,"session_id")) &&
-        O->Prompt && MdoServiceDigest(O->Prompt,strlen(O->Prompt),Hash) &&
-        SdkField(Record,"hash") && !strcmp(Hash,SdkField(Record,"hash")) &&
+        (O->Resume || (O->Prompt && MdoServiceDigest(O->Prompt,strlen(O->Prompt),Hash) &&
+        SdkField(Record,"hash") && !strcmp(Hash,SdkField(Record,"hash")))) &&
         !O->AttachmentCount && !O->MemberRoute && !O->ProfileModelId &&
         MdoServiceBegin(&T,&P,MDO_SERVICE_SUBMIT,false,false,&Failure) &&
         MdoServiceFindSession(&T,O->SessionId,&Info,&Failure) &&
         Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && !strcmp(Info.AgentId,P.Agent);
     if (Ok) {
-        memcpy(Work->Id,O->QueueItemId,sizeof(Work->Id));
+        memcpy(Work->Id,Id,sizeof(Work->Id));
         memcpy(Work->Application,P.Application,sizeof(Work->Application));
         Work->ActiveLimit=P.ActiveLimit;
     }
     MdoServiceEnd(&T);
     xrtValueRelease(Record);
+    xrtValueRelease(Final);
     return Ok;
 }
 
@@ -83,7 +93,9 @@ bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
     xvalue* Record=xrtValueObject(), *Usage=xrtValueObject();
     bool Ok = Usage && Record && SdkPut(Record,"status",Status) &&
         MdoServicePutBool(Record,"terminal",true) && SdkPutUInt(Record,"ended_at",(uint64)MdoUtcUs()) &&
-        SdkPutUInt(Usage,"model_calls",Result->uModelCalls) &&
+        (!Work->Resumes || SdkPutUInt(Record,"resumes",Work->Resumes)) &&
+        SdkPutUInt(Usage,"model_calls",Work->Dispatched > Result->uModelCalls ?
+            Work->Dispatched : Result->uModelCalls) &&
         SdkPutUInt(Usage,"tool_calls",Result->uToolCalls) &&
         SdkPutUInt(Usage,"input_tokens",Work->InputTokens) &&
         SdkPutUInt(Usage,"output_tokens",Work->OutputTokens) &&
