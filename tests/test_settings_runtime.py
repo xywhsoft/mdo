@@ -29,6 +29,7 @@ PROBE_SOURCE = r'''
 #include "include/mdo/schedules.h"
 #include "include/mdo/web.h"
 #include "src/storage/home.c"
+#include "src/security/secrets.c"
 #include "src/config/config.c"
 
 static unsigned ModelGeneration = 1u;
@@ -102,9 +103,9 @@ static uint64 Revision(void) {
 
 void ServiceInit(XS_HostInfo *host) {
     static const char dark[] =
-        "{\"schema_version\":1,\"patch\":{\"appearance\":{\"theme\":\"dark\"}}}";
+        "{\"schema_version\":1,\"patch\":{\"appearance\":{\"theme\":\"dark\"},\"agent\":{\"line_ending\":\"file\"}}}";
     static const char light[] =
-        "{\"schema_version\":1,\"patch\":{\"appearance\":{\"theme\":\"light\"}}}";
+        "{\"schema_version\":1,\"patch\":{\"appearance\":{\"theme\":\"light\"},\"agent\":{\"line_ending\":\"lf\"}}}";
     static const char compact[] =
         "{\"schema_version\":1,\"patch\":{\"appearance\":{\"density\":\"compact\"}}}";
     static const char permissions[] =
@@ -122,6 +123,9 @@ void ServiceInit(XS_HostInfo *host) {
     }
     revision = Revision();
     printf("initial_revision=%llu\n", (unsigned long long)revision);
+    MdoConfigAgentSettings agent = {0};
+    agent.Size = sizeof(agent);
+    if (MdoConfigGetAgentSettings(&agent)) printf("legacy_ending=%s\n", agent.LineEnding);
 
     memset(&result, 0, sizeof(result)); result.Size = sizeof(result);
     ok = MdoSettingsApply(MDO_CONFIG_SETTINGS, xrtStrView(dark), revision,
@@ -144,6 +148,7 @@ void ServiceInit(XS_HostInfo *host) {
     ok = MdoSettingsApply(MDO_CONFIG_SETTINGS, xrtStrView(light), revision,
         &result);
     PrintResult("web_rejected", ok, &result);
+    if (MdoConfigGetAgentSettings(&agent)) printf("rollback_ending=%s\n", agent.LineEnding);
     revision = result.Revision;
     exported = MdoConfigExport(MDO_CONFIG_SETTINGS, false, &exported_size);
     printf("after_web_reject=%s\n", exported != NULL ? exported : "null");
@@ -204,9 +209,13 @@ def write_site(site: Path) -> None:
     (site / "web/index.html").write_text("probe", encoding="utf-8")
     for relative in (
         "default-home/config/defaults.json", "src/storage/home.c", "src/storage/home_fs.inc.c", "src/storage/home_purge.inc.c", "src/storage/home_restore.inc.c",
-        "src/config/config.c", "src/config/service.c",
+        "src/config/config.c", "src/config/service.c", "src/security/secrets.c",
     ):
         copy_app_source(relative, site)
+    defaults = site / "default-home/config/defaults.json"
+    legacy = json.loads(defaults.read_text(encoding="utf-8"))
+    del legacy["settings"]["agent"]["line_ending"]
+    defaults.write_text(json.dumps(legacy), encoding="utf-8")
     for name in ("home.h", "home_purge.h", "home_restore.h", "session_file_policy.h", "config.h", "models.h", "schedules.h",
                  "settings.h", "web.h"):
         shutil.copy2(ROOT / "app/include/mdo" / name,
@@ -274,6 +283,7 @@ def main() -> int:
         output = run_probe(host, site, home)
         assert "init_error=" not in output, output
         assert "initial_revision=1" in output, output
+        assert "legacy_ending=system" in output and "rollback_ending=file" in output, output
         assert "apply_dark=ok:1 status:0 changed:1 restored:0 previous:1 revision:2" in output, output
         assert "stale=ok:0 status:2" in output and "revision:2" in output, output
         assert "no_change=ok:1 status:0 changed:0" in output, output

@@ -57,6 +57,70 @@ def check(index, tool, args, marker, success=True):
             f'strstr(Last.sContent,{json.dumps(marker)})); xrtValueRelease(Reply);}}\n')
 
 
+def run_checks(host, site, home, env, expected):
+    result = run_probe(host,site,home,env,timeout_seconds=60)
+    lines = [s for s in result.splitlines() if s.startswith('process_output_report=')]
+    assert lines and 'probe_done=1' in result, result[-6000:]
+    checks = json.loads(lines[-1].split('=',1)[1])['checks']
+    failed = [k for k,v in checks.items() if not v]
+    assert not failed and len(checks)==expected, (failed,result[-5000:])
+
+
+def verify_line_endings(host, base, site, work, env, fixture):
+    native = os.linesep.encode()
+    bom = b'\xef\xbb\xbf'
+    more_crlf = b'a\r\n'*30 + b'b\n'*20
+    more_lf = b'a\n'*30 + b'b\r\n'*20
+    more_cr = b'a\rb\rc\r\nd\n'
+    mixed = 'start\nmiddle\rend\r\nlast'
+    many = 'more\n'*80
+    for policy, forced in [('AUTO',native), ('FORCE_CRLF',b'\r\n'), ('FORCE_LF',b'\n'),
+                           ('FOLLOW_FILE',None)]:
+        cases, expected = [], {}
+        def write(name, original, mode, content, prevalent):
+            path = work/name
+            if original is not None:
+                path.write_bytes(original)
+            cases.append(('write',dict(path=name, mode=mode, content=content),'wrote'))
+            prefix = (original or b'') if mode=='append' else b''
+            sep = forced or prevalent or native
+            expected[path] = (
+                prefix.replace(b'\r\n',b'\n').replace(b'\r',b'\n').replace(b'\n',sep) +
+                content.encode().replace(b'\r\n',b'\n').replace(b'\r',b'\n').replace(b'\n',sep))
+        write('new-'+policy, None, 'create', mixed, None)
+        write('new-append-'+policy, None, 'append', mixed, None)
+        write('over.txt', more_crlf, 'overwrite', many, b'\r\n')
+        write('append.txt', bom+more_crlf, 'append', many, b'\r\n')
+        write('append-lf.txt', more_lf, 'append', 'tail\r\n'*80, b'\n')
+        write('append-cr.txt', more_cr, 'append', mixed, b'\r')
+        write('uniform.txt', b'foo\r\nbar', 'append', mixed, b'\r\n')
+        write('empty.txt', b'', 'append', mixed, None)
+        write('none.txt', b'abc', 'overwrite', mixed, None)
+        write('tie.txt', b'one\ntwo\r\n', 'append', mixed, None)
+        for name, original, prevalent in [('x', more_crlf, b'\r\n'), ('y', more_lf, b'\n'),
+                                           ('z', more_cr, b'\r')]:
+            path = work/(name+'.txt')
+            path.write_bytes(bom+original+b'target\rline')
+            cases.append(('edit',{'path':path.name,'edits':[
+                {'old_text':'target\r\nline','new_text':many+'last'}]},'applied 1'))
+            sep = forced or prevalent
+            expected[path] = bom + sep.join(original.splitlines() + [b'more']*80 + [b'last'])
+        for name in ('gbk.txt','garbage.txt'):
+            path = work/name
+            expected[path] = path.read_bytes()
+            cases.append(('write',dict(path=name, mode='append', content='bad\n'),'UTF-8',False))
+            cases.append(('edit',dict(path=name, edits=[dict(old_text='a',new_text='b')]),'UTF-8',False))
+        body = fixture[:fixture.index('    bool Compact=false')].replace(
+            'DC.sId=', 'DC.eEolPolicy=XWORK_EOL_'+policy+';DC.sId=')
+        body += ''.join(check(i,*case) for i,case in enumerate(cases))
+        body += fixture[fixture.index('\ndone:\n    if(Executor.pUserData)'):]
+        (site/'probe.c').write_text(body,encoding='utf8')
+        run_checks(host,site,base/('home-'+policy),env,len(cases)+2)
+        for path, content in expected.items():
+            assert path.read_bytes()==content, (policy,path.name,path.read_bytes()[:100],content[:100])
+        print(policy,'PASS',len(cases),'tool calls,',len(expected),'byte comparisons')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--host', type=Path, required=True)
@@ -149,17 +213,13 @@ def main():
         child.write_text('print(123)')
         env = {'MDO_OUTPUT_PYTHON':sys.executable,'MDO_OUTPUT_CHILD':str(child),
                'MDO_OUTPUT_WORKSPACE':str(work),'MDO_OUTPUT_ARTIFACTS':str(outputs)}
-        result = run_probe(args.host.resolve(),site,base/'home',env,timeout_seconds=60)
-        lines = [s for s in result.splitlines() if s.startswith('process_output_report=')]
-        assert lines and 'probe_done=1' in result, result[-6000:]
-        checks = json.loads(lines[-1].split('=',1)[1])['checks']
-        failed = [k for k,v in checks.items() if not v]
-        assert not failed and len(checks)==len(cases)+4, (failed,result[-5000:])
+        run_checks(args.host.resolve(), site, base/'home', env, len(cases)+4)
         nl = os.linesep.encode()
         assert (work/'crlf.txt').read_bytes()==nl.join([b'foo',b'bar',b'Y',b''])
         assert (work/'mixed.txt').read_bytes()==nl.join([b'm',b'n',b'o',b'p',b'end',b''])
         assert (work/'lf.txt').read_bytes()==nl.join([b'foo',b'bar',b''])
-        print('IO reliability PASS', len(checks), 'checks, byte-exact native line endings')
+        print('IO reliability PASS', len(cases)+4, 'checks, byte-exact native line endings')
+        verify_line_endings(args.host.resolve(),base,site,work,env,base_fixture)
 
 
 if __name__ == '__main__':

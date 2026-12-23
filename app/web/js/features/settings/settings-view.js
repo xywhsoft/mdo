@@ -47,6 +47,7 @@ export function settingsPatch(form) {
     power: { prevent_sleep: form.elements.prevent_sleep.checked },
     agent: {
       permission_profile: form.elements.permission_profile.value,
+      line_ending: form.elements.line_ending.value,
       reasoning_effort: form.elements.reasoning_effort.value,
       user_instructions: form.elements.user_instructions.value,
       reply_language: form.elements.reply_language.value === "custom"
@@ -278,6 +279,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
     form.elements.open_mode.value = settings.workspace.open_mode;
     form.elements.confirm_external_write.checked = settings.workspace.confirm_external_write;
     form.elements.permission_profile.value = settings.agent.permission_profile ?? "balanced";
+    form.elements.line_ending.value = settings.agent.line_ending ?? "system";
     form.elements.reasoning_effort.value = settings.agent.reasoning_effort;
     form.elements.user_instructions.value = settings.agent.user_instructions ?? "";
     const replyLanguage = settings.agent.reply_language ?? "";

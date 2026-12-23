@@ -108,6 +108,13 @@ def main():
                   settings['process_fold_warnings'] and settings['process_capture_mib']==64,settings)
             def policy(**fields):
                 return {'schema_version':1,'patch':{'agent':fields}}
+            check(settings['line_ending']=='system',settings)
+            for invalid in ('raw','',123):
+                request('PATCH','/api/v1/settings/settings/preview',policy(line_ending=invalid),422)
+            for choice in ('lf','crlf','file','system'):
+                request('PATCH','/api/v1/settings/settings',policy(line_ending=choice))
+                saved=request('GET','/api/v1/settings')['data']['agent']
+                check(saved['line_ending']==choice,saved)
             request('PATCH','/api/v1/settings/settings/preview',policy(process_turn_kib=1),422)
             request('PATCH','/api/v1/settings/settings/preview',policy(process_store_mib=1),422)
             request('PATCH','/api/v1/settings/settings',policy(process_preview_kib=1,process_capture_mib=1))

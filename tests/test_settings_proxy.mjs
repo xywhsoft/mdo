@@ -5,7 +5,7 @@ import { settingsPatch, validateOutputLimits, validateSettingsProxy } from
 
 function fixture() {
   const names = ["locale", "theme", "font_size", "density", "submit_mode", "completion_sound",
-    "prevent_sleep", "permission_profile", "reasoning_effort", "user_instructions", "reply_language",
+    "prevent_sleep", "permission_profile", "line_ending", "reasoning_effort", "user_instructions", "reply_language",
     "reply_language_custom", "web_search", "memory", "schedules", "max_parallel_tools",
     "max_parallel_subagents", "max_turns", "max_task_model_calls", "max_task_tokens", "model_request_timeout_seconds", "recovery_retries", "ca_pem_path", "open_mode", "confirm_external_write", "proxy_kind",
     "process_preview_kib", "process_turn_kib", "process_capture_mib", "process_store_mib",
@@ -17,6 +17,14 @@ function fixture() {
   }]));
   return { elements };
 }
+
+test("agent line ending choices reach the saved settings patch", () => {
+  const form = fixture();
+  for (const value of ["system", "file", "crlf", "lf"]) {
+    form.elements.line_ending.value = value;
+    assert.equal(settingsPatch(form).agent.line_ending, value);
+  }
+});
 
 test("process preview and log settings stay independent and preserve disabled switches", () => {
   const form = fixture(), f = form.elements;

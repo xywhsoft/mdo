@@ -52,6 +52,7 @@ typedef struct MdoConfigAgentSettings {
     uint32 MaxTaskModelCalls;    /* Shared by the root and descendants. 0 is unlimited. */
     uint32 MaxTaskTokens;        /* 0 disables the shared token ceiling. */
     MdoConfigProcessOutput ProcessOutput;
+    char LineEnding[8];
 } MdoConfigAgentSettings;
 
 typedef struct MdoConfigPowerSettings {

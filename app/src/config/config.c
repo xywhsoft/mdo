@@ -517,6 +517,7 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
     static const char* const FontSizes[] = { "small", "normal", "large" };
     static const char* const Densities[] = { "compact", "comfortable" };
     static const char* const SubmitModes[] = { "queue", "guide" };
+    static const char* const LineEndings[] = { "system", "file", "crlf", "lf" };
     static const char* const PermissionProfiles[] = {
         "read-only", "balanced", "full-access"
     };
@@ -578,6 +579,10 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
          xrtValueType(pPower) != XVALUE_OBJECT ||
          !MdoConfigBool(pPower, "prevent_sleep") ||
          xrtValueType(pAgent) != XVALUE_OBJECT ||
+         (xrtValueObjectHas(pAgent, MdoConfigKey("line_ending")) &&
+          !MdoConfigStringOneOf(xrtValueObjectGet(pAgent,
+            MdoConfigKey("line_ending")), LineEndings,
+            sizeof(LineEndings) / sizeof(LineEndings[0]))) ||
          (xrtValueObjectHas(pAgent, MdoConfigKey("permission_profile")) &&
           !MdoConfigStringOneOf(xrtValueObjectGet(pAgent,
             MdoConfigKey("permission_profile")), PermissionProfiles,
@@ -1504,6 +1509,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
     const xvalue* pPermission;
     xstrview Reasoning;
     xstrview Permission;
+    xstrview LineEnding = xrtStrView("system");
     xstrview ReplyLanguage = { 0 };
     uint64 MaxTools;
     uint64 MaxSubagents;
@@ -1539,6 +1545,10 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
         pPermission = xrtValueObjectGet(pPermissions,
             MdoConfigKey("default_profile"));
     if ( pAgent != NULL && pPermissions != NULL &&
+         (xrtValueObjectGet(pAgent, MdoConfigKey("line_ending")) == NULL ||
+          MdoConfigString(xrtValueObjectGet(pAgent,
+            MdoConfigKey("line_ending")), &LineEnding)) &&
+         LineEnding.Size < sizeof(pSettings->LineEnding) &&
          (xrtValueObjectGet(pAgent, MdoConfigKey("reply_language")) == NULL ||
           MdoConfigString(xrtValueObjectGet(pAgent,
             MdoConfigKey("reply_language")), &ReplyLanguage)) &&
@@ -1575,6 +1585,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
         pSettings->MaxTaskModelCalls = (uint32)MaxTaskModelCalls;
         pSettings->MaxTaskTokens = (uint32)MaxTaskTokens;
         pSettings->ModelRequestTimeoutSeconds = (uint32)ModelRequestTimeoutSeconds;
+        memcpy(pSettings->LineEnding, LineEnding.Data, LineEnding.Size);
         memcpy(pSettings->ReasoningEffort, Reasoning.Data, Reasoning.Size);
         memcpy(pSettings->PermissionProfile, Permission.Data, Permission.Size);
         if ( ReplyLanguage.Size != 0u )

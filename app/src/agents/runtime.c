@@ -2114,6 +2114,10 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     Owner->GoalEligible = (AllowedEffects & XWORK_TOOL_EFFECT_SCHEDULE) &&
         MdoAgentsToolSelected(&AgentInfo, "goal");
     xworkAgentDefinitionConfigInit(&DefinitionConfig);
+    DefinitionConfig.eEolPolicy =
+        !strcmp(Settings.LineEnding, "file") ? XWORK_EOL_FOLLOW_FILE :
+        !strcmp(Settings.LineEnding, "crlf") ? XWORK_EOL_FORCE_CRLF :
+        !strcmp(Settings.LineEnding, "lf") ? XWORK_EOL_FORCE_LF : XWORK_EOL_AUTO;
     DefinitionConfig.sId = AgentInfo.Id;
     DefinitionConfig.sSystemPrompt = Prompt;
     DefinitionConfig.sModel = Model.Info.WireModel;

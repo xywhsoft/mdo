@@ -473,6 +473,15 @@
                   <select id="setting-default-permission" name="permission_profile"><option value="read-only" data-i18n="shell.permission.readOnly">只读</option><option value="balanced" data-i18n="shell.permission.balanced">询问</option><option value="full-access" data-i18n="shell.permission.fullAccess">完全访问</option></select>
                 </div>
                 <div class="setting-row">
+                  <div><label for="setting-line-ending" data-i18n="settings.lineEnding">文件换行方式</label><p data-i18n="settings.lineEndingHelp">写入、追加和编辑时统一整个文件的换行。跟随文件时采用原文件中最多的换行符，数量相同或没有换行时跟随系统。</p></div>
+                  <select id="setting-line-ending" name="line_ending">
+                    <option value="system" data-i18n="settings.lineEndingSystem">跟随系统</option>
+                    <option value="file" data-i18n="settings.lineEndingFile">跟随文件</option>
+                    <option value="crlf">CRLF</option>
+                    <option value="lf">LF</option>
+                  </select>
+                </div>
+                <div class="setting-row">
                   <div><label for="setting-reasoning" data-i18n="settings.reasoningDefault">默认推理强度</label><p data-i18n="settings.reasoningDefaultDescription">新会话可单独覆盖这个值。</p></div>
                   <select id="setting-reasoning" name="reasoning_effort"><option value="none" data-i18n="settings.reasoningNone">无</option><option value="minimal" data-i18n="settings.reasoningMinimal">极低</option><option value="low" data-i18n="settings.reasoningLow">低</option><option value="medium" data-i18n="settings.reasoningMedium">中</option><option value="high" data-i18n="settings.reasoningHigh">高</option><option value="xhigh" data-i18n="settings.reasoningXhigh">极高</option><option value="max" data-i18n="settings.reasoningMax">最大</option></select>
                 </div>

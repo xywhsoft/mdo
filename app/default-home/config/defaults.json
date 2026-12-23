@@ -17,6 +17,7 @@
       "prevent_sleep": false
     },
     "agent": {
+      "line_ending": "system",
       "reasoning_effort": "medium",
       "user_instructions": "",
       "reply_language": "",

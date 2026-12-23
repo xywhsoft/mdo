@@ -205,6 +205,7 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
             Service.Agent.MaxParallelTools) &&
         MdoApiValueSetUInt(AgentValue, "max_parallel_subagents",
             Service.Agent.MaxParallelSubagents) &&
+        MdoApiValueSetString(AgentValue, "line_ending", Service.Agent.LineEnding) &&
         MdoApiValueSetString(AgentValue, "reasoning_effort",
             Service.Agent.ReasoningEffort) &&
         MdoApiValueSetString(AgentValue, "permission_profile",

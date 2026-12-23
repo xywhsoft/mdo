@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from test_api_runtime import request as raw_request
 from test_interrupt_runtime import free_port, request, start_host, stop_host
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,6 +125,11 @@ def cases(workspace):
         success=True, expected=b"gamma();"+os.linesep.encode())
     edit("edit-replace-all", "old();\nold();\n", [{"old_text": "old();", "new_text": "new();", "replace_all": True}],
         success=True, expected=(b"new();"+os.linesep.encode())*2)
+    for policy, ending in (("lf", b"\n"), ("crlf", b"\r\n"), ("file", b"\n"), ("system", os.linesep.encode())):
+        edit("edit-policy-" + policy, "one\ntwo\nthree\r\nold",
+             [{"old_text": "old", "new_text": "four\rfive\r\nsix\r\nseven"}],
+             success=True, line_ending=policy,
+             expected=ending.join(b"one two three four five six seven".split()))
     return result
 
 
@@ -157,6 +163,14 @@ def probe(host):
         try:
             process = start_host(host, config, base / "home", environment, base / "xs.log", port)
             for label, case in Model.cases.items():
+                if "line_ending" in case:
+                    status, headers, _ = raw_request(port, "GET", "/api/v1/settings")
+                    assert status == 200
+                    patch = {"schema_version": 1, "patch": {"agent": {"line_ending": case["line_ending"]}}}
+                    status, _, response = raw_request(port, "PATCH", "/api/v1/settings/settings",
+                        body=json.dumps(patch).encode(),
+                        headers={"If-Match": headers["etag"], "Content-Type": "application/json"})
+                    assert status == 200, (label, response)
                 status, body = request(port, "POST", "/api/v1/sessions", {
                     "project_id": "default", "title": label, "agent_id": "mdo.default",
                     "model_id": "ornith-1.5-35b", "permission_profile": "full-access",
