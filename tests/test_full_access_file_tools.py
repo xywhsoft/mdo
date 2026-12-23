@@ -159,7 +159,11 @@ def run(host):
         (site / 'far.txt').write_bytes(b'X' * 1048576 + b'\nabc\n')
         (base / 'sibling.txt').write_text('RELATIVE_EXTERNAL_CONTENT\n', encoding='utf-8')
         (site / "'literal'").write_text('EXACT_FILENAME_CONTENT\n', encoding='utf-8')
-        novel = external / '慕晴.txt'
+        # Keep the 65 MiB paging fixture outside the directory searched here.
+        # Its scan budget must not determine whether grep visits the UTF-8 file.
+        listing = external / 'listing'
+        listing.mkdir()
+        novel = listing / '慕晴.txt'
         novel.write_text('UNICODE_EXTERNAL_CONTENT 慕晴\n', encoding='utf-8')
         with (external / 'large.txt').open('wb') as stream:
             stream.write(b'LARGE_PAGE_CONTENT\n' * 1000)
@@ -194,7 +198,7 @@ def run(host):
         check('readonly-external-read', 'read', {'path': str(novel)}, False, 'permission_denied', 'readonly')
         for tool, args in [('ls', {}), ('glob', {'pattern': '*.txt'}),
                            ('grep', {'pattern': 'UNICODE_EXTERNAL_CONTENT'})]:
-            args['path'] = str(external)
+            args['path'] = str(listing)
             check('external-' + tool, tool, args, text='慕晴.txt')
             check('confined-' + tool, tool, args, False, agent='confined')
         target = str(external / 'write.txt')
@@ -246,8 +250,12 @@ def run(host):
         check('bad-encoding-is-distinct', 'read', {'path': 'invalid-encoding.txt'}, False, 'reason=invalid_encoding')
         # A tool callback's context error is recoverable. Uncertain receipts,
         # cancellations and OOM still exercise the fatal path separately.
-        for fault in ('context', 'io', 'timeout', 'invalid', 'invalid-output', 'oversize'):
+        for fault in ('context', 'io', 'timeout', 'invalid', 'invalid-output'):
             check('recoverable-executor-' + fault, 'fault', {'mode': fault}, False, 'tool_failure:')
+        # A successful tool exceeding its declared 64-byte capture limit
+        # reports a partial artifact. It must not look like a failed action.
+        check('recoverable-executor-oversize', 'fault', {'mode': 'oversize'},
+              text='partial output saved as artifact')
         (site / 'probe.c').write_text(SOURCE.replace('    CASES', '\n'.join(checks)), encoding='utf-8')
         import socket
         with socket.socket() as listener:
@@ -261,6 +269,8 @@ def run(host):
         assert 'init_error=' not in output and 'cases_failed=0' in output, output
         assert output.count(' PASS') == len(checks) + 3 and 'sealed_scope=PASS' in output, output
         assert (external / 'write.txt').read_text() == 'AFTER_CONTENT'
+        saved = list(site.rglob('*-fault.txt'))
+        assert len(saved) == 1 and saved[0].read_bytes() == b'x' * 64, saved
         assert novel.read_text(encoding='utf-8') == 'UNICODE_EXTERNAL_CONTENT 慕晴\n'
         print(output[output.find('case='):].strip())
 
