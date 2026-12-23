@@ -163,8 +163,25 @@ static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_e
             if(Output)Ok=xrtValueObjectSetNew(V,XRT_STR_LITERAL("result"),Output);else Ok=false;
         } else Ok=xwork__output_put(V,"result",Entry->sResult);
     }
-    if(Ok&&Complete&&Entry->eKind==XWORK_TASK_AGENT&&Entry->uOwnerAgentId==Agent->uAgentId)Entry->bReportRead=true;
     xrtMutexUnlock(Entry->pStateLock);if(!Ok){xrtValueRelease(V);V=NULL;}return V;
+}
+
+/* Acknowledge only a terminal snapshot actually returned to its owner.
+ * The runtime lock serializes receipt eviction and host notice delivery. */
+static void xwork__ack_report(xwork_agent* Agent,xwork_process_entry* Entry)
+{
+    if(Entry->uOwnerAgentId!=Agent->uAgentId||Entry->eKind==XWORK_TASK_SCHEDULED)return;
+    xwork_runtime* Runtime=Agent->pRuntime;
+    if(!xrtMutexLock(Runtime->pLock))return;
+    if(xrtMutexLock(Entry->pStateLock)){
+        if(!Entry->bNoticeTaken&&Entry->eState>=XWORK_TASK_SUCCEEDED){
+            Entry->bReportRead=true;
+            Entry->bNoticeTaken=true;
+            xwork__task_record_event_locked(Entry,XWORK_TASK_EVENT_NOTICE_TAKEN);
+        }
+        xrtMutexUnlock(Entry->pStateLock);
+    }
+    xrtMutexUnlock(Runtime->pLock);
 }
 
 static xvalue* xwork__process_status_value(xwork_agent* Agent,xwork_process_entry* Entry)
@@ -258,7 +275,9 @@ static xwork_result xwork__tool_poll(void* User,const xwork_tool_context* Contex
     xwork_process_entry* Entry=xwork__process_find(Agent,Id,NULL);xrtValueRelease(Args);
     if(!Entry)return xwork__tool_fail(Output,"unknown task_id");
     xvalue* V=xwork__process_status_snapshot(Agent,Entry,Preview);char* Json=V?xrtJsonStringify(V,false,NULL):NULL;
-    bool Ok=Json&&xworkToolOutputSet(Output,true,Json);if(Json)xrtFree(Json);xrtValueRelease(V);xwork__task_entry_release(Entry);
+    bool Ok=Json&&xworkToolOutputSet(Output,true,Json);
+    if(Ok&&xwork__json_bool(V,"finished",false,NULL))xwork__ack_report(Agent,Entry);
+    if(Json)xrtFree(Json);xrtValueRelease(V);xwork__task_entry_release(Entry);
     if(!Ok)xwork__set_error(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot build task status");return Ok?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
 }
 

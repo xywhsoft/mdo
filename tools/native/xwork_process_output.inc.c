@@ -289,12 +289,22 @@ xwork_process_output* xworkProcessOutputCreate(const xwork_process_output_option
         const char* Path=i?Options->StderrPath:Options->StdoutPath;
         if(Path) {O->Streams[i].Explicit=true;O->Streams[i].Path=xwork__strdup(Path);if(!O->Streams[i].Path)goto memory;}
         if(i&&O->MergeStderr)continue;
-        if((O->FilesFromStart||Path)&&!xwork__output_open(O,i))goto io;
+        if((O->FilesFromStart||Path)&&!xwork__output_open(O,i)){
+            const xerror* Cause=xrtGetError();
+            char Message[384];
+            snprintf(Message,sizeof(Message),
+                "cannot exclusively create process output files (%s, %s, system_code=%d). %s",
+                i?"stderr":"stdout",Cause?xwork__process_error_reason(xrtErrorKind(Cause)):"unavailable",
+                Cause?(int)xrtErrorSystemCode(Cause):0,
+                Path?"Existing files preserved. Omit stdout_path/stderr_path for automatic log names, or choose new files.":
+                "Check automatic log storage permissions, quota and free space.");
+            xwork__set_error(Error,XWORK_ERROR_IO,Message);
+            goto fail;
+        }
     }
     return O;
 invalid:xwork__set_error(Error,XWORK_ERROR_INVALID_ARGUMENT,"invalid process output options or overlapping destinations");return NULL;
 memory:xwork__set_error(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot allocate process output storage");goto fail;
-io:xwork__set_error(Error,XWORK_ERROR_IO,"cannot exclusively create process output files (existing files are preserved)");
 fail:
     if(O)for(size_t i=0;i<2u;i++)if(O->Streams[i].Explicit&&O->Streams[i].File){
         xrtClose(O->Streams[i].File);O->Streams[i].File=NULL;(void)xrtFileDelete(O->Streams[i].Path);

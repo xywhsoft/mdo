@@ -3742,7 +3742,7 @@ index f0cd9ca..4a5b169 100644
          pConfig->iMaxCapturedCommandBytes ? pConfig->iMaxCapturedCommandBytes : 8u * 1024u * 1024u;
      pAgent->bAutoSaveSession = pConfig->bAutoSaveSession;
 diff --git a/lib/xwork/src/xwork_internal.h b/lib/xwork/src/xwork_internal.h
-index 376a945..204da99 100644
+index 376a945..07a6836 100644
 --- a/lib/xwork/src/xwork_internal.h
 +++ b/lib/xwork/src/xwork_internal.h
 @@ -161,6 +161,7 @@ typedef struct xwork_process_entry
@@ -3794,7 +3794,15 @@ index 376a945..204da99 100644
      uint64_t uSubagentSequence;
      /* python persistent REPL (python tool; state lives for the agent's life) */
      xprocess *pPyProc;
-@@ -633,6 +640,9 @@ xroot xwork__artifact_open_directory(const xwork_agent *Agent, const char *Absol
+@@ -580,6 +587,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
+                                         xwork_task_kind eKind);
+ void xwork__task_entry_ref(xwork_process_entry *pEntry);
+ void xwork__task_entry_release(xwork_process_entry *pEntry);
++xwork_process_entry *xwork__evict_receipt_locked(xwork_runtime *Runtime);
+ void xwork__process_remove_entry(xwork_agent *pAgent, xwork_process_entry *pEntry);
+ void xwork__runtime_tasks_unit(xwork_runtime *pRuntime);
+ void xwork__task_set_state_locked(xwork_process_entry *pEntry, xwork_task_state eState);
+@@ -633,6 +641,9 @@ xroot xwork__artifact_open_directory(const xwork_agent *Agent, const char *Absol
  xfile xwork__artifact_temp(xroot Directory, char Name[64]);
  void xwork__runtime_observability_unit(xwork_runtime *pRuntime);
  bool xwork__save(xwork_agent *pAgent, xwork_error *pError);
@@ -4961,10 +4969,10 @@ index 0000000..122d59f
 +}
 diff --git a/lib/xwork/src/xwork_process_output.inc.c b/lib/xwork/src/xwork_process_output.inc.c
 new file mode 100644
-index 0000000..0c01fdf
+index 0000000..54f280f
 --- /dev/null
 +++ b/lib/xwork/src/xwork_process_output.inc.c
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,546 @@
 +/* Sequential, bounded process logs shared by exec, spawn and the host SDK.
 + * Ordinary writes enter the OS cache; no per-chunk durable flush is required.
 + * File-backed output retains the prefix, never overwrites it with a tail. */
@@ -5256,12 +5264,22 @@ index 0000000..0c01fdf
 +        const char* Path=i?Options->StderrPath:Options->StdoutPath;
 +        if(Path) {O->Streams[i].Explicit=true;O->Streams[i].Path=xwork__strdup(Path);if(!O->Streams[i].Path)goto memory;}
 +        if(i&&O->MergeStderr)continue;
-+        if((O->FilesFromStart||Path)&&!xwork__output_open(O,i))goto io;
++        if((O->FilesFromStart||Path)&&!xwork__output_open(O,i)){
++            const xerror* Cause=xrtGetError();
++            char Message[384];
++            snprintf(Message,sizeof(Message),
++                "cannot exclusively create process output files (%s, %s, system_code=%d). %s",
++                i?"stderr":"stdout",Cause?xwork__process_error_reason(xrtErrorKind(Cause)):"unavailable",
++                Cause?(int)xrtErrorSystemCode(Cause):0,
++                Path?"Existing files preserved. Omit stdout_path/stderr_path for automatic log names, or choose new files.":
++                "Check automatic log storage permissions, quota and free space.");
++            xwork__set_error(Error,XWORK_ERROR_IO,Message);
++            goto fail;
++        }
 +    }
 +    return O;
 +invalid:xwork__set_error(Error,XWORK_ERROR_INVALID_ARGUMENT,"invalid process output options or overlapping destinations");return NULL;
 +memory:xwork__set_error(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot allocate process output storage");goto fail;
-+io:xwork__set_error(Error,XWORK_ERROR_IO,"cannot exclusively create process output files (existing files are preserved)");
 +fail:
 +    if(O)for(size_t i=0;i<2u;i++)if(O->Streams[i].Explicit&&O->Streams[i].File){
 +        xrtClose(O->Streams[i].File);O->Streams[i].File=NULL;(void)xrtFileDelete(O->Streams[i].Path);
@@ -5503,10 +5521,10 @@ index 0000000..0c01fdf
 +}
 diff --git a/lib/xwork/src/xwork_process_tools.inc.c b/lib/xwork/src/xwork_process_tools.inc.c
 new file mode 100644
-index 0000000..4e5b79d
+index 0000000..bffa9de
 --- /dev/null
 +++ b/lib/xwork/src/xwork_process_tools.inc.c
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,385 @@
 +/* Process execution owns byte capture; file tools own output consumption.
 + * Included after the task-table helpers and argv/env parser in xwork_tools.c. */
 +typedef struct xwork_process_log_capture_stream {
@@ -5672,8 +5690,25 @@ index 0000000..4e5b79d
 +            if(Output)Ok=xrtValueObjectSetNew(V,XRT_STR_LITERAL("result"),Output);else Ok=false;
 +        } else Ok=xwork__output_put(V,"result",Entry->sResult);
 +    }
-+    if(Ok&&Complete&&Entry->eKind==XWORK_TASK_AGENT&&Entry->uOwnerAgentId==Agent->uAgentId)Entry->bReportRead=true;
 +    xrtMutexUnlock(Entry->pStateLock);if(!Ok){xrtValueRelease(V);V=NULL;}return V;
++}
++
++/* Acknowledge only a terminal snapshot actually returned to its owner.
++ * The runtime lock serializes receipt eviction and host notice delivery. */
++static void xwork__ack_report(xwork_agent* Agent,xwork_process_entry* Entry)
++{
++    if(Entry->uOwnerAgentId!=Agent->uAgentId||Entry->eKind==XWORK_TASK_SCHEDULED)return;
++    xwork_runtime* Runtime=Agent->pRuntime;
++    if(!xrtMutexLock(Runtime->pLock))return;
++    if(xrtMutexLock(Entry->pStateLock)){
++        if(!Entry->bNoticeTaken&&Entry->eState>=XWORK_TASK_SUCCEEDED){
++            Entry->bReportRead=true;
++            Entry->bNoticeTaken=true;
++            xwork__task_record_event_locked(Entry,XWORK_TASK_EVENT_NOTICE_TAKEN);
++        }
++        xrtMutexUnlock(Entry->pStateLock);
++    }
++    xrtMutexUnlock(Runtime->pLock);
 +}
 +
 +static xvalue* xwork__process_status_value(xwork_agent* Agent,xwork_process_entry* Entry)
@@ -5767,7 +5802,9 @@ index 0000000..4e5b79d
 +    xwork_process_entry* Entry=xwork__process_find(Agent,Id,NULL);xrtValueRelease(Args);
 +    if(!Entry)return xwork__tool_fail(Output,"unknown task_id");
 +    xvalue* V=xwork__process_status_snapshot(Agent,Entry,Preview);char* Json=V?xrtJsonStringify(V,false,NULL):NULL;
-+    bool Ok=Json&&xworkToolOutputSet(Output,true,Json);if(Json)xrtFree(Json);xrtValueRelease(V);xwork__task_entry_release(Entry);
++    bool Ok=Json&&xworkToolOutputSet(Output,true,Json);
++    if(Ok&&xwork__json_bool(V,"finished",false,NULL))xwork__ack_report(Agent,Entry);
++    if(Json)xrtFree(Json);xrtValueRelease(V);xwork__task_entry_release(Entry);
 +    if(!Ok)xwork__set_error(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot build task status");return Ok?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
 +}
 +
@@ -5992,7 +6029,7 @@ index eec4377..93ca81d 100644
      /* The entry owns the cancel token and destroys it after joining this
       * thread; the foreground path destroys it in tool_agent cleanup. */
 diff --git a/lib/xwork/src/xwork_tools.c b/lib/xwork/src/xwork_tools.c
-index 0e1c0ed..8ad4411 100644
+index 0e1c0ed..196ae42 100644
 --- a/lib/xwork/src/xwork_tools.c
 +++ b/lib/xwork/src/xwork_tools.c
 @@ -204,768 +204,7 @@ static xwork_result xwork__tool_process_fail(xwork_tool_output *pOutput, const c
@@ -6871,7 +6908,337 @@ index 0e1c0ed..8ad4411 100644
      goto done;
  cancelled:
      (void)Context;
-@@ -3219,718 +2490,7 @@ bool xworkTaskWatchdog(xwork_agent *pAgent, xwork_watchdog_digest *pDigest)
+@@ -1589,29 +860,7 @@ static bool xwork__write_atomic_bytes(const char *sPath, const char *sContent, s
+ }
+ 
+ /* ------------------------------------------------------------------ */
+-/* EOL discipline: the model works in LF space; storage converts per   */
+-/* the agent policy. AUTO keeps each file's dominant ending.           */
+-/* ------------------------------------------------------------------ */
+-
+-static bool xwork__file_prefers_crlf(const char *sData, size_t iSize)
+-{
+-    size_t iCrlf = 0u;
+-    size_t iLf = 0u;
+-    size_t i;
+-    for (i = 0u; i < iSize; ++i)
+-    {
+-        if (sData[i] == '\n')
+-        {
+-            if (i > 0u && sData[i - 1u] == '\r')
+-                ++iCrlf;
+-            else
+-                ++iLf;
+-        }
+-    }
+-    return iCrlf > iLf;
+-}
+-
+-/* Strip CR from CRLF pairs; returns a malloc'd LF-normalized copy. */
++/* CRLF is one separator. Only normalize decoded text, never raw mode. */
+ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piOut)
+ {
+     char *sOut = (char *)malloc(iSize + 1u);
+@@ -1621,9 +870,14 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
+         return NULL;
+     for (i = 0u; i < iSize; ++i)
+     {
+-        if (sData[i] == '\r' && i + 1u < iSize && sData[i + 1u] == '\n')
+-            continue;
+-        sOut[n++] = sData[i];
++        if (sData[i] == '\r')
++        {
++            if (i + 1u < iSize && sData[i + 1u] == '\n')
++                ++i;
++            sOut[n++] = '\n';
++        }
++        else
++            sOut[n++] = sData[i];
+     }
+     sOut[n] = '\0';
+     if (piOut)
+@@ -1633,7 +887,7 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
+ 
+ /* Convert LF to the storage ending; returns a malloc'd copy. */
+ static char *xwork__apply_storage_eol(const char *sLf, size_t iLen, const xwork_agent *pAgent,
+-                                      bool bExistingPrefersCrlf, size_t *piOut)
++                                      size_t *piOut)
+ {
+     bool bCrlf;
+     char *sOut;
+@@ -1653,7 +907,11 @@ static char *xwork__apply_storage_eol(const char *sLf, size_t iLen, const xwork_
+     }
+     else
+     {
+-        bCrlf = bExistingPrefersCrlf;
++#if defined(_WIN32)
++        bCrlf = true;
++#else
++        bCrlf = false;
++#endif
+     }
+     if (!bCrlf)
+     {
+@@ -1716,7 +974,6 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+     const char *sMode;
+     char *sResolved = NULL;
+     char *sStored = NULL;
+-    char *sExisting = NULL;
+     bool bAppend = false;
+     bool bCreate = false;
+     bool bCreatedDirs = false;
+@@ -1770,15 +1027,8 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+         eResult = xwork__tool_fail(pOutput, "failed to create parent directories");
+         goto cleanup;
+     }
+-    /* EOL discipline: the model's text is normalized to LF first, then
+-     * storage converts per policy (AUTO keeps the file's dominant ending). */
+     {
+-        size_t iExisting = 0u;
+         char *sLf = NULL;
+-        if (pAgent->eEolPolicy == XWORK_EOL_AUTO && (bAppend || !bCreate))
+-        {
+-            sExisting = (char *)xrtFileReadAll(sResolved, &iExisting);
+-        }
+         if (pAgent->eEolPolicy == XWORK_EOL_PRESERVE)
+         {
+             sStored = xwork__strdup(sContent);
+@@ -1794,9 +1044,7 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+             sLf = xwork__normalize_to_lf(sContent, strlen(sContent), NULL);
+             if (!sLf)
+                 goto oom;
+-            sStored = xwork__apply_storage_eol(
+-                sLf, strlen(sLf), pAgent,
+-                sExisting ? xwork__file_prefers_crlf(sExisting, iExisting) : false, &iStoredLen);
++            sStored = xwork__apply_storage_eol(sLf, strlen(sLf), pAgent, &iStoredLen);
+             free(sLf);
+             if (!sStored)
+                 goto oom;
+@@ -1821,8 +1069,6 @@ cleanup:
+         xrtValueRelease(tArgs);
+     free(sResolved);
+     free(sStored);
+-    if (sExisting)
+-        xrtFree(sExisting);
+     xwork__buf_unit(&tOutput);
+     return eResult;
+ }
+@@ -2026,6 +1272,14 @@ static bool xwork__append_edit_candidates(xwork_buf *pOut, const char *sLf, size
+         if (!bExact && !xwork__buf_appendf(pOut, " (old_text line %zu; similarity %u/1000)",
+                                            tBest[j].iAnchorLine, tBest[j].uScore))
+             return false;
++        if (!bExact && tBest[j].uScore == 1000u)
++        {
++            size_t Indent = 0u, At = tBest[j].iOffset;
++            while (At + Indent < iLen && (sLf[At+Indent] == ' ' || sLf[At+Indent] == '\t'))
++                ++Indent;
++            if (!xwork__buf_appendf(pOut, " (actual indent: %zu bytes; check tabs and spaces)", Indent))
++                return false;
++        }
+         if (!xwork__buf_append_cstr(pOut, " ---\n") ||
+             !xwork__edit_candidate_context(pOut, sLf, iLen, tBest[j].iLine))
+             return false;
+@@ -2047,6 +1301,7 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+     char *sLf = NULL;
+     char *sStored = NULL;
+     char **psNew = NULL;
++    char *sOldLf = NULL;
+     bool *pbAll = NULL;
+     xwork_edit_span *pSpans = NULL;
+     size_t iSpanCount = 0u;
+@@ -2056,7 +1311,6 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+     size_t iEditCount = 0u;
+     size_t i;
+     xvalue *tEdits;
+-    bool bPrefersCrlf;
+     xwork_buf tNext = {0};
+     xwork_buf tOutput = {0};
+     xwork_result eResult = XWORK_RESULT_ERROR;
+@@ -2088,7 +1342,10 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+         if (!tEdit || !xwork__json_text(tEdit, "old_text") ||
+             !xwork__json_text(tEdit, "old_text")[0] || !sNew)
+         {
+-            eResult = xwork__tool_fail(pOutput, "each edit needs non-empty old_text and new_text");
++            char Reason[192];
++            snprintf(Reason, sizeof(Reason),
++                     "edit %zu needs non-empty old_text and a new_text string (use an empty string for deletion).", i);
++            eResult = xwork__tool_fail(pOutput, Reason);
+             goto cleanup;
+         }
+         pbAll[i] = xwork__json_bool(tEdit, "replace_all", false, &bValid);
+@@ -2097,7 +1354,9 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+             eResult = xwork__tool_fail(pOutput, "replace_all must be boolean");
+             goto cleanup;
+         }
+-        psNew[i] = xwork__strdup(sNew);
++        psNew[i] = pAgent->eEolPolicy == XWORK_EOL_PRESERVE
++                       ? xwork__strdup(sNew)
++                       : xwork__normalize_to_lf(sNew, strlen(sNew), NULL);
+         if (!psNew[i])
+             goto oom;
+     }
+@@ -2132,7 +1391,6 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+         eResult = xwork__tool_fail(pOutput, "binary file; edit supports UTF-8 text only");
+         goto cleanup;
+     }
+-    bPrefersCrlf = xwork__file_prefers_crlf(sRaw, iRaw);
+     if (pAgent->eEolPolicy == XWORK_EOL_PRESERVE)
+     {
+         sLf = xwork__strdup(sRaw);
+@@ -2154,6 +1412,13 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+     {
+         xvalue *tEdit = xrtValueArrayGet(tEdits, i);
+         const char *sOld = xwork__json_text(tEdit, "old_text");
++        if (pAgent->eEolPolicy != XWORK_EOL_PRESERVE)
++        {
++            free(sOldLf);
++            sOldLf = xwork__normalize_to_lf(sOld, strlen(sOld), NULL);
++            if (!sOldLf) goto oom;
++            sOld = sOldLf;
++        }
+         size_t iOld = strlen(sOld);
+         size_t iFrom = 0u;
+         size_t iMatches = 0u;
+@@ -2186,6 +1451,8 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+         {
+             if (!xwork__buf_appendf(&tOutput,
+                                     "edit %zu failed: old_text was not found (0 matches).\n", i) ||
++                (iEditCount > 1u && !xwork__buf_append_cstr(&tOutput,
++                    "All edits match the original file. Split dependent changes into separate calls.\n")) ||
+                 !xwork__append_edit_candidates(&tOutput, sLf, iLf, sOld, false))
+                 goto oom;
+             eResult =
+@@ -2234,8 +1501,7 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+     }
+     else
+     {
+-        sStored = xwork__apply_storage_eol(tNext.pData ? tNext.pData : "", tNext.iLen, pAgent,
+-                                           bPrefersCrlf, NULL);
++        sStored = xwork__apply_storage_eol(tNext.pData ? tNext.pData : "", tNext.iLen, pAgent, NULL);
+     }
+     if (!sStored)
+         goto oom;
+@@ -2269,6 +1535,7 @@ cleanup:
+     }
+     free(sLf);
+     free(sStored);
++    free(sOldLf);
+     if (psNew)
+     {
+         for (i = 0u; i < iEditCount; ++i)
+@@ -2782,53 +2049,52 @@ xwork_process_entry *xwork__process_find(xwork_agent *pAgent, uint64_t uId, size
+     return NULL;
+ }
+ 
++/* Caller holds the runtime lock. Never consume a completion on behalf of
++ * another owner. Drop only acknowledged terminal receipts under pressure,
++ * and release the table reference after unlocking (destruction can join). */
++xwork_process_entry *xwork__evict_receipt_locked(xwork_runtime *Runtime)
++{
++    size_t Best = SIZE_MAX;
++    for (size_t i = 0; i < Runtime->iTaskCount; ++i)
++    {
++        xwork_process_entry *Task = Runtime->ppTasks[i];
++        if (Task->eKind == XWORK_TASK_SCHEDULED || !Task->bNoticeTaken ||
++            xwork__task_running(Task))
++            continue;
++        if (Best == SIZE_MAX || Task->uId < Runtime->ppTasks[Best]->uId)
++            Best = i;
++    }
++    if (Best == SIZE_MAX)
++        return NULL;
++    xwork_process_entry *Old = Runtime->ppTasks[Best];
++    Runtime->ppTasks[Best] = Runtime->ppTasks[--Runtime->iTaskCount];
++    Runtime->ppTasks[Runtime->iTaskCount] = NULL;
++    return Old;
++}
++
+ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_context *pContext,
+                                         xwork_task_kind eKind)
+ {
+     xwork_runtime *pRuntime;
+     xwork_process_entry *pNew = NULL;
+     xwork_process_entry **ppNew;
+-    xwork_process_entry **ppReclaimed = NULL;
++    xwork_process_entry *Reclaimed = NULL;
+     size_t i;
+     size_t iCap;
+     size_t iOwned = 0u;
+-    size_t iReclaimed = 0u;
+     if (!pAgent || !(pRuntime = pAgent->pRuntime) || !xrtMutexLock(pRuntime->pLock))
+         return NULL;
+-    if (pRuntime->iTaskCount)
+-    {
+-        ppReclaimed = (xwork_process_entry **)calloc(pRuntime->iTaskCount, sizeof(*ppReclaimed));
+-        if (!ppReclaimed)
+-        {
+-            (void)xrtMutexUnlock(pRuntime->pLock);
+-            return NULL;
+-        }
+-    }
+     for (i = 0u; i < pRuntime->iTaskCount; ++i)
+     {
+-        if (pRuntime->ppTasks[i]->uOwnerAgentId == pAgent->uAgentId)
++        xwork_process_entry *Task = pRuntime->ppTasks[i];
++        if (Task->uOwnerAgentId == pAgent->uAgentId && xwork__task_running(Task))
+             ++iOwned;
+     }
+-    for (i = pRuntime->iTaskCount; i > 0u && iOwned >= pAgent->uMaxManagedProcesses; --i)
+-    {
+-        xwork_process_entry *pCandidate = pRuntime->ppTasks[i - 1u];
+-        /* Only reclaim finished tasks whose completion notice was consumed;
+-         * an unclaimed notice is still owed to the host/model. */
+-        if (pCandidate->uOwnerAgentId == pAgent->uAgentId &&
+-            xwork__atomic_load(&pCandidate->iReady) != 0 &&
+-            !xwork__task_entry_running(pCandidate) && pCandidate->bNoticeTaken)
+-        {
+-            pRuntime->ppTasks[i - 1u] = pRuntime->ppTasks[pRuntime->iTaskCount - 1u];
+-            pRuntime->ppTasks[pRuntime->iTaskCount - 1u] = NULL;
+-            --pRuntime->iTaskCount;
+-            --iOwned;
+-            ppReclaimed[iReclaimed++] = pCandidate;
+-        }
+-    }
+-    if (iOwned >= pAgent->uMaxManagedProcesses || pRuntime->iTaskCount >= pRuntime->uMaxTasks)
+-    {
++    if (iOwned >= pAgent->uMaxManagedProcesses)
++        goto done_locked;
++    if (pRuntime->iTaskCount >= pRuntime->uMaxTasks &&
++        !(Reclaimed = xwork__evict_receipt_locked(pRuntime)))
+         goto done_locked;
+-    }
+     if (pRuntime->iTaskCount == pRuntime->iTaskCap)
+     {
+         iCap = pRuntime->iTaskCap ? pRuntime->iTaskCap * 2u : 8u;
+@@ -2872,11 +2138,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
+     pRuntime->ppTasks[pRuntime->iTaskCount++] = pNew;
+ done_locked:
+     (void)xrtMutexUnlock(pRuntime->pLock);
+-    for (i = 0u; i < iReclaimed; ++i)
+-    {
+-        xwork__task_entry_release(ppReclaimed[i]);
+-    }
+-    free(ppReclaimed);
++    xwork__task_entry_release(Reclaimed);
+     return pNew;
+ }
+ 
+@@ -2905,12 +2167,12 @@ static const char *xwork__task_state_name(xwork_task_state eState)
+ 
+ static bool xwork__append_process_status(xwork_agent *Agent, xwork_buf *Buffer,
+                                          xwork_process_entry *Entry, uint32_t WaitMs,
+-                                         size_t MaxBytes)
++                                         bool *Running)
+ {
+-    (void)MaxBytes;
+     if (WaitMs)
+         (void)xwork__wait_task(Agent, Entry, WaitMs);
+     xvalue *V = xwork__process_status_value(Agent, Entry);
++    *Running = !V || !xwork__json_bool(V, "finished", false, NULL);
+     char *Json = V ? xrtJsonStringify(V, false, NULL) : NULL;
+     bool Ok = Json && xwork__buf_append_cstr(Buffer, Json) && xwork__buf_append_char(Buffer, '\n');
+     if (Json)
+@@ -3219,718 +2481,7 @@ bool xworkTaskWatchdog(xwork_agent *pAgent, xwork_watchdog_digest *pDigest)
      return true;
  }
  
@@ -7591,7 +7958,51 @@ index 0e1c0ed..8ad4411 100644
  
  static xwork_result xwork__tool_stdin(void *pUserData, const xwork_tool_context *pContext,
                                        const char *sArgumentsJson, xwork_tool_output *pOutput,
-@@ -4292,12 +2852,12 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
+@@ -4139,11 +2690,12 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
+     {
+         (void)xwork__wait_task(pAgent, pEntry, uWaitMs);
+     }
+-    if (!xwork__append_process_status(pAgent, &tOutput, pEntry, (uint32_t)uWaitMs, 64u * 1024u))
++    if (!xwork__append_process_status(pAgent, &tOutput, pEntry, (uint32_t)uWaitMs, &bRunning))
+         goto oom;
+-    bRunning = xwork__task_entry_running(pEntry);
+     if (!xworkToolOutputSet(pOutput, !bRunning, tOutput.pData))
+         goto oom;
++    if (!bRunning)
++        xwork__ack_report(pAgent, pEntry);
+     if (bRelease && !bRunning)
+         xwork__process_remove_entry(pAgent, pEntry);
+     eResult = XWORK_RESULT_OK;
+@@ -4244,12 +2796,14 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
+         xrtValueRelease(Items);
+         goto oom;
+     }
++    bool Finished[32] = {false};
+     bool Built = true;
+     for (i = 0; i < iIdCount; i++)
+     {
+         xwork_process_entry *Entry = xwork__process_find(pAgent, puIds[i], NULL);
+         xvalue *Item = Entry ? xwork__process_status_value(pAgent, Entry) : NULL;
+         xwork__task_entry_release(Entry);
++        Finished[i] = Item && xwork__json_bool(Item, "finished", false, NULL);
+         if (!Item || !xrtValueArrayAppendNew(Items, Item))
+         {
+             Built = false;
+@@ -4271,6 +2825,13 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
+     xrtValueRelease(Envelope);
+     if (!Written)
+         goto oom;
++    for (i = 0; i < iIdCount; ++i)
++    {
++        if (!Finished[i]) continue;
++        xwork_process_entry *Entry = xwork__process_find(pAgent, puIds[i], NULL);
++        if (Entry) xwork__ack_report(pAgent, Entry);
++        xwork__task_entry_release(Entry);
++    }
+     eResult = XWORK_RESULT_OK;
+     goto cleanup;
+ oom:
+@@ -4292,12 +2853,12 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
           "relative path resolves under the workspace. Use mounted memory paths exactly as supplied "
           "in the system prompt. Common path formatting mistakes and uniquely matching missing "
           "memory topics are corrected only after verifying the target exists. Text is paged by "
@@ -7606,7 +8017,7 @@ index 0e1c0ed..8ad4411 100644
           "\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"path\"],"
           "\"additionalProperties\":false}",
           true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_read, NULL, NULL, NULL, NULL, 0u, NULL,
-@@ -4355,7 +2915,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4355,7 +2916,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          {"spawn",
           "Start a background process. Returns task_id and complete stdout/stderr log paths "
           "immediately. Use status/wait for completion and read/grep for output; resources are "
@@ -7615,7 +8026,7 @@ index 0e1c0ed..8ad4411 100644
           "{\"type\":\"object\",\"properties\":{\"argv\":{\"type\":\"array\",\"minItems\":1,"
           "\"maxItems\":256,\"items\":{\"type\":\"string\"}},\"cwd\":{\"type\":\"string\"},\"env\":{"
           "\"type\":\"array\",\"maxItems\":128,\"items\":{\"type\":\"string\"}},\"merge_stderr\":{"
-@@ -4367,9 +2927,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4367,9 +2928,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
           true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_spawn, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
           false, NULL},
          {"status",
@@ -7627,7 +8038,7 @@ index 0e1c0ed..8ad4411 100644
           "\"required\":[\"task_id\"],\"additionalProperties\":false}",
           true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_poll, NULL, NULL, NULL, NULL, 0u, NULL,
           NULL, false, NULL},
-@@ -4402,7 +2962,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4402,7 +2963,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
           false, NULL},
          {"exec",
           "Run argv directly to completion. Returns exit status and short stdout/stderr; long "
@@ -7660,7 +8071,7 @@ index 04bd0f3..73d2684 100644
  #define XHTTP_MODULE_HTTP_CLIENT_DECOMPRESS
  #define XHTTP_MODULE_HTTP_SSE_PARSER
 diff --git a/lib/xwork/xwork.h b/lib/xwork/xwork.h
-index 1b53eb6..fb46f80 100644
+index 1b53eb6..b637ca3 100644
 --- a/lib/xwork/xwork.h
 +++ b/lib/xwork/xwork.h
 @@ -16,7 +16,7 @@ extern "C" {
@@ -7672,6 +8083,17 @@ index 1b53eb6..fb46f80 100644
  #define XWORK_EVENT_SCHEMA_VERSION 3u
  #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
  #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
+@@ -105,8 +105,8 @@ typedef enum xwork_approval_mode {
+ } xwork_approval_mode;
+ 
+ /* Line-ending discipline for text tools. The model always works in LF
+- * space; storage converts per policy. AUTO keeps each file's dominant
+- * ending (new files LF), which heals mixed endings on first write-back. */
++ * space; storage converts per policy. AUTO writes CRLF on Windows and LF elsewhere.
++ * CRLF, CR and LF are equivalent when matching and replacing text. */
+ typedef enum xwork_eol_policy {
+     XWORK_EOL_AUTO = 0,
+     XWORK_EOL_FORCE_LF,
 @@ -331,7 +331,8 @@ typedef enum xwork_event_kind {
      XWORK_EVENT_ARTIFACT_CREATED,
      XWORK_EVENT_TASK_UPDATED,
@@ -12820,3 +13242,47 @@ index c49715c..289e565 100644
          if (tStatus.Data && !xllm__assemble_finish(pCall, tStatus))
          {
              bOk = false;
+diff --git a/lib/xwork/src/xwork_task.c b/lib/xwork/src/xwork_task.c
+index 833e885..eefa8a5 100644
+--- a/lib/xwork/src/xwork_task.c
++++ b/lib/xwork/src/xwork_task.c
+@@ -594,12 +594,6 @@ static xwork_process_entry *xwork__runtime_task_allocate(xwork_runtime *pRuntime
+     size_t iCap;
+     if (!pRuntime || !xrtMutexLock(pRuntime->pLock))
+         return NULL;
+-    if (pRuntime->iTaskCount >= pRuntime->uMaxTasks)
+-    {
+-        (void)xrtMutexUnlock(pRuntime->pLock);
+-        xwork__set_error(pError, XWORK_ERROR_LIMIT, "runtime task limit reached");
+-        return NULL;
+-    }
+     if (uRequestedId)
+     {
+         for (i = 0u; i < pRuntime->iTaskCount; ++i)
+@@ -612,6 +606,14 @@ static xwork_process_entry *xwork__runtime_task_allocate(xwork_runtime *pRuntime
+             }
+         }
+     }
++    xwork_process_entry *Reclaimed = NULL;
++    if (pRuntime->iTaskCount >= pRuntime->uMaxTasks &&
++        !(Reclaimed = xwork__evict_receipt_locked(pRuntime)))
++    {
++        (void)xrtMutexUnlock(pRuntime->pLock);
++        xwork__set_error(pError, XWORK_ERROR_LIMIT, "runtime task limit reached");
++        return NULL;
++    }
+     if (pRuntime->iTaskCount == pRuntime->iTaskCap)
+     {
+         iCap = pRuntime->iTaskCap ? pRuntime->iTaskCap * 2u : 8u;
+@@ -641,9 +643,11 @@ static xwork_process_entry *xwork__runtime_task_allocate(xwork_runtime *pRuntime
+         pRuntime->uNextTaskId = pEntry->uId;
+     pRuntime->ppTasks[pRuntime->iTaskCount++] = pEntry;
+     (void)xrtMutexUnlock(pRuntime->pLock);
++    xwork__task_entry_release(Reclaimed);
+     return pEntry;
+ oom_locked:
+     (void)xrtMutexUnlock(pRuntime->pLock);
++    xwork__task_entry_release(Reclaimed);
+     xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to allocate task entry");
+     return NULL;
+ }
