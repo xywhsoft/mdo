@@ -1,0 +1,50 @@
+# 让上游系统接入本机 mdo
+
+在 mdo 的「设置 → 服务 API」创建应用，选择项目和模型。先勾选「读取会话」与「提交任务」，按需增加问答、取消和文件权限。为每个调用方签发独立密钥，立即把只显示一次的明文放入调用方的密钥管理器。最后启用服务并保存。
+
+预览版默认仅监听 127.0.0.1，端口 5391。mdo 宿主须保持运行，前端页面可以关闭。请从后端调用，禁止把密钥放到 URL、浏览器脚本或提交到仓库。管理接口只供本机设置页使用。
+
+## 一次提交、等待与确认
+
+下面的 Python 3 示例只用标准库，从进程环境变量 `MDO_SERVICE_KEY` 读取密钥。示例用固定的业务消息编号，重复运行将查询同一次委托。实际应用应持久保存每条消息的幂等键，网络中断或未收到响应时继续使用原键和相同请求体。
+
+```python
+import json
+import os
+import time
+from urllib.request import Request, urlopen
+
+base = "http://127.0.0.1:5391/service/v1"
+
+def call(path, body=None, idem=None):
+    headers = {"Authorization": "Bearer " + os.environ["MDO_SERVICE_KEY"]}
+    data = None
+    if body is not None:
+        headers["Idempotency-Key"] = idem
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    with urlopen(Request(base + path, data=data, headers=headers), timeout=35) as response:
+        return json.load(response)
+
+print(call("/me")["scopes"])
+run = call("/runs", {"external_id": "ticket-9527", "input": "请用一句话概括这个工单。",
+                     "wait_ms": 2000}, "ticket-9527-message-1")
+while not run["terminal"] and run["status"] in {"queued", "running", "retrying", "waiting_service"}:
+    time.sleep(1)
+    run = call("/runs/" + run["run_id"])
+print(run["session_id"], run["run_id"], run["status"])
+if run["status"] == "succeeded":
+    print(run["output"]["text"])
+```
+
+- 下一条消息换用新的幂等键。可继续使用同一 `external_id`，或只传返回的 `session_id`。两种寻址方式互斥。不同应用可以使用相同业务编号。
+- 不传会话标识时新建独立对话。默认同会话串行，`if_busy=reject` 在忙时返回 409。`wait_ms` 为可选的短等预算，最大 30000 毫秒，容量不足时可提前返回。202 表示已受理，HTTP 超时不等于取消。
+- `waiting_input` 时，可在本机回答，或 GET `/runs/{run_id}/questions` 后向 `/runs/{run_id}/questions/{id}/answer` POST `{"answer":"A"}`。只接受仍在等待的业务问题。工具授权保留给本人。
+- POST `/runs/{run_id}/cancel` 只停止指定任务。所有 POST 均需独立的 `Idempotency-Key`，包括回答和取消。已完成的副作用不会被撤回。
+- `paused` 或 `reconciling` 表示存在待核对状态，请保留编号核实。不要换新键重复提交。错误体提供 `request_id`、`error.code`、`retryable` 和 `may_have_executed`。
+- GET `/sessions/{session_id}/messages` 每页 1 至 4 轮。用 `before` 向前翻页，`after` 查询增量，两者均传给 `cursor`。按 `message_id` 合并。历史换代返回 409 时重新获取基页。发件人来源区分本机、接入应用和助手。
+- GET `/runs` 可按 `session_id`、`client_request_id`、`status` 和时间区间 `[since,before)` 过滤。时间使用 UTC 微秒。分页时保持过滤条件不变，将 `next_cursor` 原样传回 `cursor`，即使当前页为空也以有无下一页游标为准。
+- 结果超过 16 KiB 时，`output.truncated` 为真。使用具有 read 和 files 权限的密钥 GET `/artifacts/{artifact_id}`，按 `next_offset` 继续，拼接每页的 `text` 至没有下一页。偏移按字节计，不能把字符数直接作为偏移。
+- 服务专属会话只启用业务问答，隔离本机记忆、技能、文件工具、命令、子智能体和路由钩子。请避免在对外可见的会话中输入私密内容。密钥可以在同应用内轮换，旧密钥被撤销后不能继续读取。
+
+完整字段见 [OpenAPI](openapi.json)。开发时运行 `python tools/service_openapi.py --check` 检查生成结果。安装仅用于验证的 `openapi-spec-validator` 和 `jsonschema` 后，运行 `python tests/test_service_openapi_runtime.py --host <xs路径>` 对照隔离环境中的实际 HTTP 请求与响应。产品不依赖这些 Python 包。
