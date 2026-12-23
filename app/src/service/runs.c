@@ -251,6 +251,7 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
         !MdoServicePending(P,Id,Failure) || !MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) ||
         !MdoServicePutBool(T->Intent,"staging",true) || !MdoServiceJobWrite(Id,false,T->Intent)) return false;
+    if (!MdoServiceHookRegister(T->Intent,Failure)) return false;
     Input.Text=xrtStrView(Prompt);
     memcpy(Input.Id,Id,33);
     MdoQueue Queue;

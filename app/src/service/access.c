@@ -20,6 +20,11 @@ typedef struct MdoRequestBucket {
 typedef struct MdoServiceAccess {
     xmutex* Lock;
     xmutex* Audit;
+    xmutex* Outbox;
+    xthread* Worker;
+    xcancel* Cancel;
+    xvalue* Deliveries;
+    size_t Scan;
     xatomic32 AuditErrors, Unauthorized, Throttled;
     xvalue* Config;
     bool Moved, StartupError;
@@ -124,11 +129,14 @@ static bool MdoAccessValid(const xvalue* Config)
     return true;
 }
 
+#include "webhook_queue.inc.c"
+
 bool MdoServiceAccessInit(xnetengine* Engine)
 {
     if (g_MdoAccess.Lock) return g_MdoAccess.Config != NULL;
     g_MdoAccess.Lock = xrtMutexCreate();
     g_MdoAccess.Audit = xrtMutexCreate();
+    g_MdoAccess.Outbox=xrtMutexCreate();
     xrtAtomic32Init(&g_MdoAccess.AuditErrors, 0u);
     xrtAtomic32Init(&g_MdoAccess.Unauthorized, 0u);
     xrtAtomic32Init(&g_MdoAccess.Throttled, 0u);
@@ -149,11 +157,18 @@ bool MdoServiceAccessInit(xnetengine* Engine)
         g_MdoAccess.StartupError = !Server;
         if (Server) MdoServicePublish(Server);
     }
+    const xvalue* Apps=SdkGet(Config,"applications");
+    for (size_t i=0; !g_MdoAccess.Moved && i<xrtValueCount(Apps); ++i)
+        if (SdkField(xrtValueArrayGet(Apps,i),"webhook_id")) { (void)MdoHookStart(); break; }
     return true;
 }
 
 void MdoServiceAccessUnit(void)
 {
+    MdoServiceHookStop();
+    if (g_MdoAccess.Cancel) xrtCancelDestroy(g_MdoAccess.Cancel);
+    if (g_MdoAccess.Outbox) xrtMutexDestroy(g_MdoAccess.Outbox);
+    xrtValueRelease(g_MdoAccess.Deliveries);
     MdoServiceLedgerUnit();
     if (g_MdoAccess.Audit) xrtMutexDestroy(g_MdoAccess.Audit);
     xrtValueRelease(g_MdoAccess.Config);

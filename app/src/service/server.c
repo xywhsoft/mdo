@@ -163,6 +163,7 @@ bool MdoServiceServerView(xvalue* View, bool StartupError)
 
 void MdoServiceServerStop(void)
 {
+    MdoServiceHookStop();
     MdoServicePublish(NULL);
     MdoServiceReap(true);
 }

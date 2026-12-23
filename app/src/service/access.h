@@ -23,6 +23,8 @@ typedef struct MdoServicePrincipal {
     uint32 ActiveLimit, QueueLimit, Rate;
 } MdoServicePrincipal;
 
+bool MdoServiceHookRegister(const xvalue* Job, MdoOperationFailure* F);
+void MdoServiceHookStop(void);
 bool MdoServiceAccessInit(xnetengine* Engine);
 void MdoServiceAccessUnit(void);
 bool MdoServiceLocalJobs(cstr App, uint64 Revision, cstr Only, cstr Action, xvalue* Rows,

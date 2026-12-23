@@ -179,6 +179,8 @@ bool MdoServiceLocalApp(cstr Id, uint64 Revision, MdoServicePrincipal* P, MdoOpe
         memset(P,0,sizeof(*P));
         P->Owner=Owner;
         P->Policy=Revision;
+        cstr Hook=SdkField(App,"webhook_id");
+        if (Hook) memcpy(P->Webhook,Hook,33);
         P->ProjectCreated=MdoServiceNumber(App,"project_created");
         memcpy(P->Application,Id,33);
         snprintf(P->Project,sizeof(P->Project),"%s",SdkField(App,"project_id"));
@@ -237,6 +239,11 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     if (Action && (!strcmp(Action,"pending") || !strcmp(Action,"resume_job") ||
         !strcmp(Action,"stop_job") || !strcmp(Action,"stop_all")))
         return MdoServiceControl(Input,Action,Result,Failure);
+    if (Action && (!strcmp(Action,"deliveries") || !strcmp(Action,"redeliver"))) {
+        bool Ok=MdoServiceDeliveries(Input,Result,Failure);
+        if (Ok && !strcmp(Action,"redeliver")) MdoAuditLocal(SdkField(Input,"app_id"),Action,NULL,NULL);
+        return Ok;
+    }
     if (Action && !strcmp(Action,"audit")) return MdoAuditRecent(Input,Result,Failure);
     if (Action && (!strcmp(Action,"bindings") || !strcmp(Action,"takeover") ||
         !strcmp(Action,"handback") || !strcmp(Action,"share") || !strcmp(Action,"unshare")))
@@ -277,7 +284,7 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     if (!Next) goto done;
     if (Reset) Ok=true;
     else if (!strcmp(Action,"webhook"))
-        Ok=MdoHookConfigure(Next,Input,Owner,Plain,Added,Retired,Failure);
+        Ok=MdoHookConfigure(Next,Input,Owner,Plain,Added,Retired,Failure) && MdoHookStart();
     else if (!strcmp(Action,"create_app") || !strcmp(Action,"update_app"))
         Ok = MdoAccessApp(Next, Input, Owner, !strcmp(Action,"create_app"), Failure);
     else if (!strcmp(Action,"issue_key") || !strcmp(Action,"rotate_key") || !strcmp(Action,"revoke_key"))
