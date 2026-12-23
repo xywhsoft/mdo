@@ -192,8 +192,7 @@ static void MdoHookAttempt(MdoDelivery* Item)
     if (!Enabled || (Current && MdoAccountMemberIdentity()!=Owner)) { MdoHookDelay(Item); return; }
     bool Retire=!Current;
     if (!Current || !MdoHookTerminal(Item,&Retire)) {
-        if (Retire) MdoHookUpdate(Item,"retired",Item->Attempts,0u,0u);
-        else MdoHookDelay(Item);
+        if (!Retire || !MdoHookUpdate(Item,"retired",Item->Attempts,0u,0u)) MdoHookDelay(Item);
         return;
     }
     char Body[256];

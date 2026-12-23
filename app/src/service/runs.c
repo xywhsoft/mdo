@@ -110,7 +110,7 @@ bool MdoServiceRunRead(MdoServiceTransaction* T, cstr Id, xvalue** Result,
 
 /* Bound how many outstanding jobs an application can publish. Never scan
  * completed history on submission. Terminal jobs are pruned at next use. */
-static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, MdoOperationFailure* Failure)
+static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, xvalue* Intent, MdoOperationFailure* Failure)
 {
     char Path[128];
     snprintf(Path,sizeof(Path),"service/apps/%s/pending.json",P->Application);
@@ -143,7 +143,12 @@ static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, MdoOperatio
     }
     if (Ok && xrtValueCount(Pending)>=P->QueueLimit)
         Ok=MdoOperationFail(Failure,429,"application_busy","Application work limit reached");
-    Ok=Ok && (Indexed || (Total<UINT64_MAX && MdoServiceIndexInsert(P,Total,Id))) &&
+    /* Do not consume an application slot when callback storage is full.
+     * A staged request without an index or a queue item can be retried by
+     * its original intent. The outbox worker also checks the app stripe. */
+    Ok=Ok && MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) &&
+        MdoServicePutBool(Intent,"staging",true) && MdoServiceJobWrite(Id,false,Intent) &&
+        MdoServiceHookRegister(Intent,Failure) && (Indexed || (Total<UINT64_MAX && MdoServiceIndexInsert(P,Total,Id))) &&
         SdkPutUInt(Next,"total",Total+(Indexed?0u:1u)) &&
         xrtValueArrayAppendNew(Pending,SdkString(Id)) &&
         xrtValueObjectSet(Next,XRT_STR_LITERAL("items"),Pending) &&
@@ -249,9 +254,7 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
     if (!MdoServiceDigest(Prompt,strlen(Prompt),Hash) || !SdkPut(T->Intent,"hash",Hash) ||
         !SdkPut(T->Intent,"app_id",P->Application) || !SdkPut(T->Intent,"model_id",P->Model) ||
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
-        !MdoServicePending(P,Id,Failure) || !MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) ||
-        !MdoServicePutBool(T->Intent,"staging",true) || !MdoServiceJobWrite(Id,false,T->Intent)) return false;
-    if (!MdoServiceHookRegister(T->Intent,Failure)) return false;
+        !MdoServicePending(P,Id,T->Intent,Failure)) return false;
     Input.Text=xrtStrView(Prompt);
     memcpy(Input.Id,Id,33);
     MdoQueue Queue;

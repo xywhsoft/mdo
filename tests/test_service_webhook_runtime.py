@@ -89,6 +89,40 @@ def exercise(host,server):
         print("HMAC, stable events, retry, redirect rejection, manual redelivery, rotation, restart PASS")
 
 
+def backpressure(host, server):
+    def small_outbox(f):
+        path=f.base/"src/service/webhook_queue.inc.c"
+        source=path.read_text(encoding="utf-8")
+        path.write_text(source.replace("#define MDO_HOOK_LIMIT 1024u", "#define MDO_HOOK_LIMIT 1u"), encoding="utf-8")
+
+    with isolated(host, prepare=small_outbox) as f:
+        port=free_port()
+        app, _, key=provision(f)
+        ident=app["id"]
+        change(f,"update_app",app_id=ident,max_pending=1)
+        change(f,"webhook",app_id=ident,url=f"http://127.0.0.1:{server.server_port}/receive",
+               allow_loopback=True,confirm=True)
+        change(f,"configure",enabled=True,port=port)
+        def state():
+            rows=change(f,"deliveries",app_id=ident)["items"]
+            return rows[0]["state"] if rows else None
+        def send(name,expected=200):
+            return submit(port,key,name,dict(input=name,external_id=name,wait_ms=5000),expected)
+        server.replies=[307,204,204,204]
+        first=send("first")
+        until(lambda: state()=="failed")
+        assert send("backlog",503)["error"]["code"]=="outbox_unavailable"
+        assert len(f.model.calls)==1
+        change(f,"redeliver",app_id=ident,run_id=first["run_id"],confirm=True)
+        until(lambda: state()=="delivered")
+        assert send("independent")["status"]=="succeeded"
+        until(lambda: state()=="delivered")
+        assert send("backlog")["status"]=="succeeded"
+        until(lambda: state()=="delivered")
+        assert len(f.model.calls)==3
+        print("Outbox saturation preserves pending capacity and same-key retry PASS")
+
+
 def check(host):
     with ThreadingHTTPServer(("127.0.0.1",0),Receiver) as server:
         server.calls=[]
@@ -96,6 +130,7 @@ def check(host):
         worker.start()
         try:
             exercise(host,server)
+            backpressure(host,server)
         finally:
             server.shutdown()
             worker.join(2)
