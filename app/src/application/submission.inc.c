@@ -81,6 +81,7 @@ static bool MdoSubmitLocked(const MdoSubmissionTarget* Target, const MdoTurnSubm
         return MdoSubmissionUnavailable(Failure);
     }
     *Created = true;
+    Failure->MayHaveExecuted = true;
     return true;
 }
 

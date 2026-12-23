@@ -174,15 +174,19 @@ bool MdoApplicationRouteInvoke(const mdo_sdk_context_v1* C,const MdoApplicationR
     /* Route and alias share a single fixed binding after before-hooks. Legacy
      * binary/custom-header calls keep their transport validation. Never fall
      * back after entering a business operation, even on a lost response. */
+    bool Submission=!strcmp(Route->Path,"/api/v1/projects/{project}/sessions/{session}/queue");
+    if(!Body && !Binary && !Count && Submission && !strcmp(Route->Method,"GET"))
+        return MdoSdkSubmission(C,P,NULL,0u,Out,E);
     if(!Body && !Binary && !Count && !strcmp(Route->Path,"/api/v1/runs/{run}") &&
         (!strcmp(Route->Method,"GET") || !strcmp(Route->Method,"DELETE")))
         return MdoSdkRunControl(C,P,!strcmp(Route->Method,"DELETE"),Out,E);
     if(Body && !Binary && !Count && !strcmp(Route->Method,"POST") &&
-        (!strcmp(Route->Path,"/api/v1/sessions") ||
+        (Submission || !strcmp(Route->Path,"/api/v1/sessions") ||
          !strcmp(Route->Path,"/api/v1/projects/{project}/sessions/{session}/runs"))){
         if(!Json)return MdoApplicationError(E,"sdk_arguments_invalid","Invalid request document","resolve",400,false);
         size_t Bytes=strlen(Json);
         xrtSecureZero(Json,Bytes);xrtFree(Json);
+        if(Submission)return MdoSdkSubmission(C,P,Body,Bytes,Out,E);
         if(!strcmp(Route->Path,"/api/v1/sessions"))return MdoSdkCreateSession(C,Body,Bytes,Out,E);
         return MdoSdkStartTurn(C,P,Body,Bytes,Out,E);
     }

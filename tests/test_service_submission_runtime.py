@@ -42,6 +42,8 @@ def check(host):
         with ThreadPoolExecutor(max_workers=8) as pool:
             statuses = list(pool.map(send, range(100)))
         assert statuses.count(201) == 1 and statuses.count(200) == 99
+        read = f.sdk(sdk_name[:-4] + "get", {"path": params["path"]})
+        assert read["data"] == f.ui("GET", queue)
         assert f.ui("POST", queue, {**body, "text": "different"}, 409)["code"] == "queue_id_conflict"
         assert len(f.model.calls) == 1
         f.model.release.set()

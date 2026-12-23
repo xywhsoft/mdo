@@ -976,6 +976,17 @@ static bool MdoApiDecodeSubmission(const xvalue* Doc, MdoTurnSubmission* Input)
         (!Attachments || MdoAttachmentIdsRead(Attachments, Input->Attachments, &Input->AttachmentCount));
 }
 
+static bool MdoProductSubmission(const MdoSubmissionTarget* Target, const xvalue* Body,
+    MdoQueue* Snapshot, bool* Created, MdoOperationFailure* Failure)
+{
+    if (!Body) return MdoReadSubmissions(Target, Snapshot, Failure);
+    MdoTurnSubmission Input = {0};
+    if (!MdoApiDecodeSubmission(Body, &Input))
+        return MdoOperationFail(Failure, 422u, "queue_item_invalid",
+            "Expected a bounded prompt, item ID and first flag");
+    return MdoSubmitTurn(Target, &Input, Snapshot, Created, Failure);
+}
+
 bool MdoApiQueueRoute(MdoApiContext* Context)
 {
     MdoSubmissionTarget Target;
@@ -994,13 +1005,11 @@ bool MdoApiQueueRoute(MdoApiContext* Context)
         MdoApiJsonBody Body;
         MdoApiBodyStatus Status = MdoApiJsonBodyReadBounded(Context, &Body, MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
         if (Status != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context, Status);
-        MdoTurnSubmission Input = {0};
-        if (!MdoApiDecodeSubmission(Body.Value, &Input))
-            Ok = MdoOperationFail(&Failure, 422u, "queue_item_invalid",
-                "Expected a bounded prompt, item ID and first flag");
-        else Ok = MdoSubmitTurn(&Target, &Input, &Queue, &Created, &Failure);
+        Ok = MdoProductSubmission(&Target, Body.Value, &Queue, &Created, &Failure);
         MdoApiJsonBodyUnit(&Body);
-    } else Ok = MdoReadSubmissions(&Target, &Queue, &Failure);
+    } else Ok = MdoProductSubmission(&Target, NULL, &Queue, &Created, &Failure);
+    if (Context->ApplicationResponse)
+        Context->ApplicationResponse->MayHaveCompleted = Failure.MayHaveExecuted;
     if (!Ok) return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     return MdoQueueReply(Context, Created ? 201u : 200u, &Queue);
 }

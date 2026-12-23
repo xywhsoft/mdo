@@ -131,3 +131,42 @@ bool MdoSdkCreateSession(const mdo_sdk_context_v1* Caller, const xvalue* Body,
     }
     return MdoSdkProductResult(Replayed ? 200u : 201u, Data, Tag, &Failure, Out, Error);
 }
+
+bool MdoSdkSubmission(const mdo_sdk_context_v1* Caller, const xvalue* Params,
+    const xvalue* Body, size_t Bytes, xvalue** Out, mdo_error_v1* Error)
+{
+    if (!g_MdoApiInitialized)
+        return MdoApplicationError(Error, "sdk_unavailable", "Product services are not initialized",
+            "dispatch", 503u, false);
+    const xvalue* Path = SdkGet(Params, "path");
+    cstr Project = SdkField(Path, "project"), Session = SdkField(Path, "session");
+    if (!Project) Project = Caller->ProjectId;
+    if (!Session) Session = Caller->SessionId;
+    MdoOperationFailure Failure = {0};
+    MdoMutationGuard Guard = {0};
+    bool Created = false;
+    xvalue* Data = NULL;
+    if (Body) (void)MdoSdkMutationEnter(Caller, Project, false, &Guard, &Failure);
+    else Guard.Project = MdoOperationProjectLease(Project, &Failure);
+    MdoSubmissionTarget Target;
+    MdoQueue Queue;
+    if (Failure.Status == 400u || (!Failure.Status &&
+        !MdoSubmissionResolve(xrtStrView(Project), xrtStrView(Session), &Target)))
+        MdoOperationFail(&Failure, 404u, "session_not_found", "The requested session does not exist");
+    if (!Failure.Status) {
+        if (Body && Target.Status != MDO_SESSION_ACTIVE)
+            MdoOperationFail(&Failure, 409u, "session_state_conflict",
+                "The session must be active before queueing a prompt");
+        else if (Bytes > MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES)
+            MdoOperationFail(&Failure, 413u, "body_too_large", "The request body exceeds the 256 KiB limit");
+        else if (MdoProductSubmission(&Target, Body, &Queue, &Created, &Failure)) {
+            Data = MdoQueueValue(&Queue, true);
+            MdoQueueRelease(&Queue);
+            if (!Data) MdoOperationFail(&Failure, 503u, "queue_unavailable",
+                "The queue response could not be created");
+        }
+    }
+    MdoMutationLeave(&Guard);
+    if (Body) MdoApiLiveChanged(NULL);
+    return MdoSdkProductResult(Created ? 201u : 200u, Data, NULL, &Failure, Out, Error);
+}
