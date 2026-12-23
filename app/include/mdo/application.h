@@ -121,6 +121,7 @@ typedef struct MdoApplicationResponse {
     uint32 Status;
     char *Body,*ContentType,*Revision;
     size_t Bytes;
+    bool MayHaveCompleted;
 } MdoApplicationResponse;
 #define MDO_APPLICATION_RESPONSE_LIMIT (96u*1024u*1024u)
 XS_ServerInfo* MdoApplicationServer(void); /* borrowed until the SDK is drained */

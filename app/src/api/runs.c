@@ -101,55 +101,35 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
     return true;
 }
 
+static bool MdoProductRunId(xstrview Id, char* Output, size_t Capacity)
+{
+    if (!Id.Size || Id.Size >= Capacity) return false;
+    for (size_t i = 0u; i < Id.Size; ++i) {
+        unsigned char Byte = (unsigned char)Id.Data[i];
+        if ((Byte >= 'a' && Byte <= 'z') || (Byte >= 'A' && Byte <= 'Z') ||
+            (Byte >= '0' && Byte <= '9') || Byte == '-' || Byte == '_' ||
+            (Byte == '.' && i != 0u)) continue;
+        return false;
+    }
+    memcpy(Output, Id.Data, Id.Size);
+    Output[Id.Size] = '\0';
+    return true;
+}
+
 static bool MdoApiRunPath(const MdoApiContext* Context,
     char RunId[MDO_RUN_ID_CAPACITY])
 {
-    size_t i;
-    if ( Context->ParamCount != 1u || Context->Params[0].Size == 0u ||
-         Context->Params[0].Size >= MDO_RUN_ID_CAPACITY ) return false;
-    for ( i = 0u; i < Context->Params[0].Size; ++i ) {
-        unsigned char Byte = (unsigned char)Context->Params[0].Data[i];
-        if ( (Byte >= 'a' && Byte <= 'z') ||
-             (Byte >= 'A' && Byte <= 'Z') ||
-             (Byte >= '0' && Byte <= '9') || Byte == '-' || Byte == '_' ||
-             (Byte == '.' && i != 0u) ) continue;
-        return false;
-    }
-    memcpy(RunId, Context->Params[0].Data, Context->Params[0].Size);
-    RunId[Context->Params[0].Size] = '\0';
-    return true;
+    return Context->ParamCount == 1u &&
+        MdoProductRunId(Context->Params[0], RunId, MDO_RUN_ID_CAPACITY);
 }
 
 static bool MdoApiRunSessionPath(const MdoApiContext* Context,
     char Project[MDO_PROJECT_ID_CAPACITY],
     char SessionId[MDO_SESSION_ID_CAPACITY])
 {
-    size_t i;
-    if ( Context->ParamCount != 2u || Context->Params[0].Size == 0u ||
-         Context->Params[0].Size >= MDO_PROJECT_ID_CAPACITY ||
-         Context->Params[1].Size == 0u ||
-         Context->Params[1].Size >= MDO_SESSION_ID_CAPACITY ) return false;
-    for ( i = 0u; i < Context->Params[0].Size; ++i ) {
-        unsigned char Byte = (unsigned char)Context->Params[0].Data[i];
-        if ( (Byte >= 'a' && Byte <= 'z') ||
-             (Byte >= 'A' && Byte <= 'Z') ||
-             (Byte >= '0' && Byte <= '9') || Byte == '-' || Byte == '_' ||
-             (Byte == '.' && i != 0u) ) continue;
-        return false;
-    }
-    for ( i = 0u; i < Context->Params[1].Size; ++i ) {
-        unsigned char Byte = (unsigned char)Context->Params[1].Data[i];
-        if ( (Byte >= 'a' && Byte <= 'z') ||
-             (Byte >= 'A' && Byte <= 'Z') ||
-             (Byte >= '0' && Byte <= '9') || Byte == '-' || Byte == '_' ||
-             (Byte == '.' && i != 0u) ) continue;
-        return false;
-    }
-    memcpy(Project, Context->Params[0].Data, Context->Params[0].Size);
-    Project[Context->Params[0].Size] = '\0';
-    memcpy(SessionId, Context->Params[1].Data, Context->Params[1].Size);
-    SessionId[Context->Params[1].Size] = '\0';
-    return true;
+    return Context->ParamCount == 2u &&
+        MdoProductRunId(Context->Params[0], Project, MDO_PROJECT_ID_CAPACITY) &&
+        MdoProductRunId(Context->Params[1], SessionId, MDO_SESSION_ID_CAPACITY);
 }
 
 static bool MdoApiRunNoBody(const MdoApiContext* Context)
@@ -302,6 +282,24 @@ static bool MdoApiDecodeTurn(const xvalue* Body, MdoAcceptedTurn* Turn)
     return true;
 }
 
+static bool MdoProductStartTurn(cstr Project, cstr SessionId, uint32 Origin,
+    const xvalue* Body, xvalue** Data, MdoOperationFailure* Failure)
+{
+    MdoAcceptedTurn Turn = {0};
+    Turn.ProjectId = Project;
+    Turn.SessionId = SessionId;
+    Turn.Origin = Origin;
+    if (!MdoApiDecodeTurn(Body, &Turn))
+        return MdoOperationFail(Failure, 422u, "run_start_invalid",
+            "The interactive run document is invalid");
+    MdoRunInfo Info;
+    if (!MdoStartAcceptedTurn(&Turn, &Info, Failure)) return false;
+    if (!MdoApiRunValue(&Info, NULL, 0u, false, Data))
+        return MdoOperationFail(Failure, 500u, "run_result_unavailable",
+            "The run started but its result could not be created");
+    return true;
+}
+
 bool MdoApiRunStartRoute(MdoApiContext* Context)
 {
     char Project[MDO_PROJECT_ID_CAPACITY];
@@ -312,25 +310,15 @@ bool MdoApiRunStartRoute(MdoApiContext* Context)
     MdoApiJsonBody Body;
     MdoApiBodyStatus Status = MdoApiJsonBodyReadBounded(Context, &Body, MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
     if (Status != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context, Status);
-    MdoAcceptedTurn Turn = {0};
-    Turn.ProjectId = Project;
-    Turn.SessionId = SessionId;
-    Turn.Origin = Context->ApplicationContext ? mdoCallOrigin(Context->ApplicationContext) : MDO_ORIGIN_USER;
-    if (!MdoApiDecodeTurn(Body.Value, &Turn)) {
-        MdoApiJsonBodyUnit(&Body);
-        return MdoApiReplyError(Context, 422u, "run_start_invalid",
-            "The interactive run document is invalid", NULL);
-    }
-    MdoOperationFailure Failure;
-    MdoRunInfo Info;
-    bool Started = MdoStartAcceptedTurn(&Turn, &Info, &Failure);
+    MdoOperationFailure Failure = {0};
+    xvalue* Data = NULL;
+    uint32 Origin = Context->ApplicationContext ? mdoCallOrigin(Context->ApplicationContext) : MDO_ORIGIN_USER;
+    bool Started = MdoProductStartTurn(Project, SessionId, Origin, Body.Value, &Data, &Failure);
+    if (Context->ApplicationResponse)
+        Context->ApplicationResponse->MayHaveCompleted = Failure.MayHaveExecuted;
     MdoApiJsonBodyUnit(&Body);
     if (!Started)
         return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
-    xvalue* Data = NULL;
-    if (!MdoApiRunValue(&Info, NULL, 0u, false, &Data))
-        return MdoApiReplyError(Context, 500u, "run_result_unavailable",
-            "The run started but its result could not be created", NULL);
     return MdoApiReplySuccessTake(Context, 202u, Data, NULL);
 }
 

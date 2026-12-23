@@ -356,6 +356,8 @@ void MdoApiQueueCaptureUnlock(void);
 bool MdoApiQueueContinuationPending(const char* ProjectId, const char* SessionId);
 void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run, cstr Previous);
 bool MdoApiRunStartRoute(MdoApiContext* pContext);
+bool MdoSdkStartTurn(const mdo_sdk_context_v1* Caller, const xvalue* Params,
+    const xvalue* Body, size_t Bytes, xvalue** Out, mdo_error_v1* Error);
 bool MdoApiAttachmentsRoute(MdoApiContext* pContext);
 bool MdoApiUploadsRoute(MdoApiContext* pContext);
 bool MdoApiAttachmentRoute(MdoApiContext* pContext);

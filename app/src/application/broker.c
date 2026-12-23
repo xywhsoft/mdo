@@ -171,6 +171,16 @@ bool MdoApplicationRouteInvoke(const mdo_sdk_context_v1* C,const MdoApplicationR
         if(Ok)Headers[Count++]=(XS_FetchHeader){Key,Value};
     }
     if(!Ok){xrtFree(Binary);xrtFree(Json);return MdoApplicationError(E,"sdk_arguments_invalid","Invalid, reserved or excessive service headers","resolve",400,false);}
+    /* Route and alias share a single fixed binding after before-hooks. Legacy
+     * binary/custom-header calls keep their transport validation. Never fall
+     * back after entering a business operation, even on a lost response. */
+    if(Body && !Binary && !Count && !strcmp(Route->Method,"POST") &&
+        !strcmp(Route->Path,"/api/v1/projects/{project}/sessions/{session}/runs")){
+        if(!Json)return MdoApplicationError(E,"sdk_arguments_invalid","Invalid run document","resolve",400,false);
+        size_t Bytes=strlen(Json);
+        xrtSecureZero(Json,Bytes);xrtFree(Json);
+        return MdoSdkStartTurn(C,P,Body,Bytes,Out,E);
+    }
     MdoApplicationInvocation* Caller=C->Opaque;
     if(strcmp(Route->Method,"GET")){if(Caller&&Caller->WriteToken[0])snprintf(Token,sizeof(Token),"%s",Caller->WriteToken);else Ok=Ok&&MdoApiWriteToken(Token);Headers[Count++]=(XS_FetchHeader){"X-Mdo-Write-Token",Token};}
     if(Revision)Headers[Count++]=(XS_FetchHeader){"If-Match",Revision};
@@ -219,7 +229,12 @@ bool MdoApplicationRouteInvoke(const mdo_sdk_context_v1* C,const MdoApplicationR
     else {size_t N=0;bool EncodedOk=xrtBase64Encode(Reply.Body,Reply.Bytes,NULL,0,&N,NULL);char* Encoded=EncodedOk?xrtMalloc(N+1):NULL;
         if(Encoded&&xrtBase64Encode(Reply.Body,Reply.Bytes,Encoded,N+1,&N,NULL)){Encoded[N]=0;SdkPut(*Out,"base64",Encoded);}else Success=false;
         xrtFree(Encoded);}
-    if(!Success){const xvalue* Error=SdkGet(Parsed,"error");MdoApplicationError(E,SdkField(Error,"code"),SdkField(Error,"message"),"service",Reply.Status,false);}
+    if(!Success){
+        const xvalue* Error=SdkGet(Parsed,"error");
+        MdoApplicationError(E,SdkField(Error,"code"),SdkField(Error,"message"),"service",
+            Reply.Status,Captured.MayHaveCompleted);
+        if(E&&Captured.MayHaveCompleted)E->Retryable=false;
+    }
     xrtValueRelease(Parsed);if(Reply.Body)xrtSecureZero(Reply.Body,Reply.Bytes);xrtFree(Reply.Body);xrtFree(Reply.Type);xrtFree(Reply.Revision);
     return Success;
 }

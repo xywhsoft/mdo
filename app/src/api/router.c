@@ -660,6 +660,8 @@ static bool MdoApiRouteInvoke(MdoApiContext* Context, const MdoApiRoute* Route)
     return Ok;
 }
 
+#include "sdk_operations.inc.c"
+
 bool MdoApiApplicationInvoke(const mdo_sdk_context_v1* Caller,cstr Method,cstr Target,
     const xvalue* Body,const xvalue* Headers,xbytesview Binary,MdoApplicationResponse* Response,mdo_error_v1* Error)
 {
