@@ -2,6 +2,7 @@
 #include "sessions.h"
 #include "job.h"
 #include "images.inc.c"
+#include "result_retry.inc.c"
 
 static bool MdoServiceJobPath(cstr Id, bool Result, char Path[128])
 {
@@ -14,7 +15,8 @@ bool MdoServiceJobRead(cstr Id, bool Result, xvalue** Record)
 {
     char Path[128];
     *Record = NULL;
-    return MdoServiceJobPath(Id,Result,Path) && MdoServiceRead(Path,Result ? 128u*1024u : 8192u,Record);
+    return MdoServiceJobPath(Id,Result,Path) && (!Result || MdoResultWaiting(Id,Record)) &&
+        (*Record || MdoServiceRead(Path,Result ? 128u*1024u : 8192u,Record));
 }
 
 bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record)
@@ -132,9 +134,6 @@ static xvalue* MdoServiceOutput(cstr Id, cstr Text)
     size_t Size = Text ? strlen(Text) : 0u;
     size_t Preview = Size > 16384u ? 16384u : Size;
     if (Size > Preview) {
-        char Path[128];
-        snprintf(Path, sizeof(Path), "service/jobs/%s/output.txt", Id);
-        if (!MdoHomeAtomicWrite(Path,Text,Size,false)) return NULL;
         while (Preview && ((unsigned char)Text[Preview] & 0xc0u) == 0x80u) --Preview;
     }
     xvalue* Output=xrtValueObject();
@@ -188,7 +187,12 @@ bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
             xrtValueObjectSet(Record,XRT_STR_LITERAL("output"),Output);
         xrtValueRelease(Output);
     }
+    bool Complete=Ok;
+    bool Artifact=Ok && MdoServiceBool(SdkGet(Record,"output"),"truncated");
+    if (Artifact) Ok=MdoResultText(Work->Id,Result->sFinalText,strlen(Result->sFinalText));
+    bool NeedText=Artifact && !Ok;
     Ok = Ok && MdoServiceJobWrite(Work->Id,true,Record);
+    if (Complete && !Ok) MdoDeferResult(Work,Record,NeedText ? Result->sFinalText : NULL);
     if (Ok) MdoServiceAuditTerminal(Work->Application,Work->Id,Record);
     xrtValueRelease(Record);
     xrtValueRelease(Usage);

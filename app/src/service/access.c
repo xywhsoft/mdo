@@ -140,7 +140,8 @@ bool MdoServiceAccessInit(xnetengine* Engine)
     xrtAtomic32Init(&g_MdoAccess.AuditErrors, 0u);
     xrtAtomic32Init(&g_MdoAccess.Unauthorized, 0u);
     xrtAtomic32Init(&g_MdoAccess.Throttled, 0u);
-    if (!g_MdoAccess.Lock || !g_MdoAccess.Audit || !MdoServiceLedgerInit()) return false;
+    if (!g_MdoAccess.Lock || !g_MdoAccess.Audit || !g_MdoAccess.Outbox ||
+        !MdoServiceResultsInit() || !MdoServiceLedgerInit()) return false;
     xvalue* Config = NULL;
     char Location[65];
     if (!MdoServiceRead(MDO_SERVICE_ACCESS_PATH, MDO_SERVICE_ACCESS_LIMIT, &Config)) return false;
@@ -170,6 +171,7 @@ void MdoServiceAccessUnit(void)
     if (g_MdoAccess.Outbox) xrtMutexDestroy(g_MdoAccess.Outbox);
     xrtValueRelease(g_MdoAccess.Deliveries);
     MdoServiceLedgerUnit();
+    MdoServiceResultsUnit();
     if (g_MdoAccess.Audit) xrtMutexDestroy(g_MdoAccess.Audit);
     xrtValueRelease(g_MdoAccess.Config);
     if (g_MdoAccess.Lock) xrtMutexDestroy(g_MdoAccess.Lock);

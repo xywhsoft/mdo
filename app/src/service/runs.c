@@ -126,7 +126,7 @@ static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, MdoOperatio
         if (!strcmp(Id,Other)) { Indexed=true; continue; }
         xvalue* Final=NULL;
         Ok=MdoServiceJobRead(Other,true,&Final);
-        if (Ok && !Final) {
+        if (Ok && !MdoServiceBool(Final,"terminal")) {
             xvalue* Job=NULL;
             Ok=MdoServiceJobRead(Other,false,&Job);
             if (Ok && MdoServiceJobOwned(P,Job)) {

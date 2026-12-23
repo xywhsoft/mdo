@@ -515,6 +515,7 @@ static int32 MdoQueueThread(ptr User)
                 MdoWriteRelease(false);
                 continue;
             }
+            MdoServiceRetryResult();
             uint64 Revision = MdoSessionDispatchRevision();
             xrtMutexLock(g_MdoQueueWakeLock);
             bool Rescan = g_MdoQueueRescan;

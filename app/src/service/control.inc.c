@@ -30,15 +30,18 @@ static bool MdoServiceLocalJob(MdoServiceTransaction* T, cstr Id, bool Resume, b
     const MdoServicePrincipal* P=T->Principal;
     xvalue *Job=NULL,*View=NULL;
     bool Ok=MdoServiceJobRead(Id,true,&View);
-    if (!Ok || View) goto done;
+    if (!Ok || MdoServiceBool(View,"terminal")) goto done;
     Ok=MdoServiceJobRead(Id,false,&Job);
     if (!Ok || !Job) goto done;
     cstr Session=SdkField(Job,"session_id");
     if (!MdoServiceJobOwned(P,Job) || !MdoServiceReservedSession(Session) ||
         !MdoServiceHexId(Session,32)) { Ok=false; goto done; }
     uint64 Native=0;
-    View=xrtValueObject();
-    Ok=View && MdoServiceRunState(P,Session,Id,View,&Native,F);
+    if (View && (Stop || Resume)) goto done; /* Completed, awaiting storage. */
+    if (!View) {
+        View=xrtValueObject();
+        Ok=View && MdoServiceRunState(P,Session,Id,View,&Native,F);
+    }
     if (!Ok || MdoServiceBool(View,"terminal")) goto done;
     cstr State=SdkField(View,"status");
     if (!Stop && !Resume) {
