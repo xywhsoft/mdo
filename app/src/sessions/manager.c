@@ -73,6 +73,10 @@ typedef struct MdoSessionManagerState {
     size_t WatermarkCount;
     MdoConversationIndexCache IndexCache[8];
     size_t IndexNext;
+    /* Owned only by the service timer, drained before manager shutdown. */
+    xdir OutputProjects;
+    xdir OutputSessions;
+    char OutputProject[MDO_PROJECT_ID_CAPACITY];
 } MdoSessionManagerState;
 typedef struct MdoSessionBorrowedScope {
     char Project[MDO_PROJECT_ID_CAPACITY],Session[MDO_SESSION_ID_CAPACITY];
@@ -280,6 +284,45 @@ static bool MdoSessionsPath(char Output[MDO_SESSION_PATH_CAPACITY],
     int Written = snprintf(Output, MDO_SESSION_PATH_CAPACITY,
         MDO_SESSION_SOURCE_ROOT "/%s/%s/%s", ProjectId, SessionId, Name);
     return Written > 0 && (size_t)Written < MDO_SESSION_PATH_CAPACITY;
+}
+
+/* Walk the two directory levels incrementally. Building a session catalog
+ * here would read metadata for every session under the manager lock. */
+bool MdoSessionCollectProcessOutputs(uint64 MaxBytes, uint64 MaxAgeSeconds)
+{
+    MdoSessionManagerState* State=&g_MdoSessions;
+    if (!State->OutputProjects)
+        State->OutputProjects=MdoHomeOpenDirectory(MDO_SESSION_SOURCE_ROOT,XDIR_STAT);
+    for (unsigned Step=0; State->OutputProjects && Step<8; ++Step) {
+        xdir* Cursor=State->OutputSessions ? &State->OutputSessions : &State->OutputProjects;
+        xdirentry Entry;
+        if (xrtDirNext(*Cursor,&Entry)!=XDIR_NEXT_ITEM) {
+            xrtDirClose(*Cursor);
+            *Cursor=NULL;
+            continue;
+        }
+        if (Entry.Info.Type!=XFILE_TYPE_DIRECTORY || !(Entry.Flags & XDIR_ENTRY_UTF8)) continue;
+        char Path[MDO_SESSION_PATH_CAPACITY], Id[MDO_SESSION_ID_CAPACITY];
+        char* Name=State->OutputSessions ? Id : State->OutputProject;
+        size_t Capacity=State->OutputSessions ? sizeof(Id) : sizeof(State->OutputProject);
+        if (Entry.Name.Size>=Capacity) continue;
+        memcpy(Name,Entry.Name.Data,Entry.Name.Size);
+        Name[Entry.Name.Size]=0;
+        if (!MdoSessionsIdValid(Name,Capacity)) continue;
+        if (!State->OutputSessions) {
+            int N=snprintf(Path,sizeof(Path),MDO_SESSION_SOURCE_ROOT "/%s",Name);
+            if (N>0 && (size_t)N<sizeof(Path))
+                State->OutputSessions=MdoHomeOpenDirectory(Path,XDIR_STAT);
+        } else if (MdoSessionsPath(Path,State->OutputProject,Id,"artifacts")) {
+            xroot Root=MdoHomeOpenExistingStorageDirectory(Path);
+            if (Root) {
+                (void)xworkProcessOutputCollect(Root,MaxBytes,MaxAgeSeconds);
+                xrtRootClose(Root);
+            }
+        }
+    }
+    xrtClearError();
+    return State->OutputProjects!=NULL;
 }
 
 static bool MdoSessionsDirectory(char Output[MDO_SESSION_PATH_CAPACITY],
@@ -814,6 +857,9 @@ bool MdoSessionManagerInit(xwork_runtime* Runtime)
 void MdoSessionManagerUnit(void)
 {
     MdoTitleUnit();
+    if (g_MdoSessions.OutputSessions) xrtDirClose(g_MdoSessions.OutputSessions);
+    if (g_MdoSessions.OutputProjects) xrtDirClose(g_MdoSessions.OutputProjects);
+    g_MdoSessions.OutputSessions=g_MdoSessions.OutputProjects=NULL;
     /* Callers drain storage transactions first. Detached inactive reservations
      * remain caller-owned; their project/data pins survive closed registries. */
     MdoSessionRestoreReservation* Restore = g_MdoSessions.Restores;

@@ -241,6 +241,8 @@ typedef struct MdoSessionEventInfo {
  * this manager. Session handles and callback owners pin a shared project lease. */
 bool MdoSessionManagerInit(xwork_runtime* Runtime);
 void MdoSessionManagerUnit(void);
+/* Service owner timer only. True requests another bounded batch. */
+bool MdoSessionCollectProcessOutputs(uint64 MaxBytes, uint64 MaxAgeSeconds);
 uint64 MdoSessionManagerGeneration(void);
 
 void MdoSessionCreateOptionsInit(MdoSessionCreateOptions* Options);

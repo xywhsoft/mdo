@@ -6,10 +6,12 @@
 #include "../../include/mdo/remote.h"
 #include "../../include/mdo/device_transfer.h"
 #include "../../include/mdo/home.h"
+#include "../../include/mdo/sessions.h"
 
 static uint64 g_MdoServiceRetryTimer;
 static unsigned g_MdoServiceRetryCount;
 static uint64 g_MdoOutputMaintenanceTimer;
+static bool g_MdoOutputMaintenancePending;
 enum { MDO_SERVICE_READY, MDO_SERVICE_WAITING, MDO_SERVICE_FAILED };
 /* Request workers can observe the deferred owner-timer initialization. */
 static xatomic32 g_MdoServiceState;
@@ -28,18 +30,24 @@ static void MdoServiceOutputMaintenance(void* User)
     g_MdoOutputMaintenanceTimer=0;
     if(xrtAtomic32Load(&g_MdoServiceState,XMEMORY_ACQUIRE)!=MDO_SERVICE_READY)return;
     MdoHomeSnapshot Home={0};Home.Size=sizeof(Home);
-    if(MdoHomeGetSnapshot(&Home)&&!Home.RestartRequired) {
-        xroot Root=MdoHomeOpenExistingStorageDirectory("artifacts");
-        if(Root){
-            MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
-            if(MdoConfigGetAgentSettings(&Settings))
-                (void)xworkProcessOutputCollect(Root,(uint64)Settings.ProcessOutput.StoreMiB*1048576u,
-                    (uint64)Settings.ProcessOutput.RetentionDays*86400u);
-            xrtRootClose(Root);
+    MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
+    bool More=false;
+    if(MdoHomeGetSnapshot(&Home) && !Home.RestartRequired &&
+       Home.Persistence!=MDO_PERSISTENCE_EPHEMERAL && MdoConfigGetAgentSettings(&Settings)) {
+        uint64 Bytes=(uint64)Settings.ProcessOutput.StoreMiB*1048576u;
+        uint64 Age=(uint64)Settings.ProcessOutput.RetentionDays*86400u;
+        if(!g_MdoOutputMaintenancePending) {
+            xroot Root=MdoHomeOpenExistingStorageDirectory("artifacts");
+            if(Root) {
+                (void)xworkProcessOutputCollect(Root,Bytes,Age);
+                xrtRootClose(Root);
+            }
         }
-        xrtClearError();
+        More=MdoSessionCollectProcessOutputs(Bytes,Age);
     }
-    g_MdoOutputMaintenanceTimer=xsTimerAfter(User,30u*60u*1000u,MdoServiceOutputMaintenance,User);
+    xrtClearError();
+    g_MdoOutputMaintenancePending=More;
+    g_MdoOutputMaintenanceTimer=xsTimerAfter(User,More?1000u:30u*60u*1000u,MdoServiceOutputMaintenance,User);
 }
 
 static void MdoServiceOutputMaintenanceStart(XS_HostInfo* Host)
@@ -119,6 +127,7 @@ void ServiceUnit(XS_HostInfo* pHost)
     g_MdoServiceRetryTimer = 0u;
     if(g_MdoOutputMaintenanceTimer)(void)xsTimerCancel(g_MdoOutputMaintenanceTimer);
     g_MdoOutputMaintenanceTimer=0;
+    g_MdoOutputMaintenancePending=false;
     MdoApiQueueStop();
     MdoModuleManagerStop();
     MdoApplicationStreamsStop();

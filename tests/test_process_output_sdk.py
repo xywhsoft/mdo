@@ -129,6 +129,8 @@ def main():
             if args.ownership:
                 subprocess.run([sys.executable,str(ROOT/'tests/test_agent_process_ownership_native.py'),
                     '--url',url,'--home',str(home),'--project','default'],check=True,timeout=45)
+                subprocess.run([sys.executable,str(ROOT/'tests/test_process_output_maintenance_native.py'),
+                    '--url',url,'--home',str(home),'--project','default'],check=True,timeout=45)
             print(f'Public SDK process output: PASS ({checks} checks; current app sources, no app/runtime copy)')
         finally:
             process.terminate()
