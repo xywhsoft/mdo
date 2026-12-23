@@ -57,7 +57,12 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   // remaining prompt and rebuild its controls to compare serialized HTML.
   let cards = new WeakMap();
   const metadata = new Map();
+  const dispatchOwners = new Map();
   const transport = createPromptQueueTransport({ createRecovery, stamp });
+  function dispatchOwner(key) {
+    const owner = dispatchOwners.get(key);
+    return owner && owner.origin === transport.stamp() ? owner.mode : "unknown";
+  }
   function feedback(key, origin, error, refresh = false) {
     if (key !== selectedKey() || origin !== transport.stamp() || error?.name === "AbortError" ||
         (refresh && isTransientReadError(error))) return;
@@ -152,14 +157,15 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
 
   function applyDelta(key, delta) {
     const current = metadata.get(key);
-    if (!queueDelta(delta) || !current || !Number.isSafeInteger(current.revision)) {
+    if (!queueDelta(delta) || !current || !Number.isSafeInteger(current.revision) ||
+        dispatchOwners.get(key)?.origin !== transport.stamp()) {
       void resyncQueue(key);
       return;
     }
     if (current.revision >= delta.revision) return;
     update(key, { data: { ...current,
       items: applyQueueEdit(queues.get(key), delta.action), revision: delta.revision,
-      managed: delta.managed, remaining_items: delta.remaining_items, remaining_text_bytes: undefined } });
+      managed: delta.managed, remaining_items: delta.remaining_items, remaining_text_bytes: undefined } }, true);
     if (current.revision !== delta.previous_revision) void resyncQueue(key);
   }
 
@@ -216,10 +222,18 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       }, `已固定：${model?.name || profile.model_id} · ${reasoning} · ${permissionText}`);
   }
 
-  function update(key, response) {
+  function update(key, response, delta = false) {
     queueResponse(response);
     const data = response.data;
-    if (data.revision !== undefined && metadata.get(key)?.revision > data.revision) return;
+    const origin = transport.stamp();
+    const sameTarget = dispatchOwners.get(key)?.origin === origin;
+    if (sameTarget && data.revision !== undefined && metadata.get(key)?.revision > data.revision) return;
+    // A partial response, failed read, or changed device can never hand
+    // dispatch to the page. Native ownership is sticky for this host epoch.
+    const prior = dispatchOwner(key);
+    const mode = prior === "native" || data.native_dispatch === true || data.managed === true
+      ? "native" : delta ? prior : data.native_dispatch === false ? "legacy" : "unknown";
+    dispatchOwners.set(key, { origin, mode });
     metadata.set(key, data);
     versions.set(key, (versions.get(key) ?? 0) + 1);
     const items = response.data?.items ?? [];
@@ -231,7 +245,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
 
   async function load(key, force = false) {
     if (!key) return;
-    if (!force && queues.has(key)) return;
+    if (!force && queues.has(key) && dispatchOwners.get(key)?.origin === transport.stamp()) return;
     if (loads.has(key)) return loads.get(key);
     const origin = transport.stamp();
     const version = versions.get(key) ?? 0;
@@ -245,6 +259,11 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     })();
     loads.set(key, request);
     try { await request; }
+    catch (error) {
+      if (transport.stamp() === origin && dispatchOwner(key) === "legacy")
+        dispatchOwners.set(key, { origin, mode: "unknown" });
+      throw error;
+    }
     finally { loads.delete(key); }
   }
 
@@ -569,8 +588,11 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       if (key) applyDelta(key, data);
     },
     usesNativeDispatch(projectId, sessionId) {
-      const data = metadata.get(sessionKey(projectId, sessionId));
-      return data?.native_dispatch === true || data?.managed === true;
+      return dispatchOwner(sessionKey(projectId, sessionId)) === "native";
+    },
+    allowsLegacyDispatch(projectId, sessionId) {
+      const key = sessionKey(projectId, sessionId);
+      return !loads.has(key) && dispatchOwner(key) === "legacy";
     },
     prepareAdmission: (projectId, sessionId) => load(sessionKey(projectId, sessionId)),
     async resume(projectId, sessionId) { return performAction(sessionKey(projectId, sessionId), "resume"); },

@@ -30,3 +30,41 @@ test("native worker progress is not an uncertain write; paused or unmanaged disp
   assert((await show({ state: "sending" }, true, true)).length > 0);
   assert((await show({ state: "sending" }, false)).length > 0);
 });
+
+test("a page dispatches only for an explicit legacy owner in the current target epoch", async context => {
+  globalThis.document = testDocument();
+  globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+  const container = new TestElement("div");
+  container.ownerDocument = document;
+  document.body.append(container);
+  let target = "one", data;
+  context.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, data }));
+  const queue = createPromptQueue({ container, stamp: () => target,
+    navigation: { get: () => ({ projectId: "default", sessionId: "one" }), subscribe() {} },
+    isRunActive: () => false });
+  const legacy = () => queue.allowsLegacyDispatch("default", "one");
+  const load = (revision, native_dispatch) => {
+    data = { revision, items: [], managed: false, native_dispatch };
+    return queue.select("default", "one");
+  };
+  assert.equal(legacy(), false);
+  await load(1, undefined);
+  assert.equal(legacy(), false);
+  await load(2, false);
+  assert.equal(legacy(), true);
+  const invalid = load(3, "false");
+  assert.equal(legacy(), false);
+  await assert.rejects(invalid);
+  assert.equal(legacy(), false);
+  await load(4, true);
+  await load(5, false);
+  assert.equal(legacy(), false);
+  assert.equal(queue.usesNativeDispatch("default", "one"), true);
+  target = "two";
+  assert.equal(queue.usesNativeDispatch("default", "one"), false);
+  assert.equal(legacy(), false);
+  await load(1, false);
+  assert.equal(legacy(), true);
+  target = "three";
+  assert.equal(legacy(), false);
+});

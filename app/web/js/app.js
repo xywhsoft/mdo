@@ -1000,6 +1000,7 @@ export async function boot() {
         void submissionController.pump(key);
         return;
       }
+      if (!promptQueue.allowsLegacyDispatch(selected.projectId, selected.sessionId)) return;
       if (first?.state === "sending")
         await promptQueue.retry(selected.projectId, selected.sessionId, first.id);
       if (first?.state === "staged")
@@ -2255,7 +2256,7 @@ export async function boot() {
   async function maybeCancelPriorityRun() {
     if (purgeRecovery.isPaused()) return;
     const selected = navigation.get();
-    if (promptQueue.usesNativeDispatch(selected.projectId, selected.sessionId)) return;
+    if (!promptQueue.allowsLegacyDispatch(selected.projectId, selected.sessionId)) return;
     const run = activeRun;
     const key = `${selected.projectId}/${selected.sessionId}`;
     const entry = promptQueue.peek(selected.projectId, selected.sessionId);
@@ -2290,7 +2291,10 @@ export async function boot() {
     if (purgeRecovery.isPaused() || localServiceReconnecting ||
         selectedModelHandoff()) return;
     const selected = navigation.get();
-    if (promptQueue.usesNativeDispatch(selected.projectId, selected.sessionId)) return;
+    const origin = promptQueue.stamp();
+    const ownsDispatch = () => origin === promptQueue.stamp() &&
+      promptQueue.allowsLegacyDispatch(selected.projectId, selected.sessionId);
+    if (!ownsDispatch()) return;
     const key = `${selected.projectId}/${selected.sessionId}`;
     if (runStops.hasSession(selected.projectId, selected.sessionId)) return;
     const session = sessionDetailStore.get().data;
@@ -2308,25 +2312,29 @@ export async function boot() {
         const stillSelected = () => navigation.get().projectId === selected.projectId &&
           navigation.get().sessionId === selected.sessionId;
         const entry = promptQueue.peek(selected.projectId, selected.sessionId);
-        if (messageActionBusy || !entry || entry.state !== "pending") return;
+        if (!ownsDispatch() || messageActionBusy || !entry || entry.state !== "pending") return;
         if (modelLoginBlock(modelsStore.get().data, entry.profile?.model_id)) return;
         try {
           await ensurePromptReady(selected.projectId, selected.sessionId,
             Boolean(entry.priority));
-          if (!stillSelected() || messageActionBusy || composerProfile.isBusy() || selectedModelHandoff() ||
+          if (!ownsDispatch() || !stillSelected() || messageActionBusy || composerProfile.isBusy() || selectedModelHandoff() ||
               draftStore.isRunUncertain(key)) return;
           await promptQueue.markSending(selected.projectId, selected.sessionId, entry.id);
+          if (!ownsDispatch()) return;
           const run = await startRun(selected.projectId, selected.sessionId,
             entry.text, entry.attachments ?? [], entry.id);
+          if (!ownsDispatch()) return;
           if (stillSelected()) monitorRun(run);
           await promptQueue.remove(selected.projectId, selected.sessionId, entry.id);
           if (stillSelected()) hideComposerError();
           await Promise.all([...(stillSelected() ? [refreshSelectedTimeline()] : []),
             loadTasks(), loadRuns(), loadRecovery()]);
         } catch (error) {
+          if (!ownsDispatch()) return;
           if (error?.code === "session_busy" || error?.runAdmissionRejected) {
             try {
               await promptQueue.select(selected.projectId, selected.sessionId);
+              if (!ownsDispatch()) return;
               const current = promptQueue.find(selected.projectId,
                 selected.sessionId, entry.id);
               let deferred = current?.state === "pending";
