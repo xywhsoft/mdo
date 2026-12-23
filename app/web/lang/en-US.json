@@ -1892,6 +1892,7 @@
   "service.overlap": "Keep old key for this many minutes (0 revokes now, up to 7 days)",
   "service.expiryLabel": "Expires",
   "service.lastRequest": "Last request",
+  "service.openSession": "Open conversation",
   "service.title": "Service API",
   "service.local": "Switch to this device to manage the service and keys.",
   "service.intro": "Connect other systems to conversations on this device. Each application has its own permissions.",

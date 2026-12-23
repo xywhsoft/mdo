@@ -20,7 +20,9 @@ static bool MdoConsentList(MdoServiceTransaction* T, const xvalue* Input, xvalue
         xvalue* Row=MdoServiceSessionView(&Info,Entry);
         MdoRunInfo Run={.Size=sizeof(Run)};
         bool Running=MdoRunGetActive(Info.ProjectId,Info.Id,&Run) && MdoServiceReservedRun(Run.Turn.Id);
-        Ok=Row && MdoServicePutBool(Row,"explicit",SdkField(Entry,"mode")!=NULL) &&
+        /* Read-only grants use an alias externally. The local operator must
+         * open the actual session, never navigate to that public alias. */
+        Ok=Row && SdkPut(Row,"local_session_id",Info.Id) && MdoServicePutBool(Row,"explicit",SdkField(Entry,"mode")!=NULL) &&
             MdoServicePutBool(Row,"taken",MdoServiceBool(Entry,"taken")) &&
             MdoServicePutBool(Row,"running",Running) && xrtValueArrayAppend(Rows,Row);
         xrtValueRelease(Row);

@@ -1,6 +1,6 @@
 /* A local settings control. Never request local session titles after switching
  * to a remote device and never cache them outside this panel's lifetime. */
-export function sharingPanel(app, { node, row, tr, button, api, current, loadSessions, sessionsStore, revision }) {
+export function sharingPanel(app, { node, row, tr, button, api, current, loadSessions, sessionsStore, openSession, revision }) {
   const panel = node("details", node("summary", tr("sharing")));
   const body = node("div");
   body.className = "service-sharing";
@@ -41,6 +41,9 @@ export function sharingPanel(app, { node, row, tr, button, api, current, loadSes
     const actions = row();
     const title = node("div", node("strong", entry.title), node("small", id.slice(0, 8) + " · " +
       (entry.taken ? tr("taken") : tr("grant_" + (entry.mode || "control")))));
+    if (entry.local_session_id) title.append(button("openSession", () => {
+      if (current() && box.isConnected) openSession(app.project_id, entry.local_session_id);
+    }));
     box.append(row(title, actions));
     function confirm(action, warning, extra) {
       actions.replaceChildren(node("small", tr(warning)),

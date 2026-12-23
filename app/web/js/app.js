@@ -1573,7 +1573,13 @@ export async function boot() {
   window.addEventListener("pagehide", () => account.dispose(), { once: true });
   const remotePanel = createRemotePanel();
   const serviceSettings = createServiceSettings($("#service-panel"), { api, modelsStore, projectsStore, sessionsStore, loadSessions,
-    isRemoteTarget, subscribeTarget, copyText });
+    isRemoteTarget, subscribeTarget, copyText,
+    openSession(projectId, sessionId) {
+      if (isRemoteTarget()) return;
+      showActiveSessions();
+      navigation.select(projectId, sessionId);
+      closeDrawers();
+    } });
   const webSearchSettings = createWebSearchSettings($('[data-settings-panel="web-search"]'), {
     onApplied: () => Promise.allSettled([loadSettings(), loadBootstrap(), loadCatalogs()]),
   });

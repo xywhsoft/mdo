@@ -220,7 +220,7 @@ function editor(title, action, build, save) {
   return title ? node("details", node("summary", tr(title)), form) : form;
 }
 
-export function createServiceSettings(panel, { api, projectsStore, modelsStore, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText }) {
+export function createServiceSettings(panel, { api, projectsStore, modelsStore, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
   let active = false, version = 0, busy = false, state = null;
   const content = node("div"), notice = node("div");
   notice.setAttribute("role", "status");
@@ -373,7 +373,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       const card = node("article", row(node("strong", app.name), toggle),
         node("small", [app.id.slice(0, 8), app.project_id, app.model_id, ...app.scopes.map(tr)].join(" · ")), appForm(app));
       const ticket = version;
-      card.append(sharingPanel(app, { node, row, tr, button, api, loadSessions, sessionsStore, revision: s.revision,
+      card.append(sharingPanel(app, { node, row, tr, button, api, loadSessions, sessionsStore, openSession, revision: s.revision,
         current: () => ticket === version && active && !isRemoteTarget() }));
       card.append(webhookPanel(app, api, s, () => ticket === version && active && !isRemoteTarget(), load));
       card.append(operatorPanel(app, api, s, () => ticket === version && active && !isRemoteTarget(), review));

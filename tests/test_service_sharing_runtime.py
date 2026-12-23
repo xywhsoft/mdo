@@ -31,7 +31,9 @@ def check(host):
         alias=manage("share",local,mode="read",confirm=True)["session_id"]
         assert alias!=local
         url=SESSIONS+"/"+alias+"/messages"
-        assert http(port,key,SESSIONS+"/"+alias)["mode"]=="read"
+        summary=http(port,key,SESSIONS+"/"+alias)
+        assert summary["mode"]=="read" and "local_session_id" not in summary
+        assert change(f,"bindings",app_id=app["id"])["items"][0]["local_session_id"]==local
         assert "local-private-prompt" in json.dumps(http(port,key,url))
         http(port,other,url,404)
         submit(port,key,"write",dict(input="write",session_id=alias),403)

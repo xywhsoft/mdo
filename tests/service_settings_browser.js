@@ -75,9 +75,16 @@ addEventListener("load", async () => {
     await wait("share editor", () => action("share")?.elements.session_id.options.length > 1);
     const share = action("share");
     share.elements.session_id.selectedIndex = 1;
+    const local = share.elements.session_id.value;
     share.elements.confirm.checked = true;
     share.requestSubmit();
     await wait("share granted", () => action("takeover"));
+    action("openSession").click();
+    await wait("open original", () => location.hash === "#/projects/default/sessions/" + local && !find("form"));
+    location.hash = "#/settings/service";
+    await wait("return from session", () => find(".service-sharing"));
+    find(".service-sharing").parentElement.open = true;
+    await wait("reopen grants", () => action("takeover"));
     action("takeover").click();
     if (action("confirm").parentNode.textContent.includes(revokeWarning)) throw Error();
     action("confirm").click();
