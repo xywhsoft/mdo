@@ -115,6 +115,10 @@ bool MdoAskManagerInit(void)
 {
     if ( g_MdoAsks.Initialized ) return true;
     memset(&g_MdoAsks, 0, sizeof(g_MdoAsks));
+    /* Avoid reusing 1, 2, ... after a process restart. Keep numeric IDs
+     * exact when round-tripped through existing JavaScript clients. */
+    if (!xrtSecureRandom(&g_MdoAsks.NextId, sizeof(g_MdoAsks.NextId))) return false;
+    g_MdoAsks.NextId &= UINT64_C(0xfffffffffffff);
     g_MdoAsks.Lock = xrtMutexCreate();
     g_MdoAsks.Changed = xrtCondCreate();
     if ( g_MdoAsks.Lock == NULL || g_MdoAsks.Changed == NULL ) {
@@ -168,6 +172,12 @@ bool MdoAskList(const char* ProjectId, const char* SessionId,
 bool MdoAskAnswer(const char* ProjectId, const char* SessionId,
     uint64 Id, const char* Answer, xwork_error* Error)
 {
+    return MdoAskAnswerForRun(ProjectId, SessionId, 0u, Id, Answer, Error);
+}
+
+bool MdoAskAnswerForRun(const char* ProjectId, const char* SessionId,
+    uint64 RunId, uint64 Id, const char* Answer, xwork_error* Error)
+{
     size_t Index;
     size_t Length = 0u;
     xworkErrorInit(Error);
@@ -189,6 +199,7 @@ bool MdoAskAnswer(const char* ProjectId, const char* SessionId,
     for ( Index = 0u; Index < MDO_ASK_PENDING_MAX; ++Index ) {
         MdoAskEntry* Entry = &g_MdoAsks.Entries[Index];
         if ( !Entry->Used || Entry->Answered || Entry->Info.Id != Id ||
+             (RunId && Entry->Info.RunId != RunId) ||
              strcmp(Entry->ProjectId, ProjectId) != 0 ||
              strcmp(Entry->SessionId, SessionId) != 0 ) continue;
         if ( g_MdoAsks.Stopping ||
@@ -233,7 +244,7 @@ static xwork_result MdoAskExecute(void* UserData,
         MdoAskError(Error, XWORK_ERROR_CONTEXT, "ask manager is unavailable");
         return XWORK_RESULT_ERROR;
     }
-    if ( g_MdoAsks.Stopping || g_MdoAsks.NextId == UINT64_MAX )
+    if ( g_MdoAsks.Stopping || g_MdoAsks.NextId >= UINT64_C(9007199254740991) )
         goto unavailable;
     for ( Index = 0u; Index < MDO_ASK_PENDING_MAX; ++Index ) {
         if ( !g_MdoAsks.Entries[Index].Used ) {
@@ -255,10 +266,14 @@ static xwork_result MdoAskExecute(void* UserData,
     memcpy(Entry->SessionId, Binding->SessionId,
         strlen(Binding->SessionId) + 1u);
     ++g_MdoAsks.ActiveCallbacks;
-    ExpiresAt = MdoMonotonicUs();
+    uint64 StartedAt = MdoMonotonicUs();
+    ExpiresAt = StartedAt;
     ExpiresAt = ExpiresAt > UINT64_MAX - MDO_ASK_TIMEOUT_US ?
         UINT64_MAX : ExpiresAt + MDO_ASK_TIMEOUT_US;
+    if (Entry->Deadline && Entry->Deadline < ExpiresAt) ExpiresAt = Entry->Deadline;
     Entry->ExpiresAt = ExpiresAt;
+    Entry->Info.ExpiresAt = Entry->Info.CreatedAt +
+        (int64)(ExpiresAt > StartedAt ? ExpiresAt - StartedAt : 0u);
     if ( g_MdoAsks.Observer != NULL ) g_MdoAsks.Observer(g_MdoAsks.ObserverData);
     (void)xrtCondBroadcast(g_MdoAsks.Changed);
     while ( !Entry->Answered ) {

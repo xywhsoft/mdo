@@ -21,6 +21,7 @@ typedef struct MdoAskInfo {
     size_t OptionCount;
     char Question[MDO_ASK_QUESTION_CAPACITY];
     char Options[MDO_ASK_OPTIONS_MAX][MDO_ASK_OPTION_CAPACITY];
+    int64 ExpiresAt; /* UTC microseconds for display; enforcement is monotonic. */
 } MdoAskInfo;
 
 bool MdoAskManagerInit(void);
@@ -32,6 +33,11 @@ bool MdoAskList(const char* ProjectId, const char* SessionId,
     MdoAskInfo* Items, size_t Capacity, size_t* Count);
 bool MdoAskAnswer(const char* ProjectId, const char* SessionId,
     uint64 Id, const char* Answer, xwork_error* Error);
+
+/* When a caller is bound to one execution, compare its agent run ID under
+ * the same lock as the answer. Zero is reserved for the session owner. */
+bool MdoAskAnswerForRun(const char* ProjectId, const char* SessionId,
+    uint64 RunId, uint64 Id, const char* Answer, xwork_error* Error);
 
 /* Observer runs under the manager lock; enqueue only, never reenter. */
 void MdoAskObserve(void (*Changed)(void*), void* Data);

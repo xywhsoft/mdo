@@ -209,6 +209,12 @@ bool MdoApiApprovalRoute(MdoApiContext* Context)
     const char* DecisionName;
     MdoApiDecisionAttempt Attempt;
     MdoApiDecisionStatus DecisionStatus;
+    /* Ordinary question answers and tool permission decisions are separate
+     * capabilities. Do not allow an agent to approve its own invocation,
+     * including via a reentrant SDK hook or an existing decision receipt. */
+    if (Context->ApplicationContext && mdoCallOrigin(Context->ApplicationContext) != MDO_ORIGIN_USER)
+        return MdoApiReplyError(Context, 403u, "approval_user_required",
+            "Only a user can decide a tool permission request", NULL);
     if ( !MdoApiApprovalId(Context, &RequestId) )
         return MdoApiReplyError(Context, 400u, "invalid_approval_id",
             "The approval ID must be a nonzero decimal integer", NULL);
@@ -250,6 +256,8 @@ bool MdoApiApprovalRoute(MdoApiContext* Context)
     bool Applied = DecisionStatus == MDO_API_DECISION_REPLAY ||
         MdoApprovalDecide(RequestId, Decision, AllowRun, &Error);
     MdoApiDecisionEnd(&Attempt, Applied);
+    if (Context->ApplicationResponse && Applied)
+        Context->ApplicationResponse->MayHaveCompleted = true;
     if ( !Applied )
         return MdoApiReplyError(Context,
             Error.eCode == XWORK_ERROR_POLICY ? 404u : 503u,

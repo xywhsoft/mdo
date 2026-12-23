@@ -134,6 +134,7 @@ static bool MdoApiAsksReadRoute(MdoApiContext* Context, bool TaskScope)
             MdoApiValueSetUInt(Item, "id", Source->Id) &&
             MdoApiValueSetUInt(Item, "run_id", Source->RunId) &&
             MdoApiValueSetInt(Item, "created_at", Source->CreatedAt) &&
+            MdoApiValueSetInt(Item, "expires_at", Source->ExpiresAt) &&
             MdoApiValueSetString(Item, "question", Source->Question);
         for ( OptionIndex = 0u; Ok &&
               OptionIndex < Source->OptionCount; ++OptionIndex )
@@ -229,8 +230,10 @@ static bool MdoApiAskApplyRoute(MdoApiContext* Context, bool TaskScope)
     if ( TaskScope && Terminal ) Error.eCode = XWORK_ERROR_POLICY;
     Applied = DecisionStatus == MDO_API_DECISION_REPLAY || (TaskScope ? (!Terminal && MdoScheduleExecutorAnswerTaskAsk(
         TaskId, Id, Answer, &Error)) :
-        MdoAskAnswer(ProjectId, SessionId, Id, Answer, &Error));
+        MdoAskAnswerForRun(ProjectId, SessionId, 0u, Id, Answer, &Error));
     MdoApiDecisionEnd(&Attempt, Applied);
+    if (Context->ApplicationResponse && Applied)
+        Context->ApplicationResponse->MayHaveCompleted = true;
     if ( !Applied )
         return MdoApiReplyError(Context,
             Error.eCode == XWORK_ERROR_POLICY ? 404u : 503u,
