@@ -1,3 +1,4 @@
+#include "../service/access.h"
 #include "../../include/mdo/local_models.h"
 #include "../../include/mdo/distribution.h"
 #include "../../include/mdo/downloads.h"
@@ -273,6 +274,7 @@ void MdoBootstrapUnit(void)
     MdoUpdateUnit();
     MdoScheduleExecutorUnit();
     MdoRunManagerUnit();
+    MdoServiceAccessUnit();
     MdoPowerManagerUnit();
     MdoAskManagerUnit();
     MdoApprovalManagerUnit();

@@ -707,6 +707,8 @@ bool MdoApiApplicationInvoke(const mdo_sdk_context_v1* Caller,cstr Method,cstr T
     return MdoApplicationError(Error,"sdk_service_missing","Product resource does not exist","dispatch",404,false);
 }
 
+#include "service_admin.inc.c"
+
 XS_RequestResult MdoApiRequest(XS_HttpReq* pRequest)
 {
     MdoApiContext Context;
@@ -725,6 +727,10 @@ XS_RequestResult MdoApiRequest(XS_HttpReq* pRequest)
         Context.UntrustedOrigin = true;
         (void)MdoApiReplyError(&Context, 403u, "local_origin_required",
             "Use the local application address and its own origin", NULL);
+        return XS_OK;
+    }
+    if (xrtStrEqual(Context.Target.Path, XRT_STR_LITERAL("/api/v1/connector/service"))) {
+        MdoApiServiceAdminRequest(&Context);
         return XS_OK;
     }
     for ( Index = 0u;

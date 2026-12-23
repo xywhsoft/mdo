@@ -1,0 +1,206 @@
+#include <stdio.h>
+#include <string.h>
+#include "access.h"
+#include "../../include/mdo/account.h"
+#include "../../include/mdo/projects.h"
+
+#define MDO_SERVICE_ACCESS_PATH "service/private/access.json"
+#define MDO_SERVICE_ACCESS_LIMIT (512u * 1024u)
+#define MDO_SERVICE_APP_LIMIT 64u
+#define MDO_SERVICE_KEY_LIMIT 512u
+
+typedef struct MdoServiceAccess {
+    xmutex* Lock;
+    xvalue* Config;
+    bool Moved;
+} MdoServiceAccess;
+
+static MdoServiceAccess g_MdoAccess;
+
+static xvalue* MdoAccessFind(const xvalue* Config, cstr Table, cstr Id)
+{
+    if (!MdoServiceHexId(Id, 32)) return NULL;
+    const xvalue* Rows = SdkGet(Config, Table);
+    for (size_t i = 0; i < xrtValueCount(Rows); ++i) {
+        xvalue* Row = xrtValueArrayGet(Rows, i);
+        cstr Name = SdkField(Row, "id");
+        if (Name && !strcmp(Id, Name)) return Row;
+    }
+    return NULL;
+}
+
+static const char* const MdoAccessScopes[] = {"read", "submit", "answer", "cancel", "files"};
+
+static uint32 MdoAccessMask(const xvalue* Scopes)
+{
+    uint32 Mask = 0;
+    if (xrtValueType(Scopes) != XVALUE_ARRAY) return 0;
+    for (size_t i = 0; i < xrtValueCount(Scopes); ++i) {
+        cstr Name = SdkText(xrtValueArrayGet(Scopes, i));
+        uint32 Bit = 0;
+        for (size_t j = 0; Name && j < sizeof(MdoAccessScopes)/sizeof(*MdoAccessScopes); ++j)
+            if (!strcmp(Name, MdoAccessScopes[j])) Bit = 1u << j;
+        if (!Bit || (Mask & Bit)) return 0;
+        Mask |= Bit;
+    }
+    return Mask;
+}
+
+static bool MdoAccessLocation(char Location[65])
+{
+    MdoHomeSnapshot State = {.Size = sizeof(State)};
+    return MdoHomeGetSnapshot(&State) && State.Path &&
+        MdoServiceDigest(State.Path, strlen(State.Path), Location);
+}
+
+static xvalue* MdoAccessDefault(void)
+{
+    char Location[65];
+    xvalue* Config = xrtValueObject();
+    if (Config && MdoAccessLocation(Location) &&
+        SdkPutUInt(Config, "schema", 1u) && SdkPutUInt(Config, "revision", 1u) &&
+        SdkPut(Config, "location", Location) && MdoServicePutBool(Config, "enabled", false) &&
+        SdkPut(Config, "address", "127.0.0.1") && SdkPutUInt(Config, "port", 5391u) &&
+        xrtValueObjectSetNew(Config, XRT_STR_LITERAL("applications"), xrtValueArray()) &&
+        xrtValueObjectSetNew(Config, XRT_STR_LITERAL("keys"), xrtValueArray())) return Config;
+    xrtValueRelease(Config);
+    return NULL;
+}
+
+static bool MdoAccessValid(const xvalue* Config)
+{
+    uint64 Revision = MdoServiceNumber(Config, "revision"), Port = MdoServiceNumber(Config, "port");
+    const xvalue* Apps = SdkGet(Config, "applications"), *Keys = SdkGet(Config, "keys");
+    bool Enabled;
+    cstr Address = SdkField(Config, "address");
+    if (!Config || MdoServiceNumber(Config, "schema") != 1u ||
+        !Revision || Revision >= UINT64_C(9007199254740991) ||
+        !xrtValueGetBool(SdkGet(Config, "enabled"), &Enabled) ||
+        !Address || strcmp(Address, "127.0.0.1") || !Port || Port > 65535u ||
+        !MdoServiceHexId(SdkField(Config, "location"), 64) ||
+        xrtValueType(Apps) != XVALUE_ARRAY || xrtValueCount(Apps) > MDO_SERVICE_APP_LIMIT ||
+        xrtValueType(Keys) != XVALUE_ARRAY || xrtValueCount(Keys) > MDO_SERVICE_KEY_LIMIT) return false;
+    for (size_t i = 0; i < xrtValueCount(Apps); ++i) {
+        const xvalue* App = xrtValueArrayGet(Apps, i);
+        uint64 Owner, Created;
+        if (MdoAccessFind(Config, "applications", SdkField(App, "id")) != App ||
+            !MdoServiceText(SdkField(App, "name"), 96u) ||
+            !SdkUInt(SdkGet(App, "owner"), &Owner) || !SdkUInt(SdkGet(App, "project_created"), &Created) ||
+            !xrtValueGetBool(SdkGet(App, "enabled"), &Enabled) ||
+            !MdoServiceNumber(App, "policy") || !MdoAccessMask(SdkGet(App, "scopes")) ||
+            !MdoServiceText(SdkField(App, "project_id"), MDO_PROJECT_ID_CAPACITY-1u) ||
+            !MdoServiceText(SdkField(App, "model_id"), MDO_SESSION_IDENTITY_CAPACITY-1u) ||
+            !MdoServiceText(SdkField(App, "agent_id"), MDO_SESSION_IDENTITY_CAPACITY-1u) ||
+            !MdoServiceNumber(App, "max_active") || MdoServiceNumber(App, "max_active") > 16u ||
+            !MdoServiceNumber(App, "max_pending") || MdoServiceNumber(App, "max_pending") > 1000u) return false;
+    }
+    for (size_t i = 0; i < xrtValueCount(Keys); ++i) {
+        const xvalue* Key = xrtValueArrayGet(Keys, i);
+        uint64 Expiry;
+        if (MdoAccessFind(Config, "keys", SdkField(Key, "id")) != Key ||
+            !MdoAccessFind(Config, "applications", SdkField(Key, "app_id")) ||
+            !MdoServiceText(SdkField(Key, "name"), 96u) ||
+            !MdoAccessMask(SdkGet(Key, "scopes")) ||
+            !xrtValueGetBool(SdkGet(Key, "revoked"), &Enabled) ||
+            !SdkUInt(SdkGet(Key, "expires_at"), &Expiry) ||
+            !MdoServiceHexId(SdkField(Key, "digest"), 64u)) return false;
+    }
+    return true;
+}
+
+bool MdoServiceAccessInit(void)
+{
+    if (g_MdoAccess.Lock) return g_MdoAccess.Config != NULL;
+    g_MdoAccess.Lock = xrtMutexCreate();
+    if (!g_MdoAccess.Lock) return false;
+    xvalue* Config = NULL;
+    char Location[65];
+    if (!MdoServiceRead(MDO_SERVICE_ACCESS_PATH, MDO_SERVICE_ACCESS_LIMIT, &Config)) return false;
+    if (!Config) Config = MdoAccessDefault();
+    if (!MdoAccessValid(Config) || !MdoAccessLocation(Location)) {
+        xrtValueRelease(Config);
+        return false;
+    }
+    g_MdoAccess.Moved = strcmp(Location, SdkField(Config, "location")) != 0;
+    g_MdoAccess.Config = Config;
+    return true;
+}
+
+void MdoServiceAccessUnit(void)
+{
+    xrtValueRelease(g_MdoAccess.Config);
+    if (g_MdoAccess.Lock) xrtMutexDestroy(g_MdoAccess.Lock);
+    memset(&g_MdoAccess, 0, sizeof(g_MdoAccess));
+}
+
+static bool MdoAccessKeyLive(const xvalue* Key)
+{
+    uint64 Expiry = MdoServiceNumber(Key, "expires_at");
+    return Key && !MdoServiceBool(Key, "revoked") && (!Expiry || (uint64)MdoUtcUs()/1000000u < Expiry);
+}
+
+static bool MdoAccessInvalidCredential(MdoOperationFailure* Failure)
+{
+    return MdoOperationFail(Failure, 401u, "invalid_key", "A valid service key is required");
+}
+
+static bool MdoAccessEqual(cstr Left, cstr Right)
+{
+    volatile unsigned char Difference = 0u;
+    for (size_t i = 0; i < 64u; ++i) Difference |= (unsigned char)(Left[i] ^ Right[i]);
+    return Difference == 0u;
+}
+
+static bool MdoAccessPrincipal(const xvalue* Key, uint64 Owner, MdoServicePrincipal* Out)
+{
+    const xvalue* App = MdoAccessFind(g_MdoAccess.Config, "applications", SdkField(Key, "app_id"));
+    if (g_MdoAccess.Moved || !App || !MdoServiceBool(App, "enabled") || !MdoAccessKeyLive(Key) ||
+        Owner != MdoServiceNumber(App, "owner")) return false;
+    Out->Owner = Owner;
+    Out->Scopes = MdoAccessMask(SdkGet(App, "scopes")) & MdoAccessMask(SdkGet(Key, "scopes"));
+    Out->Policy = MdoServiceNumber(App, "policy");
+    Out->ProjectCreated = MdoServiceNumber(App, "project_created");
+    Out->ActiveLimit = (uint32)MdoServiceNumber(App, "max_active");
+    Out->QueueLimit = (uint32)MdoServiceNumber(App, "max_pending");
+    snprintf(Out->Application, sizeof(Out->Application), "%s", SdkField(App, "id"));
+    snprintf(Out->Project, sizeof(Out->Project), "%s", SdkField(App, "project_id"));
+    snprintf(Out->Model, sizeof(Out->Model), "%s", SdkField(App, "model_id"));
+    snprintf(Out->Agent, sizeof(Out->Agent), "%s", SdkField(App, "agent_id"));
+    snprintf(Out->Key, sizeof(Out->Key), "%s", SdkField(Key, "id"));
+    return true;
+}
+
+bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Principal,
+    MdoOperationFailure* Failure)
+{
+    /* Bearer mdo_<public id>_<256-bit random secret>. Only a digest is persisted. */
+    char Id[33] = {0}, Digest[65];
+    memset(Principal, 0, sizeof(*Principal));
+    if (Authorization.Size != 108u || memcmp(Authorization.Data, "Bearer mdo_", 11u) ||
+        Authorization.Data[43] != '_' || memchr(Authorization.Data, 0, Authorization.Size) ||
+        !MdoServiceDigest(Authorization.Data+7, 101u, Digest)) return MdoAccessInvalidCredential(Failure);
+    memcpy(Id, Authorization.Data+11, 32u);
+    uint64 Owner = MdoAccountMemberIdentity();
+    if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return MdoServiceUnavailable(Failure);
+    xvalue* Key = MdoAccessFind(g_MdoAccess.Config, "keys", Id);
+    bool Ok = Key && MdoAccessEqual(SdkField(Key, "digest"), Digest) &&
+        MdoAccessPrincipal(Key, Owner, Principal);
+    if (Ok) (void)SdkPutUInt(Key, "last_used_at", (uint64)MdoUtcUs()/1000000u);
+    xrtMutexUnlock(g_MdoAccess.Lock);
+    xrtSecureZero(Digest, sizeof(Digest));
+    return Ok || MdoAccessInvalidCredential(Failure);
+}
+
+bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)
+{
+    uint64 Owner = MdoAccountMemberIdentity();
+    if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return false;
+    MdoServicePrincipal Now = {0};
+    bool Ok = MdoAccessPrincipal(MdoAccessFind(g_MdoAccess.Config, "keys", Principal->Key), Owner, &Now) &&
+        !strcmp(Principal->Application, Now.Application) && Principal->Owner == Now.Owner &&
+        Principal->Policy == Now.Policy && (Principal->Scopes & Now.Scopes & Scope) == Scope;
+    xrtMutexUnlock(g_MdoAccess.Lock);
+    return Ok;
+}
+
+#include "admin.inc.c"

@@ -161,6 +161,8 @@
     "src/transfers/commit.c",
     "src/transfers/send.c",
     "src/transfers/manager.c",
+    "src/service/store.c",
+    "src/service/access.c",
     "src/api/router.c",
     "src/bootstrap/service.c"
   ]

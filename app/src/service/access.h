@@ -1,0 +1,33 @@
+#ifndef MDO_SERVICE_ACCESS_H
+#define MDO_SERVICE_ACCESS_H
+
+#include "store.h"
+
+#define MDO_SERVICE_READ    1u
+#define MDO_SERVICE_SUBMIT  2u
+#define MDO_SERVICE_ANSWER  4u
+#define MDO_SERVICE_CANCEL  8u
+#define MDO_SERVICE_FILES   16u
+#define MDO_SERVICE_SCOPES  31u
+
+typedef struct MdoServicePrincipal {
+    char Application[33];
+    char Key[33];
+    uint64 Owner;
+    uint64 Policy;
+    uint32 Scopes;
+    char Project[MDO_PROJECT_ID_CAPACITY];
+    uint64 ProjectCreated;
+    char Model[MDO_SESSION_IDENTITY_CAPACITY];
+    char Agent[MDO_SESSION_IDENTITY_CAPACITY];
+    uint32 ActiveLimit, QueueLimit;
+} MdoServicePrincipal;
+
+bool MdoServiceAccessInit(void);
+void MdoServiceAccessUnit(void);
+bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure);
+bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Principal,
+    MdoOperationFailure* Failure);
+bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope);
+
+#endif
