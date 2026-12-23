@@ -75,6 +75,11 @@ def main() -> int:
     codec = sdk / 'lib/xwork/src/xwork_text.inc.h'
     codec.write_bytes((native / codec.name).read_bytes())
     names.add('lib/xwork/src/xwork_text.inc.h')
+    writer = sdk / 'lib/xwork/src/xwork_text_write.inc.h'
+    writer.write_bytes((native / writer.name).read_bytes())
+    names.add('lib/xwork/src/xwork_text_write.inc.h')
+    # Pinned XRT extlibs/xcp936 headers travel inside the SDK overlay.
+    names.update(('lib/xwork/src/xcp936.h', 'lib/xwork/src/xcp936_table.h'))
     header = (sdk / 'lib/xwork/xwork.h').read_text(encoding='utf-8')
     declarations = (native / 'xwork_process_output.inc.h').read_text(encoding='utf-8')
     if declarations not in header:

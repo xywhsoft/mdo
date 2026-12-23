@@ -56,8 +56,7 @@ static xwork_explore_status xwork__explore_grep_file(const xwork_explore_file *F
     xwork_buf Line={0};
     size_t LineNumber=0;
     xwork_explore_status Result=XWORK_EXPLORE_OK;
-    if (!xwork__text_fill(&R) || !xwork__codec_probe(&R.Codec,State->Encoding,R.Data,
-            R.Count,R.Count<Info.Size,State->ResultLogs))
+    if (!xwork__text_fill(&R) || !xwork__reader_codec(&R,State->Agent,State->Encoding,State->ResultLogs))
     {
         xrtClose(R.File);
         return XWORK_EXPLORE_IO;
@@ -125,6 +124,7 @@ static xwork_explore_status xwork__explore_grep_file(const xwork_explore_file *F
         State->bScanLimited=true;
         Result=XWORK_EXPLORE_LIMIT;
     }
+    if (!Binary && Result==XWORK_EXPLORE_OK) xwork__codec_cache(&R,true);
     xwork__buf_unit(&Line);
     if (!xrtClose(R.File) && Result==XWORK_EXPLORE_OK) Result=XWORK_EXPLORE_IO;
     return Result;

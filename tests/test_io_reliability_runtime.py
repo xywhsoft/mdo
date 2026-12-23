@@ -166,15 +166,36 @@ def main():
         ('grep', {'path':'spill.txt','pattern':'HIT','max_results':300}, 'next_result_offset=300'),
         ('exec', {'argv':[sys.executable,'child.py']}, 'utf-16le'),
     ])
-    if os.name=='nt':
+    cases.extend([
+        ('read', {'path':'gbk.txt','encoding':'cp936','max_lines':1}, 'offset=6,'),
+        ('read', {'path':'gbk.txt','encoding':'gbk','offset':6}, '2: GbkNext'),
+        ('grep', {'path':'gbk.txt','pattern':'GbkNext','encoding':'gbk'}, 'gbk.txt:2:'),
+        ('read', {'path':'gbk.txt'}, 'code_page=936'),
+        ('read', {'path':'late.txt','offset':12288}, 'code_page=936'),
+        ('grep', {'path':'late.txt','pattern':'你好'}, 'late.txt:2:'),
+        ('read', {'path':'unmarked.txt'}, 'verify encoding=utf-16le'),
+        ('read', {'path':'unmarked.txt','encoding':'utf-16le'}, 'encoding: utf-16le'),
+        ('grep', {'path':'unmarked.txt','pattern':'中文测试'}, 'unmarked.txt:1:'),
+        ('read', {'path':'utf16.txt','encoding':'utf-16be'}, 'BOM mismatch',False),
+        ('read', {'path':'ambiguous.txt','encoding':'gbk'}, 'encoding: gbk'),
+        ('read', {'path':'ambiguous.txt'}, 'encoding: gbk'),
+        ('write', {'path':'ambiguous.txt','content':'ok'}, 'wrote'),
+        ('read', {'path':'ambiguous.txt'}, '1: ok'),
+        ('write', {'path':'loss.txt','content':'😀','mode':'append','encoding':'gbk'}, 'without loss',False),
+        ('edit', {'path':'loss.txt','encoding':'gbk','edits':[{'old_text':'你','new_text':'😀'}]},'without loss',False),
+        ('write', {'path':'bom.txt','content':'oops','encoding':'gbk'},'BOM',False),
+    ])
+    formats = [('utf-16le',b'\xff\xfe'),('utf-16be',b'\xfe\xff'),('utf-32le',b'\xff\xfe\0\0'),
+               ('utf-32be',b'\0\0\xfe\xff'),('utf-8',b'\xef\xbb\xbf'),('gbk',b''),('utf-16le',b'')]
+    for k,(codec,bom) in enumerate(formats):
+        kwargs = {'path':f'encoded{k}.txt'}
+        if not bom:
+            kwargs['encoding']=codec
         cases.extend([
-            ('read', {'path':'gbk.txt','encoding':'cp936','max_lines':1}, 'offset=6,'),
-            ('read', {'path':'gbk.txt','encoding':'gbk','offset':6}, '2: GbkNext'),
-            ('grep', {'path':'gbk.txt','pattern':'GbkNext','encoding':'gbk'}, 'gbk.txt:2:'),
+            ('edit',dict(kwargs,edits=[{'old_text':'你好\n第二行','new_text':'新\r内容'}]),'applied 1'),
+            ('write',dict(kwargs,mode='append',content='\n尾'), 'wrote'),
+            ('write',dict(kwargs,path=f'over{k}.txt',content='新\r\n内容'), 'wrote'),
         ])
-        import ctypes
-        if ctypes.windll.kernel32.GetACP()==936:
-            cases.append(('read', {'path':'gbk.txt'}, 'encoding: ansi'))
     base_fixture = (ROOT/'tests/fixtures/process-output-runtime.c').read_text(encoding='utf8')
     body = base_fixture[:base_fixture.index('    bool Compact=false')]
     for index, case in enumerate(cases):
@@ -194,6 +215,14 @@ def main():
         (work/'utf32.txt').write_bytes(b'\x00\x00\xfe\xff'+'ok\rtail'.encode('utf-32be'))
         (work/'wide.txt').write_bytes('no-bom\r\n'.encode('utf-16le'))
         (work/'gbk.txt').write_bytes('你好\r\nGbkNext'.encode('gbk'))
+        (work/'late.txt').write_bytes(b'x'*12287+b'\n'+'你好'.encode('gbk'))
+        (work/'loss.txt').write_bytes('你好'.encode('gbk'))
+        (work/'bom.txt').write_bytes('中文'.encode('utf-16'))
+        (work/'unmarked.txt').write_bytes('中文测试'.encode('utf-16le'))
+        (work/'ambiguous.txt').write_bytes(b'\xc3\xa9')
+        for k,(codec,bom) in enumerate(formats):
+            for prefix in ('encoded','over'):
+                (work/f'{prefix}{k}.txt').write_bytes(bom+'你好\r\n第二行'.encode(codec))
         (work/'garbage.txt').write_bytes(b'abcd\0efghijk123')
         (work/'large.txt').write_bytes(b'1234567\n'*262144+b'ACTUAL_TARGET\n')
         (work/'long-line.txt').write_bytes(b'Z'*2100000+b'\nACTUAL_TARGET\n')
@@ -218,6 +247,11 @@ def main():
         assert (work/'crlf.txt').read_bytes()==nl.join([b'foo',b'bar',b'Y',b''])
         assert (work/'mixed.txt').read_bytes()==nl.join([b'm',b'n',b'o',b'p',b'end',b''])
         assert (work/'lf.txt').read_bytes()==nl.join([b'foo',b'bar',b''])
+        assert (work/'loss.txt').read_bytes()=='你好'.encode('gbk')
+        assert (work/'bom.txt').read_bytes()=='中文'.encode('utf-16')
+        for k,(codec,bom) in enumerate(formats):
+            for prefix,parts in [('encoded',['新','内容','尾']),('over',['新','内容'])]:
+                assert (work/f'{prefix}{k}.txt').read_bytes()==bom+os.linesep.join(parts).encode(codec), (prefix,k)
         print('IO reliability PASS', len(cases)+4, 'checks, byte-exact native line endings')
         verify_line_endings(args.host.resolve(),base,site,work,env,base_fixture)
 
