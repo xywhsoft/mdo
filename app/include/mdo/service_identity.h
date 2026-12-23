@@ -12,4 +12,11 @@ static inline bool MdoServiceReservedSession(const char* Id)
         !memcmp(Id, MDO_SERVICE_SESSION_PREFIX, sizeof(MDO_SERVICE_SESSION_PREFIX)-1u);
 }
 
+#define MDO_SERVICE_RUN_PREFIX "5e7a1ce1"
+static inline bool MdoServiceReservedRun(const char* Id)
+{
+    return Id && strlen(Id) == 32u &&
+        !memcmp(Id, MDO_SERVICE_RUN_PREFIX, sizeof(MDO_SERVICE_RUN_PREFIX)-1u);
+}
+
 #endif

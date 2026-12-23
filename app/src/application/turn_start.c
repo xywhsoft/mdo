@@ -1,11 +1,14 @@
 #include <string.h>
 
 #include "turn_start.h"
+#include "../../include/mdo/service_identity.h"
 #include "../../include/mdo/attachments.h"
 
 static bool MdoTurnStartFailure(MdoOperationFailure* Failure,
     const xwork_error* Error, xerrkind Cause)
 {
+    if (Error->eCode == XWORK_ERROR_POLICY && !strcmp(Error->sMessage,"service_dispatch_denied"))
+        return MdoOperationFail(Failure, 403u, "service_dispatch_denied", "Service access must be reviewed");
     if (MdoOperationAgentError(Error, Failure)) return false;
     if (Cause == XERR_NOT_FOUND)
         return MdoOperationFail(Failure, 404u, "session_not_found",
@@ -76,7 +79,7 @@ static bool MdoTurnClaimAndStart(const MdoAcceptedTurn* Turn,
 {
     MdoRunStartOptions Options;
     MdoRunStartOptionsInit(&Options);
-    Options.Origin = Turn->Origin;
+    Options.Origin = MdoServiceReservedRun(Turn->QueueItemId) ? MDO_ORIGIN_SERVICE : Turn->Origin;
     Options.ProjectId = Turn->ProjectId;
     Options.SessionId = Turn->SessionId;
     Options.Prompt = Turn->Prompt;

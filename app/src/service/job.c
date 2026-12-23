@@ -1,0 +1,97 @@
+#include <stdio.h>
+#include "sessions.h"
+#include "job.h"
+
+static bool MdoServiceJobPath(cstr Id, bool Result, char Path[128])
+{
+    if (!MdoServiceReservedRun(Id) || !MdoServiceHexId(Id,32u)) return false;
+    snprintf(Path,128,"service/jobs/%s/%s.json",Id,Result ? "result" : "request");
+    return true;
+}
+
+bool MdoServiceJobRead(cstr Id, bool Result, xvalue** Record)
+{
+    char Path[128];
+    *Record = NULL;
+    return MdoServiceJobPath(Id,Result,Path) && MdoServiceRead(Path,Result ? 128u*1024u : 8192u,Record);
+}
+
+bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record)
+{
+    char Path[128];
+    return MdoServiceJobPath(Id,Result,Path) && MdoServiceWrite(Path,Result ? 128u*1024u : 8192u,Record);
+}
+
+/* Run after native selection, without either the queue or run-manager mutex.
+ * A copied queue file, stale application policy or amended prompt cannot
+ * acquire local-user credentials by being picked up by the native worker. */
+bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
+{
+    xvalue* Record = NULL;
+    MdoServicePrincipal P = {0};
+    MdoOperationFailure Failure = {0};
+    MdoServiceTransaction T = {0};
+    MdoSessionInfo Info;
+    char Hash[65];
+    bool Ok = MdoServiceJobRead(O->QueueItemId,false,&Record) && Record &&
+        MdoServiceReauthorize(SdkField(Record,"app_id"), SdkField(Record,"key_id"),
+            MdoServiceNumber(Record,"policy"), &P) &&
+        MdoServiceReservedSession(O->SessionId) && !strcmp(P.Project,O->ProjectId) &&
+        SdkField(Record,"session_id") && !strcmp(O->SessionId,SdkField(Record,"session_id")) &&
+        O->Prompt && MdoServiceDigest(O->Prompt,strlen(O->Prompt),Hash) &&
+        SdkField(Record,"hash") && !strcmp(Hash,SdkField(Record,"hash")) &&
+        !O->AttachmentCount && !O->MemberRoute && !O->ProfileModelId &&
+        MdoServiceBegin(&T,&P,MDO_SERVICE_SUBMIT,false,false,&Failure) &&
+        MdoServiceFindSession(&T,O->SessionId,&Info,&Failure) &&
+        Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && !strcmp(Info.AgentId,P.Agent);
+    if (Ok) {
+        memcpy(Work->Id,O->QueueItemId,sizeof(Work->Id));
+        memcpy(Work->Application,P.Application,sizeof(Work->Application));
+        Work->ActiveLimit=P.ActiveLimit;
+    }
+    MdoServiceEnd(&T);
+    xrtValueRelease(Record);
+    return Ok;
+}
+
+static xvalue* MdoServiceOutput(cstr Id, cstr Text)
+{
+    size_t Size = Text ? strlen(Text) : 0u;
+    size_t Preview = Size > 16384u ? 16384u : Size;
+    if (Size > Preview) {
+        char Path[128];
+        snprintf(Path, sizeof(Path), "service/jobs/%s/output.txt", Id);
+        if (!MdoHomeAtomicWrite(Path,Text,Size,false)) return NULL;
+        while (Preview && ((unsigned char)Text[Preview] & 0xc0u) == 0x80u) --Preview;
+    }
+    xvalue* Output=xrtValueObject();
+    if (Output && SdkPutUInt(Output,"bytes",Size) &&
+        MdoServicePutBool(Output,"truncated",Preview < Size) &&
+        xrtValueObjectSetNew(Output,XRT_STR_LITERAL("text"),xrtValueString(xrtStrViewN(Text ? Text : "", Preview))) &&
+        (Preview==Size || SdkPut(Output,"artifact_id",Id))) return Output;
+    xrtValueRelease(Output);
+    return NULL;
+}
+
+bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
+    const xwork_run_result* Result)
+{
+    cstr Status = State == XWORK_RUN_SUCCEEDED ? "succeeded" :
+        State == XWORK_RUN_CANCELLED ? "cancelled" : "failed";
+    xvalue* Record=xrtValueObject(), *Usage=xrtValueObject();
+    bool Ok = Usage && Record && SdkPut(Record,"status",Status) &&
+        MdoServicePutBool(Record,"terminal",true) && SdkPutUInt(Record,"ended_at",(uint64)MdoUtcUs()) &&
+        SdkPutUInt(Usage,"model_calls",Result->uModelCalls) &&
+        SdkPutUInt(Usage,"tool_calls",Result->uToolCalls) &&
+        SdkPutUInt(Usage,"input_tokens",Work->InputTokens) &&
+        SdkPutUInt(Usage,"output_tokens",Work->OutputTokens) &&
+        xrtValueObjectSet(Record,XRT_STR_LITERAL("usage"),Usage);
+    if (Ok && State==XWORK_RUN_SUCCEEDED) {
+        xvalue* Output=MdoServiceOutput(Work->Id,Result->sFinalText);
+        Ok=Output && xrtValueObjectSetNew(Record,XRT_STR_LITERAL("output"),Output);
+    }
+    Ok = Ok && MdoServiceJobWrite(Work->Id,true,Record);
+    xrtValueRelease(Record);
+    xrtValueRelease(Usage);
+    return Ok;
+}

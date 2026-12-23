@@ -1,0 +1,19 @@
+#ifndef MDO_SERVICE_JOB_H
+#define MDO_SERVICE_JOB_H
+
+#include "../../include/mdo/service_identity.h"
+#include "../../include/mdo/runs.h"
+
+typedef struct MdoServiceWork {
+    char Id[33];
+    char Application[33];
+    uint32 ActiveLimit;
+    uint64 InputTokens, OutputTokens;
+} MdoServiceWork;
+
+bool MdoServiceJobRead(cstr Id, bool Result, xvalue** Record);
+bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record);
+bool MdoServiceWorkCheck(const MdoRunStartOptions* Options, MdoServiceWork* Work);
+bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,
+    const xwork_run_result* Result);
+#endif

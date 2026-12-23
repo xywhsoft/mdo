@@ -28,6 +28,7 @@ void MdoServiceAccessUnit(void);
 bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Principal,
     MdoOperationFailure* Failure);
+bool MdoServiceReauthorize(cstr Application, cstr Key, uint64 Policy, MdoServicePrincipal* P);
 bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope);
 
 bool MdoServiceIdentity(const MdoServicePrincipal* P, xvalue** Result, MdoOperationFailure* Failure);

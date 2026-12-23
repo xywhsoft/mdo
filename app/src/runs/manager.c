@@ -8,6 +8,7 @@
 #include "../../include/mdo/application.h"
 #include "../../include/mdo/goals.h"
 #include "../../include/mdo/home.h"
+#include "../service/job.h"
 #include "turn_policy.inc.c"
 #define MDO_RUN_POLL_DEFAULT 50u
 #define MDO_RUN_POLL_MIN 25u
@@ -19,6 +20,7 @@
 #define MDO_RUN_TIMEOUT_MAX (24u * 60u * 60u * 1000u)
 
 typedef struct MdoRunEntry {
+    MdoServiceWork Service;
     MdoRunInfo Info;
     MdoSession* Session;
     MdoAgentRun* Run;
@@ -32,6 +34,7 @@ typedef struct MdoRunEntry {
 } MdoRunEntry;
 
 typedef struct MdoRunCleanup {
+    MdoServiceWork Service;
     MdoSession* Session;
     MdoAgentRun* Run;
     MdoApplicationRunRoute* Route;
@@ -469,7 +472,6 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             if(!MdoApplicationRunRouteFinish(Items[i].Route,Items[i].Status,&Items[i].Result,&Items[i].Error,true)){
                 Items[i].Failed=true;Items[i].State=XWORK_RUN_FAILED;
             }
-            xworkRunResultUnit(&Items[i].Result);
         }
         bool RecoveryRequired = false;
         bool RecoveryKnown = Items[i].State == XWORK_RUN_SUCCEEDED;
@@ -506,6 +508,9 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
                 Items[i].State == XWORK_RUN_CANCELLED ? MDO_SESSION_OUTCOME_CANCELLED : MDO_SESSION_OUTCOME_FAILED;
             (void)MdoSessionRecordActivity(SessionInfo.ProjectId, SessionInfo.Id, false, Outcome);
         }
+        if (!RequestCancel && Items[i].Service.Id[0] && !(Items[i].AllowTimer && RecoveryRequired) &&
+            !MdoServiceWorkFinish(&Items[i].Service,Items[i].State,&Items[i].Result)) xrtClearError();
+        if (Items[i].Route || Items[i].Service.Id[0]) xworkRunResultUnit(&Items[i].Result);
         MdoSessionRelease(Items[i].Session);
         MdoApplicationRunRouteRelease(Items[i].Route);
         xrtCancelDestroy(Items[i].Cancel);
@@ -655,7 +660,10 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Cleanup[CleanupCount].AllowTimer = AgentInfo.RejectedWithoutDelivery && !Entry->Info.GoalContinuation;
         Cleanup[CleanupCount].Turn = Entry->Info.Turn;
         Cleanup[CleanupCount].Error = WaitError;
-        if(Entry->Route){Cleanup[CleanupCount].Result=Result;Cleanup[CleanupCount].Status=WaitResult;}
+        Cleanup[CleanupCount].Service = Entry->Service;
+        Cleanup[CleanupCount].Service.InputTokens = AgentInfo.InputTokens;
+        Cleanup[CleanupCount].Service.OutputTokens = AgentInfo.OutputTokens;
+        if(Entry->Route || Entry->Service.Id[0]){Cleanup[CleanupCount].Result=Result;Cleanup[CleanupCount].Status=WaitResult;}
         else xworkRunResultUnit(&Result);
         Cleanup[CleanupCount].Run = Entry->Run;
         Cleanup[CleanupCount].Route = Entry->Route;
@@ -922,6 +930,12 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             "interactive run manager is not initialized");
         return false;
     }
+    MdoServiceWork Service = {0};
+    if (MdoServiceReservedRun(Options->QueueItemId) &&
+        !MdoServiceWorkCheck(Options, &Service)) {
+        MdoRunsError(Error, XWORK_ERROR_POLICY, "service_dispatch_denied");
+        return false;
+    }
     Cancel = xrtCancelCreate();
     if ( Cancel == NULL ) {
         MdoRunsError(Error, XWORK_ERROR_OUT_OF_MEMORY,
@@ -958,6 +972,17 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
             "application update required before starting work");
         goto unlock_reserve;
     }
+    if (Service.Id[0]) {
+        size_t Active = 0u;
+        for (size_t j=0; j<g_MdoRuns.Count; ++j) {
+            MdoRunEntry* Other = &g_MdoRuns.Entries[j];
+            if (!Other->Info.Terminal && !strcmp(Other->Service.Application,Service.Application)) ++Active;
+        }
+        if (Active >= Service.ActiveLimit) {
+            MdoRunsError(Error, XWORK_ERROR_LIMIT, "service run active limit was reached");
+            goto unlock_reserve;
+        }
+    }
     if ( g_MdoRuns.ActiveCount + g_MdoRuns.StartingCount >=
             g_MdoRuns.Options.MaxActive ) {
         MdoRunsError(Error, XWORK_ERROR_LIMIT,
@@ -977,6 +1002,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     Entry = &g_MdoRuns.Entries[g_MdoRuns.Count++];
     memset(Entry, 0, sizeof(*Entry));
     Entry->Info = Reserved;
+    Entry->Service = Service;
     Entry->Cancel = Cancel;
     Entry->Starting = true;
     StartCancel = xrtCancelRef(Cancel);
@@ -1083,7 +1109,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         RunOptions.Turn = &Reserved.Turn;
         RunOptions.SaveTurn = MdoTurnSave;
         RunOptions.DeferRejected = !Options->TimeoutMilliseconds && !RuntimeOptions.OnModelComplete &&
-            !Reserved.GoalContinuation && (Options->Origin == MDO_ORIGIN_USER || Options->TimerRecovery);
+            !Reserved.GoalContinuation && (Options->Origin == MDO_ORIGIN_USER || Options->Origin == MDO_ORIGIN_SERVICE || Options->TimerRecovery);
         RunOptions.RetryFromTimer = Options->TimerRecovery;
     }
     Run = MdoAgentRunCreate(Agent, &RunOptions, Error);
@@ -1133,7 +1159,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         MdoRunsError(Error, XWORK_ERROR_IO, "cannot persist the conversation turn checkpoint");
         goto publish;
     }
-    if (!Member && (Options->Origin == MDO_ORIGIN_USER || Options->Resume || Options->GoalContinuation)) {
+    if (!Member && (Options->Origin == MDO_ORIGIN_USER || Options->Origin == MDO_ORIGIN_SERVICE || Options->Resume || Options->GoalContinuation)) {
         /* Record ownership before the worker can persist or execute input.
          * The reservation serializes this write with an explicit Stop. */
         xrtMutexLock(g_MdoRuns.Lock);

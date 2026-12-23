@@ -10,7 +10,7 @@ typedef struct xvalue xvalue;
 typedef struct mdo_sdk_context_v1 mdo_sdk_context_v1;
 typedef enum mdo_call_origin {
     MDO_ORIGIN_UNKNOWN = 0, MDO_ORIGIN_USER = 1,
-    MDO_ORIGIN_AGENT = 2, MDO_ORIGIN_EXTENSION = 3
+    MDO_ORIGIN_AGENT = 2, MDO_ORIGIN_EXTENSION = 3, MDO_ORIGIN_SERVICE = 4
 } mdo_call_origin;
 typedef enum mdo_value_kind {
     MDO_VALUE_NULL, MDO_VALUE_BOOL, MDO_VALUE_INT, MDO_VALUE_UINT,

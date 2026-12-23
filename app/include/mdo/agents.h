@@ -139,6 +139,7 @@ typedef struct MdoAgentRunInfo {
     uint32 TurnTokenLimit;
     char TurnRepeat[65];
     bool RejectedWithoutDelivery;
+    uint64 InputTokens, OutputTokens; /* provider-reported usage for this runtime */
 } MdoAgentRunInfo;
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options);

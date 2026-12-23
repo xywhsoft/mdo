@@ -139,6 +139,7 @@ typedef struct MdoAgentModelProgress MdoAgentModelProgress;
 typedef struct MdoAgentOwner {
     xatomic32 Refs;
     xatomic32 StorageWait;
+    uint64 InputTokens, OutputTokens;
     const char* ModelWait; /* Root call only, guarded by InstanceLock. */
     uint32 DelegateWaits;
     uint64 RootRecoveryAt; /* Only the root worker probes its pending summary or verification. */
@@ -758,6 +759,10 @@ static void MdoTokenSettle(void* Data, const xllm_response* Response, const xllm
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn = &Owner->Turn;
     Turn->Tokens = MdoTokenSum(Turn->Tokens - Reserved, Used);
+    if (Response) {
+        Owner->InputTokens = MdoTokenSum(Owner->InputTokens, Response->tUsage.uInputTokens);
+        Owner->OutputTokens = MdoTokenSum(Owner->OutputTokens, Response->tUsage.uOutputTokens);
+    }
     if (Estimated) Turn->EstimatedTokens = MdoTokenSum(Turn->EstimatedTokens, Estimated);
     /* The conservative preflight checkpoint remains valid on failure.
      * Never turn a successful paid reply into another model request. */
@@ -3065,6 +3070,8 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     if (!xworkRunGetInfo(Run->Run, &Info->Run)) return false;
     Info->StorageWait = (MdoAgentStorageWait)xrtAtomic32Load(&Owner->StorageWait, XMEMORY_ACQUIRE);
     xrtMutexLock(Owner->InstanceLock);
+    Info->InputTokens = Owner->InputTokens;
+    Info->OutputTokens = Owner->OutputTokens;
     Info->TurnCalls = Owner->TaskCalls;
     Info->TurnRetries = Owner->Turn.Retries;
     Info->TurnTokens = Owner->Turn.Tokens;
