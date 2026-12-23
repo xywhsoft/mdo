@@ -56,9 +56,18 @@ void ServiceInit(XS_HostInfo* host) {
     if(client) {
         xworkToolOutputInit(&output);
         xwork_result data=xworkMcpClientCallTool(client,"echo","{}",NULL,XLLM_DEADLINE_NEVER,&output,&error);
-        printf("structured_only=%d\n",data==XWORK_RESULT_OK&&output.bSuccess&&
-            strstr(output.sContent,"structured_content")&&strstr(output.sContent,"truncated at 128 KiB")&&
-            strlen(output.sContent)<132000);
+        /* The client must preserve the complete bounded frame. Only the Agent
+         * decides whether to show a preview and publish a result file. */
+        const char* tag="structured_content: ";
+        const char* start=output.sContent?strstr(output.sContent,tag):NULL;
+        xvalue* object=start?xrtJsonParse(xrtStrView(start+strlen(tag))):NULL;
+        xstrview detail={0};
+        bool intact=object && xrtValueGetString(xrtValueObjectGet(object,xrtStrView("detail")),&detail)
+                    && detail.Size==47000u*3u;
+        for(size_t i=0;intact && i<detail.Size;i+=3)
+            intact=!memcmp(detail.Data+i,"\xe5\xa4\x9a",3);
+        printf("structured_only=%d\n",data==XWORK_RESULT_OK&&output.bSuccess&&intact);
+        xrtValueRelease(object);
         xworkToolOutputUnit(&output);xworkMcpClientDestroy(client);
     }
     client=Open("normal");if(!client)goto done;
