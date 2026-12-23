@@ -22,6 +22,47 @@ function button(key, action) {
   if (action) el.onclick = action;
   return el;
 }
+function operatorPanel(app, api, state, current, open) {
+  const list = node("div");
+  list.className = "service-operator";
+  const panel = node("details", node("summary", tr("operator")), list);
+  const alive = () => panel.isConnected && current();
+  const send = (action, fields) => api.post(admin, { revision: state.revision, app_id: app.id, action, ...fields });
+  async function refresh(action, run_id) {
+    if (!alive() || list.inert) return;
+    list.inert = true;
+    try {
+      if (action) await send(action, { run_id, confirm: true });
+      if (!alive()) return;
+      const { data } = await send("pending");
+      if (!alive()) return;
+      list.replaceChildren(button("refresh", () => refresh()));
+      if (!data.items.length) list.append(node("small", tr("idle")));
+      for (const job of data.items) {
+        const controls = row();
+        const confirm = action => controls.replaceChildren(
+          button("confirm", () => refresh(action, job.run_id)), button("abort", reset));
+        function reset() {
+          controls.replaceChildren();
+          if (job.suspended && app.enabled && state.listening)
+            controls.append(button("resumeJob", () => confirm("resume_job")));
+          controls.append(button("stopJob", () => confirm("stop_job")));
+        }
+        reset();
+        list.append(row(node("div", node("strong", job.status), node("small", job.run_id),
+          node("small", job.reason || "")), controls));
+      }
+    } catch {
+      if (alive()) list.replaceChildren(node("small", tr("error")), button("refresh", () => refresh()));
+    } finally {
+      if (alive()) list.inert = false;
+    }
+  }
+  panel.ontoggle = () => { if (panel.open) refresh(); };
+  panel.open = open;
+  return panel;
+}
+
 function auditPanel(app, api, revision, current) {
   const panel = node("details", node("summary", tr("audit")));
   const log = node("div");
@@ -150,6 +191,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     try {
       const reply = action ? await api.post(admin, { revision: state.revision, action, ...fields }) : await api.get(admin);
       if (version !== ticket || isRemoteTarget()) return;
+      const review = action === "configure" && fields.enabled && !state.enabled;
       const { secret, ...view } = reply.data;
       state = view;
       if (secret) {
@@ -163,7 +205,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
         notice.append(node("article", node("strong", tr("secret")), code, row(copy, close)));
         copy.focus();
       }
-      render();
+      render(review);
     } catch (error) {
       if (version === ticket) notice.append(node("p", error.code === "listen_failed" ? tr("failure") : tr("error")));
     } finally {
@@ -199,7 +241,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     if (key.last_used_at) name.append(node("small", tr("last") + " " + new Date(key.last_used_at * 1000).toLocaleString()));
     return row(name, actions);
   }
-  function render() {
+  function render(review = false) {
     const s = state;
     const status = node("strong", tr(s.moved ? "moved" : s.error ? "failure" : s.listening ? "online" : "offline"));
     status.classList.toggle("service-online", s.listening);
@@ -217,6 +259,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     const url = (s.https ? "https://" : "http://") + host + ":" + s.port + "/service/v1";
     content.replaceChildren(node("article", row(status, node("code", url)),
       node("small", tr("requests") + " " + s.requests + " · " + tr("connections") + " " + s.connections),
+      node("small", tr("switchHint")),
       editor("", "configure", form => {
         field(form, "enabled", "enabled", s.enabled, "checkbox");
         field(form, "port", "port", s.port, "number", 65535);
@@ -230,6 +273,29 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
         net.append(node("small", tr("tlsHint")));
         form.append(net);
       }, load)));
+    if (s.applications.length) {
+      const ticket = version;
+      const actions = row();
+      function reset() {
+        actions.replaceChildren(button("stopAll", () => actions.replaceChildren(
+          node("small", tr("stopAllWarning")), button("confirm", stop), button("abort", reset))));
+      }
+      async function stop() {
+        if (ticket !== version || isRemoteTarget() || actions.inert) return;
+        actions.inert = true;
+        try {
+          const { data } = await api.post(admin, { revision: s.revision, action: "stop_all", confirm: true });
+          if (ticket !== version || !actions.isConnected || isRemoteTarget()) return;
+          notice.replaceChildren(node("p", tr("stopCount") + " " + data.changed + " · " + tr("failedApps") + " " + data.failed_apps));
+          render(true);
+        } catch {
+          actions.inert = false;
+          actions.replaceChildren(node("small", tr("error")), button("abort", reset));
+        }
+      }
+      reset();
+      content.firstElementChild.append(actions);
+    }
     for (const app of s.applications) {
       const toggle = button(app.enabled ? "disable" : "enable", () => load("update_app", { app_id: app.id, enabled: !app.enabled }));
       const card = node("article", row(node("strong", app.name), toggle),
@@ -237,6 +303,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       const ticket = version;
       card.append(sharingPanel(app, { node, row, tr, button, api, loadSessions, sessionsStore, revision: s.revision,
         current: () => ticket === version && active && !isRemoteTarget() }));
+      card.append(operatorPanel(app, api, s, () => ticket === version && active && !isRemoteTarget(), review));
       card.append(auditPanel(app, api, s.revision, () => ticket === version && active && !isRemoteTarget()));
       for (const key of s.keys) if (key.app_id === app.id) card.append(credential(key));
       if (app.enabled) card.append(editor("issue", "issue_key", form => {

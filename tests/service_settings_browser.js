@@ -44,6 +44,10 @@ addEventListener("load", async () => {
     config.elements.enabled.checked = true;
     config.requestSubmit();
     await wait("enable", () => find(".service-online"));
+    await wait("review", () => find(".service-operator small"));
+    action("stopAll").click();
+    action("confirm").click();
+    await wait("stop report", () => find("[role=status] p") && !action("confirm") && action("stopAll"));
     step = "layout";
     find(".service-sharing").parentElement.open = true;
     await wait("share editor", () => action("share")?.elements.session_id.options.length > 1);
