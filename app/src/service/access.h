@@ -30,4 +30,7 @@ bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Princip
     MdoOperationFailure* Failure);
 bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope);
 
+bool MdoServiceIdentity(const MdoServicePrincipal* P, xvalue** Result, MdoOperationFailure* Failure);
+bool MdoServiceProject(const MdoServicePrincipal* P, MdoOperationFailure* Failure);
+
 #endif

@@ -52,6 +52,10 @@ def check(host):
         assert info["app_id"] == app["id"] and info["key_id"] == kid
         assert set(info["scopes"]) == set(app["scopes"])
         assert "secret" not in info and "digest" not in info
+        for table, field in [('projects', 'project_id'), ('agents', 'agent_id'), ('models', 'model_id')]:
+            catalog = http(port, key, '/service/v1/' + table)
+            assert catalog['items'] == [{'id': app[field]}]
+            http(port, key, '/service/v1/' + table + '?all=true', 422)
         http(port, expected=401)
         http(port, key[:-1] + ("f" if key[-1] != "f" else "e"), expected=401)
         http(port, key, "/service/v1/me?key=forbidden", 400)

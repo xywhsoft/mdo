@@ -212,28 +212,20 @@ bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)
 
 #include "admin.inc.c"
 
-bool MdoServiceDispatch(MdoServiceRequest* Request, uint16* Status, xvalue** Result,
-    MdoOperationFailure* Failure)
+bool MdoServiceIdentity(const MdoServicePrincipal* P, xvalue** Result, MdoOperationFailure* Failure)
 {
-    (void)Status;
-    const MdoServicePrincipal* P = &Request->Caller;
-    if (Request->Head->MethodCode == XHTTP_METHOD_GET &&
-        xrtStrEqual(Request->Target.Path, XRT_STR_LITERAL("/service/v1/me"))) {
-        if (Request->Target.Query.Size) return MdoServiceInvalid(Failure, "Unexpected query");
-        xvalue* Data = xrtValueObject();
-        xvalue* Scopes = xrtValueArray();
-        bool Ok = Data && Scopes;
-        for (size_t i = 0; Ok && i < sizeof(MdoAccessScopes)/sizeof(*MdoAccessScopes); ++i)
-            if (P->Scopes & (1u << i)) Ok = xrtValueArrayAppendNew(Scopes, SdkString(MdoAccessScopes[i]));
-        Ok = Ok && SdkPut(Data, "app_id", P->Application) && SdkPut(Data, "key_id", P->Key) &&
-            SdkPut(Data, "version", "v1") && SdkPut(Data, "project_id", P->Project) &&
-            SdkPut(Data, "model_id", P->Model) && SdkPut(Data, "agent_id", P->Agent) &&
-            SdkPutUInt(Data, "max_active", P->ActiveLimit) && SdkPutUInt(Data, "max_pending", P->QueueLimit) &&
-            xrtValueObjectSet(Data, XRT_STR_LITERAL("scopes"), Scopes);
-        xrtValueRelease(Scopes);
-        if (!Ok) { xrtValueRelease(Data); return MdoServiceUnavailable(Failure); }
-        *Result = Data;
-        return true;
-    }
-    return MdoOperationFail(Failure, 404u, "route_not_found", "Unknown service endpoint");
+    xvalue* Data = xrtValueObject();
+    xvalue* Scopes = xrtValueArray();
+    bool Ok = Data && Scopes;
+    for (size_t i = 0; Ok && i < sizeof(MdoAccessScopes)/sizeof(*MdoAccessScopes); ++i)
+        if (P->Scopes & (1u << i)) Ok = xrtValueArrayAppendNew(Scopes, SdkString(MdoAccessScopes[i]));
+    Ok = Ok && SdkPut(Data, "app_id", P->Application) && SdkPut(Data, "key_id", P->Key) &&
+        SdkPut(Data, "version", "v1") && SdkPut(Data, "project_id", P->Project) &&
+        SdkPut(Data, "model_id", P->Model) && SdkPut(Data, "agent_id", P->Agent) &&
+        SdkPutUInt(Data, "max_active", P->ActiveLimit) && SdkPutUInt(Data, "max_pending", P->QueueLimit) &&
+        xrtValueObjectSet(Data, XRT_STR_LITERAL("scopes"), Scopes);
+    xrtValueRelease(Scopes);
+    if (!Ok) { xrtValueRelease(Data); return MdoServiceUnavailable(Failure); }
+    *Result = Data;
+    return true;
 }

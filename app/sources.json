@@ -164,6 +164,7 @@
     "src/service/store.c",
     "src/service/access.c",
     "src/service/server.c",
+    "src/service/dispatch.c",
     "src/api/router.c",
     "src/bootstrap/service.c"
   ]
