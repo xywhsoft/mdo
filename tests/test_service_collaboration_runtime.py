@@ -51,6 +51,20 @@ def check(host):
         assert answer(key,third,current["id"],"B","yes")["answered"]
         answer(key,third,current["id"],"A","yes",409)
         answer(key,third,current["id"],"B","again",404)
+        history="/service/v1/sessions/"+sid+"/messages"
+        http(port,b,history,404)
+        page=http(port,key,history+"?limit=2")
+        def plain(view):
+            return [(item["role"],item["text"]) for item in view["items"]]
+        assert plain(page)==[("user","second"),("assistant","Done."),("user","third"),("assistant","Done.")],page
+        assert [i["source"] for i in page["items"]] == ["local","assistant","application","assistant"]
+        assert page["items"][-1]["run_id"] == third and "run_id" not in page["items"][1]
+        old=http(port,key,history+"?cursor="+page["before"])
+        assert plain(old)==[("user","first"),("assistant","Done.")],old
+        assert old["items"][0]["run_id"]==run
+        assert not http(port,key,history+"?cursor="+page["after"])["items"]
+        http(port,key,history+"?cursor="+"0"*64+page["after"][64:],409)
+        assert "Which route?" not in str(page) and "tool_call" not in str(page)
         assert len(f.model.calls)==6
         print("External to UI to external, cumulative usage, scoped question IDs and replay PASS")
 

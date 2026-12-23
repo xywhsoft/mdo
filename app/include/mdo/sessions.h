@@ -418,6 +418,11 @@ void MdoSessionConversationPageNotice(MdoConversationPageInfo* Page,
 MdoSessionEventSnapshot* MdoSessionConversationPage(const char* ProjectId,
     const char* SessionId, uint64 Before, uint64 After, const char* Epoch,
     size_t Turns, MdoConversationPageInfo* Page, xwork_error* Error);
+/* Whole user turns with the same bounded text budget as display pages. */
+MdoSessionEventSnapshot* MdoSessionConversationTurnPageAt(const char* Project,
+    const char* Session, uint64 Before, uint64 After, const char* Epoch,
+    size_t Turns, bool HasScanBefore, uint64 ScanBefore,
+    MdoConversationPageInfo* Page, xwork_error* Error);
 /* Display pages preserve complete public replies and the execution preceding
  * them; the UI chooses how many pages fill its viewport. */
 MdoSessionEventSnapshot* MdoSessionConversationReplyPage(const char* ProjectId,

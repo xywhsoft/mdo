@@ -16,6 +16,8 @@ bool MdoServiceProject(const MdoServicePrincipal* P, MdoOperationFailure* Failur
     return MdoOperationFail(Failure, 404u, "resource_not_found", "The resource is not available");
 }
 
+#include "messages.inc.c"
+
 static bool MdoServiceCatalog(cstr Id, xvalue** Result)
 {
     xvalue* Data = xrtValueObject(), *Items = xrtValueArray(), *Item = xrtValueObject();
@@ -42,8 +44,11 @@ bool MdoServiceDispatch(MdoServiceRequest* Request, uint16* Status, xvalue** Res
         return MdoServiceRunResource(Request,IdText,Rest,Status,Result,Failure);
     if (xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/sessions")))
         return MdoServiceSessionResource(Request, NULL, Status, Result, Failure);
-    if (MdoServiceRouteId(Path, "/service/v1/sessions/", IdText, &Rest) && !Rest.Size)
-        return MdoServiceSessionResource(Request, IdText, Status, Result, Failure);
+    if (MdoServiceRouteId(Path, "/service/v1/sessions/", IdText, &Rest)) {
+        if (!Rest.Size) return MdoServiceSessionResource(Request, IdText, Status, Result, Failure);
+        if (Get && xrtStrEqual(Rest,XRT_STR_LITERAL("/messages")))
+            return MdoServiceMessages(Request,IdText,Result,Failure);
+    }
     bool Identity = Get && xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/me"));
     cstr Id = !Get ? NULL : xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/projects")) ? P->Project :
         xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/agents")) ? P->Agent :

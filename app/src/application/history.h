@@ -10,6 +10,7 @@ typedef struct MdoHistoryWindow {
     size_t Limit;
     bool HasScanBefore;
     uint64 ScanBefore;
+    bool WholeTurns;
 } MdoHistoryWindow;
 
 /* The caller holds a shared project lease, enforces visibility and projects

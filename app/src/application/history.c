@@ -20,7 +20,8 @@ MdoSessionEventSnapshot* MdoReadMessages(cstr Project, cstr Session, const MdoHi
     MdoSession* Loaded = MdoHistorySession(Project, Session, Failure);
     if (!Loaded) return NULL;
     xwork_error Error = {0};
-    MdoSessionEventSnapshot* Snapshot = MdoSessionConversationReplyPageAt(Project, Session,
+    MdoSessionEventSnapshot* Snapshot = (Window->WholeTurns ? MdoSessionConversationTurnPageAt :
+        MdoSessionConversationReplyPageAt)(Project, Session,
         Window->Before, Window->After, Window->Epoch ? Window->Epoch : "", Window->Limit,
         Window->HasScanBefore, Window->ScanBefore, Page, &Error);
     MdoSessionRelease(Loaded);

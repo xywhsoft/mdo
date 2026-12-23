@@ -103,7 +103,7 @@ static size_t MdoViewPrefix(const char* Text, size_t Limit)
 
 static MdoSessionEventSnapshot* MdoReadConversationPage(const char* Project,
     const char* Session, uint64 Before, uint64 After, const char* Epoch,
-    size_t Turns, bool ReplyGroups, bool HasScanBefore, uint64 ScanBefore,
+    size_t Turns, bool ReplyGroups, bool FullText, bool HasScanBefore, uint64 ScanBefore,
     MdoConversationPageInfo* Page, xwork_error* Error)
 {
     char Path[MDO_SESSION_PATH_CAPACITY];
@@ -209,7 +209,7 @@ static MdoSessionEventSnapshot* MdoReadConversationPage(const char* Project,
         bool Start = Event.Info.Kind == XWORK_EVENT_AGENT_START && Event.Info.AgentDepth == 0u &&
             (Event.Info.UserMessageSequence || Event.Info.SchemaVersion < 3u);
         if (Delta && Start && Starts == Turns) { MdoEventsOwnedUnit(&Event); break; }
-        size_t TextLimit = ReplyGroups && Main &&
+        size_t TextLimit = FullText && Main &&
             (Event.Info.Kind == XWORK_EVENT_MODEL_TEXT_DELTA || Event.Info.Kind == XWORK_EVENT_AGENT_START)
             ? MDO_VIEW_REPLY_TEXT : MdoViewDelta(&Event.Info) ? MDO_VIEW_TEXT : 4096u;
         size_t Prefix = MdoViewPrefix(Event.Text, TextLimit);
@@ -369,7 +369,7 @@ static MdoSessionEventSnapshot* MdoReadConversationPage(const char* Project,
         if (Page->HasMore && !Snapshot->Count && Scanned >= MDO_VIEW_SCAN) {
             MdoEventReaderClose(Reader); MdoSessionEventSnapshotRelease(Snapshot);
             return MdoReadConversationPage(Project, Session, 0u, 0u, "", Turns,
-                ReplyGroups, false, 0u, Page, Error);
+                ReplyGroups, FullText, false, 0u, Page, Error);
         }
     }
     if (Reader->Failed) goto io;
@@ -391,16 +391,23 @@ fail:
 MdoSessionEventSnapshot* MdoSessionConversationPage(const char* Project,
     const char* Session, uint64 Before, uint64 After, const char* Epoch,
     size_t Turns, MdoConversationPageInfo* Page, xwork_error* Error)
-{ return MdoReadConversationPage(Project, Session, Before, After, Epoch, Turns, false, false, 0u, Page, Error); }
+{ return MdoReadConversationPage(Project, Session, Before, After, Epoch, Turns, false, false, false, 0u, Page, Error); }
 
 MdoSessionEventSnapshot* MdoSessionConversationReplyPage(const char* Project,
     const char* Session, uint64 Before, uint64 After, const char* Epoch,
     size_t Replies, MdoConversationPageInfo* Page, xwork_error* Error)
-{ return MdoReadConversationPage(Project, Session, Before, After, Epoch, Replies, true, false, 0u, Page, Error); }
+{ return MdoReadConversationPage(Project, Session, Before, After, Epoch, Replies, true, true, false, 0u, Page, Error); }
 
 MdoSessionEventSnapshot* MdoSessionConversationReplyPageAt(const char* Project,
     const char* Session, uint64 Before, uint64 After, const char* Epoch,
     size_t Replies, bool HasScanBefore, uint64 ScanBefore,
     MdoConversationPageInfo* Page, xwork_error* Error)
-{ return MdoReadConversationPage(Project, Session, Before, After, Epoch, Replies, true,
+{ return MdoReadConversationPage(Project, Session, Before, After, Epoch, Replies, true, true,
+    HasScanBefore, ScanBefore, Page, Error); }
+
+MdoSessionEventSnapshot* MdoSessionConversationTurnPageAt(const char* Project,
+    const char* Session, uint64 Before, uint64 After, const char* Epoch,
+    size_t Turns, bool HasScanBefore, uint64 ScanBefore,
+    MdoConversationPageInfo* Page, xwork_error* Error)
+{ return MdoReadConversationPage(Project, Session, Before, After, Epoch, Turns, false, true,
     HasScanBefore, ScanBefore, Page, Error); }
