@@ -2,7 +2,7 @@
 
 在 mdo 的「设置 → 服务 API」创建应用，选择项目和模型。先勾选「读取会话」与「提交任务」，按需增加问答、取消和文件权限。为每个调用方签发独立密钥，立即把只显示一次的明文放入调用方的密钥管理器。最后启用服务并保存。
 
-默认仅监听 127.0.0.1，端口 5391。mdo 宿主须保持运行，前端页面可以关闭。请从后端调用，禁止把密钥放到 URL、浏览器脚本或提交到仓库。管理接口只供本机设置页使用。
+默认仅监听 127.0.0.1，端口 5391。mdo 宿主须保持运行，前端页面可以关闭。请从后端调用，禁止把密钥放到 URL、浏览器脚本或提交到仓库。管理接口只供本机设置页和本机管理命令使用。
 
 ## 局域网与迁移
 
@@ -96,3 +96,21 @@ if run["status"] == "succeeded":
 关闭监听会阻止新请求并冻结排队的服务任务。已经运行的任务可以继续，由本机回答问题或停止。重新开启后在「未完成的服务任务」核查编号，逐项恢复。停用应用、撤销签发的密钥或改变模型和权限时会重新核查执行授权。无效授权禁止恢复。停止全部服务任务只针对当前账号有权管理的应用，不会取消本机独立对话。停止请求还需要等待终态确认。
 
 「最近活动」可按完整任务编号或错误过滤，最多显示 50 条。每应用文件达到 512 KiB 时重新开始记录。记录包含操作、编号、时间、状态、耗时或用量。不保存请求正文、回答、原始 URL、任意请求头或密钥明文。未鉴权请求及受限请求仅累计总数。计数器自本次启动开始统计。日志写入失败不会重放已经受理的任务。
+
+## 无界面管理
+
+已启动独立服务版时，可在同一台机器上运行 Python 3 工具，`--ui-port` 指向本机管理端口，默认 5390。该工具仅访问 IPv4 回环地址，不需要服务密钥。
+
+```sh
+python tools/service/admin.py --ui-port 5390 status
+python tools/service/admin.py create tickets --model MODEL_ID --scopes read submit answer cancel
+python tools/service/admin.py issue APP_ID backend
+python tools/service/admin.py enable --port 5391
+python tools/service/admin.py pending APP_ID
+python tools/service/admin.py audit APP_ID
+python tools/service/admin.py rotate KEY_ID
+python tools/service/admin.py revoke KEY_ID
+python tools/service/admin.py disable
+```
+
+`issue` 与 `rotate` 的标准输出含一次性显示的新密钥，请直接交给受信任的密钥管理工具，避免将输出保存在日志、聊天或脚本中。
