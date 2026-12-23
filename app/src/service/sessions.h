@@ -4,6 +4,7 @@
 #include "ledger.h"
 #include "../../include/mdo/service_identity.h"
 
+bool MdoServiceHistoryCheck(const MdoSessionInfo* Info, cstr Expected, xvalue* View, MdoOperationFailure* F);
 bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
     xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,

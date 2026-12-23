@@ -106,12 +106,16 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         MdoServiceBeginEx(O->AttachmentCount!=0,&T,&P,MDO_SERVICE_SUBMIT,false,false,&Failure) &&
         MdoServiceImages(&P,O->SessionId,Images,Count,!O->Resume) &&
         MdoServiceFindSession(&T,O->SessionId,&Info,&Failure) &&
+        (O->Resume || !SdkGet(Record,"expected_revision") ||
+            (MdoServiceHexId(SdkField(Record,"expected_revision"),64u) &&
+            MdoServiceHistoryCheck(&Info,SdkField(Record,"expected_revision"),NULL,&Failure))) &&
         Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && !strcmp(Info.AgentId,P.Agent) && MdoServiceSealJob(Id,Record);
     if (Ok) {
         memcpy(Work->Id,Id,sizeof(Work->Id));
         memcpy(Work->Application,P.Application,sizeof(Work->Application));
         Work->ActiveLimit=P.ActiveLimit;
     }
+    Work->HistoryChanged=!Ok && !strcmp(Failure.Code,"history_changed");
     Work->Busy=!Ok && (Failure.Status==503u || !strcmp(Failure.Code,"session_taken_over"));
     MdoServiceEnd(&T);
     xrtValueRelease(Record);

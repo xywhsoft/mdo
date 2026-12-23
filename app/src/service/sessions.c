@@ -246,6 +246,25 @@ static bool MdoServiceSessionsList(MdoServiceTransaction* T, xstrview Query,
     return Ok;
 }
 
+/* Metadata revision does not advance on each conversation append. Include
+ * the journal generation and event tail for optimistic reply preconditions. */
+bool MdoServiceHistoryCheck(const MdoSessionInfo* Info, cstr Expected, xvalue* View, MdoOperationFailure* F)
+{
+    xwork_error Error={0};
+    MdoSessionEventSnapshot* Page=MdoSessionEventReplay(Info->ProjectId,Info->Id,UINT64_MAX,1u,&Error);
+    if (!Page) return MdoServiceUnavailable(F);
+    char Base[256], Hash[65];
+    int Size=snprintf(Base,sizeof(Base),"%s:%llu:%s:%llu",Info->Id,
+        (unsigned long long)Info->Revision,MdoSessionEventSnapshotEpoch(Page),
+        (unsigned long long)MdoSessionEventSnapshotLatestId(Page));
+    MdoSessionEventSnapshotRelease(Page);
+    if (Size<=0 || (size_t)Size>=sizeof(Base) || !MdoServiceDigest(Base,(size_t)Size,Hash))
+        return MdoServiceUnavailable(F);
+    if (Expected && strcmp(Expected,Hash))
+        return MdoOperationFail(F,409,"history_changed","Read the current session before submitting this turn");
+    return !View || SdkPut(View,"history_revision",Hash);
+}
+
 bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
     xvalue** Result, MdoOperationFailure* Failure)
 {
@@ -263,7 +282,7 @@ bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
             MdoServiceFindSession(&T,Id,&Info,Failure);
         if (Ok) {
             *Result = MdoServiceSessionView(&Info,MdoServiceBinding(&T,"session_id",Id ? Id : Info.Id));
-            Ok = *Result != NULL;
+            Ok = *Result && MdoServiceHistoryCheck(&Info,NULL,*Result,Failure);
             if (Created) *Status = 201u;
         }
     } else Ok = MdoServiceSessionsList(&T,R->Target.Query,Result,Failure);

@@ -1125,6 +1125,10 @@
             "type": "string",
             "pattern": "^[0-9a-f]{32}$"
           },
+          "history_revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "mode": {
             "type": "string",
             "enum": [
@@ -1160,7 +1164,8 @@
           "project_id",
           "revision",
           "status",
-          "title"
+          "title",
+          "history_revision"
         ]
       },
       "Message": {
@@ -1267,6 +1272,10 @@
             "maxItems": 4,
             "uniqueItems": true
           },
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "if_busy": {
             "type": "string",
             "enum": [
@@ -1289,6 +1298,9 @@
         ],
         "dependentRequired": {
           "attachments": [
+            "session_id"
+          ],
+          "expected_revision": [
             "session_id"
           ]
         },

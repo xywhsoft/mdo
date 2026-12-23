@@ -160,6 +160,9 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
     const MdoServicePrincipal* P=T->Principal;
     cstr Prompt=SdkField(R->Input,"input"), Busy=SdkField(R->Input,"if_busy");
     cstr Client=SdkField(R->Input,"client_request_id");
+    cstr Expected=SdkField(R->Input,"expected_revision");
+    if (SdkGet(R->Input,"expected_revision") && (!MdoServiceHexId(Expected,64u) || !SdkField(R->Input,"session_id")))
+        return MdoServiceInvalid(Failure,"Specify session_id and its history_revision");
     bool Reject=Busy && !strcmp(Busy,"reject");
     if (!Prompt || !MdoQueueText(xrtStrView(Prompt),false) ||
         (SdkGet(R->Input,"if_busy") && (!Busy || (!Reject && strcmp(Busy,"queue")))) ||
@@ -209,6 +212,8 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         if (P->Policy!=MdoServiceNumber(T->Intent,"policy") ||
             !SdkField(T->Intent,"key_id") || strcmp(P->Key,SdkField(T->Intent,"key_id"))) return MdoServiceMissing(Failure);
     }
+    if (Expected && (!MdoServiceHistoryCheck(Info,Expected,NULL,Failure) ||
+        !SdkPut(T->Intent,"expected_revision",Expected))) return false;
     if (strcmp(P->Model,Info->ModelId) || strcmp(P->Agent,Info->AgentId))
         return MdoOperationFail(Failure,409,"profile_changed","Session profile no longer matches the application");
     if (Images) {
@@ -266,7 +271,7 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
 {
     uint64 Wait=0;
     if (R->Target.Query.Size || !MdoServiceFields(R->Input,
-        "project_id external_id session_id input attachments if_busy client_request_id wait_ms") ||
+        "project_id external_id session_id input attachments expected_revision if_busy client_request_id wait_ms") ||
         (SdkGet(R->Input,"wait_ms") && (!SdkUInt(SdkGet(R->Input,"wait_ms"),&Wait) || Wait>30000u)))
         return MdoServiceInvalid(Failure,"Unexpected run field or wait_ms outside 0..30000");
     MdoServiceTransaction T;

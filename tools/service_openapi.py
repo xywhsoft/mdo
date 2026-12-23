@@ -75,14 +75,15 @@ model("NewSession",closed=True,title=dict(STR,maxLength=256),project_id=STR,exte
 session = dict(mode=dict(STR,enum=["read","continue","control"]),session_id=ID,project_id=STR,revision=UINT,status=STR,title=STR,external_id=STR)
 session_fields = "session_id project_id revision status title"
 page("Sessions",model("Session",session_fields,**session))
-reply("SessionReply",session_fields,**session)
+history=dict(STR,pattern="^[a-f0-9]{64}$")
+reply("SessionReply",session_fields+" history_revision",history_revision=history,**session)
 page("Messages",model("Message","message_id role source text created_at truncated",message_id=STR,
      role=dict(STR,enum=["user","assistant"]),source=dict(STR,enum=["local","assistant","application"]),
      text=STR,created_at=TIME,truncated=BOOL,run_id=ID),before=STR,after=STR,incomplete=BOOL)
 model("NewRun","input",closed=True,session_id=ID,project_id=STR,external_id=STR,input=dict(STR,minLength=1),
       attachments=dict(array(ID),minItems=1,maxItems=4,uniqueItems=True),
-      if_busy=dict(STR,enum=["queue","reject"]),wait_ms=dict(UINT,maximum=30000),client_request_id=STR)
-SCHEMAS["NewRun"]["dependentRequired"]={"attachments":["session_id"]}
+      expected_revision=history,if_busy=dict(STR,enum=["queue","reject"]),wait_ms=dict(UINT,maximum=30000),client_request_id=STR)
+SCHEMAS["NewRun"]["dependentRequired"]={"attachments":["session_id"],"expected_revision":["session_id"]}
 SCHEMAS["NewRun"]["not"]={"required":["session_id"],"anyOf":[{"required":["project_id"]},{"required":["external_id"]}]}
 run = dict(run_id=ID,session_id=ID,app_id=ID,model_id=STR,client_request_id=STR,status=STR,
            terminal=BOOL,reason=STR,created_at=TIME,ended_at=TIME,

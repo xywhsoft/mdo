@@ -937,6 +937,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         (Options->Resume && MdoServiceReservedSession(Options->SessionId))) &&
         !MdoServiceWorkCheck(Options, &Service)) {
         if (Service.Busy) MdoRunsError(Error,XWORK_ERROR_CONTEXT,"service_dispatch_busy");
+        else if (Service.HistoryChanged) MdoRunsError(Error,XWORK_ERROR_POLICY,"history_changed");
         else MdoRunsError(Error, XWORK_ERROR_POLICY, "service_dispatch_denied");
         return false;
     }

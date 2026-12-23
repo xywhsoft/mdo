@@ -8,6 +8,8 @@
 static bool MdoTurnStartFailure(MdoOperationFailure* Failure,
     const xwork_error* Error, xerrkind Cause)
 {
+    if (Error->eCode == XWORK_ERROR_POLICY && !strcmp(Error->sMessage,"history_changed"))
+        return MdoOperationFail(Failure, 409u, "history_changed", "The session changed before dispatch");
     if (Error->eCode == XWORK_ERROR_POLICY && !strcmp(Error->sMessage,"service_dispatch_denied"))
         return MdoOperationFail(Failure, 403u, "service_dispatch_denied", "Service access must be reviewed");
     if (MdoOperationAgentError(Error, Failure)) return false;
