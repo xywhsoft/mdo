@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | 0 现状基线 | 已通过 | 下方的隔离探针与入口清单 |
 | 1 公共执行服务 | 已通过 | 前端和 SDK 保持原契约，原生队列无需构造 HTTP |
-| 2 提交与查询 | 进行中 | 无页面派发、回执、取消、恢复、问答和历史一致性 |
-| 3 本机接入 | 待实施 | 开关、应用与 Key、权限、幂等、上游与界面协作闭环 |
+| 2 提交与查询 | 已通过 | 无页面派发、回执、取消、恢复、问答和历史一致性 |
+| 3 本机接入 | 进行中 | 开关、应用与 Key、权限、幂等、上游与界面协作闭环 |
 | 4 稳定服务 | 待实施 | SSE、附件、重启、共享与接管、HTTPS、审计、故障和性能验证 |
 | 5 增强集成 | 待实施 | 签名回调、客户端 SDK、结构化输出与协议适配 |
 
@@ -43,3 +43,20 @@
 - `application/admission.c` 统一写入计数、代次核验、更新检查、Home 冻结和项目租约。浏览器请求必须携带页面令牌。后台派发不再模拟浏览器。
 - `application/turn_start.c` 负责新输入、模型与图片校验、队列认领、预留和绑定。只有确定没有进入执行才允许释放认领。UI、原生队列、SDK 普通调用共用此实现。带特殊请求头和二进制的 SDK 调用预先选择原有校验入口，最终使用同一启动函数。
 - 通过阶段 0 的运行时探针和 22 项 API 契约检查。新增 `service_sdk` 在执行后注入回执失败，SDK 简写、正式名称与带请求头的调用均报告可能已执行，不自动重放。合计三次调用，模拟模型收到三次请求。
+
+## 阶段 2
+
+- `application/session_create.inc.c` 处理新建与按指定编号复用。创建、启动、队列读写和运行查询、取消走原生 C。SDK 特殊传输、问答和历史保留既有适配，进入相同业务函数和决策回执缓存。
+- `application/submission.inc.c`、`receipt.inc.c` 和 `run_control.c` 统一排队与回执。已完成的旧输入收到迟到取消时，不会再暂停下一轮。前端只在对端明确声明旧版派发方式时直发，切换设备后失去派发权。
+- `application/recovery.c` 汇总恢复检查、工具重试判定和续跑启动，保留显式、队列、目标和实例的归属。恢复关联原任务，不重复加入用户消息。
+- `application/history.c` 提供有界页面与事件读取。增量历史换代时返回新基页，旧物理位置被拒绝。问题管理器支持执行编号约束、有效期限和重启后独立编号。工具授权只能由用户来源决定。
+
+| 验收 | 结果 |
+| --- | --- |
+| service_parity、service_sdk、service_submission | 无网页时顺序执行。两个工作线程下 100 次 UI 与 SDK 混合重试共 1 次新建、99 次复用、1 次后续模型请求。已消费编号重启后不重放 |
+| service_control、service_questions | 旧停止不影响后续运行。两个不同答案并发时 1 个生效、另 1 个冲突。跨会话和重启前的旧回答均被拒绝 |
+| api、goal、queue_actions、queue_event_cursor、application_sdk | 回归通过。涵盖草稿、预备阶段取消、目标优先级、并发恢复、显式停止和 SDK 回执 |
+| 独立打包测试 | `test_conversation_faults_runtime.py` 七组历史损坏与超限场景全通过，日志哈希未变。`test_packed_queue_start_recovery.py` 和 `test_queue_failure_continuation_packed.py` 验证重启、失败续跑和停止，不重复调用模型 |
+| 前端 | Node 运行 `test_prompt_queue*.mjs`、`test_submission*.mjs`、`test_queue_*.mjs` 及 `test_frontend_session_runtime.mjs` 共 109 项通过 |
+
+这些结果仅覆盖本机产品、队列和 SDK。外部接口的并发首次请求、鉴权隔离与故障验收另计。
