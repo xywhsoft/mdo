@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "turn_start.h"
+#include "image.h"
 #include "../../include/mdo/service_identity.h"
 #include "../../include/mdo/attachments.h"
 
@@ -126,6 +127,17 @@ static bool MdoTurnClaimAndStart(const MdoAcceptedTurn* Turn,
     return true;
 }
 
+bool MdoImageModelSupported(cstr ModelId)
+{
+    MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
+    MdoModelInfo Model = {.Size = sizeof(Model)};
+    bool Valid = Catalog && MdoModelCatalogModelFind(Catalog,
+        ModelId, &Model) &&
+        (Model.Capabilities & XLLM_CAP_IMAGE_IN) && (Model.Attachments & MDO_MODEL_ATTACHMENT_IMAGE);
+    MdoModelCatalogRelease(Catalog);
+    return Valid;
+}
+
 bool MdoStartAcceptedTurn(const MdoAcceptedTurn* Turn, MdoRunInfo* Info,
     MdoOperationFailure* Failure)
 {
@@ -161,12 +173,7 @@ bool MdoStartAcceptedTurn(const MdoAcceptedTurn* Turn, MdoRunInfo* Info,
     if (!Turn->AttachmentCount)
         return MdoTurnClaimAndStart(Turn, &Profile, NULL, Info, Failure);
 
-    MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
-    MdoModelInfo Model = {.Size = sizeof(Model)};
-    Valid = Catalog && MdoModelCatalogModelFind(Catalog,
-        Profile.Present ? Profile.ModelId : Current.ModelId, &Model) &&
-        (Model.Capabilities & XLLM_CAP_IMAGE_IN) && (Model.Attachments & MDO_MODEL_ATTACHMENT_IMAGE);
-    MdoModelCatalogRelease(Catalog);
+    Valid=MdoImageModelSupported(Profile.Present ? Profile.ModelId : Current.ModelId);
     if (!Valid) return MdoOperationFail(Failure, 422u, "image_model_unsupported",
         "The selected model does not support image input");
     if (!MdoApiAttachmentLock()) return MdoOperationFail(Failure, 503u,

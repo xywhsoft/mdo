@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "../application/image.h"
 #include "../sessions/sidecars/binding.h"
 #include "../../include/mdo/attachments.h"
 #include "../../include/mdo/home.h"
@@ -429,72 +430,37 @@ bool MdoAttachmentIdsWriteValue(xvalue* Object, const char Ids[4][33],
     return Ok;
 }
 
-bool MdoApiAttachmentsRoute(MdoApiContext* Context)
+bool MdoStoreImage(cstr Project, cstr Session, cstr FileName, xstrview Type,
+    cstr Data, size_t Size, MdoStoredImage* Image, MdoOperationFailure* Failure)
 {
-    char Project[MDO_PROJECT_ID_CAPACITY];
-    char Session[MDO_SESSION_ID_CAPACITY];
     char Directory[MDO_SESSION_PATH_CAPACITY];
-    char Path[MDO_SESSION_PATH_CAPACITY];
-    char MetaPath[MDO_SESSION_PATH_CAPACITY];
-    char Name[MDO_ATTACHMENT_ID_LENGTH + 6u];
-    char Id[MDO_ATTACHMENT_ID_LENGTH + 1u];
-    char FileName[MDO_ATTACHMENT_NAME_MAX_BYTES + 1u];
-    char Url[2u * MDO_SESSION_PATH_CAPACITY];
-    char* Data = NULL;
-    size_t Size = 0u;
-    MdoApiBodyStatus Status;
-    xstrview Type;
+    char Path[MDO_SESSION_PATH_CAPACITY], MetaPath[MDO_SESSION_PATH_CAPACITY];
+    char Name[MDO_ATTACHMENT_ID_LENGTH + 6u], Checked[33];
+    char* Id=Image->Id;
     cstr Mime;
-    xvalue* Reply;
-    bool Ok;
-    bool Exists;
-    bool FixedId;
-    bool Replay = false;
-    bool Conflict = false;
+    bool Ok, Exists, FixedId=Id[0]!=0, Replay=false, Conflict=false;
     xfileinfo Existing;
     size_t Attempt;
     int Written;
-    if ( !MdoAttachmentSession(Context, Project, Session, true) )
-        return MdoApiReplyError(Context, 404u, "session_not_found",
-            "An active session is required for image upload", NULL);
-    if ( !MdoAttachmentType(Context, &Type) )
-        return MdoApiReplyError(Context, 415u, "unsupported_media_type",
-            "Content-Type must be image/png, image/jpeg, or image/webp", NULL);
-    if ( !MdoAttachmentName(Context, FileName) )
-        return MdoApiReplyError(Context, 400u, "image_name_invalid",
-            "X-Mdo-File-Name must be one percent-encoded UTF-8 leaf name of at most 1024 bytes", NULL);
-    if ( !MdoAttachmentUploadId(Context, Id) )
-        return MdoApiReplyError(Context, 400u, "image_upload_id_invalid",
-            "The upload identity must be 32 lowercase hexadecimal characters", NULL);
-    FixedId = Id[0] != '\0';
-    Status = MdoApiBinaryBodyRead(Context, MDO_API_IMAGE_MAX_BYTES,
-        &Data, &Size);
-    if ( Status != MDO_API_BODY_OK )
-        return MdoApiReplyError(Context,
-            Status == MDO_API_BODY_TOO_LARGE ? 413u : 400u,
-            Status == MDO_API_BODY_TOO_LARGE ? "image_too_large" :
-                "image_body_invalid",
-            Status == MDO_API_BODY_TOO_LARGE ?
-                "An image may not exceed 8 MiB" :
-                "The image body could not be decoded", NULL);
+    if (!Data || !Size || Size>MDO_API_IMAGE_MAX_BYTES || !FileName ||
+        !MdoAttachmentNameValid(xrtStrView(FileName)) ||
+        (FixedId && !MdoAttachmentHexId(xrtStrView(Id),Checked)))
+        return MdoOperationFail(Failure,422,"image_invalid","Invalid image data or identity");
     Mime = MdoAttachmentMime(Type, (const unsigned char*)Data, Size);
     if ( Mime == NULL ) {
-        xrtFree(Data);
-        return MdoApiReplyError(Context, 415u, "image_type_invalid",
-            "Image bytes do not match a supported Content-Type", NULL);
+        return MdoOperationFail(Failure, 415u, "image_type_invalid",
+            "Image bytes do not match a supported Content-Type");
     }
     Written = snprintf(Directory, sizeof(Directory),
         "sessions/%s/%s/attachments", Project, Session);
     if ( Written <= 0 || (size_t)Written >= sizeof(Directory) ) {
-        xrtFree(Data);
-        return MdoApiReplyError(Context, 400u, "invalid_path",
-            "The session path is too long", NULL);
+        return MdoOperationFail(Failure, 400u, "invalid_path",
+            "The session path is too long");
     }
     if ( g_MdoAttachmentLock == NULL ||
          !xrtMutexLock(g_MdoAttachmentLock) ) {
-        xrtFree(Data);
-        return MdoApiReplyError(Context, 503u, "attachment_unavailable",
-            "Image storage is unavailable", NULL);
+        return MdoOperationFail(Failure, 503u, "attachment_unavailable",
+            "Image storage is unavailable");
     }
     Ok = true;
     if ( FixedId ) {
@@ -566,13 +532,61 @@ bool MdoApiAttachmentsRoute(MdoApiContext* Context)
         xrtValueRelease(Metadata);
     }
     (void)xrtMutexUnlock(g_MdoAttachmentLock);
-    xrtFree(Data);
-    if ( Conflict ) return MdoApiReplyError(Context, 409u,
+    if ( Conflict ) return MdoOperationFail(Failure, 409u,
         "image_upload_conflict",
-        "This upload identity already has different or incomplete image data", NULL);
-    if ( !Ok ) return MdoApiReplyError(Context, 507u,
+        "This upload identity already has different or incomplete image data");
+    if ( !Ok ) return MdoOperationFail(Failure, 507u,
         "attachment_storage_full",
-        "The session image quota or storage limit was reached", NULL);
+        "The session image quota or storage limit was reached");
+    Image->Mime=Mime;
+    Image->Replay=Replay;
+    return true;
+}
+
+bool MdoApiAttachmentsRoute(MdoApiContext* Context)
+{
+    char Project[MDO_PROJECT_ID_CAPACITY];
+    char Session[MDO_SESSION_ID_CAPACITY];
+    char FileName[MDO_ATTACHMENT_NAME_MAX_BYTES + 1u];
+    char Url[2u * MDO_SESSION_PATH_CAPACITY];
+    char* Data = NULL;
+    size_t Size = 0u;
+    MdoApiBodyStatus Status;
+    xstrview Type;
+    xvalue* Reply;
+    MdoStoredImage Image={0};
+    char* Id=Image.Id;
+    bool FixedId;
+    int Written;
+    if ( !MdoAttachmentSession(Context, Project, Session, true) )
+        return MdoApiReplyError(Context, 404u, "session_not_found",
+            "An active session is required for image upload", NULL);
+    if ( !MdoAttachmentType(Context, &Type) )
+        return MdoApiReplyError(Context, 415u, "unsupported_media_type",
+            "Content-Type must be image/png, image/jpeg, or image/webp", NULL);
+    if ( !MdoAttachmentName(Context, FileName) )
+        return MdoApiReplyError(Context, 400u, "image_name_invalid",
+            "X-Mdo-File-Name must be one percent-encoded UTF-8 leaf name of at most 1024 bytes", NULL);
+    if ( !MdoAttachmentUploadId(Context, Id) )
+        return MdoApiReplyError(Context, 400u, "image_upload_id_invalid",
+            "The upload identity must be 32 lowercase hexadecimal characters", NULL);
+    FixedId = Id[0] != '\0';
+    Status = MdoApiBinaryBodyRead(Context, MDO_API_IMAGE_MAX_BYTES,
+        &Data, &Size);
+    if ( Status != MDO_API_BODY_OK )
+        return MdoApiReplyError(Context,
+            Status == MDO_API_BODY_TOO_LARGE ? 413u : 400u,
+            Status == MDO_API_BODY_TOO_LARGE ? "image_too_large" :
+                "image_body_invalid",
+            Status == MDO_API_BODY_TOO_LARGE ?
+                "An image may not exceed 8 MiB" :
+                "The image body could not be decoded", NULL);
+    MdoOperationFailure Failure={0};
+    bool Stored=MdoStoreImage(Project,Session,FileName,Type,Data,Size,&Image,&Failure);
+    xrtFree(Data);
+    if (!Stored) return MdoApiReplyError(Context,Failure.Status,Failure.Code,Failure.Message,NULL);
+    cstr Mime=Image.Mime;
+    bool Replay=Image.Replay;
     Written = snprintf(Url, sizeof(Url),
         "/api/v1/projects/%s/sessions/%s/attachments/%s",
         Project, Session, Id);
@@ -587,8 +601,11 @@ bool MdoApiAttachmentsRoute(MdoApiContext* Context)
         // A keyed upload remains readable if acknowledgement construction
         // fails. Removing it here could erase another successful replay.
         if ( !FixedId && !Replay ) {
-            (void)MdoHomeRemove(MetaPath, false);
-            (void)MdoHomeRemove(Path, false);
+            char Path[MDO_SESSION_PATH_CAPACITY], Name[40];
+            snprintf(Name,sizeof(Name),"%s.json",Id);
+            if (MdoAttachmentPath(Path,sizeof(Path),Project,Session,Name)) (void)MdoHomeRemove(Path,false);
+            snprintf(Name,sizeof(Name),"%s.bin",Id);
+            if (MdoAttachmentPath(Path,sizeof(Path),Project,Session,Name)) (void)MdoHomeRemove(Path,false);
         }
         return MdoApiReplyError(Context, 500u, "attachment_response_failed",
             "The image was stored but its response could not be created",
