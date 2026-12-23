@@ -43,6 +43,12 @@ class Model(BaseHTTPRequestHandler):
         if index < len(steps):
             name, arguments = steps[index]
             arguments = dict(arguments)
+            if arguments.get("path") == "$saved":
+                prior = "\n".join(str(v.get("output", "")) for v in inputs
+                                  if v.get("type") == "function_call_output")
+                match = re.search(r'@results/run-[\w./-]+', prior)
+                if match and "read(" in prior:
+                    arguments["path"] = match.group()
             if arguments.get("task_id") == -1 or arguments.get("task_ids") == [-1]:
                 prior = "\n".join(str(v.get("output", "")) for v in inputs
                                   if v.get("type") == "function_call_output")
@@ -130,6 +136,17 @@ def cases(workspace):
              [{"old_text": "old", "new_text": "four\rfive\r\nsix\r\nseven"}],
              success=True, line_ending=policy,
              expected=ending.join(b"one two three four five six seven".split()))
+    folder = workspace.parent / "home" / "skills" / "qa-long-list"
+    (folder / "references").mkdir(parents=True)
+    (folder / "extension.json").write_text(json.dumps({
+        "kind": "skills", "name": "qa-long-list", "alias": "qa-long-list", "entry": "SKILL.md",
+        "platforms": ["any"], "author": "qa", "id": "skill:qa-long-list"}), encoding="utf-8")
+    (folder / "SKILL.md").write_text("---\nname: qa-long-list\ndescription: Test list\n---\nTest instructions", encoding="utf-8")
+    for index in range(180):
+        (folder / "references" / (f"resource-{index:03d}-" + "x" * 70 + ".txt")).write_text("test", encoding="utf-8")
+    add("skill-retained-list", [("skill", {"name": "qa-long-list"}),
+        ("grep", {"path": "$saved", "pattern": "resource-179-"})],
+        contains=("@results/", "resource-179-"), success=True)
     return result
 
 
@@ -205,6 +222,8 @@ def probe(host):
                 else:
                     assert all(v["success"] == case["success"] for v in outputs), (label, outputs)
                 text = "\n".join(v.get("text", "") for v in outputs)
+                if label == "skill-retained-list":
+                    assert "resource-179-" in outputs[-1]["text"], outputs[-1]["text"][:300]
                 assert SECRET not in text and "tool execution denied by approval policy" not in text, (label, text)
                 for value in case["contains"]:
                     assert value in text, (label, value, text)

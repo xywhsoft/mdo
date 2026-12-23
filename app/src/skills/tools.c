@@ -98,9 +98,12 @@ static xwork_result MdoSkillExecute(void* Data, const xwork_tool_context* Contex
             for (i = 0u; Ok && i < Info.ResourceCount; ++i) {
                 MdoSkillResourceInfo Item = {0}; Item.Size = sizeof(Item);
                 Ok = MdoSkillCatalogResourceAt(Catalog, Id, i, &Item);if(!Ok)break;
-                size_t Cost=strlen(Item.Path)*6u+4u;
-                if(i>=128||Cost>16384u-FileNamesBytes)break;
-                Ok=xrtValueArrayAppendNew(Files,xrtValueString(xrtStrView(Item.Path)));FileNamesBytes+=Cost;
+                /* Let the shared writer retain the resource list before it
+                 * makes a preview. Stop building once even the unescaped
+                 * names exceed its hard capture limit. */
+                FileNamesBytes+=strlen(Item.Path)+3u;
+                Ok=xrtValueArrayAppendNew(Files,xrtValueString(xrtStrView(Item.Path)));
+                if (FileNamesBytes>1024u*1024u) { ++i; break; }
             }
             if (Ok) Ok = MdoSkillParameterInfo(Result,&Info) &&
                 xrtValueObjectSetNew(Result, XRT_STR_LITERAL("name"),xrtValueString(xrtStrView(Info.Id))) &&
@@ -117,6 +120,9 @@ static xwork_result MdoSkillExecute(void* Data, const xwork_tool_context* Contex
             Resource = xrtStrDupN(Path.Data, Path.Size);
             Ok = Resource != NULL && MdoSkillCatalogLoadResource(Catalog, Id, Resource, MDO_SKILL_FILE_LIMIT, &Content);
             if (Ok) Ok=MdoSkillTextPage(Content.Data,Content.Bytes,Cursor,48u*1024u,Result);
+            if (Ok && Cursor<Content.Bytes && Content.Bytes-Cursor>48u*1024u)
+                Ok=xrtValueObjectSetNew(Result,XRT_STR_LITERAL("read_more"),
+                    xrtValueString(XRT_STR_LITERAL("Use skill with the same name and path, cursor=next_cursor to read the next page.")));
             if (!Ok && xrtGetError()) { snprintf(Failure,sizeof(Failure),"%s",xrtErrorMessage(xrtGetError())); Message=Failure; }
             MdoSkillResourceContentUnit(&Content);
         }
@@ -150,10 +156,9 @@ static xwork_result MdoSkillExecute(void* Data, const xwork_tool_context* Contex
         xrtValueRelease(Items); xrtFree(Needle);
     }
 reply:
-    if (Ok) { Json = xrtJsonStringify(Result, false, &Bytes);
-        if(Json&&Bytes>1024u*1024u)Message="Expanded Skill result exceeds 1 MiB; reduce arguments or read a resource page"; }
-    Ok = Ok && Json != NULL && Bytes <= 1024u * 1024u &&
-        xworkToolResultWriterWrite(Writer, Json, Bytes) && xworkToolResultWriterSetSuccess(Writer, true);
+    if (Ok) Json = xrtJsonStringify(Result, false, &Bytes);
+    Ok = Ok && Json != NULL && xworkToolResultWriterSetSuccess(Writer, true) &&
+        xworkToolResultWriterWrite(Writer, Json, Bytes);
     xrtFree(Json); xrtFree(Id); xrtFree(Resource); xrtFree(Base);
     xrtValueRelease(Result); xrtValueRelease(Args); MdoSkillCatalogRelease(Catalog);
     if (Ok) return XWORK_RESULT_OK;

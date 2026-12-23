@@ -49,6 +49,54 @@ STRESS = r"""
 """
 
 
+PREVIEW_HELPERS = r"""
+static xwork_result Huge(void* U,const xwork_tool_context* C,const char* Json,
+                          xwork_tool_result_writer* Writer,xwork_error* Error){
+    static char Block[150001];
+    memset(Block,'z',sizeof(Block)-1);
+    memcpy(Block+149991,"END-MARK!",9);
+    if(!xworkToolResultWriterSetSuccess(Writer,true))return XWORK_RESULT_ERROR;
+    return xworkToolResultWriterWriteText(Writer,Block)?XWORK_RESULT_OK:XWORK_RESULT_LIMIT;
+}
+
+static void Saved(const char* Name,const char* ToolName,const char* Json,const char* Marker,
+                  int Offset,bool Partial){
+    xvalue* V=Tool(ToolName,xrtJsonParse(xrtStrView(Json)));
+    const char* P=Last.sContent?strstr(Last.sContent,"@results/"):NULL;
+    const char* End=P?strchr(P,']'):NULL;
+    bool Ok=Last.bSuccess&&End&&strstr(End,"read(path=")&&
+        (Partial?strstr(Last.sContent,"partial output"):strstr(Last.sContent,"full output"));
+    xvalue* Query=xrtValueObject();
+    if(Ok){
+        xrtValueObjectSetNew(Query,XRT_STR_LITERAL("path"),xrtValueString(xrtStrViewN(P,(size_t)(End-P))));
+        xrtValueObjectSetNew(Query,XRT_STR_LITERAL("offset"),xrtValueUInt(Offset));
+    }
+    xrtValueRelease(V);
+    if(Ok){
+        V=Tool("read",Query);
+        Ok=Last.bSuccess&&Last.sContent&&strstr(Last.sContent,Marker);
+        xrtValueRelease(V);
+    } else xrtValueRelease(Query);
+    Flag(Name,Ok);
+}
+"""
+
+PREVIEWS = r"""
+    xwork_tool_definition Big={0};
+    Big.sName="qa_huge";Big.sDescription="Preview test";Big.sParametersJson="{\"type\":\"object\"}";
+    Big.uEffects=XWORK_TOOL_EFFECT_READ;Big.OnExecuteV2=Huge;
+    Flag("register_huge",xworkAgentRegisterTool(Agent,&Big,&Error));
+    Big.sName="qa_limit";Big.iMaxResultBytes=2048;
+    Flag("register_limit",xworkAgentRegisterTool(Agent,&Big,&Error));
+    Saved("retained_generic","qa_huge","{}","END-MARK!",149980,false);
+    Saved("retained_hard_limit","qa_limit","{}","2048 bytes",0,true);
+    Saved("retained_ls","ls","{\"path\":\"page\",\"max_results\":1}","b.txt",0,false);
+    Saved("retained_glob","glob","{\"path\":\"page\",\"pattern\":\"*.txt\",\"max_results\":1}","b.txt",0,false);
+    Saved("retained_grep","grep","{\"path\":\"page\",\"pattern\":\"HIT\",\"max_results\":1}","b.txt:1:",0,false);
+    Saved("retained_long_line","grep","{\"path\":\"line.txt\",\"pattern\":\"HIT\"}","END-MARK!",0,false);
+"""
+
+
 def check(index, tool, args, marker, success=True):
     """Supply arguments as JSON strings so the C probe sees the original bytes."""
     encoded = json.dumps(json.dumps(args))
@@ -112,6 +160,9 @@ def verify_line_endings(host, base, site, work, env, fixture):
             cases.append(('edit',dict(path=name, edits=[dict(old_text='a',new_text='b')]),'UTF-8',False))
         body = fixture[:fixture.index('    bool Compact=false')].replace(
             'DC.sId=', 'DC.eEolPolicy=XWORK_EOL_'+policy+';DC.sId=')
+        if policy == 'AUTO':
+            body = body.replace('DC.sId=', 'DC.bAllowArtifactWrites=false;DC.sId=')
+            cases.append(('ls',dict(path='page',max_results=1),'result file unavailable'))
         body += ''.join(check(i,*case) for i,case in enumerate(cases))
         body += fixture[fixture.index('\ndone:\n    if(Executor.pUserData)'):]
         (site/'probe.c').write_text(body,encoding='utf8')
@@ -200,7 +251,8 @@ def main():
     body = base_fixture[:base_fixture.index('    bool Compact=false')]
     for index, case in enumerate(cases):
         body += check(index,*case)
-    body += STRESS + base_fixture[base_fixture.index('\ndone:\n    if(Executor.pUserData)'):]
+    body = body.replace('void ServiceInit(', PREVIEW_HELPERS+'\nvoid ServiceInit(')
+    body += PREVIEWS + STRESS + base_fixture[base_fixture.index('\ndone:\n    if(Executor.pUserData)'):]
     with tempfile.TemporaryDirectory(dir=ROOT/'.build', prefix='io-runtime-') as tmp:
         base = Path(tmp)
         site, work, outputs = base/'site', base/'workspace', base/'artifacts'
@@ -227,6 +279,7 @@ def main():
         (work/'large.txt').write_bytes(b'1234567\n'*262144+b'ACTUAL_TARGET\n')
         (work/'long-line.txt').write_bytes(b'Z'*2100000+b'\nACTUAL_TARGET\n')
         (work/'spill.txt').write_bytes((b'HIT'+b'z'*88+b'\n')*310)
+        (work/'line.txt').write_bytes(b'HIT'+b'z'*2000+b'END-MARK!')
         (work/'page').mkdir()
         for n in ('a','b'):
             (work/'page'/f'{n}.txt').write_bytes(b'HIT')
@@ -242,7 +295,7 @@ def main():
         child.write_text('print(123)')
         env = {'MDO_OUTPUT_PYTHON':sys.executable,'MDO_OUTPUT_CHILD':str(child),
                'MDO_OUTPUT_WORKSPACE':str(work),'MDO_OUTPUT_ARTIFACTS':str(outputs)}
-        run_checks(args.host.resolve(), site, base/'home', env, len(cases)+4)
+        run_checks(args.host.resolve(), site, base/'home', env, len(cases)+12)
         nl = os.linesep.encode()
         assert (work/'crlf.txt').read_bytes()==nl.join([b'foo',b'bar',b'Y',b''])
         assert (work/'mixed.txt').read_bytes()==nl.join([b'm',b'n',b'o',b'p',b'end',b''])
@@ -252,7 +305,7 @@ def main():
         for k,(codec,bom) in enumerate(formats):
             for prefix,parts in [('encoded',['新','内容','尾']),('over',['新','内容'])]:
                 assert (work/f'{prefix}{k}.txt').read_bytes()==bom+os.linesep.join(parts).encode(codec), (prefix,k)
-        print('IO reliability PASS', len(cases)+4, 'checks, byte-exact native line endings')
+        print('IO reliability PASS', len(cases)+12, 'checks, byte-exact native line endings')
         verify_line_endings(args.host.resolve(),base,site,work,env,base_fixture)
 
 

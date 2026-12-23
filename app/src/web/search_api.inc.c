@@ -110,7 +110,7 @@ static bool MdoWebSearchWriteResults(const xwork_tool_context* Context,
         MdoWebObjectBool(Output, "truncated", Truncated) &&
         MdoWebObjectInt(Output, "fetched_at", FetchedAt) &&
         xrtValueObjectSetTake(Output, XRT_STR_LITERAL("results"), Results);
-    bool Ok = Built && MdoWebWriteFileResult(Context, Writer, Output, Error);
+    bool Ok = Built && MdoWebWriteFileResult(Context, Writer, Output, 0u, Error);
     if (!Built) MdoWebError(Error, XWORK_ERROR_OUT_OF_MEMORY, "Cannot build search results");
     xrtValueRelease(Output);
     return Ok;

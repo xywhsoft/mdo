@@ -68,7 +68,7 @@ static bool Fetch(void *data, const XS_FetchRequest *request,
         "<!doctype html><html><head><title>Probe &amp; Page</title>"
         "<style>hidden style</style></head><body><h1>Alpha</h1>"
         "needle <b>Omega</b> &amp; more<script>hidden script</script>"
-        "</body></html>";
+        "<p>needle second match</p></body></html>";
     Probe *probe = (Probe*)data;
     size_t i;
     const char *body;
@@ -281,7 +281,7 @@ void ServiceInit(XS_HostInfo *host) {
             &search)) goto done;
     if (!Execute(agent, "open", "{\"url\":\"https://example.com/page#needle\",\"max_characters\":4096}",
             &open)) goto done;
-    if (!Execute(agent, "find", "{\"document_id\":\"doc-0000000000000001\",\"query\":\"needle\",\"max_results\":3,\"context_characters\":32}",
+    if (!Execute(agent, "find", "{\"document_id\":\"doc-0000000000000001\",\"query\":\"needle\",\"max_results\":1,\"context_characters\":32}",
             &find)) goto done;
     (void)Execute(agent, "open", "{\"url\":\"https://example.com/fail\"}",
         &failed);
@@ -458,6 +458,11 @@ def main() -> int:
         assert "hidden script" not in output and "hidden style" not in output, output
         assert '"type":"web_find_results"' in output, output
         assert '"matches":[{"offset":' in output, output
+        assert '"preview_omitted":true' in output and '"result_path":' in output, output
+        assert '"read_more":"Use read(' in output, output
+        assert any("## Match 2 at offset" in file.read_text(encoding="utf-8") and
+                   "second match" in file.read_text(encoding="utf-8")
+                   for file in result_files), output
         assert "execute_open=infra:1 success:0" in output, output
         assert "The connection or remote server is still unavailable" in output, output
         assert "reload=1" in output, output

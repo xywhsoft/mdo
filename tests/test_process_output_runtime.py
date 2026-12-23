@@ -73,7 +73,7 @@ elif mode=='mcp':
         method=request['method']
         if method=='initialize':result={'protocolVersion':request['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'output-parser-fixture','version':'1'}}
         elif method=='tools/list':result={'tools':[{'name':'echo','description':'Synthetic echo','inputSchema':{'type':'object','properties':{},'additionalProperties':False}}]}
-        elif method=='tools/call':result={'content':[{'type':'text','text':'mcp-ok'}]}
+        elif method=='tools/call':result={'content':[{'type':'text','text':'mcp-ok'+'x'*145000+'mcp-end'}]}
         else:result={}
         print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 ''',encoding='utf-8')

@@ -184,7 +184,7 @@ void ServiceInit(XS_HostInfo* Host){
     MC.sServerName="output-parser-fixture";MC.sProgram=getenv("MDO_OUTPUT_PYTHON");MC.psArguments=MArgs;MC.iArgumentCount=3;
     MC.uStartupTimeoutMs=3000;MC.uRequestTimeoutMs=3000;xwork_mcp_client* Client=xworkMcpClientCreate(&MC,&Error);
     xwork_tool_output MO;xworkToolOutputInit(&MO);
-    bool Mcp=Client&&xworkMcpClientConnect(Client,&Error)&&xworkMcpClientCallTool(Client,"echo","{}",NULL,XLLM_DEADLINE_NEVER,&MO,&Error)==XWORK_RESULT_OK&&MO.bSuccess&&MO.sContent&&strstr(MO.sContent,"mcp-ok");
+    bool Mcp=Client&&xworkMcpClientConnect(Client,&Error)&&xworkMcpClientCallTool(Client,"echo","{}",NULL,XLLM_DEADLINE_NEVER,&MO,&Error)==XWORK_RESULT_OK&&MO.bSuccess&&MO.sContent&&strstr(MO.sContent,"mcp-ok")&&strstr(MO.sContent,"mcp-end");
     Flag("mcp_transport_capture_is_preserved",Mcp);xworkToolOutputUnit(&MO);if(Client)xworkMcpClientDestroy(Client);
     R=Tool("spawn",Args("long"));Flag("running_task_before_runtime_shutdown",R&&Last.bSuccess&&Number(R,"task_id"));xrtValueRelease(R);
 done:

@@ -12,7 +12,7 @@ static size_t MdoWebResultPrefix(xstrview Text, size_t Limit)
 static bool MdoWebResultText(MdoWebBuffer* Buffer, xstrview Text, size_t* Line)
 {
     size_t i = 0u, Column = 0u;
-    while ( i < Text.Size ) {
+    while ( i < Text.Size && !Buffer->Truncated ) {
         size_t Unit = 1u;
         unsigned char c = (unsigned char)Text.Data[i];
         if ( c >= 0xc0u ) {
@@ -34,7 +34,7 @@ static bool MdoWebResultText(MdoWebBuffer* Buffer, xstrview Text, size_t* Line)
         }
         i += Unit;
     }
-    return !Buffer->Truncated;
+    return true;
 }
 
 static bool MdoWebResultField(MdoWebBuffer* Buffer, cstr Label,
@@ -62,7 +62,7 @@ static bool MdoWebResultLocator(const xwork_artifact_info* Info, char Path[300])
 }
 
 static bool MdoWebWriteFileResult(const xwork_tool_context* Context,
-    xwork_tool_result_writer* Writer, xvalue* Output, xwork_error* Error)
+    xwork_tool_result_writer* Writer, xvalue* Output, size_t PreviewLimit, xwork_error* Error)
 {
     const xvalue* Results = xrtValueObjectGet(Output, xrtStrView("results"));
     bool Search = Results && xrtValueType(Results) == XVALUE_ARRAY;
@@ -116,12 +116,17 @@ static bool MdoWebWriteFileResult(const xwork_tool_context* Context,
              !MdoWebResultText(&File, xrtStrView("\n"), &Line) ||
              !MdoWebResultField(&File, "\nContent:\n", Output, "content", &Line) ) goto done;
     }
-    if ( File.Truncated ) goto done;
+    if ( File.Truncated ) {
+        if ( !MdoWebObjectBool(Output, "truncated", true) ) goto done;
+    }
     xworkArtifactInfoInit(&Info);
     Stored = xworkToolResultWriterSaveArtifact(Writer, Context, File.Data, File.Size,
         "text/markdown; charset=utf-8", &Info, Error);
-    if ( !Stored && (!Error || Error->eCode != XWORK_ERROR_POLICY) ) goto done;
+    if ( !Stored && Error && (Error->eCode == XWORK_ERROR_CANCELLED ||
+         Error->eCode == XWORK_ERROR_OUT_OF_MEMORY) ) goto done;
     if ( Stored ) {
+        static const char Hint[] = "Use read(path=file.path, offset=0) for the saved text. If truncated, only captured content is available.";
+        if ( !MdoWebObjectString(Output, "read_more", Hint, sizeof(Hint)-1u) ) goto done;
         FileInfo = xrtValueObject();
         if ( !FileInfo || !MdoWebResultLocator(&Info, Path) ||
              !MdoWebObjectString(FileInfo, "path", Path, strlen(Path)) ||
@@ -142,8 +147,10 @@ static bool MdoWebWriteFileResult(const xwork_tool_context* Context,
         if ( !MdoWebObjectTake(Output, "results", Owned) ) goto done;
     } else {
         xstrview Content;
+        size_t Limit = Stored ? 256u : 1024u;
+        if ( PreviewLimit < Limit ) Limit = PreviewLimit;
         if ( !xrtValueGetString(xrtValueObjectGet(Output, xrtStrView("content")), &Content) ||
-             !MdoWebObjectString(Output, "content", Content.Data, MdoWebResultPrefix(Content, Stored ? 256u : 1024u)) ) goto done;
+             !MdoWebObjectString(Output, "content", Content.Data, MdoWebResultPrefix(Content, Limit)) ) goto done;
     }
     Json = xrtJsonStringify(Output, false, &JsonSize);
     if ( Json && JsonSize > MDO_WEB_INLINE_RESULT_BYTES ) {
