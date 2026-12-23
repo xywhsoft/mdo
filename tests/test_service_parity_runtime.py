@@ -9,7 +9,19 @@ from test_api_runtime import session_events
 
 def check(host):
     with isolated(host) as f:
-        session = f.session()
+        create = {"project_id": "default", "title": "Service QA", "agent_id": "mdo.default",
+                  "model_id": "queue-fixture", "protocol": "openai-chat-completions",
+                  "reasoning_effort": "none", "client_session_id": "9" * 32}
+        new = f.sdk("session.create", {"body": create})
+        assert new["status"] == 201 and new["transport"] == "native"
+        session = new["data"]["id"]
+        assert session == create["client_session_id"]
+        assert f.ui("POST", "/sessions", create)["id"] == session
+        replay = f.sdk("session.create", {"body": create})
+        assert replay["status"] == 200 and replay["revision"] == new["revision"]
+        assert new["revision"].startswith('"mdo-session-' + session)
+        assert f.sdk("session.create", {"body": {**create, "title": "different"}}, 409)[
+            "code"] == "session_create_conflict"
         path = "/projects/default/sessions/" + session
         ids = dict(project="default", session=session)
         for body, expected, code in (

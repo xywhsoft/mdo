@@ -147,7 +147,7 @@ class ApiContractTests(unittest.TestCase):
             '"/api/v1/projects/{project}/sessions/{session}/restore"',
             self.router)
         self.assertIn("MdoApiSessionCreateRoute", sessions)
-        self.assertIn("Present == xrtValueCount(Body.Value)", sessions)
+        self.assertIn("Present == xrtValueCount(Doc)", sessions)
         core = (ROOT / "app/src/application/session_create.inc.c").read_text(encoding="utf-8")
         self.assertIn("MdoResolveSession(", sessions)
         self.assertIn("MdoSessionCreate(", core)

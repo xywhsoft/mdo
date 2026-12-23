@@ -1,6 +1,6 @@
 /* Use the established product SDK response shape without serializing a
  * pretend HTTP response. Registry hooks and provenance stay in the broker. */
-static bool MdoSdkProductResult(uint16 Status, xvalue* Data,
+static bool MdoSdkProductResult(uint16 Status, xvalue* Data, cstr Revision,
     const MdoOperationFailure* Failure, xvalue** Out, mdo_error_v1* Error)
 {
     bool Success = !Failure->Status;
@@ -25,7 +25,7 @@ static bool MdoSdkProductResult(uint16 Status, xvalue* Data,
         if (!Built) goto failed;
     }
     if (!MdoApiValueSetUInt(Result, "status", Status) ||
-        !MdoApiValueSetString(Result, "revision", "") ||
+        !MdoApiValueSetString(Result, "revision", Success && Revision ? Revision : "") ||
         !MdoApiValueSetString(Result, "content_type", "application/json; charset=utf-8") ||
         !MdoApiValueSetString(Result, "transport", "native") ||
         !MdoApiValueSetTake(Result, "data", &Data)) goto failed;
@@ -79,7 +79,7 @@ bool MdoSdkStartTurn(const mdo_sdk_context_v1* Caller, const xvalue* Params,
         MdoMutationLeave(&Guard);
         MdoApiLiveChanged(NULL);
     }
-    return MdoSdkProductResult(202u, Data, &Failure, Out, Error);
+    return MdoSdkProductResult(202u, Data, NULL, &Failure, Out, Error);
 }
 
 bool MdoSdkRunControl(const mdo_sdk_context_v1* Caller, const xvalue* Params,
@@ -103,5 +103,31 @@ bool MdoSdkRunControl(const mdo_sdk_context_v1* Caller, const xvalue* Params,
             MdoApiLiveChanged(NULL);
         }
     }
-    return MdoSdkProductResult(200u, Data, &Failure, Out, Error);
+    return MdoSdkProductResult(200u, Data, NULL, &Failure, Out, Error);
+}
+
+bool MdoSdkCreateSession(const mdo_sdk_context_v1* Caller, const xvalue* Body,
+    size_t Bytes, xvalue** Out, mdo_error_v1* Error)
+{
+    if (!g_MdoApiInitialized)
+        return MdoApplicationError(Error, "sdk_unavailable", "Product services are not initialized",
+            "dispatch", 503u, false);
+    MdoOperationFailure Failure = {0};
+    MdoMutationGuard Guard;
+    bool Replayed = false;
+    char Tag[96] = {0};
+    xvalue* Data = NULL;
+    if (MdoSdkMutationEnter(Caller, NULL, false, &Guard, &Failure)) {
+        MdoSessionInfo Info;
+        if (Bytes > MDO_API_REQUEST_MAX_BYTES)
+            MdoOperationFail(&Failure, 413u, "body_too_large", "The request body exceeds the 256 KiB limit");
+        else if (MdoProductCreateSession(Body, &Info, &Replayed, &Failure)) {
+            Data = MdoProductSessionView(&Info, Tag);
+            if (!Data) MdoOperationFail(&Failure, 500u, "session_result_unavailable",
+                "The session result could not be created");
+        }
+        MdoMutationLeave(&Guard);
+        MdoApiLiveChanged(NULL);
+    }
+    return MdoSdkProductResult(Replayed ? 200u : 201u, Data, Tag, &Failure, Out, Error);
 }

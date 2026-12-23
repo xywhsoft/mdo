@@ -358,6 +358,8 @@ void MdoApiQueueFollowRecovery(cstr Project, cstr Session, cstr Run, cstr Previo
 bool MdoApiRunStartRoute(MdoApiContext* pContext);
 bool MdoSdkRunControl(const mdo_sdk_context_v1* Caller, const xvalue* Params,
     bool Cancel, xvalue** Out, mdo_error_v1* Error);
+bool MdoSdkCreateSession(const mdo_sdk_context_v1* Caller, const xvalue* Body,
+    size_t Bytes, xvalue** Out, mdo_error_v1* Error);
 bool MdoSdkStartTurn(const mdo_sdk_context_v1* Caller, const xvalue* Params,
     const xvalue* Body, size_t Bytes, xvalue** Out, mdo_error_v1* Error);
 bool MdoApiAttachmentsRoute(MdoApiContext* pContext);

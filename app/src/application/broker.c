@@ -178,10 +178,12 @@ bool MdoApplicationRouteInvoke(const mdo_sdk_context_v1* C,const MdoApplicationR
         (!strcmp(Route->Method,"GET") || !strcmp(Route->Method,"DELETE")))
         return MdoSdkRunControl(C,P,!strcmp(Route->Method,"DELETE"),Out,E);
     if(Body && !Binary && !Count && !strcmp(Route->Method,"POST") &&
-        !strcmp(Route->Path,"/api/v1/projects/{project}/sessions/{session}/runs")){
-        if(!Json)return MdoApplicationError(E,"sdk_arguments_invalid","Invalid run document","resolve",400,false);
+        (!strcmp(Route->Path,"/api/v1/sessions") ||
+         !strcmp(Route->Path,"/api/v1/projects/{project}/sessions/{session}/runs"))){
+        if(!Json)return MdoApplicationError(E,"sdk_arguments_invalid","Invalid request document","resolve",400,false);
         size_t Bytes=strlen(Json);
         xrtSecureZero(Json,Bytes);xrtFree(Json);
+        if(!strcmp(Route->Path,"/api/v1/sessions"))return MdoSdkCreateSession(C,Body,Bytes,Out,E);
         return MdoSdkStartTurn(C,P,Body,Bytes,Out,E);
     }
     MdoApplicationInvocation* Caller=C->Opaque;

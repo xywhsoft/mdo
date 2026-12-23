@@ -280,19 +280,16 @@ static bool MdoApiSessionInfoValue(const MdoSessionInfo* Info,
     return true;
 }
 
-static bool MdoApiSessionReply(MdoApiContext* Context, uint16 Status,
-    const MdoSessionInfo* Info)
+static xvalue* MdoProductSessionView(const MdoSessionInfo* Info, char EntityTag[96])
 {
-    char EntityTag[96];
     xvalue* Data = NULL;
-    int Count = snprintf(EntityTag, sizeof(EntityTag),
+    int Count = snprintf(EntityTag, 96u,
         "\"mdo-session-%s-%llu\"", Info->Id,
         (unsigned long long)Info->Revision);
-    if ( Count <= 0 || (size_t)Count >= sizeof(EntityTag) ||
+    if ( Count <= 0 || (size_t)Count >= 96u ||
          !MdoApiSessionInfoValue(Info, &Data) ) {
         xrtValueRelease(Data);
-        return MdoApiReplyError(Context, 500u, "session_result_unavailable",
-            "The session result could not be created", NULL);
+        return NULL;
     }
     mdo_sdk_context_v1 Scope;MdoApplicationInvocation Invocation={0};mdo_error_v1 Failure={0};xvalue* Execution=NULL;
     MdoApplicationContext(&Scope,&Invocation,"product","session-view",Info->ProjectId,Info->Id,"",Info->WorkspaceRoot,0);Scope.Origin=MDO_ORIGIN_USER;
@@ -300,7 +297,21 @@ static bool MdoApiSessionReply(MdoApiContext* Context, uint16 Status,
         Execution=xrtValueObject();xrtValueObjectSetNew(Execution,XRT_STR_LITERAL("available"),xrtValueBool(false));
         SdkPut(Execution,"error",Failure.Code);SdkPut(Execution,"message",Failure.Message);
     }
-    xrtValueObjectSetNew(Data,XRT_STR_LITERAL("execution"),Execution);
+    if (!MdoApiValueSetTake(Data, "execution", &Execution)) {
+        xrtValueRelease(Execution);
+        xrtValueRelease(Data);
+        return NULL;
+    }
+    return Data;
+}
+
+static bool MdoApiSessionReply(MdoApiContext* Context, uint16 Status,
+    const MdoSessionInfo* Info)
+{
+    char EntityTag[96];
+    xvalue* Data = MdoProductSessionView(Info, EntityTag);
+    if (!Data) return MdoApiReplyError(Context, 500u, "session_result_unavailable",
+        "The session result could not be created", NULL);
     return MdoApiReplySuccessTakeEntityTag(Context, Status, Data, EntityTag);
 }
 
@@ -592,12 +603,10 @@ bool MdoApiSessionPermissionRoute(MdoApiContext* Context)
     return MdoApiSessionProfileUpdate(Context, true);
 }
 
-bool MdoApiSessionCreateRoute(MdoApiContext* Context)
+static bool MdoProductCreateSession(const xvalue* Doc, MdoSessionInfo* Info, bool* Replayed,
+    MdoOperationFailure* Failure)
 {
-    MdoApiJsonBody Body;
-    MdoApiBodyStatus BodyStatus;
     MdoSessionCreateOptions Options;
-    MdoSessionInfo Info;
     char Project[MDO_PROJECT_ID_CAPACITY] = { 0 };
     char Title[MDO_SESSION_TITLE_CAPACITY] = { 0 };
     char Agent[MDO_SESSION_IDENTITY_CAPACITY] = { 0 };
@@ -609,45 +618,37 @@ bool MdoApiSessionCreateRoute(MdoApiContext* Context)
     char ClientSessionId[MDO_SESSION_ID_CAPACITY] = { 0 };
     size_t Present = 0u;
     bool Valid;
-    bool Replayed = false;
-
-    BodyStatus = MdoApiJsonBodyRead(Context, &Body);
-    if ( BodyStatus != MDO_API_BODY_OK )
-        return MdoApiReplyBodyError(Context, BodyStatus);
     MdoSessionCreateOptionsInit(&Options);
-    const xvalue* AutoTitle=xrtValueObjectGet(Body.Value,XRT_STR_LITERAL("auto_title"));
+    const xvalue* AutoTitle=xrtValueObjectGet(Doc,XRT_STR_LITERAL("auto_title"));
     bool AutoTitleValid=!AutoTitle || xrtValueGetBool(AutoTitle,&Options.AutoTitle);
     if(AutoTitle)Present++;
-    Valid = AutoTitleValid && xrtValueType(Body.Value) == XVALUE_OBJECT &&
-        MdoApiSessionString(Body.Value, "project_id", Project,
+    Valid = AutoTitleValid && xrtValueType(Doc) == XVALUE_OBJECT &&
+        MdoApiSessionString(Doc, "project_id", Project,
             sizeof(Project), true, &Present) &&
-        MdoApiSessionString(Body.Value, "title", Title,
+        MdoApiSessionString(Doc, "title", Title,
             sizeof(Title), false, &Present) &&
-        MdoApiSessionString(Body.Value, "agent_id", Agent,
+        MdoApiSessionString(Doc, "agent_id", Agent,
             sizeof(Agent), false, &Present) &&
-        MdoApiSessionString(Body.Value, "model_id", Model,
+        MdoApiSessionString(Doc, "model_id", Model,
             sizeof(Model), false, &Present) &&
-        MdoApiSessionString(Body.Value, "protocol", Protocol,
+        MdoApiSessionString(Doc, "protocol", Protocol,
             sizeof(Protocol), false, &Present) &&
-        MdoApiSessionText(Body.Value, "reasoning_effort", Reasoning,
+        MdoApiSessionText(Doc, "reasoning_effort", Reasoning,
             sizeof(Reasoning), false, true, &Present) &&
-        MdoApiSessionString(Body.Value, "permission_profile", Permission,
+        MdoApiSessionString(Doc, "permission_profile", Permission,
             sizeof(Permission), false, &Present) &&
-        MdoApiSessionString(Body.Value, "workspace_root", Workspace,
+        MdoApiSessionString(Doc, "workspace_root", Workspace,
             sizeof(Workspace), false, &Present) &&
-        MdoApiSessionString(Body.Value, "client_session_id",
+        MdoApiSessionString(Doc, "client_session_id",
             ClientSessionId, sizeof(ClientSessionId), false, &Present) &&
-        MdoApiSessionUnsigned(Body.Value, "max_output_tokens",
+        MdoApiSessionUnsigned(Doc, "max_output_tokens",
             &Options.Agent.MaxOutputTokens, &Present) &&
-        Present == xrtValueCount(Body.Value) &&
+        Present == xrtValueCount(Doc) &&
         MdoApiSessionProtocol(Protocol, &Options.Agent.Protocol) &&
         (ClientSessionId[0] == '\0' ||
          MdoApiClientSessionIdValid(ClientSessionId));
-    if ( !Valid ) {
-        MdoApiJsonBodyUnit(&Body);
-        return MdoApiReplyError(Context, 422u, "session_create_invalid",
-            "The session create document is invalid", NULL);
-    }
+    if (!Valid) return MdoOperationFail(Failure, 422u, "session_create_invalid",
+        "The session create document is invalid");
     Options.ProjectId = Project;
     Options.Title = Title[0] != '\0' ? Title : NULL;
     Options.Agent.AgentId = Agent[0] != '\0' ? Agent : NULL;
@@ -658,8 +659,18 @@ bool MdoApiSessionCreateRoute(MdoApiContext* Context)
     Options.Agent.WorkspaceRoot = Workspace[0] != '\0' ? Workspace : NULL;
     Options.RequestedId = ClientSessionId[0] != '\0' ?
         ClientSessionId : NULL;
+    return MdoResolveSession(&Options, Info, Replayed, Failure);
+}
+
+bool MdoApiSessionCreateRoute(MdoApiContext* Context)
+{
+    MdoApiJsonBody Body;
+    MdoApiBodyStatus BodyStatus = MdoApiJsonBodyRead(Context, &Body);
+    if (BodyStatus != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context, BodyStatus);
+    MdoSessionInfo Info;
+    bool Replayed = false;
     MdoOperationFailure Failure = {0};
-    bool Resolved = MdoResolveSession(&Options, &Info, &Replayed, &Failure);
+    bool Resolved = MdoProductCreateSession(Body.Value, &Info, &Replayed, &Failure);
     MdoApiJsonBodyUnit(&Body);
     if (Context->ApplicationResponse)
         Context->ApplicationResponse->MayHaveCompleted = Failure.MayHaveExecuted;
