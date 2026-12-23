@@ -42,7 +42,7 @@ bool MdoServiceBegin(MdoServiceTransaction* T, const MdoServicePrincipal* P,
     uint32 Required, bool Write, bool Stop, MdoOperationFailure* Failure)
 {
     memset(T, 0, sizeof(*T));
-    if (!(P->Scopes & Required))
+    if ((P->Scopes & Required) != Required)
         return MdoOperationFail(Failure, 403u, "scope_required", "The application key does not grant this operation");
     if (Write) {
         if (!MdoMutationEnter(&T->Guard, NULL, P->Project, Stop, Failure)) return false;

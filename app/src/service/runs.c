@@ -254,11 +254,16 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
     return Ok;
 }
 
+#include "questions.inc.c"
+
 bool MdoServiceRunResource(MdoServiceRequest* R, cstr Id, xstrview Tail, uint16* Status,
     xvalue** Result, MdoOperationFailure* Failure)
 {
     (void)Status;
     bool Get=R->Head->MethodCode==XHTTP_METHOD_GET;
+    if (xrtStrEqual(Tail,XRT_STR_LITERAL("/questions")) ||
+        (Tail.Size>=11u && !memcmp(Tail.Data,"/questions/",11u)))
+        return MdoServiceQuestionResource(R,Id,Tail,Result,Failure);
     if (!Tail.Size && Get && !R->Target.Query.Size)
         return MdoServiceViewRun(&R->Caller,Id,Result,Failure);
     if (!Get && xrtStrEqual(Tail,XRT_STR_LITERAL("/cancel")) && !R->Target.Query.Size &&
