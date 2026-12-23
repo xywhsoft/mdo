@@ -56,6 +56,11 @@ def check(host):
         schema=op["responses"]["200"]["content"]["text/event-stream"]["x-event-data"]
         events.check(host,lambda data:verify(schema,data))
         seen.add("runEvents")
+        uploads=importlib.import_module("test_service_upload_runtime")
+        op=operations["upload"][2]
+        schema=op["responses"]["201"]["content"]["application/json"]["schema"]
+        uploads.check(host,lambda data:verify(schema,data))
+        seen.add("upload")
     finally:
         listener.http=original
     assert seen==operations.keys(),operations.keys()-seen

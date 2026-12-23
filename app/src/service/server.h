@@ -22,6 +22,9 @@ typedef struct MdoServiceRequest {
     char RequestId[33];
     char Idempotency[129];
     xvalue* Input;
+    char* Image;
+    size_t ImageSize;
+    xstrview ImageType;
     bool Streaming, Delivered;
 } MdoServiceRequest;
 

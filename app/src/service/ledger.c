@@ -38,7 +38,7 @@ void MdoServiceEnd(MdoServiceTransaction* T)
     memset(T, 0, sizeof(*T));
 }
 
-bool MdoServiceBegin(MdoServiceTransaction* T, const MdoServicePrincipal* P,
+bool MdoServiceBeginEx(bool Try, MdoServiceTransaction* T, const MdoServicePrincipal* P,
     uint32 Required, bool Write, bool Stop, MdoOperationFailure* Failure)
 {
     memset(T, 0, sizeof(*T));
@@ -49,7 +49,7 @@ bool MdoServiceBegin(MdoServiceTransaction* T, const MdoServicePrincipal* P,
     } else if (!(T->Guard.Project = MdoOperationProjectLease(P->Project, Failure))) return false;
     unsigned char C = P->Application[0];
     xmutex* Lock = g_MdoServiceStripes[(C >= 'a' ? C-'a'+10 : C-'0') % MDO_SERVICE_STRIPES];
-    if (!Lock || !xrtMutexLock(Lock)) {
+    if (!Lock || !(Try ? xrtMutexTryLock(Lock) : xrtMutexLock(Lock))) {
         MdoServiceEnd(T);
         return MdoServiceUnavailable(Failure);
     }
@@ -60,6 +60,12 @@ bool MdoServiceBegin(MdoServiceTransaction* T, const MdoServicePrincipal* P,
         return Failure->Status ? false : MdoServiceMissing(Failure);
     }
     return true;
+}
+
+bool MdoServiceBegin(MdoServiceTransaction* T, const MdoServicePrincipal* P,
+    uint32 Required, bool Write, bool Stop, MdoOperationFailure* Failure)
+{
+    return MdoServiceBeginEx(false,T,P,Required,Write,Stop,Failure);
 }
 
 /* Canonicalize the accepted top-level fields. Resending with another wait

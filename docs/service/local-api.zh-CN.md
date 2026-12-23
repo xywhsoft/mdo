@@ -47,6 +47,12 @@ if run["status"] == "succeeded":
 - 结果超过 16 KiB 时，`output.truncated` 为真。使用具有 read 和 files 权限的密钥 GET `/artifacts/{artifact_id}`，按 `next_offset` 继续，拼接每页的 `text` 至没有下一页。偏移按字节计，不能把字符数直接作为偏移。
 - 服务专属会话只启用业务问答，隔离本机记忆、技能、文件工具、命令、子智能体和路由钩子。请避免在对外可见的会话中输入私密内容。密钥可以在同应用内轮换，旧密钥被撤销后不能继续读取。
 
+## 图片附件
+
+先创建或选定一个活动会话。使用具有 `files` 权限的密钥 POST `/service/v1/attachments?session_id=会话编号`，请求体直接发送 PNG、JPEG 或 WebP 文件字节，设置对应的 Content-Type 和单独的幂等键。单张最多 8 MiB，沿用本机会话的配额和清理机制。成功后保存 `attachment_id`。
+
+提交任务还需要 `submit` 权限和支持图片输入的模型。将 `session_id`、`input`、`attachments` 放在同一个请求中。附件数组最多放 4 个不同的编号。编号只能在原应用和原会话中使用，不能指定机器上的路径。
+
 ## 实时状态与断线补读
 
 用带 Bearer 头的流式 HTTP 客户端请求 `GET /service/v1/runs/{run_id}/events`。每个 `run.status` 事件只包含任务编号、事件编号、观察时间、状态与终态标记。第一条是首次订阅时的状态。服务保存最近 64 次观察到的状态变化，快速经过的中间状态可能合并。文字、问题和结果通过各自的查询接口读取。

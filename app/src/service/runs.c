@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "runs.h"
 #include "job.h"
+#include "../application/image.h"
 #include "../application/submission.h"
 #include "../../include/mdo/asks.h"
 
@@ -161,6 +162,11 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         (SdkGet(R->Input,"if_busy") && (!Busy || (!Reject && strcmp(Busy,"queue")))) ||
         (SdkGet(R->Input,"client_request_id") && !MdoServiceText(Client,128u)))
         return MdoServiceInvalid(Failure,"Expected input, optional client request ID and queue or reject");
+    MdoTurnSubmission Input={.Managed=true,.RejectBusy=Reject};
+    const xvalue* Images=SdkGet(R->Input,"attachments");
+    if (Images && (!SdkField(R->Input,"session_id") ||
+        !MdoAttachmentIdsRead(Images,Input.Attachments,&Input.AttachmentCount) || !Input.AttachmentCount))
+        return MdoServiceInvalid(Failure,"Specify session_id and one to four distinct attachment IDs");
     if (!MdoServiceIntent(T,R,"submit",Failure)) return false;
     if (T->Repeated) {
         cstr Previous=SdkField(T->Intent,"run_id");
@@ -202,6 +208,13 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
     }
     if (strcmp(P->Model,Info->ModelId) || strcmp(P->Agent,Info->AgentId))
         return MdoOperationFail(Failure,409,"profile_changed","Session profile no longer matches the application");
+    if (Images) {
+        if (!MdoServiceImages(P,Info->Id,Input.Attachments,Input.AttachmentCount,false))
+            return MdoServiceMissing(Failure);
+        if (!MdoImageModelSupported(Info->ModelId))
+            return MdoOperationFail(Failure,422,"image_model_unsupported","The model cannot accept images");
+        if (!xrtValueObjectSet(T->Intent,XRT_STR_LITERAL("attachments"),Images)) return false;
+    }
     MdoSubmissionTarget Target;
     if (!MdoSubmissionResolve(xrtStrView(P->Project),xrtStrView(Info->Id),&Target)) return MdoServiceMissing(Failure);
     if (Reject) {
@@ -214,7 +227,6 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
         !MdoServicePending(P,Id,Failure) || !MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) ||
         !MdoServicePutBool(T->Intent,"staging",true) || !MdoServiceJobWrite(Id,false,T->Intent)) return false;
-    MdoTurnSubmission Input={.Managed=true,.RejectBusy=Reject};
     Input.Text=xrtStrView(Prompt);
     memcpy(Input.Id,Id,33);
     MdoQueue Queue;
@@ -250,11 +262,12 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
 {
     uint64 Wait=0;
     if (R->Target.Query.Size || !MdoServiceFields(R->Input,
-        "project_id external_id session_id input if_busy client_request_id wait_ms") ||
+        "project_id external_id session_id input attachments if_busy client_request_id wait_ms") ||
         (SdkGet(R->Input,"wait_ms") && (!SdkUInt(SdkGet(R->Input,"wait_ms"),&Wait) || Wait>30000u)))
         return MdoServiceInvalid(Failure,"Unexpected run field or wait_ms outside 0..30000");
     MdoServiceTransaction T;
-    if (!MdoServiceBegin(&T,&R->Caller,MDO_SERVICE_SUBMIT,true,false,Failure)) return false;
+    uint32 Scope=MDO_SERVICE_SUBMIT | (SdkGet(R->Input,"attachments") ? MDO_SERVICE_FILES : 0u);
+    if (!MdoServiceBegin(&T,&R->Caller,Scope,true,false,Failure)) return false;
     MdoSessionInfo Info;
     char Id[33];
     bool Ok=MdoServicePublishInput(&T,R,&Info,Id,Failure);

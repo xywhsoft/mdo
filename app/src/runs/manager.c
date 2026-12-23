@@ -936,7 +936,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     if ((MdoServiceReservedRun(Options->QueueItemId) ||
         (Options->Resume && MdoServiceReservedSession(Options->SessionId))) &&
         !MdoServiceWorkCheck(Options, &Service)) {
-        MdoRunsError(Error, XWORK_ERROR_POLICY, "service_dispatch_denied");
+        if (Service.Busy) MdoRunsError(Error,XWORK_ERROR_CONTEXT,"service_dispatch_busy");
+        else MdoRunsError(Error, XWORK_ERROR_POLICY, "service_dispatch_denied");
         return false;
     }
     Cancel = xrtCancelCreate();

@@ -80,7 +80,9 @@ page("Messages",model("Message","message_id role source text created_at truncate
      role=dict(STR,enum=["user","assistant"]),source=dict(STR,enum=["local","assistant","application"]),
      text=STR,created_at=TIME,truncated=BOOL,run_id=ID),before=STR,after=STR,incomplete=BOOL)
 model("NewRun","input",closed=True,session_id=ID,project_id=STR,external_id=STR,input=dict(STR,minLength=1),
+      attachments=dict(array(ID),minItems=1,maxItems=4,uniqueItems=True),
       if_busy=dict(STR,enum=["queue","reject"]),wait_ms=dict(UINT,maximum=30000),client_request_id=STR)
+SCHEMAS["NewRun"]["dependentRequired"]={"attachments":["session_id"]}
 SCHEMAS["NewRun"]["not"]={"required":["session_id"],"anyOf":[{"required":["project_id"]},{"required":["external_id"]}]}
 run = dict(run_id=ID,session_id=ID,app_id=ID,model_id=STR,client_request_id=STR,status=STR,
            terminal=BOOL,reason=STR,created_at=TIME,ended_at=TIME,
@@ -111,6 +113,13 @@ route("submit","/runs","Run","submit",body="NewRun",codes=(200,202),
                   "Changing only wait_ms is allowed. Waiting is best effort and requires read.")
 route("listRuns","/runs","Runs","read",
       query=dict(**paging,session_id=ID,status=STR,since=TIME,before=TIME,client_request_id=STR))
+reply("Image","attachment_id session_id bytes mime_type",attachment_id=ID,session_id=ID,bytes=UINT,mime_type=STR)
+route("upload","/attachments","Image","files",body="Empty",codes=(200,201),
+      description="Upload one image as raw bytes to the named active session, at most 8 MiB.")
+upload=PATHS["/attachments"]["post"]
+upload["parameters"].append({"in":"query","name":"session_id","required":True,"schema":ID})
+upload["requestBody"]={"required":True,"content":{mime:{"schema":{"type":"string","format":"binary"}}
+                       for mime in ("image/png","image/jpeg","image/webp")}}
 route("getRun","/runs/{run_id}","Run","read")
 model("StatusEvent","id run_id observed_at status terminal",closed=True,
       id=ID,run_id=ID,observed_at=TIME,status=STR,terminal=BOOL)

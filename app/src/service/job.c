@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "sessions.h"
 #include "job.h"
+#include "images.inc.c"
 
 static bool MdoServiceJobPath(cstr Id, bool Result, char Path[128])
 {
@@ -47,6 +48,8 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         if (!MdoServiceReservedRun(Turn.Id)) return true; /* local UI turn */
         Id=Turn.Id;
     }
+    char Images[4][33]={{0}};
+    size_t Count=0;
     xvalue* Final=NULL;
     bool Ok = MdoServiceJobRead(Id,false,&Record) && Record &&
         MdoServiceJobRead(Id,true,&Final) && !Final &&
@@ -56,8 +59,14 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         SdkField(Record,"session_id") && !strcmp(O->SessionId,SdkField(Record,"session_id")) &&
         (O->Resume || (O->Prompt && MdoServiceDigest(O->Prompt,strlen(O->Prompt),Hash) &&
         SdkField(Record,"hash") && !strcmp(Hash,SdkField(Record,"hash")))) &&
-        !O->AttachmentCount && !O->MemberRoute && !O->ProfileModelId &&
-        MdoServiceBegin(&T,&P,MDO_SERVICE_SUBMIT,false,false,&Failure) &&
+        !O->MemberRoute && !O->ProfileModelId &&
+        (!SdkGet(Record,"attachments") || MdoAttachmentIdsRead(SdkGet(Record,"attachments"),Images,&Count)) &&
+        (O->Resume || (Count==O->AttachmentCount && (!Count ||
+            (O->AttachmentIds && !memcmp(Images,O->AttachmentIds,Count*33u))))) &&
+        /* Native image admission holds the attachment lock. Never wait here
+         * for an uploader holding the application stripe in the other order. */
+        MdoServiceBeginEx(O->AttachmentCount!=0,&T,&P,MDO_SERVICE_SUBMIT,false,false,&Failure) &&
+        MdoServiceImages(&P,O->SessionId,Images,Count,!O->Resume) &&
         MdoServiceFindSession(&T,O->SessionId,&Info,&Failure) &&
         Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && !strcmp(Info.AgentId,P.Agent) && MdoServiceSealJob(Id,Record);
     if (Ok) {
@@ -65,6 +74,7 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         memcpy(Work->Application,P.Application,sizeof(Work->Application));
         Work->ActiveLimit=P.ActiveLimit;
     }
+    Work->Busy=!Ok && Failure.Status==503u;
     MdoServiceEnd(&T);
     xrtValueRelease(Record);
     xrtValueRelease(Final);

@@ -21,6 +21,8 @@ bool MdoServiceLedgerInit(void);
 void MdoServiceLedgerUnit(void);
 bool MdoServiceBegin(MdoServiceTransaction* T, const MdoServicePrincipal* P,
     uint32 Required, bool Write, bool Stop, MdoOperationFailure* Failure);
+bool MdoServiceBeginEx(bool Try, MdoServiceTransaction* T, const MdoServicePrincipal* P,
+    uint32 Required, bool Write, bool Stop, MdoOperationFailure* Failure);
 void MdoServiceEnd(MdoServiceTransaction* T);
 bool MdoServiceIntent(MdoServiceTransaction* T, MdoServiceRequest* R,
     cstr Operation, MdoOperationFailure* Failure);

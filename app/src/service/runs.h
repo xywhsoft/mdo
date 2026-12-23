@@ -3,6 +3,9 @@
 
 #include "sessions.h"
 
+bool MdoServiceImages(const MdoServicePrincipal* P, cstr Session, const char Ids[4][33],
+    size_t Count, bool VerifyBytes);
+bool MdoServiceUpload(MdoServiceRequest* R, uint16* Status, xvalue** Result, MdoOperationFailure* F);
 bool MdoServiceArtifact(MdoServiceRequest* R, cstr Id, xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceListRuns(MdoServiceRequest* R, xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, MdoOperationFailure* Failure);

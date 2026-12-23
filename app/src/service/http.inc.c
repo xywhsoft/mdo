@@ -140,7 +140,10 @@ static bool MdoServiceParse(MdoServiceRequest* R, const char* Body, size_t Have,
         if ((unsigned char)Key.Data[i] < 33u || (unsigned char)Key.Data[i] > 126u)
             return MdoServiceInvalid(Failure, "Invalid idempotency key");
     memcpy(R->Idempotency, Key.Data, Key.Size);
-    if (Plan.Length > MDO_SERVICE_BODY_MAX)
+    bool Upload=xrtStrEqual(R->Target.Path,XRT_STR_LITERAL("/service/v1/attachments"));
+    if (Upload && !(R->Caller.Scopes & MDO_SERVICE_FILES))
+        return MdoOperationFail(Failure,403u,"scope_required","File access is required");
+    if (Plan.Length > (Upload ? 8u*1024u*1024u : MDO_SERVICE_BODY_MAX))
         return MdoOperationFail(Failure, 413u, "body_too_large", "The request exceeds the service limit");
     if (Have > Plan.Length) return MdoServiceInvalid(Failure, "Unexpected trailing data");
     if (!Plan.Length) {
@@ -149,9 +152,11 @@ static bool MdoServiceParse(MdoServiceRequest* R, const char* Body, size_t Have,
     }
     xstrview Type;
     if (!MdoServiceHeader(Head, "Content-Type", &Type) ||
-        !(xrtStrCaseEqual(Type, XRT_STR_LITERAL("application/json")) ||
+        !(Upload ? (xrtStrEqual(Type,XRT_STR_LITERAL("image/jpeg")) ||
+            xrtStrEqual(Type,XRT_STR_LITERAL("image/png")) || xrtStrEqual(Type,XRT_STR_LITERAL("image/webp"))) :
+          xrtStrCaseEqual(Type, XRT_STR_LITERAL("application/json")) ||
           xrtStrCaseEqual(Type, XRT_STR_LITERAL("application/json; charset=utf-8"))))
-        return MdoOperationFail(Failure, 415u, "invalid_media_type", "Use application/json");
+        return MdoOperationFail(Failure, 415u, "invalid_media_type", Upload ? "Use image/png, image/jpeg or image/webp" : "Use application/json");
     char* Bytes = xrtMalloc((size_t)Plan.Length);
     if (!Bytes) return MdoServiceUnavailable(Failure);
     memcpy(Bytes, Body, Have);
@@ -159,6 +164,12 @@ static bool MdoServiceParse(MdoServiceRequest* R, const char* Body, size_t Have,
         size_t Got = MdoServiceReceive(R->Connection, Bytes+Have, (size_t)Plan.Length-Have, Until);
         if (!Got) break;
         Have += Got;
+    }
+    if (Upload && Have==Plan.Length) {
+        R->Image=Bytes;
+        R->ImageSize=Have;
+        R->ImageType=Type;
+        return true;
     }
     xjsonreadconfig Config;
     xrtJsonReadConfigInit(&Config);
@@ -206,6 +217,7 @@ static bool MdoServiceExchange(MdoServiceConnection* C)
         Ok = Request.Streaming ? Request.Delivered : MdoServiceRespond(&Request, Status, Result, &Failure);
     }
     xrtValueRelease(Request.Input);
+    if (Request.Image) { xrtSecureZero(Request.Image,Request.ImageSize); xrtFree(Request.Image); }
     xrtSecureZero(Input, Have);
     return Ok;
 }

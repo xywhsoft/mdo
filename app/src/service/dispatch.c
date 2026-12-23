@@ -38,6 +38,8 @@ bool MdoServiceDispatch(MdoServiceRequest* Request, uint16* Status, xvalue** Res
     bool Get = Request->Head->MethodCode == XHTTP_METHOD_GET;
     char IdText[33];
     xstrview Rest;
+    if (!Get && xrtStrEqual(Path,XRT_STR_LITERAL("/service/v1/attachments")))
+        return MdoServiceUpload(Request,Status,Result,Failure);
     if (Get && MdoServiceRouteId(Path,"/service/v1/artifacts/",IdText,&Rest) && !Rest.Size)
         return MdoServiceArtifact(Request,IdText,Result,Failure);
     if (xrtStrEqual(Path,XRT_STR_LITERAL("/service/v1/runs")))
