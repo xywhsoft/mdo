@@ -3,6 +3,8 @@
 
 #include "internal.h"
 #include "../application/history.h"
+#include "../service/job.h"
+#include "../service/store.h"
 #include "../../include/mdo/attachments.h"
 #include "../../include/mdo/sessions.h"
 
@@ -203,6 +205,14 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetBool(Item,"stream_volatile",Event->StreamVolatile);
     if (Ok && Event->QueueItemId[0])
         Ok = MdoApiValueSetString(Item, "queue_item_id", Event->QueueItemId);
+    if (Ok && MdoServiceReservedRun(Event->QueueItemId)) {
+        xvalue* Job=NULL;
+        if (MdoServiceJobRead(Event->QueueItemId,false,&Job) &&
+            MdoServiceHexId(SdkField(Job,"app_id"),32u) && SdkField(Job,"session_id") &&
+            SessionId && !strcmp(SessionId,SdkField(Job,"session_id")))
+            Ok=MdoApiValueSetString(Item,"service_app_id",SdkField(Job,"app_id"));
+        xrtValueRelease(Job);
+    }
     if (Ok && Event->GoalContinuation)
         Ok = MdoApiValueSetBool(Item, "goal_continuation", true);
     if (Ok) Ok = MdoApiValueSetUInt(Item, "input_tokens", Event->InputTokens) &&

@@ -51,6 +51,9 @@ def check(host):
         assert answer(key,third,current["id"],"B","yes")["answered"]
         answer(key,third,current["id"],"A","yes",409)
         answer(key,third,current["id"],"B","again",404)
+        from test_api_runtime import session_events
+        events=session_events(f.port,"/api/v1"+path)
+        assert [e.get("service_app_id") for e in events if e["kind"]=="agent_start"]==[app["id"],None,app["id"]]
         history="/service/v1/sessions/"+sid+"/messages"
         http(port,b,history,404)
         page=http(port,key,history+"?limit=2")

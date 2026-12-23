@@ -45,3 +45,4 @@
   #service-panel article { padding: 12px; }
   #service-panel details label:not(:has([type=checkbox])) { width: 100%; flex-wrap: wrap; }
 }
+.timeline-item-header .service-origin { margin-left: auto; color: var(--muted); font-size: 12px; }

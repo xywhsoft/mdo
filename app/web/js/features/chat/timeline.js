@@ -277,6 +277,7 @@ export function eventsToTimeline(events, historyLost = false,
             time: event.time });
         } else {
           items.push({ key: `user-${event.event_id}`, kind: "user",
+            ...(/^[a-f0-9]{32}$/.test(event.service_app_id) ? { serviceApplication: event.service_app_id } : {}),
             text: event.text || "", state: "done", time: event.time,
             attachments: Array.isArray(event.attachments) ? event.attachments : [],
             userMessageSequence: Number(event.user_message_sequence || 0),
@@ -993,6 +994,8 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
   const time = timeNode(item.time);
   const source = item.executionSource;
   const header = element("div", { className: "timeline-item-header" }, [
+    item.kind === "user" && item.serviceApplication ? element("span", { className: "service-origin",
+      text: t("service.title") + " · " + item.serviceApplication.slice(0, 8), attrs: { title: item.serviceApplication } }) :
     source?.member && item.kind === "assistant" ? element("span", { className: "timeline-role",
       text: source.member, attrs: { title: `${source.agent} · ${source.namespace}` } }) :
     item.kind === "user" || item.kind === "assistant" ? null :

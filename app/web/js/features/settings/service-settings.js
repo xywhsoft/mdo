@@ -167,7 +167,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     for (const app of s.applications) {
       const toggle = button(app.enabled ? "disable" : "enable", () => load("update_app", { app_id: app.id, enabled: !app.enabled }));
       const card = node("article", row(node("strong", app.name), toggle),
-        node("small", [app.project_id, app.model_id, ...app.scopes.map(tr)].join(" · ")), appForm(app));
+        node("small", [app.id.slice(0, 8), app.project_id, app.model_id, ...app.scopes.map(tr)].join(" · ")), appForm(app));
       for (const key of s.keys) if (key.app_id === app.id) card.append(credential(key));
       if (app.enabled) card.append(editor("issue", "issue_key", form => {
         field(form, "name", "name", "");
