@@ -26,6 +26,7 @@ PROBE_SOURCE = r'''
 #include <xsbase.h>
 
 #include "src/storage/home.c"
+#include "src/security/secrets.c"
 #include "src/projects/lifecycle.c"
 #include "src/config/config.c"
 static bool MemoryProbePublish(const char *path);
@@ -438,6 +439,27 @@ void ServiceInit(XS_HostInfo *host) {
             "{\"path\":\"read-denied.txt\"}", false, "reason=permission_denied")) goto done;
 #endif
     printf("file_memory_read_recovery=1\n");
+    if (!ExecuteMemoryContaining(agent,"read","{\"path\":\"missing-normal-file.c\"}",
+                                 false,"read_failure: reason=not_found")) goto done;
+    if (!ExecuteMemoryContaining(agent,"read","{\"path\":\"@memory-project/missing-topic.md\"}",
+                                 false,"Memory recovery: @memory-project/MEMORY.md")) goto done;
+    {
+        const char* path="memory/projects/project-alpha/MEMORY.md";
+        char rows[8194]; size_t n=0;
+        for(size_t i=0;i<100;i++) { memcpy(rows+n,"x\r\n",3); n+=3; }
+        for(size_t i=0;i<5;i++){
+            size_t lengths[]={0,300,303,8192,8193};
+            const char* marks[]={"[empty]","[complete]","[partial next_offset=300]",
+                                 "[complete]","[partial next_offset=8192]"};
+            if(i==2)memcpy(rows+n,"end",3);
+            if(i==3)memset(rows,'a',sizeof(rows));
+            if(!MdoHomeAtomicWrite(path,rows,lengths[i],false))goto done;
+            char* page=MdoMemoryBuildProjectPrompt("project-alpha",&error);
+            bool ok=page&&strstr(page,marks[i])&&(i!=2||!strstr(page,"end\n"));
+            xrtFree(page);if(!ok)goto done;
+        }
+        printf("memory_index_boundaries=1\n");
+    }
     printf("tool_permissions=%u resources:%u\n", tool_probe.Permissions, tool_probe.Resources);
     {
         MdoMemorySnapshot *files = MdoMemoryFileSnapshotCreate(
@@ -455,7 +477,8 @@ void ServiceInit(XS_HostInfo *host) {
         fresh = MdoMemoryBuildPrompt("project-alpha", NULL, NULL, &error);
         if (!fresh || !strstr(fresh, "[Note](@memory-project/tool-note.md)") ||
             !strstr(fresh, "@memory-global/MEMORY.md") ||
-            !strstr(fresh, "read({\"path\":\"@memory-project/MEMORY.md\"})")) {
+            !strstr(fresh, "@memory-project/MEMORY.md") || !strstr(fresh, "[complete]") ||
+            strstr(fresh, "read({") || strstr(fresh, "(excerpt)") || strstr(fresh, "Read the index")) {
             xrtFree(fresh); goto done;
         }
         xrtFree(fresh);
@@ -465,8 +488,9 @@ void ServiceInit(XS_HostInfo *host) {
                 "- [Anchor](#section)\n- [Outside](../outside.md)\n"
                 "- [Mounted](@memory-project/tool-note.md)\n"
                 "- [Unicode](中文记忆.md)\n";
-            size_t bytes;
-            char* rendered = MdoMemoryFileIndexToolPaths(index, "@memory-project/", &bytes);
+            size_t bytes, consumed;
+            char* rendered = MdoMemoryFileIndexToolPaths(index, "@memory-project/", &bytes, &consumed);
+            if (consumed!=strlen(index)) goto done;
             if (!rendered || !strstr(rendered, "[Note](@memory-project/tool-note.md)") ||
                 !strstr(rendered, "(https://example.test/a.md)") ||
                 !strstr(rendered, "(#section)") || !strstr(rendered, "(../outside.md)") ||
@@ -481,7 +505,8 @@ void ServiceInit(XS_HostInfo *host) {
                     memcpy(raw + used, row, strlen(row)); used += strlen(row);
                 }
                 raw[used] = 0;
-                rendered = MdoMemoryFileIndexToolPaths(raw, "@memory-global/", &bytes);
+                rendered = MdoMemoryFileIndexToolPaths(raw, "@memory-global/", &bytes, &consumed);
+                if (!consumed || consumed>=used || consumed%strlen(row) || consumed>=bytes) goto done;
                 if (!rendered || bytes > 8192u || bytes == 0u || rendered[bytes - 1u] != '\n' ||
                     !xrtUtf8Valid((xstrview){rendered, bytes}, NULL)) {
                     xrtFree(rendered); goto done;
@@ -673,6 +698,7 @@ def write_site(site: Path) -> None:
         "default-home/config/defaults.json",
         "src/storage/home.c", "src/storage/home_fs.inc.c", "src/storage/home_purge.inc.c", "src/storage/home_restore.inc.c",
         "src/projects/lifecycle.c",
+        "src/security/secrets.c",
         "src/config/config.c",
         "src/memory/manager.c",
         "src/memory/transfer.c",
@@ -794,6 +820,10 @@ def main() -> int:
         assert "project_recovered=ok:1 revision:1 count:1 generation:1 code:0" in output, output
         assert "file_memory_tools=1" in output, output
         assert "file_memory_read_recovery=1" in output, output
+        ordinary = output.split("file_memory_read_recovery=1", 1)[1].split("memory_index_boundaries=1", 1)[0]
+        assert "memory_index_boundaries=1" in output and "Memory recovery: @memory-project/" in ordinary, output
+        assert "Memory recovery:" not in ordinary.split("@memory-project/", 1)[0], output
+        assert "@memory-global/" not in ordinary, output
         assert "file_memory_ui_and_refresh=1" in output, output
         for label in ("empty_read_only", "legacy_read_only", "conversion_etag_stable",
                       "partial_conversion_failure"):

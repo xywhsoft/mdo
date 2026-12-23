@@ -6501,7 +6501,7 @@ index eec4377..c8e7094 100644
      /* The entry owns the cancel token and destroys it after joining this
       * thread; the foreground path destroys it in tool_agent cleanup. */
 diff --git a/lib/xwork/src/xwork_tools.c b/lib/xwork/src/xwork_tools.c
-index 0e1c0ed..a465e82 100644
+index 0e1c0ed..188a558 100644
 --- a/lib/xwork/src/xwork_tools.c
 +++ b/lib/xwork/src/xwork_tools.c
 @@ -1,4 +1,5 @@
@@ -7317,7 +7317,7 @@ index 0e1c0ed..a465e82 100644
  
  /* Bounded text reads. Byte cursors continue even one very long line without
   * constructing a whole-file tool response or splitting a UTF-8 scalar. */
-@@ -1113,13 +325,14 @@ static xwork_result xwork__read_fail(xwork_agent *Agent, xwork_tool_output *Outp
+@@ -1113,20 +325,29 @@ static xwork_result xwork__read_fail(xwork_agent *Agent, xwork_tool_output *Outp
          Ok = xwork__buf_appendf(&Text, "filesystem_error: kind=%s system_code=%d\n",
                                  xwork__process_error_reason(xrtErrorKind(Saved)),
                                  (int)xrtErrorSystemCode(Saved));
@@ -7330,11 +7330,31 @@ index 0e1c0ed..a465e82 100644
                     "Do not repeat this unchanged read. Correct the locator using the reported "
                     "reason; if the file is missing or access is denied, report that cause.\n");
 -    for (i = 0u; Ok && Agent && i < Agent->iPathMountCount; ++i)
-+    for (i = 0u; Ok && LocatorError && Agent && i < Agent->iPathMountCount; ++i)
++    /* A failed lookup in a project is not a request to search both
++     * memory trees. Only explain the relevant mounted scope. */
++    bool Bare = Path && (!strcmp(Path,"MEMORY.md") || !strcmp(Path,"memory.md"));
++    bool Legacy = Path && (strstr(Path,"mdo-home/data/memory/") ||
++                           strstr(Path,"mdo-home\\data\\memory\\"));
++    for (i = 0u; Ok && LocatorError && Agent && Path && i < Agent->iPathMountCount; ++i)
      {
          const char *Alias = Agent->PathMounts[i].sAlias;
-         if (!strcmp(Alias, "memory-global") || !strcmp(Alias, "memory-project"))
-@@ -1275,12 +488,15 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+-        if (!strcmp(Alias, "memory-global") || !strcmp(Alias, "memory-project"))
+-            Ok = xwork__buf_appendf(
+-                &Text,
+-                "Memory recovery: read({\"path\":\"@%s/MEMORY.md\"}), then read the topic with "
+-                "that same prefix. Do not guess physical memory directories.\n",
++        if (strcmp(Alias,"memory-global") && strcmp(Alias,"memory-project")) continue;
++        size_t N=strlen(Alias);
++        bool Scoped = Path[0]=='@' && !strncmp(Alias,Path+1,N) &&
++                      (!Path[N+1] || Path[N+1]=='/' || Path[N+1]=='\\');
++        if (Bare || Legacy || Scoped)
++            Ok = xwork__buf_appendf(&Text,
++                "Memory recovery: @%s/MEMORY.md is the index for this scope. "
++                "Use the supplied index and its exact topic links. Do not retry a missing index.\n",
+                 Alias);
+     }
+     if (Saved)
+@@ -1275,12 +496,15 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
      char *RecoveredPath = NULL;
      char *Resolved = NULL;
      unsigned char *Image = NULL;
@@ -7353,7 +7373,17 @@ index 0e1c0ed..a465e82 100644
      const char *Mime;
      xwork_buf Text = {0};
      xwork_result Result = XWORK_RESULT_ERROR;
-@@ -1339,8 +555,8 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+@@ -1322,6 +546,9 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+             goto done;
+         }
+     }
++    (void)xwork__json_bool(Args, "refresh", false, &Valid);
++    if (!Valid)
++        goto invalid;
+     StartLine = xwork__json_u64(Args, "start_line", 1u, &Valid);
+     if (!Valid)
+         goto invalid;
+@@ -1339,8 +566,8 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
          goto invalid;
      if (MaxBytes < 256u)
          MaxBytes = 256u;
@@ -7364,7 +7394,7 @@ index 0e1c0ed..a465e82 100644
      HasOffset = xwork__json_get(Args, "offset") != NULL;
      Position = xwork__json_u64(Args, "offset", 0u, &Valid);
      if (!Valid)
-@@ -1420,117 +636,127 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+@@ -1420,117 +647,127 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
          Result = XWORK_RESULT_OK;
          goto done;
      }
@@ -7577,7 +7607,7 @@ index 0e1c0ed..a465e82 100644
              goto memory;
      }
      else if (!xwork__buf_appendf(&Text, "\n[complete: end of file at line %llu; eof=true]\n",
-@@ -1538,12 +764,20 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+@@ -1538,12 +775,20 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
          goto memory;
      if (!xworkToolOutputSet(Output, true, Text.pData))
          goto memory;
@@ -7599,7 +7629,7 @@ index 0e1c0ed..a465e82 100644
      goto done;
  cancelled:
      (void)Context;
-@@ -1589,29 +823,9 @@ static bool xwork__write_atomic_bytes(const char *sPath, const char *sContent, s
+@@ -1589,29 +834,9 @@ static bool xwork__write_atomic_bytes(const char *sPath, const char *sContent, s
  }
  
  /* ------------------------------------------------------------------ */
@@ -7631,7 +7661,7 @@ index 0e1c0ed..a465e82 100644
  static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piOut)
  {
      char *sOut = (char *)malloc(iSize + 1u);
-@@ -1621,9 +835,14 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
+@@ -1621,9 +846,14 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
          return NULL;
      for (i = 0u; i < iSize; ++i)
      {
@@ -7649,7 +7679,7 @@ index 0e1c0ed..a465e82 100644
      }
      sOut[n] = '\0';
      if (piOut)
-@@ -1631,62 +850,98 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
+@@ -1631,62 +861,98 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
      return sOut;
  }
  
@@ -7792,7 +7822,7 @@ index 0e1c0ed..a465e82 100644
  }
  
  /* Find occurrences of a needle (memmem-free, Windows portable). */
-@@ -1716,7 +971,7 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+@@ -1716,7 +982,7 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
      const char *sMode;
      char *sResolved = NULL;
      char *sStored = NULL;
@@ -7801,7 +7831,7 @@ index 0e1c0ed..a465e82 100644
      bool bAppend = false;
      bool bCreate = false;
      bool bCreatedDirs = false;
-@@ -1770,42 +1025,38 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+@@ -1770,42 +1036,38 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
          eResult = xwork__tool_fail(pOutput, "failed to create parent directories");
          goto cleanup;
      }
@@ -7870,7 +7900,7 @@ index 0e1c0ed..a465e82 100644
          goto cleanup;
      }
      if (!xwork__buf_appendf(&tOutput, "wrote %zu bytes to %s (mode=%s)%s", iStoredLen, sPath, sMode,
-@@ -1820,9 +1071,8 @@ cleanup:
+@@ -1820,9 +1082,8 @@ cleanup:
      if (tArgs)
          xrtValueRelease(tArgs);
      free(sResolved);
@@ -7881,7 +7911,7 @@ index 0e1c0ed..a465e82 100644
      xwork__buf_unit(&tOutput);
      return eResult;
  }
-@@ -2026,6 +1276,14 @@ static bool xwork__append_edit_candidates(xwork_buf *pOut, const char *sLf, size
+@@ -2026,6 +1287,14 @@ static bool xwork__append_edit_candidates(xwork_buf *pOut, const char *sLf, size
          if (!bExact && !xwork__buf_appendf(pOut, " (old_text line %zu; similarity %u/1000)",
                                             tBest[j].iAnchorLine, tBest[j].uScore))
              return false;
@@ -7896,7 +7926,7 @@ index 0e1c0ed..a465e82 100644
          if (!xwork__buf_append_cstr(pOut, " ---\n") ||
              !xwork__edit_candidate_context(pOut, sLf, iLen, tBest[j].iLine))
              return false;
-@@ -2043,20 +1301,20 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2043,20 +1312,20 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      const char *sPath;
      char *sResolved = NULL;
      char *sRaw = NULL;
@@ -7920,7 +7950,7 @@ index 0e1c0ed..a465e82 100644
      xwork_buf tNext = {0};
      xwork_buf tOutput = {0};
      xwork_result eResult = XWORK_RESULT_ERROR;
-@@ -2088,7 +1346,10 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2088,7 +1357,10 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
          if (!tEdit || !xwork__json_text(tEdit, "old_text") ||
              !xwork__json_text(tEdit, "old_text")[0] || !sNew)
          {
@@ -7932,7 +7962,7 @@ index 0e1c0ed..a465e82 100644
              goto cleanup;
          }
          pbAll[i] = xwork__json_bool(tEdit, "replace_all", false, &bValid);
-@@ -2097,7 +1358,9 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2097,7 +1369,9 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
              eResult = xwork__tool_fail(pOutput, "replace_all must be boolean");
              goto cleanup;
          }
@@ -7943,7 +7973,7 @@ index 0e1c0ed..a465e82 100644
          if (!psNew[i])
              goto oom;
      }
-@@ -2115,31 +1378,30 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2115,31 +1389,30 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      }
      if (!xrtFileExists((str)sResolved))
      {
@@ -7990,7 +8020,7 @@ index 0e1c0ed..a465e82 100644
          sLf = xwork__normalize_to_lf(sRaw, iRaw, &iLf);
      }
      if (!sLf)
-@@ -2154,6 +1416,13 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2154,6 +1427,13 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      {
          xvalue *tEdit = xrtValueArrayGet(tEdits, i);
          const char *sOld = xwork__json_text(tEdit, "old_text");
@@ -8004,7 +8034,7 @@ index 0e1c0ed..a465e82 100644
          size_t iOld = strlen(sOld);
          size_t iFrom = 0u;
          size_t iMatches = 0u;
-@@ -2186,6 +1455,8 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2186,6 +1466,8 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
          {
              if (!xwork__buf_appendf(&tOutput,
                                      "edit %zu failed: old_text was not found (0 matches).\n", i) ||
@@ -8013,7 +8043,7 @@ index 0e1c0ed..a465e82 100644
                  !xwork__append_edit_candidates(&tOutput, sLf, iLf, sOld, false))
                  goto oom;
              eResult =
-@@ -2234,20 +1505,24 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2234,20 +1516,24 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      }
      else
      {
@@ -8043,7 +8073,7 @@ index 0e1c0ed..a465e82 100644
          !xworkToolOutputSet(pOutput, true, tOutput.pData))
          goto oom;
      eResult = XWORK_RESULT_OK;
-@@ -2258,17 +1533,11 @@ cleanup:
+@@ -2258,17 +1544,11 @@ cleanup:
      if (tArgs)
          xrtValueRelease(tArgs);
      free(sResolved);
@@ -8064,7 +8094,7 @@ index 0e1c0ed..a465e82 100644
      if (psNew)
      {
          for (i = 0u; i < iEditCount; ++i)
-@@ -2782,53 +2051,52 @@ xwork_process_entry *xwork__process_find(xwork_agent *pAgent, uint64_t uId, size
+@@ -2782,53 +2062,52 @@ xwork_process_entry *xwork__process_find(xwork_agent *pAgent, uint64_t uId, size
      return NULL;
  }
  
@@ -8148,7 +8178,7 @@ index 0e1c0ed..a465e82 100644
      if (pRuntime->iTaskCount == pRuntime->iTaskCap)
      {
          iCap = pRuntime->iTaskCap ? pRuntime->iTaskCap * 2u : 8u;
-@@ -2872,11 +2140,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
+@@ -2872,11 +2151,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
      pRuntime->ppTasks[pRuntime->iTaskCount++] = pNew;
  done_locked:
      (void)xrtMutexUnlock(pRuntime->pLock);
@@ -8161,7 +8191,7 @@ index 0e1c0ed..a465e82 100644
      return pNew;
  }
  
-@@ -2905,12 +2169,12 @@ static const char *xwork__task_state_name(xwork_task_state eState)
+@@ -2905,12 +2180,12 @@ static const char *xwork__task_state_name(xwork_task_state eState)
  
  static bool xwork__append_process_status(xwork_agent *Agent, xwork_buf *Buffer,
                                           xwork_process_entry *Entry, uint32_t WaitMs,
@@ -8176,7 +8206,7 @@ index 0e1c0ed..a465e82 100644
      char *Json = V ? xrtJsonStringify(V, false, NULL) : NULL;
      bool Ok = Json && xwork__buf_append_cstr(Buffer, Json) && xwork__buf_append_char(Buffer, '\n');
      if (Json)
-@@ -3219,718 +2483,7 @@ bool xworkTaskWatchdog(xwork_agent *pAgent, xwork_watchdog_digest *pDigest)
+@@ -3219,718 +2494,7 @@ bool xworkTaskWatchdog(xwork_agent *pAgent, xwork_watchdog_digest *pDigest)
      return true;
  }
  
@@ -8896,7 +8926,7 @@ index 0e1c0ed..a465e82 100644
  
  static xwork_result xwork__tool_stdin(void *pUserData, const xwork_tool_context *pContext,
                                        const char *sArgumentsJson, xwork_tool_output *pOutput,
-@@ -4139,11 +2692,12 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
+@@ -4139,11 +2703,12 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
      {
          (void)xwork__wait_task(pAgent, pEntry, uWaitMs);
      }
@@ -8911,7 +8941,7 @@ index 0e1c0ed..a465e82 100644
      if (bRelease && !bRunning)
          xwork__process_remove_entry(pAgent, pEntry);
      eResult = XWORK_RESULT_OK;
-@@ -4244,12 +2798,14 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
+@@ -4244,12 +2809,14 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
          xrtValueRelease(Items);
          goto oom;
      }
@@ -8926,7 +8956,7 @@ index 0e1c0ed..a465e82 100644
          if (!Item || !xrtValueArrayAppendNew(Items, Item))
          {
              Built = false;
-@@ -4271,6 +2827,13 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
+@@ -4271,6 +2838,13 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
      xrtValueRelease(Envelope);
      if (!Written)
          goto oom;
@@ -8940,7 +8970,7 @@ index 0e1c0ed..a465e82 100644
      eResult = XWORK_RESULT_OK;
      goto cleanup;
  oom:
-@@ -4292,12 +2855,14 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
+@@ -4292,12 +2866,16 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
           "relative path resolves under the workspace. Use mounted memory paths exactly as supplied "
           "in the system prompt. Common path formatting mistakes and uniquely matching missing "
           "memory topics are corrected only after verifying the target exists. Text is paged by "
@@ -8949,15 +8979,18 @@ index 0e1c0ed..a465e82 100644
           "the exact offset in a truncated result; offset takes precedence over start_line. Images "
           "are attached for viewing. Never assume a partial page is the whole file.",
           "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{"
-          "\"type\":\"integer\",\"minimum\":1},\"max_lines\":{\"type\":\"integer\",\"minimum\":1,"
+-         "\"type\":\"integer\",\"minimum\":1},\"max_lines\":{\"type\":\"integer\",\"minimum\":1,"
 -         "\"maximum\":10000},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256,\"maximum\":8192},"
++         "\"type\":\"integer\",\"minimum\":1},\"refresh\":{\"type\":\"boolean\","
++         "\"description\":\"Return full text again when explicitly asked to recheck memory.\"},"
++         "\"max_lines\":{\"type\":\"integer\",\"minimum\":1,"
 +         "\"maximum\":10000},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256,\"maximum\":12288},"
 +         "\"encoding\":{\"type\":\"string\",\"description\":\"auto (default), utf-8, utf-16le, "
 +         "utf-16be, utf-32le, utf-32be, gbk, cp936; Windows also oem, ansi\"},"
           "\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"path\"],"
           "\"additionalProperties\":false}",
           true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_read, NULL, NULL, NULL, NULL, 0u, NULL,
-@@ -4334,9 +2899,10 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4334,9 +2912,10 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
  {
      static const xwork_tool_definition arrTools[] = {
          {"write",
@@ -8970,7 +9003,7 @@ index 0e1c0ed..a465e82 100644
           "\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"overwrite\",\"create\","
           "\"append\"]}},\"required\":[\"path\",\"content\"],\"additionalProperties\":false}",
           true, XWORK_TOOL_EFFECT_WORKSPACE_WRITE, xwork__tool_write, NULL, NULL, NULL, NULL, 0u,
-@@ -4345,7 +2911,8 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4345,7 +2924,8 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
           "Apply exact text edits to one file in a single atomic pass. Each old_text must match the "
           "original file uniquely (or set replace_all); 0 or multiple matches return candidate "
           "context lines for self-correction.",
@@ -8980,7 +9013,7 @@ index 0e1c0ed..a465e82 100644
           "\"array\",\"minItems\":1,\"maxItems\":64,\"items\":{\"type\":\"object\",\"properties\":{"
           "\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"replace_all\":{"
           "\"type\":\"boolean\"}},\"required\":[\"old_text\",\"new_text\"],\"additionalProperties\":"
-@@ -4355,7 +2922,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4355,7 +2935,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          {"spawn",
           "Start a background process. Returns task_id and complete stdout/stderr log paths "
           "immediately. Use status/wait for completion and read/grep for output; resources are "
@@ -8989,7 +9022,7 @@ index 0e1c0ed..a465e82 100644
           "{\"type\":\"object\",\"properties\":{\"argv\":{\"type\":\"array\",\"minItems\":1,"
           "\"maxItems\":256,\"items\":{\"type\":\"string\"}},\"cwd\":{\"type\":\"string\"},\"env\":{"
           "\"type\":\"array\",\"maxItems\":128,\"items\":{\"type\":\"string\"}},\"merge_stderr\":{"
-@@ -4367,9 +2934,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4367,9 +2947,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
           true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_spawn, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
           false, NULL},
          {"status",
@@ -9001,7 +9034,7 @@ index 0e1c0ed..a465e82 100644
           "\"required\":[\"task_id\"],\"additionalProperties\":false}",
           true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_poll, NULL, NULL, NULL, NULL, 0u, NULL,
           NULL, false, NULL},
-@@ -4402,7 +2969,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4402,7 +2982,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
           false, NULL},
          {"exec",
           "Run argv directly to completion. Returns exit status and short stdout/stderr; long "
