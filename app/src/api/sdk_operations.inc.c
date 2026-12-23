@@ -81,3 +81,27 @@ bool MdoSdkStartTurn(const mdo_sdk_context_v1* Caller, const xvalue* Params,
     }
     return MdoSdkProductResult(202u, Data, &Failure, Out, Error);
 }
+
+bool MdoSdkRunControl(const mdo_sdk_context_v1* Caller, const xvalue* Params,
+    bool Cancel, xvalue** Out, mdo_error_v1* Error)
+{
+    if (!g_MdoApiInitialized)
+        return MdoApplicationError(Error, "sdk_unavailable", "Product services are not initialized",
+            "dispatch", 503u, false);
+    cstr Run = SdkField(SdkGet(Params, "path"), "run");
+    if (!Run) Run = Caller->RunId;
+    char RunId[MDO_RUN_ID_CAPACITY];
+    MdoOperationFailure Failure = {0};
+    MdoMutationGuard Guard;
+    xvalue* Data = NULL;
+    if (!Run || !MdoProductRunId(xrtStrView(Run), RunId, sizeof(RunId)))
+        MdoOperationFail(&Failure, 400u, "invalid_run_path", "The interactive run ID is invalid");
+    else if (!Cancel || MdoSdkMutationEnter(Caller, NULL, true, &Guard, &Failure)) {
+        (void)MdoProductRunControl(RunId, Cancel, &Data, &Failure);
+        if (Cancel) {
+            MdoMutationLeave(&Guard);
+            MdoApiLiveChanged(NULL);
+        }
+    }
+    return MdoSdkProductResult(200u, Data, &Failure, Out, Error);
+}

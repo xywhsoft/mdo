@@ -2,6 +2,7 @@
 
 #include "internal.h"
 #include "profile.h"
+#include "../application/run_control.h"
 #include "../../include/mdo/goals.h"
 #include "../../include/mdo/runs.h"
 
@@ -350,61 +351,40 @@ bool MdoApiRunModelRoute(MdoApiContext* Context)
     return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
 }
 
+static bool MdoProductRunControl(cstr RunId, bool Cancel, xvalue** Data,
+    MdoOperationFailure* Failure)
+{
+    MdoRunObservation Run;
+    bool Ok;
+    if (Cancel) {
+        if (!MdoCancelRun(RunId, &Run.Info, Failure)) return false;
+        Ok = MdoApiRunValue(&Run.Info, NULL, 0u, false, Data);
+    } else {
+        if (!MdoReadRun(RunId, &Run, Failure)) return false;
+        Ok = MdoApiRunValue(&Run.Info, Run.FinalText, Run.FinalTextSize, true, Data);
+        MdoRunObservationRelease(&Run);
+    }
+    if (Ok) return true;
+    return MdoOperationFail(Failure, 500u, "run_result_unavailable", Cancel ?
+        "The cancellation result could not be created" :
+        "The interactive run result could not be created");
+}
+
 bool MdoApiRunRoute(MdoApiContext* Context)
 {
     char RunId[MDO_RUN_ID_CAPACITY];
-    MdoRunSnapshot* Snapshot;
-    MdoRunInfo Info;
-    const char* FinalText = NULL;
-    size_t FinalTextSize = 0u;
-    xwork_error Error;
+    MdoOperationFailure Failure = {0};
     xvalue* Data = NULL;
-    bool Found;
-    if ( !MdoApiRunPath(Context, RunId) )
+    bool Cancel = Context->Request->head->MethodCode == XHTTP_METHOD_DELETE;
+    if (!MdoApiRunPath(Context, RunId))
         return MdoApiReplyError(Context, 400u, "invalid_run_path",
             "The interactive run ID is invalid", NULL);
-    if ( Context->Request->head->MethodCode == XHTTP_METHOD_DELETE &&
-         !MdoApiRunNoBody(Context) )
+    if (Cancel && !MdoApiRunNoBody(Context))
         return MdoApiReplyError(Context, 400u, "body_not_allowed",
             "This operation does not accept a request body", NULL);
-    if ( Context->Request->head->MethodCode == XHTTP_METHOD_DELETE ) {
-        memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
-        if ( !MdoRunGetInfo(RunId, &Info) )
-            return MdoApiReplyError(Context, 404u, "run_not_found",
-                "The requested interactive run does not exist", NULL);
-        if ( !Info.Terminal && !Info.CancelRequested && !Info.Finishing &&
-             !MdoGoalPauseForStop(Info.ProjectId, Info.SessionId, RunId) )
-            xrtClearError(); /* Goal persistence must not block cancellation. */
-        if ( !MdoRunStop(RunId, &Info, &Error) )
-            return MdoApiReplyError(Context, 404u, "run_not_found",
-                "The requested interactive run does not exist", NULL);
-        if ( !MdoApiRunValue(&Info, NULL, 0u, false, &Data) )
-            return MdoApiReplyError(Context, 500u, "run_result_unavailable",
-                "The cancellation result could not be created", NULL);
-        return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
-    }
-    memset(&Error, 0, sizeof(Error));
-    if ( !MdoRunManagerPump(NULL, &Error) )
-        return MdoApiReplyError(Context, 503u, "run_service_unavailable",
-            "The interactive run service is unavailable", NULL);
-    Snapshot = MdoRunSnapshotCreate(&Error);
-    memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
-    Found = Snapshot != NULL && MdoRunSnapshotFind(Snapshot, RunId, &Info);
-    if ( !Found ) {
-        bool Unavailable = Snapshot == NULL;
-        MdoRunSnapshotRelease(Snapshot);
-        return MdoApiReplyError(Context, Unavailable ? 503u : 404u,
-            Unavailable ? "run_service_unavailable" : "run_not_found",
-            Unavailable ? "The interactive run service is unavailable" :
-            "The requested interactive run does not exist", NULL);
-    }
-    if ( !MdoRunSnapshotResult(Snapshot, RunId, &FinalText, &FinalTextSize) ||
-         !MdoApiRunValue(&Info, FinalText, FinalTextSize, true, &Data) ) {
-        MdoRunSnapshotRelease(Snapshot);
-        xrtValueRelease(Data);
-        return MdoApiReplyError(Context, 500u, "run_result_unavailable",
-            "The interactive run result could not be created", NULL);
-    }
-    MdoRunSnapshotRelease(Snapshot);
+    bool Ok = MdoProductRunControl(RunId, Cancel, &Data, &Failure);
+    if (Context->ApplicationResponse)
+        Context->ApplicationResponse->MayHaveCompleted = Failure.MayHaveExecuted;
+    if (!Ok) return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
 }
