@@ -68,7 +68,12 @@ static bool Fetch(void *data, const XS_FetchRequest *request,
         "<!doctype html><html><head><title>Probe &amp; Page</title>"
         "<style>hidden style</style></head><body><h1>Alpha</h1>"
         "needle <b>Omega</b> &amp; more<script>hidden script</script>"
-        "<p>needle second match</p></body></html>";
+        "<p>needle second match</p>"
+        "012345678901234567890123456789012345678901234567890123456789"
+        "012345678901234567890123456789012345678901234567890123456789"
+        "012345678901234567890123456789012345678901234567890123456789"
+        "012345678901234567890123456789012345678901234567890123456789"
+        " END_OF_PAGE</body></html>";
     Probe *probe = (Probe*)data;
     size_t i;
     const char *body;
@@ -227,6 +232,14 @@ void ServiceInit(XS_HostInfo *host) {
     size_t i;
     (void)host;
     memset(&probe, 0, sizeof(probe));
+    MdoWebBuffer bounded = {0};
+    if (!MdoWebBufferInit(&bounded,4)) goto done;
+    MdoWebBufferBytes(&bounded,"ab",2);
+    MdoWebBufferSpace(&bounded);
+    MdoWebBufferBytes(&bounded,"\xe5\xa4\x9a",3);
+    MdoWebBufferBytes(&bounded,"z",1);
+    printf("bounded_prefix=%d\n",bounded.Truncated && bounded.Size==2 && !strcmp(bounded.Data,"ab"));
+    MdoWebBufferUnit(&bounded);
     if (!MdoHomeInit() || !MdoConfigInit() || !MdoAccountInit()) {
         printf("init_error=config\n"); goto done;
     }
@@ -279,7 +292,7 @@ void ServiceInit(XS_HostInfo *host) {
     }
     if (!Execute(agent, "search", "{\"query\":\"alpha beta\",\"count\":2}",
             &search)) goto done;
-    if (!Execute(agent, "open", "{\"url\":\"https://example.com/page#needle\",\"max_characters\":4096}",
+    if (!Execute(agent, "open", "{\"url\":\"https://example.com/page#needle\",\"max_characters\":256}",
             &open)) goto done;
     if (!Execute(agent, "find", "{\"document_id\":\"doc-0000000000000001\",\"query\":\"needle\",\"max_results\":1,\"context_characters\":32}",
             &find)) goto done;
@@ -450,6 +463,9 @@ def main() -> int:
         assert "open_resource=https://example.com/page\n" in output, output
         assert "open_resource=https://example.com/page#" not in output, output
         result_files = list(site.rglob("*.md"))
+        assert "bounded_prefix=1" in output, output
+        assert any("END_OF_PAGE" in file.read_text(encoding="utf-8") and
+                   "Content:" in file.read_text(encoding="utf-8") for file in result_files), output
         assert any("Published: 2026-10-04" in file.read_text(encoding="utf-8")
                    for file in result_files), output
         assert "request_contract_failed" not in output, output

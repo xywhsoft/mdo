@@ -112,10 +112,16 @@ external-service 和 secrets 四种 effect，分别描述账号搜索端点、xa
 ## 文档缓存与提取
 
 缓存只存在于当前进程内，使用单调不复用的文档 ID 和固定条目上限，满时淘汰
-最早文档。它不在 Home 中创建文件，也不会把网页数据混入会话配置。HTML
+最早文档。缓存与会话的只读结果文件分别管理。HTML
 提取跳过 comment、script、style、noscript 和 SVG 内容，规范化空白并解码
 常用及数字实体；非 UTF-8 或非文本响应会被拒绝。标题、正文、查找结果数量、
 上下文字节和最终工具输出都各有硬上限。
+
+遵循[工具输出基本原则](tool-output.md)。`search`、`open` 将已采集的结果保存为
+Markdown，返回的 `file.path` 供 `read` 分页读取。`open` 的 `max_characters`
+限制内联预览，文件保留配置允许提取的正文。`find` 的匹配超过展示条数或预览预算时，
+按文档字节偏移保存匹配上下文，返回 `result_path` 和 `read_more`。
+`truncated` 表示采集或保存存在缺失。出现 `file_unavailable` 时只能使用现有预览。
 
 传输接口可注入仅用于确定性功能测试。生产入口固定使用 `xsFetch`，注入接口
 沿用同一请求/响应所有权合同，不能改变工具 schema 或权限声明。

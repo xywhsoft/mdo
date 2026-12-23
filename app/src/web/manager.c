@@ -301,7 +301,9 @@ static bool MdoWebBufferBytes(MdoWebBuffer* pBuffer,
 {
     if ( Size == 0u || pBuffer->Truncated ) return true;
     if ( pBuffer->PendingSpace && pBuffer->Size != 0u ) {
-        if ( pBuffer->Size == pBuffer->Capacity ) {
+        /* A pending separator and the next UTF-8 unit must fit together.
+         * Otherwise leave the previous terminator intact. */
+        if ( Size >= pBuffer->Capacity - pBuffer->Size ) {
             pBuffer->Truncated = true;
             return true;
         }
@@ -1015,9 +1017,12 @@ static xwork_result MdoWebFindExecute(void* pUserData,
         if (!MdoWebObjectBool(pOutput,"preview_omitted",true) ||
             !MdoWebObjectBool(pOutput,"truncated",Document.Truncated || Saved.Truncated)) goto memory_failed;
     }
-    if ( !MdoWebObjectString(pOutput, "query", Query.Data, Query.Size) ||
-         !MdoWebObjectTake(pOutput, "matches", pMatches) ) goto memory_failed;
-    pMatches = NULL;
+    if ( !MdoWebObjectString(pOutput, "query", Query.Data, Query.Size) ) goto memory_failed;
+    {
+        xvalue* Owned = pMatches;
+        pMatches = NULL;
+        if ( !MdoWebObjectTake(pOutput, "matches", Owned) ) goto memory_failed;
+    }
     if ( !MdoWebWriteValue(pWriter, pOutput, pError) ) {
         Result = XWORK_RESULT_LIMIT; goto done;
     }
