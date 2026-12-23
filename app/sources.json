@@ -105,6 +105,7 @@
     "src/api/backup_upload.c",
     "src/api/backup_preview.c",
     "src/api/backup_restore.c",
+    "src/application/admission.c",
     "src/api/write_admission.c",
     "src/api/decision_cache.c",
     "src/api/body.c",

@@ -2,11 +2,9 @@
 #define MDO_API_WRITE_ADMISSION_H
 
 #include "internal.h"
+#include "../application/admission.h"
 
-#define MDO_API_WRITE_TOKEN_CAPACITY 64u
-bool MdoApiWriteInit(void);
-void MdoApiWriteUnit(void);
-bool MdoApiWriteToken(char Token[MDO_API_WRITE_TOKEN_CAPACITY]);
+#define MDO_API_WRITE_TOKEN_CAPACITY MDO_WRITE_TOKEN_CAPACITY
 /* Admission holds a count, never a mutex through handler or socket callbacks.
  * Exclusive admission refuses instead of waiting for ordinary HTTP writers.
  * Recovery records have their own durable binding and bypass this gate. */

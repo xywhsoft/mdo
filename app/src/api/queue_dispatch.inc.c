@@ -497,17 +497,11 @@ static int32 MdoQueueThread(ptr User)
         MdoUpdateStatus Update = {0};
         (void)MdoUpdateGetStatus(&Update);
         if (Update.Installing || (Update.Enabled && Update.Required && Update.Available)) continue;
-        /* Participate in purge/restore admission just like an HTTP writer. */
-        char Token[MDO_API_WRITE_TOKEN_CAPACITY];
-        if ( !MdoApiWriteToken(Token) ) continue;
-        xhttpfield Field = { XRT_STR_LITERAL("X-Mdo-Write-Token"), xrtStrView(Token) };
-        xhttp1head Head = {0}; Head.Fields = &Field; Head.FieldCount = 1u;
-        XS_HttpReq Request = {0}; Request.head = &Head;
-        MdoApplicationResponse Response = {0};
-        MdoApiContext Gate = {0}; Gate.Request = &Request; Gate.ApplicationResponse = &Response;
-        if ( MdoApiWriteEnter(&Gate, false, false) ) {
+        /* Enter before discovering work. Purge and restore exclude this
+         * whole batch, without borrowing the generation of a browser. */
+        if (MdoWriteAcquire(false, NULL) == MDO_WRITE_OK) {
             if (MdoUpdateInstalling() || MdoUpdateBlocked()) {
-                MdoApiWriteLeave(&Gate);
+                MdoWriteRelease(false);
                 continue;
             }
             uint64 Revision = MdoSessionDispatchRevision();
@@ -572,9 +566,8 @@ static int32 MdoQueueThread(ptr User)
                 xrtFree(Work);
                 Work = Next;
             }
-            MdoApiWriteLeave(&Gate);
+            MdoWriteRelease(false);
         }
-        MdoQueueResponseUnit(&Response);
     }
     return 0;
 }
