@@ -15,6 +15,7 @@ typedef struct MdoServiceWork {
 bool MdoServiceJobCompleted(cstr Id, cstr Session);
 bool MdoServiceJobRead(cstr Id, bool Result, xvalue** Record);
 bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record);
+bool MdoServicePublished(cstr Id);
 bool MdoServiceSealJob(cstr Id, xvalue* Record);
 bool MdoServiceWorkCheck(const MdoRunStartOptions* Options, MdoServiceWork* Work);
 bool MdoServiceWorkFinish(const MdoServiceWork* Work, xwork_run_state State,

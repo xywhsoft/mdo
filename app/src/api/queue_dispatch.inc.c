@@ -297,6 +297,15 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         (Queue.Items[0].State != MDO_QUEUE_SENDING && Queue.Items[0].State != MDO_QUEUE_PENDING)) {
         MdoQueueRelease(&Queue); goto done;
     }
+    char Published[33]={0};
+    if (!Active.Id[0] && Queue.Items[0].State==MDO_QUEUE_PENDING &&
+        MdoServiceReservedRun(Queue.Items[0].Id)) {
+        memcpy(Published,Queue.Items[0].Id,33);
+        if (!MdoServicePublished(Published)) {
+            RetryQueue=true;
+            MdoQueueRelease(&Queue); goto done;
+        }
+    }
     /* Refresh after reading run state. All changes below are under the same
      * queue lock as reorder, extraction and HTTP run claims. */
     MdoQueueRelease(&Queue);
@@ -307,6 +316,11 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         xrtMutexUnlock(g_MdoQueueLock); MdoQueueRelease(&Queue); goto done;
     }
     MdoQueueItem* Head = &Queue.Items[0];
+    if (!Active.Id[0] && Head->State==MDO_QUEUE_PENDING && MdoServiceReservedRun(Head->Id) &&
+        strcmp(Head->Id,Published)) {
+        RetryQueue=true;
+        xrtMutexUnlock(g_MdoQueueLock); MdoQueueRelease(&Queue); goto done;
+    }
     uint64 Revision = Queue.Revision;
     bool Start = false;
     MdoSessionOutcome Outcome = MDO_SESSION_OUTCOME_KEEP;

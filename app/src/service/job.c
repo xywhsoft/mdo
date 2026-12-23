@@ -42,6 +42,31 @@ bool MdoServiceSealJob(cstr Id, xvalue* Record)
     return MdoServiceJobWrite(Id,false,Record);
 }
 
+/* A pending queue entry can become visible before its publisher seals the
+ * intent. Never make an ambiguous SENDING claim during that interval. After
+ * a crash the queue itself is proof of insertion, so the next worker may
+ * seal it under the same application stripe without waiting for a replay. */
+bool MdoServicePublished(cstr Id)
+{
+    xvalue* Job=NULL;
+    bool Ok=MdoServiceJobRead(Id,false,&Job);
+    if (Ok && MdoServiceBool(Job,"staging")) {
+        MdoServicePrincipal P={0};
+        MdoServiceTransaction T={0};
+        MdoOperationFailure F={0};
+        if (MdoServiceReauthorize(SdkField(Job,"app_id"),SdkField(Job,"key_id"),
+                MdoServiceNumber(Job,"policy"),&P)) {
+            xrtValueRelease(Job);
+            Job=NULL;
+            Ok=MdoServiceBeginEx(true,&T,&P,MDO_SERVICE_SUBMIT,false,false,&F) &&
+                MdoServiceJobRead(Id,false,&Job) && Job && MdoServiceSealJob(Id,Job);
+            MdoServiceEnd(&T);
+        }
+    }
+    xrtValueRelease(Job);
+    return Ok;
+}
+
 /* Run after native selection, without either the queue or run-manager mutex.
  * A copied queue file, stale application policy or amended prompt cannot
  * acquire local-user credentials by being picked up by the native worker. */

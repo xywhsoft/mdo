@@ -50,6 +50,10 @@ def check(host, names):
             body = dict(input="fixture "+name, external_id=name)
             pending = pool.submit(submit, port,key,name,body)
             until((f.home / "service" / ("paused-"+name)).exists)
+            if name=="published":
+                # Give a woken dispatcher a chance to observe the unsealed item.
+                time.sleep(.4)
+                assert len(f.model.calls)==before
             f.stop()
             pending.exception(timeout=3)  # Connection closed or reply already sent.
             marker.unlink()
