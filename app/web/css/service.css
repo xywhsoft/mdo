@@ -74,3 +74,5 @@
 #service-panel .service-operator { max-height: 20rem; overflow: auto; overflow-wrap: anywhere; padding-top: 8px; }
 #service-panel .service-operator small { display: block; }
 #service-panel .service-operator .service-row > div { min-width: 0; }
+#service-panel form[data-action=webhook] { overflow-wrap: anywhere; }
+#service-panel input[type=url] { min-width: 0; flex: 1 1 210px; max-width: 100%; }

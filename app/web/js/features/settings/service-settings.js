@@ -22,6 +22,64 @@ function button(key, action) {
   if (action) el.onclick = action;
   return el;
 }
+function webhookPanel(app, api, state, current, save) {
+  const panel = editor("webhook", "webhook", form => {
+    form.append(node("small", tr("hookHint")));
+    const url = field(form, "hookUrl", "url", app.webhook_url || "", "url");
+    url.maxLength = 768;
+    url.placeholder = "https://example.com/hooks/mdo";
+    url.required = false;
+    field(form, "hookLocal", "allow_loopback", false, "checkbox");
+    field(form, "hookEnv", "environment", false, "checkbox");
+    form.append(node("small", "MDO_WEBHOOK_" + app.id));
+    field(form, "hookConfirm", "confirm", false, "checkbox").required = true;
+  }, (action, fields) => save(action, { app_id: app.id, url: fields.url.trim(),
+    environment: !!fields.environment, allow_loopback: !!fields.allow_loopback, confirm: !!fields.confirm }));
+  const box = node("div");
+  box.className = "service-operator";
+  panel.append(box);
+  const alive = () => current() && panel.isConnected;
+  const send = (action, extra) => api.post(admin, { revision: state.revision, app_id: app.id, action, ...extra });
+  async function refresh(run_id) {
+    if (box.inert || !alive()) return;
+    box.inert = true;
+    try {
+      if (run_id) await send("redeliver", { run_id, confirm: true });
+      if (!alive()) return;
+      const { data } = await send("deliveries");
+      if (!alive()) return;
+      box.replaceChildren(button("refresh", () => refresh()));
+      let shown = 0;
+      function more() {
+        for (const item of data.items.slice(shown, shown + 30)) {
+          const label = [item.state, item.http_status, tr("attempts") + " " + item.attempts].filter(Boolean).join(" · ");
+          const line = row(node("div", label, node("small", item.run_id)));
+          if (app.webhook_id === item.webhook_id && ["failed", "delivered"].includes(item.state)) {
+            const controls = row();
+            const reset = () => controls.replaceChildren(button("retryDelivery", () => controls.replaceChildren(
+              button("confirm", () => refresh(item.run_id)), button("abort", reset))));
+            reset();
+            line.append(controls);
+          }
+          box.append(line);
+          shown++;
+        }
+        if (shown < data.items.length) {
+          const next = button("more", () => { next.remove(); more(); });
+          box.append(next);
+        }
+      }
+      more();
+    } catch {
+      if (alive()) box.replaceChildren(node("small", tr("error")), button("refresh", () => refresh()));
+    } finally {
+      if (alive()) box.inert = false;
+    }
+  }
+  panel.ontoggle = () => { if (panel.open && app.webhook_id) refresh(); };
+  return panel;
+}
+
 function operatorPanel(app, api, state, current, open) {
   const list = node("div");
   list.className = "service-operator";
@@ -202,7 +260,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
         });
         code.tabIndex = 0;
         const close = button("dismiss", () => { notice.replaceChildren(); content.inert = false; });
-        notice.append(node("article", node("strong", tr("secret")), code, row(copy, close)));
+        notice.append(node("article", node("strong", tr(action === "webhook" ? "hookSecret" : "secret")), code, row(copy, close)));
         copy.focus();
       }
       render(review);
@@ -303,6 +361,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       const ticket = version;
       card.append(sharingPanel(app, { node, row, tr, button, api, loadSessions, sessionsStore, revision: s.revision,
         current: () => ticket === version && active && !isRemoteTarget() }));
+      card.append(webhookPanel(app, api, s, () => ticket === version && active && !isRemoteTarget(), load));
       card.append(operatorPanel(app, api, s, () => ticket === version && active && !isRemoteTarget(), review));
       card.append(auditPanel(app, api, s.revision, () => ticket === version && active && !isRemoteTarget()));
       for (const key of s.keys) if (key.app_id === app.id) card.append(credential(key));
