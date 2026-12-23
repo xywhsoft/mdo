@@ -58,53 +58,7 @@ static bool MdoApiClientSessionIdValid(const char* Id)
     return true;
 }
 
-static bool MdoApiSessionModelSame(cstr A, cstr B)
-{
-    MdoModelCatalog* Catalog;
-    MdoModelInfo First = {0}, Second = {0};
-    bool Same;
-    if ( strcmp(A, B) == 0 ) return true;
-    Catalog = MdoModelCatalogSnapshot();
-    First.Size = sizeof(First); Second.Size = sizeof(Second);
-    Same = MdoModelCatalogModelFind(Catalog, A, &First) &&
-        MdoModelCatalogModelFind(Catalog, B, &Second) && strcmp(First.Id, Second.Id) == 0;
-    MdoModelCatalogRelease(Catalog);
-    return Same;
-}
-
-static bool MdoApiSessionReplayMatches(const MdoSessionInfo* Info,
-    const MdoSessionCreateOptions* Options)
-{
-    char* Workspace = (Options->Agent.WorkspaceRoot == NULL ||
-        Options->Agent.WorkspaceRoot[0] == '\0') &&
-        strcmp(Options->ProjectId, "default") == 0 ?
-        MdoHomeDefaultWorkspacePath(false) :
-        MdoPathResolve(Options->Agent.WorkspaceRoot != NULL &&
-            Options->Agent.WorkspaceRoot[0] != '\0' ?
-            Options->Agent.WorkspaceRoot : ".");
-    bool Matches = Workspace != NULL &&
-        strcmp(Info->ProjectId, Options->ProjectId) == 0 &&
-        strcmp(Info->Id, Options->RequestedId) == 0 &&
-        strcmp(Info->Title, Options->Title != NULL ? Options->Title :
-            "New session") == 0 &&
-        strcmp(Info->WorkspaceRoot, Workspace) == 0 &&
-        (Options->Agent.AgentId == NULL ||
-         strcmp(Info->AgentId, Options->Agent.AgentId) == 0) &&
-        (Options->Agent.ModelId == NULL ||
-         MdoApiSessionModelSame(Info->ModelId, Options->Agent.ModelId)) &&
-        (Options->Agent.ReasoningEffort == NULL ||
-         strcmp(Info->ReasoningEffort,
-            Options->Agent.ReasoningEffort) == 0) &&
-        (Options->Agent.PermissionProfile == NULL ||
-         strcmp(Info->PermissionProfile,
-            Options->Agent.PermissionProfile) == 0) &&
-        (Options->Agent.Protocol == 0 ||
-         Info->Protocol == Options->Agent.Protocol) &&
-        (Options->Agent.MaxOutputTokens == 0u ||
-         Info->MaxOutputTokens == Options->Agent.MaxOutputTokens);
-    xrtFree(Workspace);
-    return Matches;
-}
+#include "../application/session_create.inc.c"
 
 typedef enum MdoApiSessionPreconditionStatus {
     MDO_API_SESSION_PRECONDITION_OK = 0,
@@ -479,33 +433,6 @@ static bool MdoApiSessionReplyData(MdoApiContext* Context, xvalue* Data,
     return MdoApiReplySuccessTakeEntityTag(Context, 200u, Data, EntityTag);
 }
 
-static bool MdoApiSessionCreateFailure(MdoApiContext* Context,
-    const xwork_error* Error)
-{
-    bool Reply=false;if(MdoApiReplyAgentFailure(Context,Error,&Reply))return Reply;
-    if ( Error != NULL && Error->eCode == XWORK_ERROR_IO )
-        return MdoApiReplyError(Context, 500u, "session_persistence_failed",
-            "The session could not be persisted", NULL);
-    if ( Error != NULL && Error->eCode == XWORK_ERROR_MODEL )
-        return MdoApiReplyModelProfileFailure(Context, &Error->tModelError,
-            "session_service_unavailable");
-    if ( Error != NULL &&
-         (Error->eCode == XWORK_ERROR_OUT_OF_MEMORY ||
-          Error->eCode == XWORK_ERROR_CONTEXT) ) {
-        return MdoApiReplyError(Context, 503u, "session_service_unavailable",
-            "The session service is not ready for this request", NULL);
-    }
-    if ( Error != NULL &&
-         (Error->eCode == XWORK_ERROR_INVALID_ARGUMENT ||
-          Error->eCode == XWORK_ERROR_POLICY ||
-          Error->eCode == XWORK_ERROR_LIMIT) ) {
-        return MdoApiReplyError(Context, 422u, "session_profile_invalid",
-            "The requested session profile is invalid", NULL);
-    }
-    return MdoApiReplyError(Context, 500u, "session_create_failed",
-        "The session could not be created", NULL);
-}
-
 static bool MdoApiSessionLoadFailure(MdoApiContext* Context,
     const xwork_error* Error)
 {
@@ -671,9 +598,6 @@ bool MdoApiSessionCreateRoute(MdoApiContext* Context)
     MdoApiBodyStatus BodyStatus;
     MdoSessionCreateOptions Options;
     MdoSessionInfo Info;
-    MdoProjectInfo ProjectInfo;
-    MdoSession* Session;
-    xwork_error Error;
     char Project[MDO_PROJECT_ID_CAPACITY] = { 0 };
     char Title[MDO_SESSION_TITLE_CAPACITY] = { 0 };
     char Agent[MDO_SESSION_IDENTITY_CAPACITY] = { 0 };
@@ -683,12 +607,8 @@ bool MdoApiSessionCreateRoute(MdoApiContext* Context)
     char Permission[MDO_SESSION_REASONING_CAPACITY] = { 0 };
     char Workspace[MDO_SESSION_WORKSPACE_CAPACITY] = { 0 };
     char ClientSessionId[MDO_SESSION_ID_CAPACITY] = { 0 };
-    char SessionDirectory[MDO_SESSION_PATH_CAPACITY];
-    str ProjectWorkspace = NULL;
     size_t Present = 0u;
     bool Valid;
-    bool ProjectFound = false;
-    bool DirectoryExists = false;
     bool Replayed = false;
 
     BodyStatus = MdoApiJsonBodyRead(Context, &Body);
@@ -738,107 +658,12 @@ bool MdoApiSessionCreateRoute(MdoApiContext* Context)
     Options.Agent.WorkspaceRoot = Workspace[0] != '\0' ? Workspace : NULL;
     Options.RequestedId = ClientSessionId[0] != '\0' ?
         ClientSessionId : NULL;
-    memset(&Error, 0, sizeof(Error));
-    memset(&ProjectInfo, 0, sizeof(ProjectInfo));
-    ProjectInfo.Size = sizeof(ProjectInfo);
-    if ( !MdoProjectGet(Project, &ProjectInfo, &ProjectFound, &Error) ) {
-        MdoApiJsonBodyUnit(&Body);
-        if ( Error.eCode == XWORK_ERROR_INVALID_ARGUMENT )
-            return MdoApiReplyError(Context, 422u,
-                "session_create_invalid",
-                "The session create document is invalid", NULL);
-        return MdoApiReplyError(Context, 503u, "project_unavailable",
-            "The project definition is invalid or unavailable", NULL);
-    }
-    if ( ProjectFound ) {
-        if ( Options.Agent.WorkspaceRoot == NULL ) {
-            if ( xrtPathIsAbs(ProjectInfo.WorkspaceRoot) )
-                Options.Agent.WorkspaceRoot = ProjectInfo.WorkspaceRoot;
-            else {
-                ProjectWorkspace = MdoPathResolve(ProjectInfo.WorkspaceRoot);
-                if ( ProjectWorkspace == NULL ) {
-                    MdoApiJsonBodyUnit(&Body);
-                    return MdoApiReplyError(Context, 500u,
-                        "project_unavailable",
-                        "The project workspace could not be resolved", NULL);
-                }
-                Options.Agent.WorkspaceRoot = ProjectWorkspace;
-            }
-        }
-        if ( Options.Agent.ModelId == NULL && ProjectInfo.DefaultModelId[0] != '\0' )
-            Options.Agent.ModelId = ProjectInfo.DefaultModelId;
-    }
-    if ( Options.RequestedId != NULL ) {
-        int Written = snprintf(SessionDirectory,
-            sizeof(SessionDirectory), "sessions/%s/%s", Project,
-            ClientSessionId);
-        if ( Written <= 0 || (size_t)Written >= sizeof(SessionDirectory) ||
-             g_MdoApiSessionCreateLock == NULL ||
-             !xrtMutexLock(g_MdoApiSessionCreateLock) ) {
-            xrtFree(ProjectWorkspace);
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiReplyError(Context, 503u,
-                "session_service_unavailable",
-                "The session create lock is unavailable", NULL);
-        }
-        if ( !MdoHomeExternalStat(SessionDirectory,
-                &DirectoryExists, NULL) ) {
-            xrtMutexUnlock(g_MdoApiSessionCreateLock);
-            xrtFree(ProjectWorkspace);
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiReplyError(Context, 503u,
-                "session_service_unavailable",
-                "The requested session could not be inspected", NULL);
-        }
-        if ( DirectoryExists ) {
-            Session = MdoSessionLoad(Project, ClientSessionId, &Error);
-            if ( Session == NULL ) {
-                xrtMutexUnlock(g_MdoApiSessionCreateLock);
-                xrtFree(ProjectWorkspace);
-                MdoApiJsonBodyUnit(&Body);
-                return MdoApiReplyError(Context, 409u,
-                    "session_create_incomplete",
-                    "The requested session directory needs inspection", NULL);
-            }
-            memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
-            Replayed = MdoSessionGetInfo(Session, &Info) &&
-                MdoApiSessionReplayMatches(&Info, &Options);
-            if ( !Replayed ) {
-                MdoSessionRelease(Session);
-                xrtMutexUnlock(g_MdoApiSessionCreateLock);
-                xrtFree(ProjectWorkspace);
-                MdoApiJsonBodyUnit(&Body);
-                return MdoApiReplyError(Context, 409u,
-                    "session_create_conflict",
-                    "The requested session ID belongs to another profile",
-                    NULL);
-            }
-        } else Session = MdoSessionCreate(&Options, &Error);
-        xrtMutexUnlock(g_MdoApiSessionCreateLock);
-    } else Session = MdoSessionCreate(&Options, &Error);
-    xrtFree(ProjectWorkspace);
+    MdoOperationFailure Failure = {0};
+    bool Resolved = MdoResolveSession(&Options, &Info, &Replayed, &Failure);
     MdoApiJsonBodyUnit(&Body);
-    if ( Session == NULL )
-        return MdoApiSessionCreateFailure(Context, &Error);
-    memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
-    if ( !MdoSessionGetInfo(Session, &Info) ) {
-        MdoSessionRelease(Session);
-        return MdoApiReplyError(Context, 500u, "session_result_unavailable",
-            "The session was created but its metadata is unavailable", NULL);
-    }
-    MdoSessionRelease(Session);
-    memset(&Error, 0, sizeof(Error));
-    Session = MdoSessionLoad(Info.ProjectId, Info.Id, &Error);
-    if ( Session == NULL )
-        return MdoApiReplyError(Context, 500u, "session_result_unavailable",
-            "The session was created but could not be reloaded", NULL);
-    memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
-    if ( !MdoSessionGetInfo(Session, &Info) ) {
-        MdoSessionRelease(Session);
-        return MdoApiReplyError(Context, 500u, "session_result_unavailable",
-            "The session was created but its metadata is unavailable", NULL);
-    }
-    MdoSessionRelease(Session);
+    if (Context->ApplicationResponse)
+        Context->ApplicationResponse->MayHaveCompleted = Failure.MayHaveExecuted;
+    if (!Resolved) return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     return MdoApiSessionReply(Context, Replayed ? 200u : 201u, &Info);
 }
 
