@@ -2,14 +2,18 @@
 
 [六阶段目标与验收条件](mdo-service-api.zh-CN.md) · [改造前操作清单](mdo-service-routes.zh-CN.html)
 
+[本机接入](local-api.zh-CN.md) · [OpenAPI 3.1](openapi.json) · [Python、MCP 与 Webhook](integrations.zh-CN.md)
+
 | 阶段 | 进展 | 验收依据 |
 | --- | --- | --- |
 | 0 现状基线 | 已通过 | 下方的隔离探针与入口清单 |
 | 1 公共执行服务 | 已通过 | 前端和 SDK 保持原契约，原生队列无需构造 HTTP |
 | 2 提交与查询 | 已通过 | 无页面派发、回执、取消、恢复、问答和历史一致性 |
 | 3 本机接入 | 已通过 | 开关、应用与 Key、权限、幂等、上游与界面协作闭环 |
-| 4 稳定服务 | 进行中 | SSE、附件、重启、共享与接管、HTTPS、审计、故障和性能验证 |
-| 5 增强集成 | 待实施 | 签名回调、客户端 SDK、结构化输出与协议适配 |
+| 4 稳定服务 | 已通过 | SSE、附件、重启、共享与接管、HTTPS、审计、故障和性能验证 |
+| 5 增强集成 | 已通过 | 签名回调、Python SDK、JSON 对象与 MCP stdio |
+
+验收范围为 Windows 隔离环境中的 v1 契约。原设计草案保留规划时的选项和示意，接入以当前 OpenAPI 和操作指南为准。前端和 Application SDK 通过进程内 C 业务层工作，无需开启外部端口。每个接入应用固定一个项目、模型及受限 Agent，服务会话只授予业务问答工具。按应用查看并打开会话的入口位于本机设置页。常驻运行需要宿主进程在线。
 
 ## 阶段 0
 
@@ -73,7 +77,7 @@
 | 委托 | `test_service_runs_runtime.py` 使用 12 个客户端线程并发重发 100 次，只有一组任务与会话编号、一次模型请求。另测排队取消、活动取消、延迟取消、用量、短等和重启后确认 |
 | 协作 | `test_service_collaboration_runtime.py` 上游发起，本机回答，本机继续，上游再发起并回答。旧问题、越权和异内容重放被拒绝，跨两次模型调用的累计用量为输入 40、输出 4 |
 
-使用仓库锁定的 xs 与本机模拟模型。以上用例不代表已经通过稳定版的故障注入、网络监听或性能验收。
+此阶段使用仓库锁定的 xs 与本机模拟模型。故障注入、网络和性能证据见阶段 4。
 
 [本机接入说明](local-api.zh-CN.md) · [机器可读契约](openapi.json)
 
@@ -97,6 +101,10 @@
 | `test_service_policy_runtime.py` | 运行中关闭监听后由本机回答并完成。撤销密钥和停用应用会取消等待任务，重命名或调整请求频率不取消 |
 | `test_service_operator_runtime.py` | 立即重开和重启均不放行被暂停的排队项。单项恢复、单项停止、停止所有服务任务时本机对话正常完成 |
 | `test_service_revision_runtime.py` | 按历史版本提交。同键重试命中原任务，旧版本提交返回 409，排队期间出现新回复时暂停 |
+| `test_service_faults_runtime.py` | 模型首次断连后重新请求。分别阻断终态记录和长文本落盘，观察到等待存储状态。解除故障后不轮询也能补写，重启后取回相同内容，未再次调用模型 |
+| `test_service_ownership_runtime.py` | 隔离副本模拟账号身份切换。使用真实项目清理接口删除测试项目并同名重建，旧密钥和原幂等请求无法取得新项目权限 |
+| `test_service_move_runtime.py` 扩展 | 在相同路径替换服务凭据目录，旧授权同样被锁定，普通会话仍能使用 |
+| `test_service_cli_runtime.py` | 无界面管理命令通过本机控制面完成配置和凭据管理 |
 
 ### 本机隔离性能对照
 
@@ -112,3 +120,25 @@
 Chrome 1366×900，每组用相同内容的 500 轮合成会话上下滚动 240 帧，均加载了旧消息，均无超过 50 ms 的帧。断开全部慢连接后首次确认连接数归零耗时 0.71 ms，500 ms 后读取稳定工作集。满载首事件较基线增加 11.03 ms。样本为单机单次对照，无法据此推断普遍性能提升或移动设备帧率。
 
 复测时使用两个已生成 unity 文件的源码目录，在当前目录执行 `python tests/benchmark_service_runtime.py --host <xs路径> --baseline <旧源码目录>`。
+
+## 阶段 5 的分项验收
+
+| 用例 | 结果 |
+| --- | --- |
+| `test_service_structured_runtime.py` | 大于预览的完整 JSON 仍可解析。数组、重复键、非 JSON、超限均保留原回复与用量，重启可查 |
+| `test_service_webhook_config_runtime.py` | 校验地址、回环明示授权、密钥一次性显示和配置移除 |
+| `test_service_webhook_runtime.py` | 校验 HMAC 与最小载荷、503 退避、307 不跟随、重启、人工重投、目标轮换。回调队列与任务名额各限为 1 时，积压不会占用未受理任务名额 |
+| `test_service_webhook_tls_runtime.py` | 临时副本用测试 CA 与本机解析映射进行真实 TLS 握手。正确主机名收到签名通知，错误主机名未收到正文。未改系统信任库 |
+| `test_service_client_runtime.py` | 标准库客户端调用全部资源，覆盖 SSE、附件、长回复、重试、验签、过期和正文变更 |
+| `test_service_mcp_runtime.py` | 真实 MCP stdio 子进程。权限决定工具列表。HTTP 和 MCP 使用相同业务编号时只有一次执行 |
+
+## 综合验收与复测
+
+在产品基线 `e3911d0a` 上分阶段提交。最终应用代码为 `a25182cd`，依赖宿主为 `5a9b9df7ea73`。未修改发布版本、官网资源或线上服务。
+
+- 共 36 组 `tests/test_service_*_runtime.py` 专项测试分批通过。OpenAPI 3.1 校验覆盖 17 项 HTTP 操作。通过 `python tools/service_openapi.py --check` 核对生成物。仅契约测试需要额外安装 `openapi-spec-validator` 和 `jsonschema`，浏览器与 TLS 测试分别使用 Chrome 和 OpenSSL。
+- 原有 API、Application SDK、运行、会话共 45 项 Python 契约通过。提交、队列、时间线、恢复、历史、设置与实时更新相关的 523 项 Node 测试通过。原有 API、SDK、写入准入、队列、事件游标、目标与 WebSocket 运行时测试也通过。WebSocket 大回复样本使用等长的确定性非重复内容，以免测试数据触发模型重复输出保护。
+- Windows 独立打包程序用 `--packed <exe路径>` 通过 `test_packed_service.py`、`test_packed_queue_start_recovery.py`、`test_queue_failure_continuation_packed.py`、`test_conversation_faults_runtime.py` 和 `test_live_runtime.py`。验证了外部提交、本机回答、无页面重启、历史补读、幂等重放、故障恢复和实时传输。
+- 测试使用一次性 Home、回环模拟模型与测试凭据，未使用生产账户或外部模型。两种浏览器宽度覆盖桌面与窄屏布局，未在 Android 真机、Linux 宿主或公网回调目标上运行本轮验收。
+
+服务端只在能确认结果时发布终态。未持久化的异常中断可能进入 `reconciling`。Webhook 可能重复到达，消费方须持久去重。存储重试上限、迁移检查范围、密钥轮换与运行边界见[操作指南](local-api.zh-CN.md)。
