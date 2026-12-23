@@ -57,7 +57,7 @@ function webhookPanel(app, api, state, current, save) {
           if (app.webhook_id === item.webhook_id && ["failed", "delivered"].includes(item.state)) {
             const controls = row();
             const reset = () => controls.replaceChildren(button("retryDelivery", () => controls.replaceChildren(
-              button("confirm", () => refresh(item.run_id)), button("abort", reset))));
+              node("small", tr("retryDelivery")), button("confirm", () => refresh(item.run_id)), button("abort", reset))));
             reset();
             line.append(controls);
           }
@@ -99,12 +99,13 @@ function operatorPanel(app, api, state, current, open) {
       for (const job of data.items) {
         const controls = row();
         const confirm = action => controls.replaceChildren(
+          node("small", tr(action === "resume_job" ? "resumeJob" : "stopJob")),
           button("confirm", () => refresh(action, job.run_id)), button("abort", reset));
         function reset() {
           controls.replaceChildren();
           if (job.suspended && app.enabled && state.listening)
             controls.append(button("resumeJob", () => confirm("resume_job")));
-          controls.append(button("stopJob", () => confirm("stop_job")));
+          if (job.reason !== "result_storage") controls.append(button("stopJob", () => confirm("stop_job")));
         }
         reset();
         list.append(row(node("div", node("strong", job.status), node("small", job.run_id),
@@ -288,7 +289,18 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
   function credential(key) {
     const actions = row();
     function confirm(action) {
-      actions.replaceChildren(button("confirm", () => load(action, { key_id: key.id })), button("abort", reset));
+      const fields = { key_id: key.id };
+      actions.replaceChildren();
+      if (action === "rotate_key") {
+        const minutes = field(actions, "overlap", "overlap", 0, "number", 10080);
+        minutes.min = 0;
+        actions.append(button("confirm", () => {
+          if (minutes.reportValidity()) load(action, { ...fields, overlap_seconds: minutes.valueAsNumber * 60 });
+        }));
+      } else {
+        actions.append(node("small", tr("invalidateKey")), button("confirm", () => load(action, fields)));
+      }
+      actions.append(button("abort", reset));
     }
     function reset() {
       actions.replaceChildren(button("rotate", () => confirm("rotate_key")), button("revoke", () => confirm("revoke_key")));
@@ -296,6 +308,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     if (key.active) reset();
     else actions.append(tr("inactive"));
     const name = node("div", node("strong", key.name), node("small", key.id.slice(0, 8) + " · " + key.scopes.map(tr).join(" · ")));
+    if (key.expires_at) name.append(node("small", tr("expiryLabel") + " " + new Date(key.expires_at * 1000).toLocaleString()));
     if (key.last_used_at) name.append(node("small", tr("last") + " " + new Date(key.last_used_at * 1000).toLocaleString()));
     return row(name, actions);
   }
@@ -316,7 +329,8 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     const host = s.address.includes(":") ? "[" + s.address + "]" : s.address;
     const url = (s.https ? "https://" : "http://") + host + ":" + s.port + "/service/v1";
     content.replaceChildren(node("article", row(status, node("code", url)),
-      node("small", tr("requests") + " " + s.requests + " · " + tr("connections") + " " + s.connections),
+      node("small", tr("requests") + " " + s.requests + " · " + tr("connections") + " " + s.connections +
+        (s.last_request_at ? " · " + tr("lastRequest") + " " + new Date(s.last_request_at * 1000).toLocaleString() : "")),
       node("small", tr("switchHint")),
       editor("", "configure", form => {
         field(form, "enabled", "enabled", s.enabled, "checkbox");

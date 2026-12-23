@@ -29,6 +29,11 @@ addEventListener("load", async () => {
     action("dismiss").click();
     if (document.body.textContent.includes(secret)) throw Error();
     action("rotate").click();
+    const overlap = find('[name="overlap"]');
+    if (overlap.value !== "0" || !overlap.checkValidity()) throw Error();
+    overlap.value = "10081";
+    if (overlap.checkValidity()) throw Error();
+    overlap.value = "0";
     action("confirm").click();
     await wait("rotate", () => action("dismiss"));
     if (find("[role=status] code").textContent === secret) throw Error();
@@ -37,7 +42,10 @@ addEventListener("load", async () => {
     location.hash = "#/settings/service";
     await wait("return", () => action("revoke"));
     if (find("[role=status] code")) throw Error();
-    action("revoke").click(); action("confirm").click();
+    action("revoke").click();
+    const revokeWarning = action("confirm").parentNode.querySelector("small").textContent;
+    if (!revokeWarning || action("confirm").textContent === revokeWarning) throw Error();
+    action("confirm").click();
     await wait("revoke", () => !action("revoke") && !action("confirm") && action("configure") && !action("configure").closest("[inert]"));
     const config = action("configure");
     config.elements.port.value = __TEST_PORT__;
@@ -70,7 +78,9 @@ addEventListener("load", async () => {
     share.elements.confirm.checked = true;
     share.requestSubmit();
     await wait("share granted", () => action("takeover"));
-    action("takeover").click(); action("confirm").click();
+    action("takeover").click();
+    if (action("confirm").parentNode.textContent.includes(revokeWarning)) throw Error();
+    action("confirm").click();
     await wait("takeover", () => action("handback"));
     action("handback").click(); action("confirm").click();
     await wait("handback", () => action("takeover"));
