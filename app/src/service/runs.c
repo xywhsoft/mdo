@@ -95,6 +95,8 @@ bool MdoServiceRunRead(MdoServiceTransaction* T, cstr Id, xvalue** Result,
     return Ok;
 }
 
+#include "index.inc.c"
+
 /* Bound how many outstanding jobs an application can publish. Never scan
  * completed history on submission. Terminal jobs are pruned at next use. */
 static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, MdoOperationFailure* Failure)
@@ -103,12 +105,14 @@ static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, MdoOperatio
     snprintf(Path,sizeof(Path),"service/apps/%s/pending.json",P->Application);
     xvalue* Old=NULL, *Next=xrtValueObject(), *Pending=xrtValueArray();
     bool Ok=Next && Pending && MdoServiceRead(Path,MDO_SERVICE_PENDING_LIMIT,&Old);
+    uint64 Total=MdoServiceNumber(Old,"total");
+    bool Indexed=false;
     const xvalue* Previous=SdkGet(Old,"items");
     if (Old && xrtValueType(Previous)!=XVALUE_ARRAY) Ok=false;
     for (size_t i=0; Ok && i<xrtValueCount(Previous); ++i) {
         cstr Other=SdkText(xrtValueArrayGet(Previous,i));
         if (!MdoServiceHexId(Other,32)) { Ok=false; break; }
-        if (!strcmp(Id,Other)) continue;
+        if (!strcmp(Id,Other)) { Indexed=true; continue; }
         xvalue* Final=NULL;
         Ok=MdoServiceJobRead(Other,true,&Final);
         if (Ok && !Final) {
@@ -128,7 +132,9 @@ static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, MdoOperatio
     }
     if (Ok && xrtValueCount(Pending)>=P->QueueLimit)
         Ok=MdoOperationFail(Failure,429,"application_busy","Application work limit reached");
-    Ok=Ok && xrtValueArrayAppendNew(Pending,SdkString(Id)) &&
+    Ok=Ok && (Indexed || (Total<UINT64_MAX && MdoServiceIndexInsert(P,Total,Id))) &&
+        SdkPutUInt(Next,"total",Total+(Indexed?0u:1u)) &&
+        xrtValueArrayAppendNew(Pending,SdkString(Id)) &&
         xrtValueObjectSet(Next,XRT_STR_LITERAL("items"),Pending) &&
         MdoServiceWrite(Path,MDO_SERVICE_PENDING_LIMIT,Next);
     xrtValueRelease(Old);

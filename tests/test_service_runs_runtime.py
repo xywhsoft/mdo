@@ -84,6 +84,16 @@ def check(host):
         new = submit(port,key,"new",dict(input="separate",wait_ms=5000),200)
         assert new["session_id"] != sid and new["status"] == "succeeded"
         assert len(f.model.calls)==3
+        newest = http(port,key,RUNS+"?limit=1")
+        assert newest["items"][0]["run_id"] == new["run_id"]
+        older = http(port,key,RUNS+"?cursor="+newest["next_cursor"]+"&session_id="+sid)
+        assert [e["run_id"] for e in older["items"]] == [live["run_id"],queued,run], older
+        assert all("output" not in e for e in older["items"])
+        by_case = http(port,key,RUNS+"?client_request_id=first&status=succeeded")
+        assert [e["run_id"] for e in by_case["items"]]==[run]
+        assert not http(port,outsider,RUNS)["items"]
+        assert not http(port,key,RUNS+"?before="+str(done["created_at"]))["items"]
+        http(port,key,RUNS+"?cursor=18446744073709551616",422)
         print("100 retries, one start, scoped wait/read/cancel, restart replay PASS")
 
 
