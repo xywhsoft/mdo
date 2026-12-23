@@ -96,6 +96,8 @@ bool MdoServiceRunRead(MdoServiceTransaction* T, cstr Id, xvalue** Result,
         if (Ok && !*Result) {
             *Result=xrtValueObject();
             Ok=*Result && MdoServiceRunState(P,Info.Id,Id,*Result,Native,Failure);
+            if (Ok && !strcmp(SdkField(*Result,"status"),"queued") && !MdoServiceDispatchOpen(Job))
+                Ok=SdkPut(*Result,"status","paused") && SdkPut(*Result,"reason","service_suspended");
         }
         Ok=Ok && MdoServiceJobView(P,Id,Job,*Result);
     }
@@ -104,6 +106,7 @@ bool MdoServiceRunRead(MdoServiceTransaction* T, cstr Id, xvalue** Result,
 }
 
 #include "index.inc.c"
+#include "control.inc.c"
 
 /* Bound how many outstanding jobs an application can publish. Never scan
  * completed history on submission. Terminal jobs are pruned at next use. */

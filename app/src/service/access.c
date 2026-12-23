@@ -185,6 +185,7 @@ static bool MdoAccessPrincipal(const xvalue* Key, uint64 Owner, MdoServicePrinci
     if (!Out->Rate) Out->Rate=MDO_SERVICE_DEFAULT_RPM;
     Out->Owner = Owner;
     Out->Scopes = MdoAccessMask(SdkGet(App, "scopes")) & MdoAccessMask(SdkGet(Key, "scopes"));
+    Out->Dispatch=MdoServiceNumber(g_MdoAccess.Config,"dispatch");
     Out->Policy = MdoServiceNumber(App, "policy");
     Out->ProjectCreated = MdoServiceNumber(App, "project_created");
     Out->ActiveLimit = (uint32)MdoServiceNumber(App, "max_active");
@@ -262,6 +263,17 @@ bool MdoServiceGrant(cstr Application, cstr Key, uint64 Policy, bool Starting, M
 bool MdoServiceReauthorize(cstr Application, cstr Key, uint64 Policy, MdoServicePrincipal* P)
 {
     return MdoServiceGrant(Application,Key,Policy,true,P);
+}
+
+/* Disable is a durable barrier even if the listener is immediately reopened. */
+bool MdoServiceDispatchOpen(const xvalue* Job)
+{
+    if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return false;
+    bool Open=MdoServiceBool(g_MdoAccess.Config,"enabled") && !g_MdoAccess.Moved &&
+        !g_MdoAccess.StartupError &&
+        MdoServiceNumber(Job,"dispatch")==MdoServiceNumber(g_MdoAccess.Config,"dispatch");
+    xrtMutexUnlock(g_MdoAccess.Lock);
+    return Open;
 }
 
 bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)

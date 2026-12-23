@@ -42,5 +42,6 @@ bool MdoReadSubmissionReceipt(cstr Project, cstr Session, cstr Id,
 bool MdoCancelSubmission(const MdoSubmissionTarget* Target, cstr Id,
     bool PauseQueue, MdoOperationFailure* Failure);
 
+bool MdoSubmissionServiceResume(const MdoSubmissionTarget* Target, cstr Id);
 bool MdoSubmissionServiceHold(cstr Project, cstr Session, bool Hold);
 #endif

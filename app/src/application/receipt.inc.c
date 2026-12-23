@@ -137,3 +137,26 @@ bool MdoSubmissionServiceHold(cstr Project, cstr Session, bool Hold)
     if (Ok) MdoApiQueueSchedule(Project,Session,true);
     return Ok;
 }
+
+/* Release only the service dispatch barrier on this exact pending head.
+ * A user stop, an unknown outcome and a takeover are independent fences. */
+bool MdoSubmissionServiceResume(const MdoSubmissionTarget* Target, cstr Id)
+{
+    MdoQueue Q={0};
+    xrtMutexLock(g_MdoQueueLock);
+    bool Ok=MdoQueueRead(Target->Path,Target->Project,Target->Session,&Q);
+    size_t At=Ok ? MdoQueueFind(&Q,Id) : SIZE_MAX;
+    Ok=At!=SIZE_MAX && Q.Items[At].State==MDO_QUEUE_PENDING;
+    if (Ok && Q.Paused && !At) {
+        Ok=!strcmp(Q.Error,"service_dispatch_denied") || !strcmp(Q.Error,"service_suspended");
+        if (Ok) {
+            Q.Paused=false;
+            Q.Error[0]=0;
+            Ok=MdoQueueWrite(Target->Path,&Q);
+        }
+    }
+    MdoQueueRelease(&Q);
+    xrtMutexUnlock(g_MdoQueueLock);
+    if (Ok) MdoApiQueueSchedule(Target->Project,Target->Session,true);
+    return Ok;
+}

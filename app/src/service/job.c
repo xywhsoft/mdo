@@ -90,6 +90,7 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
     xvalue* Final=NULL;
     bool Ok = MdoServiceJobRead(Id,false,&Record) && Record &&
         MdoServiceJobRead(Id,true,&Final) && !Final &&
+        (O->Resume || MdoServiceDispatchOpen(Record)) &&
         MdoServiceReauthorize(SdkField(Record,"app_id"), SdkField(Record,"key_id"),
             MdoServiceNumber(Record,"policy"), &P) &&
         MdoServiceReservedSession(O->SessionId) && !strcmp(P.Project,O->ProjectId) &&

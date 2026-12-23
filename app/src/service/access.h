@@ -14,7 +14,7 @@ typedef struct MdoServicePrincipal {
     char Application[33];
     char Key[33];
     uint64 Owner;
-    uint64 Policy;
+    uint64 Policy, Dispatch;
     uint32 Scopes;
     char Project[MDO_PROJECT_ID_CAPACITY];
     uint64 ProjectCreated;
@@ -25,6 +25,8 @@ typedef struct MdoServicePrincipal {
 
 bool MdoServiceAccessInit(xnetengine* Engine);
 void MdoServiceAccessUnit(void);
+bool MdoServiceLocalJobs(cstr App, uint64 Revision, cstr Only, cstr Action, xvalue* Rows,
+    uint64* Changed, MdoOperationFailure* F);
 bool MdoServiceLocalApp(cstr App, uint64 Revision, MdoServicePrincipal* P, MdoOperationFailure* F);
 bool MdoServiceConsent(const xvalue* Input, xvalue** Result, MdoOperationFailure* F);
 bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure);
@@ -33,6 +35,7 @@ bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Princip
 bool MdoServiceGrant(cstr Application, cstr Key, uint64 Policy, bool Starting, MdoServicePrincipal* P);
 void MdoServiceRecheckRuns(cstr App);
 bool MdoServiceReauthorize(cstr Application, cstr Key, uint64 Policy, MdoServicePrincipal* P);
+bool MdoServiceDispatchOpen(const xvalue* Job);
 bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope);
 
 bool MdoServiceIdentity(const MdoServicePrincipal* P, xvalue** Result, MdoOperationFailure* Failure);

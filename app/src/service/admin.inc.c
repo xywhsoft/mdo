@@ -188,11 +188,54 @@ bool MdoServiceLocalApp(cstr Id, uint64 Revision, MdoServicePrincipal* P, MdoOpe
     return Ok;
 }
 
+static bool MdoServiceControl(const xvalue* Input, cstr Action, xvalue** Result, MdoOperationFailure* F)
+{
+    bool All=!strcmp(Action,"stop_all"), List=!strcmp(Action,"pending");
+    cstr Run=SdkField(Input,"run_id"), App=SdkField(Input,"app_id");
+    uint64 Revision=MdoServiceNumber(Input,"revision"), Changed=0, Failed=0;
+    if (!MdoServiceFields(Input,All ? "action revision confirm" : List ? "action revision app_id" :
+        "action revision app_id run_id confirm") || (!List && !MdoServiceBool(Input,"confirm")) ||
+        (!List && !All && !MdoServiceHexId(Run,32))) return MdoServiceInvalid(F,"Confirm the operation");
+    *Result=xrtValueObject();
+    xvalue* Rows=xrtValueArray();
+    bool Ok=Rows && *Result;
+    if (All && Ok) {
+        xvalue* Snapshot=NULL;
+        Ok=MdoServiceAdmin(NULL,&Snapshot,F);
+        if (Ok && MdoServiceNumber(Snapshot,"revision")!=Revision)
+            Ok=MdoOperationFail(F,409,"service_revision_conflict","Reload service settings");
+        const xvalue* Apps=SdkGet(Snapshot,"applications");
+        for (size_t i=0; Ok && i<xrtValueCount(Apps); ++i) {
+            cstr Id=SdkField(xrtValueArrayGet(Apps,i),"id");
+            MdoOperationFailure Error={0};
+            uint64 Before=Changed;
+            if (!MdoServiceLocalJobs(Id,Revision,NULL,Action,Rows,&Changed,&Error)) ++Failed;
+            if (Changed!=Before) MdoAuditLocal(Id,Action,NULL,NULL);
+        }
+        xrtValueRelease(Snapshot);
+    } else if (Ok) {
+        Ok=MdoServiceLocalJobs(App,Revision,Run,Action,Rows,&Changed,F);
+        if (Ok && !List) MdoAuditLocal(App,Action,NULL,NULL);
+    }
+    Ok=Ok && SdkPutUInt(*Result,"changed",Changed) && SdkPutUInt(*Result,"failed_apps",Failed) &&
+        xrtValueObjectSet(*Result,XRT_STR_LITERAL("items"),Rows);
+    xrtValueRelease(Rows);
+    if (!Ok) {
+        xrtValueRelease(*Result);
+        *Result=NULL;
+        if (!F->Status) MdoServiceUnavailable(F);
+    }
+    return Ok;
+}
+
 bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure)
 {
     uint64 Owner = MdoAccountMemberIdentity();
     *Result = NULL;
     cstr Action = Input ? SdkField(Input, "action") : NULL;
+    if (Action && (!strcmp(Action,"pending") || !strcmp(Action,"resume_job") ||
+        !strcmp(Action,"stop_job") || !strcmp(Action,"stop_all")))
+        return MdoServiceControl(Input,Action,Result,Failure);
     if (Action && !strcmp(Action,"audit")) return MdoAuditRecent(Input,Result,Failure);
     if (Action && (!strcmp(Action,"bindings") || !strcmp(Action,"takeover") ||
         !strcmp(Action,"handback") || !strcmp(Action,"share") || !strcmp(Action,"unshare")))
@@ -257,6 +300,7 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
             MdoServiceInvalid(Failure,"Select loopback or a private interface with HTTPS and an allowed CIDR");
             goto done;
         }
+        if (!Enabled && MdoServiceBool(Current,"enabled") && !SdkPutUInt(Next,"dispatch",Revision+1u)) goto done;
         Switch = Enabled != MdoServiceBool(Current, "enabled") || g_MdoAccess.StartupError ||
             Port != MdoServiceNumber(Current, "port") || Https!=MdoServiceBool(Current,"https") ||
             strcmp(Cidr,Previous) || strcmp(Address,SdkField(Current,"address"));
