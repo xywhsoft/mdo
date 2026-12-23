@@ -30,4 +30,16 @@ bool MdoSubmitTurn(const MdoSubmissionTarget* Target, const MdoTurnSubmission* I
 bool MdoReadSubmissions(const MdoSubmissionTarget* Target, MdoQueue* Snapshot,
     MdoOperationFailure* Failure);
 
+typedef struct MdoSubmissionReceipt {
+    char RunId[MDO_RUN_ID_CAPACITY];
+    cstr State, Phase; /* static strings */
+    uint64 Anchor, Input;
+    bool Cancelled, Retained, CancelRequested, Terminal;
+} MdoSubmissionReceipt;
+
+bool MdoReadSubmissionReceipt(cstr Project, cstr Session, cstr Id,
+    MdoSubmissionReceipt* Receipt, MdoOperationFailure* Failure);
+bool MdoCancelSubmission(const MdoSubmissionTarget* Target, cstr Id,
+    bool PauseQueue, MdoOperationFailure* Failure);
+
 #endif

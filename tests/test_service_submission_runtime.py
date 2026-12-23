@@ -49,6 +49,15 @@ def check(host):
         until(lambda: not f.ui("GET", queue)["items"])
         receipt = f.ui("GET", queue + "/" + key)
         assert f.finished(receipt["run_id"])["state"] == "succeeded"
+        # A lost acknowledgement can cause a stop to arrive after its
+        # successor has entered the queue. Never stop or pause that successor.
+        later = {**body, "id": "b" * 32, "text": "held", "stage": True, "hold_for_edit": True}
+        f.ui("POST", queue, later, 201)
+        before = f.ui("GET", queue)
+        late = f.ui("POST", queue + "/" + key + "/cancel")
+        assert late["phase"] == "completed" and not late["cancel_requested"], late
+        assert f.ui("GET", queue) == before
+        f.ui("POST", queue + "/" + later["id"] + "/cancel")
         f.stop()
         f.start()
         assert f.ui("POST", queue, body, 409)["code"] == "queue_item_consumed"
