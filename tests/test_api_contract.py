@@ -197,6 +197,10 @@ class ApiContractTests(unittest.TestCase):
         self.assertIn("MdoRunStartWithOutcome(", core)
         self.assertNotIn("MdoApiContext", core)
         self.assertNotIn("MdoApiReply", core)
+        queue = (ROOT / "app/src/api/queue_dispatch.inc.c").read_text(encoding="utf-8")
+        self.assertIn("MdoStartAcceptedTurn(", queue)
+        for forbidden in ("MdoApiRunStartRoute", "XS_HttpReq", "MdoApiWriteToken", "MdoApiContext"):
+            self.assertNotIn(forbidden, queue)
         self.assertIn("MdoRunStop(RunId, &Info, &Error)", runs)
         manager = (ROOT / "app/src/runs/manager.c").read_text(encoding="utf-8")
         self.assertIn("MdoRunRequestCancellation(RunId, Info, true, Error)", manager)

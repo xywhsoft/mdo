@@ -4,12 +4,6 @@
 static xthread* g_MdoQueueThread;
 static xatomic32 g_MdoQueueStopping;
 
-static void MdoQueueResponseUnit(MdoApplicationResponse* Response)
-{
-    xrtFree(Response->Body); xrtFree(Response->ContentType); xrtFree(Response->Revision);
-    memset(Response, 0, sizeof(*Response));
-}
-
 static bool MdoQueueDispatchPaths(cstr Project, cstr Session,
     char Path[MDO_SESSION_PATH_CAPACITY], bool* QueueExists, bool* GoalExists)
 {
@@ -383,28 +377,20 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         (void)MdoSessionRecordActivity(Session->ProjectId, Session->Id, false, Outcome);
     if ( Cancel[0] ) { MdoRunInfo Info = {0}; Info.Size = sizeof(Info); (void)MdoRunCancel(Cancel, &Info, &Error); }
     if ( Start ) {
-        /* Reuse the complete production start path: image capability/ownership,
-         * profile, exact queue claim, prepared receipt and uncertain admission. */
-        xvalue* Body = xrtValueObject();
-        bool Built = Body && MdoApiValueSetString(Body, "prompt", Head->Text) &&
-            MdoApiValueSetString(Body, "queue_item_id", Head->Id) &&
-            (!Head->AttachmentCount || MdoAttachmentIdsWriteValue(Body, Head->Attachments, Head->AttachmentCount));
-        xhttp1head Http = {0}; Http.MethodCode = XHTTP_METHOD_POST;
-        xhttpfield ContentType = { XRT_STR_LITERAL("Content-Type"), XRT_STR_LITERAL("application/json") };
-        Http.Fields = &ContentType; Http.FieldCount = 1u;
-        XS_HttpReq Request = {0}; Request.head = &Http;
-        MdoApplicationResponse Response = {0};
-        MdoApiContext Context = {0}; Context.Request = &Request;
-        Context.ParamCount = 2u; Context.Params[0] = xrtStrView(Session->ProjectId);
-        Context.Params[1] = xrtStrView(Session->Id); Context.ApplicationBody = Body;
-        Context.ApplicationResponse = &Response;
-        if ( Built ) (void)MdoApiRunStartRoute(&Context);
-        xvalue* Reply = Response.Body ? xrtJsonParse(xrtStrViewN(Response.Body, Response.Bytes)) : NULL;
-        const xvalue* Data = xrtValueObjectGet(Reply, XRT_STR_LITERAL("data"));
-        const xvalue* Failure = xrtValueObjectGet(Reply, XRT_STR_LITERAL("error"));
-        xstrview Code = {0}, RunId = {0};
-        (void)MdoQueueString(Failure, "code", &Code);
-        (void)MdoQueueString(Data, "id", &RunId);
+        /* Start outside the queue lock. The second claim verifies this
+         * snapshot against any edits or cancellations made in the gap. */
+        MdoAcceptedTurn Turn = {0};
+        Turn.ProjectId = Session->ProjectId;
+        Turn.SessionId = Session->Id;
+        Turn.Prompt = Head->Text;
+        Turn.Origin = MDO_ORIGIN_USER;
+        memcpy(Turn.QueueItemId, Head->Id, sizeof(Turn.QueueItemId));
+        memcpy(Turn.AttachmentIds, Head->Attachments, sizeof(Turn.AttachmentIds));
+        Turn.AttachmentCount = Head->AttachmentCount;
+        MdoRunInfo Info;
+        MdoOperationFailure Failure;
+        bool Started = MdoStartAcceptedTurn(&Turn, &Info, &Failure);
+        xstrview Code = xrtStrView(Failure.Code);
         xrtMutexLock(g_MdoQueueLock);
         MdoQueue After;
         bool Blocked = false;
@@ -412,13 +398,13 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
             size_t Index = MdoQueueFind(&After, Head->Id);
             if ( Index != SIZE_MAX && After.Items[Index].State == MDO_QUEUE_SENDING ) {
                 MdoQueueItem* Sent = &After.Items[Index];
-                if ( Response.Status == 202u && Sent->RunId[0] && RunId.Size ) {
+                if ( Started && Info.Id[0] && !strcmp(Sent->RunId, Info.Id) ) {
                     snprintf(After.LastRunId, sizeof(After.LastRunId), "%s", Sent->RunId);
                     After.CancelRunId[0] = '\0';
                     uint64 Input = 0u;
                     if (MdoQueueInputAnchor(Session->ProjectId, Session->Id, Sent->Id, &Input) && Input)
                         MdoQueueRemove(&After, Index);
-                } else if ( MdoQueueDeferStart(Retry, Sent, Code) )
+                } else if ( !Failure.MayHaveExecuted && MdoQueueDeferStart(Retry, Sent, Code) )
                     Sent->State = MDO_QUEUE_PENDING;
                 else {
                     After.Paused = true;
@@ -432,7 +418,6 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         }
         xrtMutexUnlock(g_MdoQueueLock);
         if ( Blocked ) (void)MdoSessionRecordActivity(Session->ProjectId, Session->Id, false, MDO_SESSION_OUTCOME_FAILED);
-        xrtValueRelease(Reply); xrtValueRelease(Body); MdoQueueResponseUnit(&Response);
         MdoApiLiveChanged(NULL);
     }
     if ( Queue.Revision != Revision ) MdoApiLiveChanged(NULL);
