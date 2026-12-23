@@ -162,6 +162,7 @@
     "src/transfers/send.c",
     "src/transfers/manager.c",
     "src/service/store.c",
+    "src/service/ledger.c",
     "src/service/access.c",
     "src/service/server.c",
     "src/service/dispatch.c",

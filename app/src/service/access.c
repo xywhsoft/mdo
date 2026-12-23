@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <string.h>
-#include "server.h"
+#include "ledger.h"
 #include "../../include/mdo/account.h"
 #include "../../include/mdo/projects.h"
 
@@ -113,7 +113,7 @@ bool MdoServiceAccessInit(xnetengine* Engine)
 {
     if (g_MdoAccess.Lock) return g_MdoAccess.Config != NULL;
     g_MdoAccess.Lock = xrtMutexCreate();
-    if (!g_MdoAccess.Lock) return false;
+    if (!g_MdoAccess.Lock || !MdoServiceLedgerInit()) return false;
     xvalue* Config = NULL;
     char Location[65];
     if (!MdoServiceRead(MDO_SERVICE_ACCESS_PATH, MDO_SERVICE_ACCESS_LIMIT, &Config)) return false;
@@ -135,6 +135,7 @@ bool MdoServiceAccessInit(xnetengine* Engine)
 
 void MdoServiceAccessUnit(void)
 {
+    MdoServiceLedgerUnit();
     xrtValueRelease(g_MdoAccess.Config);
     if (g_MdoAccess.Lock) xrtMutexDestroy(g_MdoAccess.Lock);
     memset(&g_MdoAccess, 0, sizeof(g_MdoAccess));
@@ -203,7 +204,8 @@ bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)
     uint64 Owner = MdoAccountMemberIdentity();
     if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return false;
     MdoServicePrincipal Now = {0};
-    bool Ok = MdoAccessPrincipal(MdoAccessFind(g_MdoAccess.Config, "keys", Principal->Key), Owner, &Now) &&
+    bool Ok = MdoServiceBool(g_MdoAccess.Config,"enabled") &&
+        MdoAccessPrincipal(MdoAccessFind(g_MdoAccess.Config, "keys", Principal->Key), Owner, &Now) &&
         !strcmp(Principal->Application, Now.Application) && Principal->Owner == Now.Owner &&
         Principal->Policy == Now.Policy && (Principal->Scopes & Now.Scopes & Scope) == Scope;
     xrtMutexUnlock(g_MdoAccess.Lock);
