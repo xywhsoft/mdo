@@ -8,6 +8,8 @@ mdo（墨斗）是一款便携 Agent 工作台，在**原生 C 栈**（`xrt`、`
 运行时托管，并在 WebView 中渲染界面。最终产物是一款轻量、自包含的桌面 / 移动 / 服务器应用，
 具备完整的本地 Agent 功能。
 
+需要从其他系统发起、继续或查询对话时，参阅[服务 API 接入说明](docs/service/local-api.zh-CN.md)、[OpenAPI 契约](docs/service/openapi.json)和 [Python、MCP 与回调示例](docs/service/integrations.zh-CN.md)。服务默认关闭。
+
 ---
 
 ## ✨ 亮点

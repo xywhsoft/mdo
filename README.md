@@ -9,6 +9,8 @@ frontend. Business logic is written in C, compiled into a single TCC unity entry
 hosted by an `xs` runtime that renders the UI in a WebView. The result is a fast,
 self-contained desktop / mobile / server app with a full local-agent feature set.
 
+Integrate external systems through the opt-in [Service API](docs/service/local-api.zh-CN.md), [OpenAPI 3.1](docs/service/openapi.json), [Python client and MCP adapter](docs/service/integrations.zh-CN.md).
+
 ---
 
 ## ✨ Highlights
