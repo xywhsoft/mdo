@@ -1426,6 +1426,40 @@ static xwork_approval_mode MdoAgentsApproval(const char* Profile,
     return XWORK_APPROVAL_READ_ONLY;
 }
 
+#include "../../include/mdo/service_identity.h"
+
+/* A service session starts without native capabilities. Never discover tools,
+ * project hooks, skills or memory and then try to redact their output. Check
+ * the effective catalog again immediately before constructing each run. */
+static bool MdoAgentsServiceReset(xwork_agent* Agent, xwork_error* Error)
+{
+    /* xwork may add its own management tools even with builtins disabled. */
+    xwork_tool_catalog* Catalog = xworkAgentToolCatalogSnapshot(Agent);
+    if (!Catalog) return false;
+    bool Ok = true;
+    for (size_t i=0; Ok && i<xworkToolCatalogCount(Catalog); ++i) {
+        xwork_tool_info Info = {0};
+        Ok = xworkToolCatalogToolAt(Catalog, i, &Info) && xworkAgentUnregisterTool(Agent, Info.sName, Error);
+    }
+    xworkToolCatalogRelease(Catalog);
+    return Ok;
+}
+
+static bool MdoAgentsServiceTools(MdoAgentSession* Session, xwork_error* Error)
+{
+    xwork_tool_catalog* Catalog = xworkAgentToolCatalogSnapshot(Session->Agent);
+    xwork_tool_info Info = {0};
+    bool Ok = Catalog && xworkToolCatalogCount(Catalog) == 1u &&
+        xworkToolCatalogToolAt(Catalog, 0u, &Info) && !strcmp(Info.sName, "ask") &&
+        Info.uEffects == XWORK_TOOL_EFFECT_READ;
+    if (Ok) {
+        Session->ToolCatalogGeneration = xworkToolCatalogGeneration(Catalog);
+        Session->ToolCount = 1u;
+    } else MdoAgentsError(Error, XWORK_ERROR_POLICY, "Unexpected service tool catalog");
+    xworkToolCatalogRelease(Catalog);
+    return Ok;
+}
+
 static bool MdoAgentsApplyToolPolicy(xwork_agent* Agent,
     const MdoModuleAgentInfo* Definition, xwork_tool_effects AllowedEffects,cstr Workspace,
     size_t* ToolCount, uint64* Generation, xwork_error* Error)
@@ -1874,7 +1908,8 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         Options->WorkspaceRoot:(DefaultWorkspace?DefaultWorkspace:"."));
     Owner->ExternalComplete = Options->OnModelComplete;
     Owner->ExternalModelData = Options->ModelUserData;
-    Owner->MemoryEnabled = Settings.MemoryEnabled;
+    bool Service = MdoServiceReservedSession(Options->ProductSessionId);
+    Owner->MemoryEnabled = !Service && Settings.MemoryEnabled;
     snprintf(Owner->ProductProject,sizeof(Owner->ProductProject),"%s",Options->ProjectId?Options->ProjectId:"");
     snprintf(Owner->ProductSession,sizeof(Owner->ProductSession),"%s",Options->ProductSessionId?Options->ProductSessionId:"");
     snprintf(Owner->Namespace,sizeof(Owner->Namespace),"%s",Options->Namespace?Options->Namespace:"");snprintf(Owner->MemberId,sizeof(Owner->MemberId),"%s",Options->MemberId?Options->MemberId:"");
@@ -2004,7 +2039,15 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
             "cannot attach the Agent session journal");
         goto fail;
     }
-    if(Options->Recover && Options->PreserveRecoveryLedger){
+    if (Service) {
+        Prompt = xrtStrDup("You are a conversation assistant. Use only the conversation and provided attachments. "
+            "Use ask to request missing information. You cannot access local files, tools or private settings.");
+        if (!Prompt || (Options->Recover && !Options->PreserveRecoveryLedger &&
+            !xllmSessionSetSystemPrompt(Owner->LlmSession, Prompt, &ModelError))) {
+            MdoAgentsError(Error, XWORK_ERROR_CONTEXT, "Cannot isolate the service prompt");
+            goto fail;
+        }
+    } else if(Options->Recover && Options->PreserveRecoveryLedger){
         Prompt=xrtStrDup(xllmSessionGetSystemPrompt(Owner->LlmSession));
         if(!Prompt){MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot retain the recovered system context");goto fail;}
     } else if(StructuredRole){
@@ -2082,7 +2125,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         (AgentInfo.PermissionProfile != NULL &&
         AgentInfo.PermissionProfile[0] != '\0' ? AgentInfo.PermissionProfile :
         Settings.PermissionProfile);
-    if ( (AgentInfo.Flags & MDO_AGENT_READ_ONLY) != 0u ||
+    if ( Service || (AgentInfo.Flags & MDO_AGENT_READ_ONLY) != 0u ||
          (AgentInfo.PermissionProfile && !strcmp(AgentInfo.PermissionProfile,"read-only")) ||
          Owner->DelegationApproval==XWORK_APPROVAL_READ_ONLY )
         Permission = "read-only";
@@ -2095,7 +2138,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
             "Agent permission profile is unknown");
         goto fail;
     }
-    if(!StructuredRole && !(Options->Recover && Options->PreserveRecoveryLedger)){
+    if(!Service && !StructuredRole && !(Options->Recover && Options->PreserveRecoveryLedger)){
         const char* FileAccess =
             "\n\n<file_access>\nThe user can change permissions while a task is running. "
             "In full access mode, use read directly for user-specified native paths outside the workspace; "
@@ -2125,7 +2168,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     if ( Approval == XWORK_APPROVAL_READ_ONLY )
         AllowedEffects &= XWORK_TOOL_EFFECT_READ |
             XWORK_TOOL_EFFECT_AGENT_DELEGATION;
-    Owner->GoalEligible = (AllowedEffects & XWORK_TOOL_EFFECT_SCHEDULE) &&
+    Owner->GoalEligible = !Service && (AllowedEffects & XWORK_TOOL_EFFECT_SCHEDULE) &&
         MdoAgentsToolSelected(&AgentInfo, "goal");
     xworkAgentDefinitionConfigInit(&DefinitionConfig);
     DefinitionConfig.eEolPolicy =
@@ -2162,7 +2205,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     Limits->DisableAutoSave=!Settings.ProcessOutput.AutoSave;
     Limits->DisableFolding=!Settings.ProcessOutput.FoldWarnings;
     DefinitionConfig.iMaxInlineToolBytes = MDO_INLINE_TOOL_BYTES;
-    DefinitionConfig.bRegisterBuiltinTools = true;
+    DefinitionConfig.bRegisterBuiltinTools = !Service;
     DefinitionConfig.bAutoSaveSession =
         Options->SessionPath != NULL && Options->SessionPath[0] != '\0';
     /* Home-owned output storage is separate from permission to edit a project.
@@ -2229,13 +2272,13 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         AgentOptions.OnPermission = MdoAgentsOwnedPermission;
         AgentOptions.pPermissionUserData = Owner;
     }
-    AgentOptions.OnHook = Options->OnHook;
+    AgentOptions.OnHook = Service ? NULL : Options->OnHook;
     AgentOptions.pHookUserData = Options->HookUserData;
     AgentOptions.OnEvent = MdoAgentsProgressOwnerEvent;
     AgentOptions.pEventUserData = Owner;
     AgentOptions.OnModelComplete = MdoAgentsComplete;
     AgentOptions.pModelUserData = Owner;
-    AgentOptions.OnExtension=MdoAgentsExtension;
+    AgentOptions.OnExtension=Service ? NULL : MdoAgentsExtension;
     AgentOptions.pExtensionUserData=Owner;
     AgentOptions.pOwnerUserData = Owner;
     AgentOptions.OnOwnerRetain = MdoAgentsOwnerRetainCallback;
@@ -2245,36 +2288,42 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     if ( Session->Agent == NULL ) goto fail;
     if(!xworkAgentSetProcessOwner(Session->Agent,MdoAgentsProcessAcquire,MdoAgentsProcessRelease,NULL,Error))goto fail;
     Owner->RootAgent=Session->Agent;Owner->RootModel=Model;
-    if(!MdoModuleAgentBindContext(Session->Agent,Options->ProjectId,Options->ProductSessionId)){
-        MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"Cannot bind Agent application identity");goto fail;
-    }
-    MdoModuleAgentSetMemberContext(Session->Agent,NULL,0,Owner->Namespace,Owner->MemberId);
-    if ( !MdoMcpConfigureAgent(Session->Agent, AgentOptions.sWorkspaceRoot, Error) ) goto fail;
-    if ( Owner->ApprovalScope ) {
-        if ( !xworkAgentSetFileScope(Session->Agent, Owner->ApprovalScope->Files, Error) ) goto fail;
-    } else if ( !xworkAgentAllowExternalPaths(Session->Agent,
-            Owner->DelegationApproval == XWORK_APPROVAL_AUTO, Error) ) goto fail;
-    if ( !MdoKnowledgeConfigureFileTools(Session->Agent, Error) ||
-         !MdoAgentsRegisterToolImageReader(Owner, Session->Agent, Error) ||
-         !MdoAskRegisterTool(Session->Agent, Options->ProjectId,
-            Options->AskScopeId != NULL ? Options->AskScopeId :
-                Options->ProductSessionId, &Session->AskBinding, Error) ||
-         (Settings.MemoryEnabled &&
-          !MdoMemoryConfigureFileTools(Session->Agent, Options->ProjectId, Error)) ||
-         !MdoAgentsPublishSubagents(Owner, Session->Agent, &AgentInfo, &Model,
-            &Session->SubagentCount, Error) ||
-         !(Owner->DelegationTools=xworkAgentToolCatalogSnapshot(Session->Agent)) ||
-         !MdoAgentsApplyMcpSelection(Owner,Session->Agent,&AgentInfo,Error) ||
-         !MdoAgentsApplyToolPolicy(Session->Agent, &AgentInfo, AllowedEffects,Owner->Workspace,
-            &Session->ToolCount, &Session->ToolCatalogGeneration, Error) ||
-         !MdoAgentsCheckDependencies(Owner,&AgentInfo,Session->Agent,Error) ||
-         !MdoAgentsValidateSkillTools(Owner, Session->Agent, &AgentInfo,
-            AllowedEffects, Error) )
-        goto fail;
-    {
-        char* Uploads=MdoAgentsUploadDirectory(Owner);
-        bool Mounted=!Uploads||xworkAgentMountDirectory(Session->Agent,"uploads",Uploads,Error);
-        xrtFree(Uploads);if(!Mounted)goto fail;
+    if (Service) {
+        if (!MdoAgentsServiceReset(Session->Agent, Error) ||
+            !MdoAskRegisterTool(Session->Agent, Options->ProjectId, Options->ProductSessionId,
+                &Session->AskBinding, Error) || !MdoAgentsServiceTools(Session, Error)) goto fail;
+    } else {
+        if(!MdoModuleAgentBindContext(Session->Agent,Options->ProjectId,Options->ProductSessionId)){
+            MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"Cannot bind Agent application identity");goto fail;
+        }
+        MdoModuleAgentSetMemberContext(Session->Agent,NULL,0,Owner->Namespace,Owner->MemberId);
+        if ( !MdoMcpConfigureAgent(Session->Agent, AgentOptions.sWorkspaceRoot, Error) ) goto fail;
+        if ( Owner->ApprovalScope ) {
+            if ( !xworkAgentSetFileScope(Session->Agent, Owner->ApprovalScope->Files, Error) ) goto fail;
+        } else if ( !xworkAgentAllowExternalPaths(Session->Agent,
+                Owner->DelegationApproval == XWORK_APPROVAL_AUTO, Error) ) goto fail;
+        if ( !MdoKnowledgeConfigureFileTools(Session->Agent, Error) ||
+             !MdoAgentsRegisterToolImageReader(Owner, Session->Agent, Error) ||
+             !MdoAskRegisterTool(Session->Agent, Options->ProjectId,
+                Options->AskScopeId != NULL ? Options->AskScopeId :
+                    Options->ProductSessionId, &Session->AskBinding, Error) ||
+             (Settings.MemoryEnabled &&
+              !MdoMemoryConfigureFileTools(Session->Agent, Options->ProjectId, Error)) ||
+             !MdoAgentsPublishSubagents(Owner, Session->Agent, &AgentInfo, &Model,
+                &Session->SubagentCount, Error) ||
+             !(Owner->DelegationTools=xworkAgentToolCatalogSnapshot(Session->Agent)) ||
+             !MdoAgentsApplyMcpSelection(Owner,Session->Agent,&AgentInfo,Error) ||
+             !MdoAgentsApplyToolPolicy(Session->Agent, &AgentInfo, AllowedEffects,Owner->Workspace,
+                &Session->ToolCount, &Session->ToolCatalogGeneration, Error) ||
+             !MdoAgentsCheckDependencies(Owner,&AgentInfo,Session->Agent,Error) ||
+             !MdoAgentsValidateSkillTools(Owner, Session->Agent, &AgentInfo,
+                AllowedEffects, Error) )
+            goto fail;
+        {
+            char* Uploads=MdoAgentsUploadDirectory(Owner);
+            bool Mounted=!Uploads||xworkAgentMountDirectory(Session->Agent,"uploads",Uploads,Error);
+            xrtFree(Uploads);if(!Mounted)goto fail;
+        }
     }
     Session->Owner = Owner;
     Owner = NULL;
@@ -2898,26 +2947,30 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
             return NULL;
         }
     }
-    /* Only schemas enter here; no remote operation is executed. Applying the
-     * role policy afterwards keeps schema warmup within the same capability
-     * boundary as explicit discovery and load. */
-    MdoModuleAgentInfo Definition={0};Definition.Size=sizeof(Definition);
-    if(!MdoModuleCatalogAgentFind(Session->Owner->Modules,Session->AgentId,&Definition)){
-        MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"cannot resolve the active role tool policy");
-        return NULL;
+    if (MdoServiceReservedSession(Session->Owner->ProductSession)) {
+        if (!MdoAgentsServiceTools(Session, Error)) return NULL;
+    } else {
+        /* Only schemas enter here; no remote operation is executed. Applying the
+         * role policy afterwards keeps schema warmup within the same capability
+         * boundary as explicit discovery and load. */
+        MdoModuleAgentInfo Definition={0};Definition.Size=sizeof(Definition);
+        if(!MdoModuleCatalogAgentFind(Session->Owner->Modules,Session->AgentId,&Definition)){
+            MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"cannot resolve the active role tool policy");
+            return NULL;
+        }
+        xwork_tool_effects Effects=Definition.AllowedEffects;
+        if(!strcmp(Session->PermissionProfile,"read-only"))
+            Effects&=XWORK_TOOL_EFFECT_READ|XWORK_TOOL_EFFECT_AGENT_DELEGATION;
+        if(MdoAgentsToolSelected(&Definition,"tools")&&(Effects&XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)){
+            if(!MdoAgentsApplyMcpSelection(Session->Owner,Session->Agent,&Definition,Error))return NULL;
+            if(MdoAgentsToolSelected(&Definition,"load"))
+                MdoAgentsRestoreMcp(Session->Owner,Session->Agent,&Definition,Effects);
+            MdoMcpPreloadAgentTools(Session->Agent,Session->Owner->Workspace,Session->Owner->ProductProject);
+        }
+        /* Always account for interactive additions, including roles without MCP. */
+        if(!MdoAgentsApplyToolPolicy(Session->Agent,&Definition,Effects,Session->Owner->Workspace,
+            &Session->ToolCount,&Session->ToolCatalogGeneration,Error))return NULL;
     }
-    xwork_tool_effects Effects=Definition.AllowedEffects;
-    if(!strcmp(Session->PermissionProfile,"read-only"))
-        Effects&=XWORK_TOOL_EFFECT_READ|XWORK_TOOL_EFFECT_AGENT_DELEGATION;
-    if(MdoAgentsToolSelected(&Definition,"tools")&&(Effects&XWORK_TOOL_EFFECT_EXTERNAL_SERVICE)){
-        if(!MdoAgentsApplyMcpSelection(Session->Owner,Session->Agent,&Definition,Error))return NULL;
-        if(MdoAgentsToolSelected(&Definition,"load"))
-            MdoAgentsRestoreMcp(Session->Owner,Session->Agent,&Definition,Effects);
-        MdoMcpPreloadAgentTools(Session->Agent,Session->Owner->Workspace,Session->Owner->ProductProject);
-    }
-    /* Always account for interactive additions, including roles without MCP. */
-    if(!MdoAgentsApplyToolPolicy(Session->Agent,&Definition,Effects,Session->Owner->Workspace,
-        &Session->ToolCount,&Session->ToolCatalogGeneration,Error))return NULL;
     Result = (MdoAgentRun*)xrtCalloc(1u, sizeof(*Result));
     if ( Result == NULL ) {
         MdoAgentsError(Error, XWORK_ERROR_OUT_OF_MEMORY,

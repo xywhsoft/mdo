@@ -1,3 +1,4 @@
+#include "../../include/mdo/service_identity.h"
 #include "recovery.h"
 #include "../../include/mdo/runs.h"
 
@@ -63,7 +64,11 @@ void MdoApplicationRunRouteCaptureChanges(MdoApplicationRunRoute* R,uint64 Nativ
 }
 bool MdoApplicationRunRoutePrepare(const MdoRunStartOptions* O,cstr Id,MdoSession* View,xcancel* Cancel,uint64 Deadline,
     MdoApplicationRunRoute** Out,xwork_error* Error){
-    *Out=NULL;MdoSessionInfo Info={0};Info.Size=sizeof(Info);if(!MdoSessionGetInfo(View,&Info))return false;
+    *Out=NULL;
+    /* A run.route hook may otherwise redirect an external message into a
+     * local member with its own permissions or publish workspace changes. */
+    if (MdoServiceReservedSession(O->SessionId)) return O->MemberRoute == NULL;
+    MdoSessionInfo Info={0};Info.Size=sizeof(Info);if(!MdoSessionGetInfo(View,&Info))return false;
     MdoApplicationRunRoute* R=xrtCalloc(1,sizeof(*R));if(!R)return false;
     snprintf(R->Project,sizeof(R->Project),"%s",O->ProjectId);snprintf(R->Session,sizeof(R->Session),"%s",O->SessionId);
     snprintf(R->Run,sizeof(R->Run),"%s",Id);snprintf(R->Workspace,sizeof(R->Workspace),"%s",Info.WorkspaceRoot);
