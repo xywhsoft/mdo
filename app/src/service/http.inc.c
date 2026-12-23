@@ -203,7 +203,7 @@ static bool MdoServiceExchange(MdoServiceConnection* C)
         else if (MdoServiceParse(&Request, Input + Head.Bytes, Have-Head.Bytes, Until, &Failure) &&
             !xrtCancelRequested(C->Stop) && !MdoServiceDispatch(&Request, &Status, &Result, &Failure) &&
             !Failure.Status) MdoServiceUnavailable(&Failure);
-        Ok = MdoServiceRespond(&Request, Status, Result, &Failure);
+        Ok = Request.Streaming ? Request.Delivered : MdoServiceRespond(&Request, Status, Result, &Failure);
     }
     xrtValueRelease(Request.Input);
     xrtSecureZero(Input, Have);

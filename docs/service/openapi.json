@@ -540,6 +540,59 @@
         }
       }
     },
+    "/runs/{run_id}/events": {
+      "get": {
+        "operationId": "runEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "x-required-scopes": [
+          "read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-data": {
+                  "$ref": "#/components/schemas/StatusEvent"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        },
+        "description": "Observed run.status changes. Reconnect with Last-Event-ID. On 410 reload run and messages."
+      }
+    },
     "/runs/{run_id}/cancel": {
       "post": {
         "operationId": "cancel",
@@ -1462,6 +1515,38 @@
           "bytes",
           "text",
           "offset"
+        ]
+      },
+      "StatusEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "observed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "UTC microseconds since the Unix epoch"
+          },
+          "status": {
+            "type": "string"
+          },
+          "terminal": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "run_id",
+          "observed_at",
+          "status",
+          "terminal"
         ]
       }
     }

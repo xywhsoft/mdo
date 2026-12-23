@@ -51,6 +51,11 @@ def check(host):
         for suite in ("listener","sessions","runs","collaboration","artifacts"):
             module=importlib.import_module(f"test_service_{suite}_runtime")
             module.check(host)
+        events=importlib.import_module("test_service_events_runtime")
+        op=operations["runEvents"][2]
+        schema=op["responses"]["200"]["content"]["text/event-stream"]["x-event-data"]
+        events.check(host,lambda data:verify(schema,data))
+        seen.add("runEvents")
     finally:
         listener.http=original
     assert seen==operations.keys(),operations.keys()-seen

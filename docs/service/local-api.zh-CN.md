@@ -47,4 +47,10 @@ if run["status"] == "succeeded":
 - 结果超过 16 KiB 时，`output.truncated` 为真。使用具有 read 和 files 权限的密钥 GET `/artifacts/{artifact_id}`，按 `next_offset` 继续，拼接每页的 `text` 至没有下一页。偏移按字节计，不能把字符数直接作为偏移。
 - 服务专属会话只启用业务问答，隔离本机记忆、技能、文件工具、命令、子智能体和路由钩子。请避免在对外可见的会话中输入私密内容。密钥可以在同应用内轮换，旧密钥被撤销后不能继续读取。
 
+## 实时状态与断线补读
+
+用带 Bearer 头的流式 HTTP 客户端请求 `GET /service/v1/runs/{run_id}/events`。每个 `run.status` 事件只包含任务编号、事件编号、观察时间、状态与终态标记。第一条是首次订阅时的状态。服务保存最近 64 次观察到的状态变化，快速经过的中间状态可能合并。文字、问题和结果通过各自的查询接口读取。
+
+每次处理完成后保存 SSE 的 `id`。重新连接时通过 `Last-Event-ID` 传回，服务从下一条开始补读，终态后正常关闭。返回 410 时，重新查询任务和消息快照，清空游标再订阅。单实例同时允许两条订阅，超出时按 429 响应的 `Retry-After` 等待或改用轮询。断开连接不会停止任务。恢复执行时 `resumes` 表示恢复次数，`model_calls` 含中断前已登记的调用，令牌用量只统计本次执行已收到的计量数据。
+
 完整字段见 [OpenAPI](openapi.json)。开发时运行 `python tools/service_openapi.py --check` 检查生成结果。安装仅用于验证的 `openapi-spec-validator` 和 `jsonschema` 后，运行 `python tests/test_service_openapi_runtime.py --host <xs路径>` 对照隔离环境中的实际 HTTP 请求与响应。产品不依赖这些 Python 包。

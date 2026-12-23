@@ -290,6 +290,7 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
 
 #include "artifacts.inc.c"
 #include "questions.inc.c"
+#include "events.inc.c"
 
 bool MdoServiceRunResource(MdoServiceRequest* R, cstr Id, xstrview Tail, uint16* Status,
     xvalue** Result, MdoOperationFailure* Failure)
@@ -299,6 +300,8 @@ bool MdoServiceRunResource(MdoServiceRequest* R, cstr Id, xstrview Tail, uint16*
     if (xrtStrEqual(Tail,XRT_STR_LITERAL("/questions")) ||
         (Tail.Size>=11u && !memcmp(Tail.Data,"/questions/",11u)))
         return MdoServiceQuestionResource(R,Id,Tail,Result,Failure);
+    if (Get && !R->Target.Query.Size && xrtStrEqual(Tail,XRT_STR_LITERAL("/events")))
+        return MdoServiceEventStream(R,Id,Failure);
     if (!Tail.Size && Get && !R->Target.Query.Size)
         return MdoServiceViewRun(&R->Caller,Id,Result,Failure);
     if (!Get && xrtStrEqual(Tail,XRT_STR_LITERAL("/cancel")) && !R->Target.Query.Size &&

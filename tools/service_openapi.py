@@ -112,6 +112,13 @@ route("submit","/runs","Run","submit",body="NewRun",codes=(200,202),
 route("listRuns","/runs","Runs","read",
       query=dict(**paging,session_id=ID,status=STR,since=TIME,before=TIME,client_request_id=STR))
 route("getRun","/runs/{run_id}","Run","read")
+model("StatusEvent","id run_id observed_at status terminal",closed=True,
+      id=ID,run_id=ID,observed_at=TIME,status=STR,terminal=BOOL)
+route("runEvents","/runs/{run_id}/events","StatusEvent","read",
+      description="Observed run.status changes. Reconnect with Last-Event-ID. On 410 reload run and messages.")
+events=PATHS["/runs/{run_id}/events"]["get"]
+events["parameters"].append({"in":"header","name":"Last-Event-ID","schema":ID})
+events["responses"]["200"]["content"]={"text/event-stream":{"schema":STR,"x-event-data":ref("StatusEvent")}}
 route("cancel","/runs/{run_id}/cancel","Run","cancel",body="Empty")
 route("questions","/runs/{run_id}/questions","Questions","read")
 route("answer","/runs/{run_id}/questions/{question_id}/answer","Answered","answer",body="Answer",

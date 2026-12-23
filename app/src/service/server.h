@@ -22,6 +22,7 @@ typedef struct MdoServiceRequest {
     char RequestId[33];
     char Idempotency[129];
     xvalue* Input;
+    bool Streaming, Delivered;
 } MdoServiceRequest;
 
 /* Configuration is serialized by the control plane. Do not join workers
