@@ -1414,6 +1414,29 @@ static bool MdoRunRequestCancellation(const char* RunId, MdoRunInfo* Info,
     return true;
 }
 
+/* Snapshot exact native run IDs. Do not enter the credential or session
+ * stores under the manager mutex, or cancel a successor on the same session. */
+void MdoServiceRecheckRuns(cstr App)
+{
+    struct Candidate { char Run[MDO_RUN_ID_CAPACITY], Job[33]; } Items[MDO_RUN_ACTIVE_MAX];
+    size_t Count=0;
+    if (!g_MdoRuns.Initialized || !g_MdoRuns.Lock || !xrtMutexLock(g_MdoRuns.Lock)) return;
+    for (size_t i=0; i<g_MdoRuns.Count && Count<MDO_RUN_ACTIVE_MAX; ++i) {
+        MdoRunEntry* E=&g_MdoRuns.Entries[i];
+        if (E->Info.Terminal || E->Info.CancelRequested || !E->Service.Id[0] ||
+            strcmp(E->Service.Application,App)) continue;
+        memcpy(Items[Count].Run,E->Info.Id,sizeof(Items[Count].Run));
+        memcpy(Items[Count].Job,E->Service.Id,33);
+        ++Count;
+    }
+    xrtMutexUnlock(g_MdoRuns.Lock);
+    for (size_t i=0; i<Count; ++i) {
+        xwork_error Error={0};
+        if (!MdoServiceWorkActive(Items[i].Job))
+            (void)MdoRunRequestCancellation(Items[i].Run,NULL,true,&Error);
+    }
+}
+
 bool MdoRunCancel(const char* RunId, MdoRunInfo* Info, xwork_error* Error)
 {
     return MdoRunRequestCancellation(RunId, Info, false, Error);

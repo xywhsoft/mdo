@@ -19,4 +19,5 @@ static inline bool MdoServiceReservedRun(const char* Id)
         !memcmp(Id, MDO_SERVICE_RUN_PREFIX, sizeof(MDO_SERVICE_RUN_PREFIX)-1u);
 }
 
+bool MdoServiceWorkActive(const char* Id);
 #endif

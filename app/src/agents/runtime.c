@@ -1,4 +1,5 @@
 #include "../../include/mdo/time.h"
+#include "../../include/mdo/service_identity.h"
 #include "../../include/mdo/agent_limits.h"
 #include "../../include/mdo/distribution.h"
 #include <stdio.h>
@@ -710,6 +711,22 @@ static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_
     Meter->Input = MdoTaskInput(Request);
     uint32 Output = Request->uMaxOutputTokens, Failures = 0u;
     for (;;) {
+        MdoAgentOwner* Owner=Meter->Owner;
+        if (MdoServiceReservedSession(Owner->ProductSession)) {
+            char Job[33]={0};
+            xrtMutexLock(Owner->InstanceLock);
+            if (MdoServiceReservedRun(Owner->Turn.Id)) memcpy(Job,Owner->Turn.Id,33);
+            xrtMutexUnlock(Owner->InstanceLock);
+            if (Job[0] && !MdoServiceWorkActive(Job)) {
+                if (Error) {
+                    xllmErrorInit(Error);
+                    Error->eCode=XLLM_ERROR_CANCELLED;
+                    snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"service_access_changed");
+                    snprintf(Error->sMessage,sizeof(Error->sMessage),"Service authorization no longer available.");
+                }
+                return false;
+            }
+        }
         if (MdoTokenReserveOnce(Meter, Request, Retry, Error)) return true;
         if (!Meter->TrackWait || Meter->Delegate || !Error ||
             strcmp(Error->sProviderCode, "mdo_retry_storage")) return false;
@@ -1431,7 +1448,6 @@ static xwork_approval_mode MdoAgentsApproval(const char* Profile,
     return XWORK_APPROVAL_READ_ONLY;
 }
 
-#include "../../include/mdo/service_identity.h"
 
 /* A service session starts without native capabilities. Never discover tools,
  * project hooks, skills or memory and then try to redact their output. Check

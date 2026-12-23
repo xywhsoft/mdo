@@ -96,6 +96,9 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
             !SdkPut(App, "project_id", Project) ||
             !SdkPutUInt(App, "project_created", Found ? (uint64)Info.CreatedAt : 0u)) return false;
     }
+    bool PolicyChanged=Create || Enabled!=MdoServiceBool(App,"enabled") ||
+        strcmp(Model,SdkField(App,"model_id")) || strcmp(Agent,SdkField(App,"agent_id")) ||
+        MdoAccessMask(Scopes)!=MdoAccessMask(SdkGet(App,"scopes"));
     return (!SdkGet(Doc, "scopes") || xrtValueObjectSet(App, XRT_STR_LITERAL("scopes"), Scopes)) &&
         ((!Create && !SdkGet(Doc, "name")) || SdkPut(App, "name", Name)) &&
         ((!Create && !SdkGet(Doc, "model_id")) || SdkPut(App, "model_id", Model)) &&
@@ -103,7 +106,7 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
         SdkPutUInt(App,"requests_per_minute",Rate) &&
         SdkPutUInt(App, "max_active", Active) && SdkPutUInt(App, "max_pending", Pending) &&
         MdoServicePutBool(App, "enabled", Enabled) &&
-        SdkPutUInt(App, "policy", MdoServiceNumber(App, "policy") + 1u);
+        SdkPutUInt(App, "policy", MdoServiceNumber(App, "policy") + (PolicyChanged ? 1u : 0u));
 }
 
 static bool MdoAccessKey(xvalue* Config, const xvalue* Doc, uint64 Owner, cstr Action,
@@ -299,7 +302,11 @@ done:
     xrtSecureZero(Plain, sizeof(Plain));
     xrtValueRelease(Next);
     xrtMutexUnlock(g_MdoAccess.Lock);
-    if (AuditApp[0]) MdoAuditLocal(AuditApp,Action,AuditKey,NULL);
+    if (AuditApp[0]) {
+        MdoAuditLocal(AuditApp,Action,AuditKey,NULL);
+        if (!strcmp(Action,"update_app") || !strcmp(Action,"revoke_key") || !strcmp(Action,"rotate_key"))
+            MdoServiceRecheckRuns(AuditApp);
+    }
     if (!Ok) {
         xrtValueRelease(*Result);
         *Result = NULL;

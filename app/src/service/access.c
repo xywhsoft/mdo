@@ -247,16 +247,21 @@ bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Princip
     return Ok || MdoAccessInvalidCredential(Failure);
 }
 
-bool MdoServiceReauthorize(cstr Application, cstr Key, uint64 Policy, MdoServicePrincipal* P)
+bool MdoServiceGrant(cstr Application, cstr Key, uint64 Policy, bool Starting, MdoServicePrincipal* P)
 {
     if (!MdoServiceHexId(Application, 32) || !MdoServiceHexId(Key, 32)) return false;
     uint64 Owner = MdoAccountMemberIdentity();
     if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return false;
-    bool Ok = MdoServiceBool(g_MdoAccess.Config,"enabled") &&
+    bool Ok = (!Starting || MdoServiceBool(g_MdoAccess.Config,"enabled")) &&
         MdoAccessPrincipal(MdoAccessFind(g_MdoAccess.Config, "keys", Key), Owner, P) &&
         !strcmp(P->Application, Application) && P->Policy == Policy && (P->Scopes & MDO_SERVICE_SUBMIT);
     xrtMutexUnlock(g_MdoAccess.Lock);
     return Ok;
+}
+
+bool MdoServiceReauthorize(cstr Application, cstr Key, uint64 Policy, MdoServicePrincipal* P)
+{
+    return MdoServiceGrant(Application,Key,Policy,true,P);
 }
 
 bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)

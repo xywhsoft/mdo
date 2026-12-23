@@ -30,6 +30,8 @@ bool MdoServiceConsent(const xvalue* Input, xvalue** Result, MdoOperationFailure
 bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Principal,
     MdoOperationFailure* Failure);
+bool MdoServiceGrant(cstr Application, cstr Key, uint64 Policy, bool Starting, MdoServicePrincipal* P);
+void MdoServiceRecheckRuns(cstr App);
 bool MdoServiceReauthorize(cstr Application, cstr Key, uint64 Policy, MdoServicePrincipal* P);
 bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope);
 

@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "sessions.h"
+#include "job.h"
 #include "../application/session_create.h"
 
 #define MDO_SERVICE_SESSIONS_LIMIT (4u*1024u*1024u)
@@ -100,6 +101,29 @@ static bool MdoServiceSessionAccess(MdoServiceTransaction* T, const xvalue* Entr
             return MdoOperationFail(F,403,"session_scope_required","The session grant does not allow this action");
     }
     return true;
+}
+
+/* In-flight work may finish with the listener switched off. Revalidate the
+ * original identity on each provider attempt, including automatic retries.
+ * Read the atomic consent snapshot without the submission lock. A takeover
+ * may elect to keep the current turn, whereas unsharing invalidates it. */
+bool MdoServiceWorkActive(cstr Id)
+{
+    MdoServicePrincipal P={0};
+    MdoServiceTransaction T={.Principal=&P};
+    MdoOperationFailure F={0};
+    xvalue* Job=NULL;
+    MdoSessionInfo Info;
+    bool Ok=MdoServiceJobRead(Id,false,&Job) && Job &&
+        MdoServiceGrant(SdkField(Job,"app_id"),SdkField(Job,"key_id"),
+            MdoServiceNumber(Job,"policy"),false,&P) &&
+        MdoServiceHexId(SdkField(Job,"session_id"),32) && MdoServiceProject(&P,&F) &&
+        MdoServiceSessionsOpen(&T,&F) &&
+        MdoServiceSessionVisible(&P,MdoServiceBinding(&T,"session_id",SdkField(Job,"session_id")),&Info) &&
+        Info.Status==MDO_SESSION_ACTIVE;
+    xrtValueRelease(T.Sessions);
+    xrtValueRelease(Job);
+    return Ok;
 }
 
 bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
