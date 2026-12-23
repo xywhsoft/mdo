@@ -115,6 +115,82 @@ static void MdoContextSkills(MdoAgentInstance* Instance,xllm_request* Request)
     }
 }
 
+typedef struct MdoMemoryReadStats {
+    size_t Index, Topic, Reused, Rechecked, Changed, Partial;
+} MdoMemoryReadStats;
+
+/* Rebuild this bounded table from the actual request, never from the run
+ * ledger or a previous request. The tool has already checked permissions
+ * and read the file. Keep the durable results intact for compaction, forks,
+ * history export and any request that no longer contains the earlier copy. */
+static void MdoContextMemory(MdoAgentInstance* Instance,xllm_request* Q,MdoMemoryReadStats* Stats)
+{
+    struct { cstr Body; size_t PathBytes; } Seen[64];
+    size_t Count=0,Next=0;
+    const xllm_message* Batch=NULL;
+    xerror* Saved=xrtTakeError();
+    for(size_t I=0;I<Q->iMessageCount;I++){
+        xllm_message* M=Q->pMessages+I;
+        if(M->eRole!=XLLM_ROLE_TOOL){
+            Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
+            continue;
+        }
+        cstr Name=MdoMemoryReadName(M->sContent);
+        if(!Name || M->iPartCount || M->sNative)continue;
+        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
+        if(!Call || strcmp(Call->sName,"read") || !Call->sArgumentsJson ||
+           strlen(Call->sArgumentsJson)>4096u)continue;
+        cstr Body=MdoHistoryPayload(M->sContent,"read");
+        xvalue* Args=xrtJsonParse(xrtStrView(Call->sArgumentsJson));
+        cstr Path=MdoAgentConfigText(Args,"path");
+        size_t N=Path?strlen(Path):0;
+        bool Match=N && !strncmp(Body+6,Path,N) && !strncmp(Body+6+N," (",2);
+        bool Refresh=MdoAgentConfigBool(Args,"refresh",false);
+        bool Range=MdoAgentConfigGet(Args,"offset") || MdoAgentConfigGet(Args,"start_line");
+        xrtValueRelease(Args);
+        if(!Match)continue;
+        if(!strncmp(Name,"MEMORY.md (",11))++Stats->Index;else ++Stats->Topic;
+        if(Refresh)++Stats->Rechecked;
+        static const char End[]="; eof=true]\n";
+        size_t Bytes=strlen(Body);
+        cstr Content=strchr(Body,'\n');
+        if(Range || !Content || strncmp(Content+1,"1: ",3) || Bytes<sizeof(End)-1 ||
+           strcmp(Body+Bytes-(sizeof(End)-1),End) || strstr(Body,"older tool output pruned")){
+            ++Stats->Partial;
+            continue;
+        }
+        size_t K=0;
+        while(K<Count && (Seen[K].PathBytes!=N || memcmp(Seen[K].Body+6,Body+6,N)))++K;
+        if(K<Count){
+            if(strcmp(Seen[K].Body,Body))++Stats->Changed;
+            else if(!Refresh && !(Q->pbMessageBorrowed && Q->pbMessageBorrowed[I]) &&
+                    MdoContextLegacy(Instance,Call)){
+                cstr Receipt="[Memory unchanged. Reuse the visible copy above.]";
+                if(Body!=M->sContent)Receipt="status: success\ntool: read\n[Memory unchanged. Reuse the visible copy above.]";
+                if(xllmMessageSetContent(M,Receipt)){++Stats->Reused;continue;}
+            }
+        }else if(Count<64)++Count;
+        else {K=Next;Next=(Next+1)%64u;}
+        Seen[K].Body=Body;Seen[K].PathBytes=N;
+    }
+    xrtClearError();
+    if(Saved)xrtSetErrorTake(Saved);
+}
+
+static void MdoContextMemoryPreview(xvalue* Preview,const MdoMemoryReadStats* S)
+{
+    if(!S->Index && !S->Topic)return;
+    xvalue* Reads=xrtValueObject();
+    if(Reads && xrtValueObjectSetNew(Reads,XRT_STR_LITERAL("index"),xrtValueUInt(S->Index)) &&
+       xrtValueObjectSetNew(Reads,XRT_STR_LITERAL("topic"),xrtValueUInt(S->Topic)) &&
+       xrtValueObjectSetNew(Reads,XRT_STR_LITERAL("reused"),xrtValueUInt(S->Reused)) &&
+       xrtValueObjectSetNew(Reads,XRT_STR_LITERAL("rechecked"),xrtValueUInt(S->Rechecked)) &&
+       xrtValueObjectSetNew(Reads,XRT_STR_LITERAL("changed"),xrtValueUInt(S->Changed)) &&
+       xrtValueObjectSetNew(Reads,XRT_STR_LITERAL("partial"),xrtValueUInt(S->Partial)))
+        xrtValueObjectSet(Preview,XRT_STR_LITERAL("visible_memory_reads"),Reads);
+    xrtValueRelease(Reads);
+}
+
 typedef struct MdoProjection {
     const mdo_tool_context_policy_v1* Policy;
     mdo_context_strategy Strategy;
@@ -472,6 +548,8 @@ static void MdoContextPrepare(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xl
                     if((Q->pbMessageBorrowed && Q->pbMessageBorrowed[J]) || M->sNative || M->iPartCount || !M->sContent)continue;
                     xllm_tool_call* Call=(xllm_tool_call*)MdoHistoryCall(Batch,M);
                     if(!Call)continue;
+                    if(!strcmp(Call->sName,"read") && MdoMemoryReadName(M->sContent) &&
+                       MdoContextLegacy(Instance,Call))continue;
                     MdoProjection* P=Items+Count;
                     if(!MdoProjectionInit(P,Owner,Instance,Call,M,Age)){
                         xrtValueRelease(P->Json);xrtValueRelease(P->Fields);memset(P,0,sizeof(*P));continue;

@@ -233,10 +233,22 @@ typedef struct MdoReadVersion {
     const char* CallId;
 } MdoReadVersion;
 
+/* Memory reads are compared only in the final model view. Earlier generic
+ * deltas could otherwise replace the only intact copy with a reference. */
+static const char* MdoMemoryReadName(const char* Text)
+{
+    Text=MdoHistoryPayload(Text,"read");
+    if(!Text || strncmp(Text,"file: ",6))return NULL;
+    Text+=6;
+    if(!strncmp(Text,"@memory-global/",15))return Text+15;
+    if(!strncmp(Text,"@memory-project/",16))return Text+16;
+    return NULL;
+}
+
 static const char* MdoHistoryReadBody(const char* Text)
 {
     Text=MdoHistoryPayload(Text,"read");
-    if(!Text || strncmp(Text,"file: ",6) || strstr(Text,"older tool output pruned"))return NULL;
+    if(!Text || strncmp(Text,"file: ",6) || MdoMemoryReadName(Text) || strstr(Text,"older tool output pruned"))return NULL;
     const char* Body=strchr(Text,'\n');
     size_t N=strlen(Text);
     static const char End[]="; eof=true]\n";

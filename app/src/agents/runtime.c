@@ -82,6 +82,11 @@ typedef struct MdoObservationWindow {
     char Stopped[65];
 } MdoObservationWindow;
 
+typedef struct MdoMemoryIndexStamp {
+    xfileinfo Info;
+    bool Known, Exists;
+} MdoMemoryIndexStamp;
+
 typedef struct MdoAgentInstance {
     xwork_agent* Agent;
     xllm_session* Ledger;
@@ -99,6 +104,8 @@ typedef struct MdoAgentInstance {
     xvalue* State;
     xvalue* RequestPreview;
     char* LegacyPrompt;
+    MdoMemoryIndexStamp MemoryIndexes[2];
+    unsigned MemoryChanges;
     uint64 ModelCalls;
     uint64 RunModelCalls;
     MdoObservationWindow Observations;
@@ -155,6 +162,7 @@ typedef struct MdoAgentOwner {
     xwork_agent_owner_release_fn ExternalOwnerRelease;
     bool ExternalOwnerRetained;
     char ProductProject[128],ProductSession[128];
+    bool MemoryEnabled;
     char Namespace[129],MemberId[65];
     char* Workspace;
     xmutex* InstanceLock;
@@ -1866,6 +1874,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         Options->WorkspaceRoot:(DefaultWorkspace?DefaultWorkspace:"."));
     Owner->ExternalComplete = Options->OnModelComplete;
     Owner->ExternalModelData = Options->ModelUserData;
+    Owner->MemoryEnabled = Settings.MemoryEnabled;
     snprintf(Owner->ProductProject,sizeof(Owner->ProductProject),"%s",Options->ProjectId?Options->ProjectId:"");
     snprintf(Owner->ProductSession,sizeof(Owner->ProductSession),"%s",Options->ProductSessionId?Options->ProductSessionId:"");
     snprintf(Owner->Namespace,sizeof(Owner->Namespace),"%s",Options->Namespace?Options->Namespace:"");snprintf(Owner->MemberId,sizeof(Owner->MemberId),"%s",Options->MemberId?Options->MemberId:"");
@@ -2092,7 +2101,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
             "In full access mode, use read directly for user-specified native paths outside the workspace; "
             "ordinary OS permissions still apply. In ask or read-only mode, file tools are confined "
             "to the workspace and explicit host-mounted @alias/ directories. Tool policy is authoritative. "
-            "Use @memory-global/ and @memory-project/ for memory. Read pages include continuation offsets."
+            "Read pages include continuation offsets."
             MDO_RESULT_READ_GUIDANCE "\n</file_access>\n";
         if ( !MdoAgentsAppendPrompt(&Prompt, FileAccess, strlen(FileAccess), Error) ) goto fail;
         if ( Options->Recover && !xllmSessionSetSystemPrompt(Owner->LlmSession, Prompt, &ModelError) ) {

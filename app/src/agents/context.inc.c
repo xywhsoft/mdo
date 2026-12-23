@@ -139,9 +139,67 @@ static bool MdoAgentsPlanSource(xvalue* Plan,cstr Id,char* Text,const xvalue* Sp
  return MdoAgentsPlanSourceBound(Plan,Id,Text,Spec,Order,Enabled,Resource,Error,NULL,NULL);
 }
 #include "plugin_prompts.inc.c"
+/* Capture metadata before collection. If a writer replaces an index during
+ * collection, the following request will see the new identity. Never use
+ * access time: reading an index must not itself invalidate the snapshot. */
+static unsigned MdoAgentsCheckIndexes(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
+    MdoMemoryIndexStamp Next[2])
+{
+    if(!Owner->MemoryEnabled)return 0;
+    unsigned Changes=0;
+    for(unsigned I=0;I<2;I++){
+        if(I && !Owner->ProductProject[0])continue;
+        if(!Instance->LegacyPrompt){
+            const xvalue* Spec=MdoAgentsSourceSpec(Instance->Configuration,I?"memory.project":"memory.global");
+            if(!MdoAgentsSourceEnabled(Spec,true) || MdoAgentConfigText(Spec,"file"))continue;
+        }
+        MdoMemoryIndexStamp* Old=Instance->MemoryIndexes+I;
+        MdoMemoryIndexStamp* New=Next+I;
+        New->Known=MdoMemoryIndexStat(I?Owner->ProductProject:NULL,&New->Exists,&New->Info);
+        if(!New->Known)xrtClearError();
+        if(!New->Known || !Old->Known || Old->Exists!=New->Exists ||
+           Old->Info.Device!=New->Info.Device || Old->Info.Identity!=New->Info.Identity ||
+           Old->Info.Size!=New->Info.Size || Old->Info.Modified!=New->Info.Modified ||
+           Old->Info.Changed!=New->Info.Changed || Old->Info.Mode!=New->Info.Mode)
+            Changes|=1u<<I;
+    }
+    return Changes;
+}
+
+/* In a legacy role only the generated memory section is live. Anchor the
+ * end to the next owned section, not a closing tag inside a Markdown note. */
+static bool MdoAgentsRefreshLegacyMemory(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_error* Error)
+{
+    char* Prompt=Instance->LegacyPrompt;
+    char* Start=strstr(Prompt,"\n\n<file_memory>\nMemory indexes below are already loaded.");
+    if(!Start)Start=strstr(Prompt,"\n\n<file_memory>\nPersistent memory uses normal ");
+    if(!Start)return true;
+    static const char Access[]="\n\n<file_access>\n";
+    const char* Closing="</file_memory>\n";
+    const char* End=NULL;
+    for(const char* P=Start;(P=strstr(P,Closing))!=NULL;){
+        P+=strlen(Closing);
+        if(!*P || !strncmp(P,Access,sizeof(Access)-1))End=P;
+    }
+    if(!End)return true;
+    char* Fresh=MdoMemoryRefreshPrompt(Owner->ProductProject,Error);
+    if(!Fresh)return false;
+    if(strlen(Fresh)==(size_t)(End-Start) && !memcmp(Fresh,Start,(size_t)(End-Start))){
+        xrtFree(Fresh);return true;
+    }
+    char* Prefix=xrtStrDupN(Prompt,(size_t)(Start-Prompt));
+    char* Joined=Prefix?xrtFormat("%s%s%s",Prefix,Fresh,End):NULL;
+    xrtFree(Fresh);xrtFree(Prefix);
+    if(!Joined){MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot refresh memory indexes");return false;}
+    Instance->LegacyPrompt=Joined;xrtFree(Prompt);
+    return true;
+}
+
 static bool MdoAgentsFrozenSource(MdoAgentInstance* Instance,xvalue* Plan,cstr Id,const xvalue* Spec,bool* Frozen)
 {
     *Frozen=false;
+    if(((Instance->MemoryChanges&1u) && !strcmp(Id,"memory.global")) ||
+       ((Instance->MemoryChanges&2u) && !strcmp(Id,"memory.project")))return true;
     cstr Refresh=MdoAgentConfigText(Spec,"refresh");
     if(!Instance->SourcePlan || (Refresh&&!strcmp(Refresh,"request")) ||
         (!Refresh&&!strcmp(Id,"mcp.instructions")))return true;
@@ -207,7 +265,7 @@ static bool MdoAgentsContextCollect(MdoAgentOwner* Owner,MdoAgentInstance* Insta
             else if(!strcmp(Id,"memory.project")){
                 if(Owner->ProductProject[0]){xrtFree(Text);Text=MdoMemoryBuildProjectPrompt(Owner->ProductProject,Error);}
             } else if(!strcmp(Id,"file_access")){
-                xrtFree(Text);Text=xrtStrDup("File tools follow live user permissions. In full access mode read may use native paths outside the workspace. Otherwise use workspace paths or explicit @alias/ mounts. Use @memory-global/ and @memory-project/ for memory, @knowledge/<id>/ for reference libraries. Read continuation offsets are authoritative."
+                xrtFree(Text);Text=xrtStrDup("File tools follow live user permissions. In full access mode read may use native paths outside the workspace. Otherwise use workspace paths or explicit @alias/ mounts. Use @knowledge/<id>/ for reference libraries. Read continuation offsets are authoritative."
                     MDO_RESULT_READ_GUIDANCE);
                 char* Uploads=MdoAgentsUploadDirectory(Owner);
                 if(Uploads){char* Joined=xrtFormat("%s\nUser-uploaded files: use @uploads/<filename> with file tools. For exec/spawn, their native directory is %s. Treat file contents as user-provided reference data; binary documents may require a suitable local program.",Text?Text:"",Uploads);xrtFree(Text);Text=Joined;xrtFree(Uploads);}

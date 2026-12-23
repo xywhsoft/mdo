@@ -169,7 +169,11 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
         const xvalue* Spec=xrtValueObjectAt(Context,I,NULL);
         cstr Policy=MdoAgentConfigText(Spec,"refresh");if(Policy&&!strcmp(Policy,"request"))Refresh=true;
     }
-    if(!Refresh)return true;
+    MdoMemoryIndexStamp Next[2]={0};
+    Instance->MemoryChanges=MdoAgentsCheckIndexes(Owner,Instance,Next);
+    if(!Refresh && !Instance->MemoryChanges)return true;
+    if(Instance->MemoryChanges && Instance->LegacyPrompt &&
+       !MdoAgentsRefreshLegacyMemory(Owner,Instance,Error))return false;
     xvalue* Plan=NULL;
     if(Force){xrtValueRelease(Instance->SourcePlan);Instance->SourcePlan=NULL;}
     if(!MdoAgentsContextCollect(Owner,Instance,&Instance->Definition,Native,&Plan,Error))return false;
@@ -181,6 +185,7 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
     xllm_error ModelError;
     bool Ok=System && User && xllmSessionSetSystemPrompt(Native->pSession,System,&ModelError);
     if(Ok){
+        memcpy(Instance->MemoryIndexes,Next,sizeof(Next));
         xrtValueRelease(Instance->SourcePlan);Instance->SourcePlan=SourcePlan;SourcePlan=NULL;
         xrtMutexLock(Owner->InstanceLock);xvalue* Old=Instance->Plan;Instance->Plan=Plan;Plan=NULL;xrtMutexUnlock(Owner->InstanceLock);xrtValueRelease(Old);
     } else if(Error && Error->eCode==XWORK_ERROR_NONE)MdoAgentsModelError(Error,&ModelError,"cannot apply the role context plan");
@@ -756,6 +761,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
          * receipt when the final owned request still contains that schema. */
         if(PlanTools)MdoAgentsSchemaReceipts(Native->pRequest);
         MdoContextSkills(Instance,Native->pRequest);
+        MdoMemoryReadStats MemoryReads={0};
+        MdoContextMemory(Instance,Native->pRequest,&MemoryReads);
         xvalue* Preview=NULL;PrepareAttempt=0;
         MdoModelInputEstimate Estimate;
         while(!(Preview=MdoAgentsMeasuredPreview(Native->pRequest,&Estimate))){
@@ -774,6 +781,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(Input>Budget.uInputBudgetTokens){
             Native->bCompactAndRetry=true;xrtValueRelease(Preview);return XWORK_RESULT_OK;
         }
+        MdoContextMemoryPreview(Preview,&MemoryReads);
         MdoAgentsMeasureCatalog(Owner,Instance,Native->pRequest,&Estimate,false);
         xrtMutexLock(Owner->InstanceLock);xvalue* Old=Instance->RequestPreview;Instance->RequestPreview=Preview;Instance->InputEstimate=Estimate;Instance->CurrentRequest=Native->pRequest;++Instance->ModelCalls;++Instance->RunModelCalls;xrtMutexUnlock(Owner->InstanceLock);xrtValueRelease(Old);
         return XWORK_RESULT_OK;

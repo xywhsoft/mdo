@@ -29,18 +29,23 @@ static unsigned ConfigCalls;static bool ConfigProjection=true,ConfigRefresh=true
 static xllm_result ConfigComplete(void* Data,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Out,xllm_error* Error){
     (void)Data;(void)Callbacks;(void)Error;++ConfigCalls;
     bool Once1=false,Once2=false,Live1=false,Live2=false,Old=false,Shortened=false;
+    bool Project1=false,Project2=false;
     for(size_t I=0;I<Request->iMessageCount;I++){
         cstr Text=Request->pMessages[I].sContent;if(!Text)continue;
         Once1|=strstr(Text,"ONCE-V1")!=NULL;Once2|=strstr(Text,"ONCE-V2")!=NULL;
         Live1|=strstr(Text,"LIVE-V1")!=NULL;Live2|=strstr(Text,"LIVE-V2")!=NULL;
+        Project1|=strstr(Text,"PROJECT-V1")!=NULL;Project2|=strstr(Text,"PROJECT-V2")!=NULL;
+        ConfigRefresh &= !strstr(Text,"HIDDEN-GLOBAL");
         Old|=strstr(Text,"FIRST-CONFIG-TASK")!=NULL;
         Shortened|=Request->pMessages[I].eRole==XLLM_ROLE_TOOL && !strncmp(Text,"status: ",8) && strstr(Text,"shortened by this role")!=NULL;
     }
     ConfigProjection &= Request->iToolCount==1 && !strcmp(Request->pTools[0].sName,"read") &&
         Request->bHasTemperature && Request->fTemperature==0.4 && Request->bHasTopP && !Request->bParallelToolCalls;
+    ConfigRefresh &= ConfigCalls==1 ? Project1&&!Project2 : !Project1&&Project2;
     if(ConfigCalls==1){
         ConfigRefresh &= Once1&&!Once2&&Live1&&!Live2;
         MdoHomeAtomicWrite("agents/context-fixture/once.txt","ONCE-V2",7,false);MdoHomeAtomicWrite("agents/context-fixture/live.txt","LIVE-V2",7,false);
+        ConfigRefresh &= MdoHomeAtomicWrite("memory/projects/default/MEMORY.md","PROJECT-V2",10,false);
         xllm_response* R=Response("");R->pToolCalls=calloc(1,sizeof(*R->pToolCalls));R->iToolCallCount=1;
         R->pToolCalls[0].sId=strdup("context-read");R->pToolCalls[0].sName=strdup("read");R->pToolCalls[0].sArgumentsJson=strdup("{\"path\":\"context-data.txt\"}");R->eFinish=XLLM_FINISH_TOOL_CALLS;*Out=R;
     }else{
@@ -119,7 +124,9 @@ def main() -> int:
         large = big['context']['custom.large'].pop('text')
         big['context']['custom.large']['file'] = 'large.txt'
         large = large[:100000]
-        files = [("agents/context-fixture.md", json.dumps(ROLE)), ("agents/budget-fixture.md", json.dumps(budget)),
+        with_memory = {**ROLE, "context": {**ROLE["context"], "memory.project": True}}
+        files = [("agents/context-fixture.md", json.dumps(with_memory)), ("agents/budget-fixture.md", json.dumps(budget)),
+                 ("memory/projects/default/MEMORY.md", "PROJECT-V1"), ("memory/global/MEMORY.md", "HIDDEN-GLOBAL"),
                  ("agents/oversize-fixture.md", json.dumps(big)), ("agents/large.txt", large),
                  ("agents/permission-fixture.md", json.dumps({**ROLE,"permission_profile":"read-only","tools":["read","write"]})),
                  ("agents/global-permission-fixture.md", json.dumps({**ROLE,"permission_profile":"full-access","tools":["read","write"]})),
