@@ -18,6 +18,8 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
         SdkPutUInt(Result, "revision", MdoServiceNumber(Config, "revision")) &&
         SdkPutUInt(Result, "port", MdoServiceNumber(Config, "port")) &&
         SdkPut(Result, "address", SdkField(Config, "address")) &&
+        SdkPut(Result, "cidr", SdkField(Config,"cidr") ? SdkField(Config,"cidr") : "") &&
+        MdoServicePutBool(Result,"https",MdoServiceBool(Config,"https")) &&
         MdoServicePutBool(Result, "enabled", !g_MdoAccess.Moved && MdoServiceBool(Config, "enabled")) &&
         MdoServicePutBool(Result, "moved", g_MdoAccess.Moved);
     const xvalue* Rows = SdkGet(Config, "applications");
@@ -219,15 +221,28 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     else if (!strcmp(Action, "configure")) {
         uint64 Port = 0u;
         bool Enabled = false;
-        if (!MdoServiceFields(Input, "revision action enabled port") ||
+        if (!MdoServiceFields(Input, "revision action enabled port address https cidr") ||
             !xrtValueGetBool(SdkGet(Input, "enabled"), &Enabled) ||
             !SdkUInt(SdkGet(Input, "port"), &Port) || !Port || Port > 65535u) {
             MdoServiceInvalid(Failure, "Expected enabled and a port in 1..65535");
             goto done;
         }
+        cstr Previous=SdkField(Current,"cidr");
+        if (!Previous) Previous="";
+        cstr Address=SdkGet(Input,"address") ? SdkField(Input,"address") : SdkField(Current,"address");
+        cstr Cidr=SdkGet(Input,"cidr") ? SdkField(Input,"cidr") : Previous;
+        bool Https=MdoServiceBool(Current,"https");
+        if (!MdoServiceText(Address,64u) || !Cidr || strlen(Cidr)>68u ||
+            (SdkGet(Input,"https") && !xrtValueGetBool(SdkGet(Input,"https"),&Https)) ||
+            !SdkPut(Next,"address",Address) || !SdkPut(Next,"cidr",Cidr) ||
+            !MdoServicePutBool(Next,"https",Https) || !SdkPutUInt(Next,"port",Port) ||
+            !MdoServicePutBool(Next,"enabled",Enabled) || !MdoServiceNetworkValid(Next)) {
+            MdoServiceInvalid(Failure,"Select loopback or a private interface with HTTPS and an allowed CIDR");
+            goto done;
+        }
         Switch = Enabled != MdoServiceBool(Current, "enabled") || g_MdoAccess.StartupError ||
-            Port != MdoServiceNumber(Current, "port");
-        if (!SdkPutUInt(Next, "port", Port) || !MdoServicePutBool(Next, "enabled", Enabled)) goto done;
+            Port != MdoServiceNumber(Current, "port") || Https!=MdoServiceBool(Current,"https") ||
+            strcmp(Cidr,Previous) || strcmp(Address,SdkField(Current,"address"));
         if (Switch && Enabled && !(Candidate = MdoServicePrepare(g_MdoAccess.Engine, Next))) {
             MdoOperationFail(Failure, 409u, "listen_failed", "Could not bind the requested service port");
             goto done;

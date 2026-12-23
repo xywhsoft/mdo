@@ -9,6 +9,7 @@
 typedef struct MdoServiceServer MdoServiceServer;
 
 typedef struct MdoServiceConnection {
+    xtlsstream* Tls;
     xnetstream* Tcp;
     xcancel* Stop;
     MdoServiceServer* Server;
@@ -30,6 +31,7 @@ typedef struct MdoServiceRequest {
 
 /* Configuration is serialized by the control plane. Do not join workers
  * holding the settings lock or on a transport callback thread. */
+bool MdoServiceNetworkValid(const xvalue* Config);
 MdoServiceServer* MdoServicePrepare(xnetengine* Engine, const xvalue* Config);
 void MdoServicePublish(MdoServiceServer* Candidate);
 void MdoServiceDiscard(MdoServiceServer* Candidate);

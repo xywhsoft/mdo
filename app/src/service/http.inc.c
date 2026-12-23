@@ -9,6 +9,11 @@ bool MdoServiceSend(MdoServiceConnection* C, const void* Data, size_t Size, uint
         size_t Count = Size - Offset;
         if (Count > 16384u) Count = 16384u;
         if (Count > Limit) Count = Limit;
+        if (C->Tls) {
+            if (!MdoServiceTlsWrite(C,(const char*)Data+Offset,Count,Until)) return false;
+            Offset+=Count;
+            continue;
+        }
         xnetresult Status = xrtNetStreamSend(C->Tcp, (const char*)Data+Offset, Count);
         if (Status != XNET_RESULT_OK && Status != XNET_RESULT_AGAIN) return false;
         if (!xrtNetStreamWait(C->Tcp, XNET_STREAM_WAIT_DRAIN, MdoDeadlineWaitMs(Until), C->Stop)) return false;
@@ -20,11 +25,15 @@ bool MdoServiceSend(MdoServiceConnection* C, const void* Data, size_t Size, uint
 static size_t MdoServiceReceive(MdoServiceConnection* C, char* Data, size_t Capacity, uint64 Until)
 {
     if (!Capacity || xrtCancelRequested(C->Stop) || MdoDeadlineExpired(Until)) return 0;
-    xnetbytes* Bytes = xrtNetStreamRecv(C->Tcp, Capacity, MdoDeadlineWaitMs(Until), C->Stop);
+    xfuture* Pending=C->Tls ? xrtTlsStreamRecvAsync(C->Tls,Capacity) : NULL;
+    xnetbytes* Bytes = C->Tls ? (MdoServiceAwait(Pending,Until,C->Stop) ?
+        (xnetbytes*)xrtFutureValue(Pending) : NULL) :
+        xrtNetStreamRecv(C->Tcp, Capacity, MdoDeadlineWaitMs(Until), C->Stop);
     xbytesview View = Bytes ? xrtNetBytesView(Bytes) : (xbytesview){0};
     size_t Count = View.Size <= Capacity ? View.Size : 0;
     if (Count) memcpy(Data, View.Data, Count);
-    if (Bytes) xrtNetBytesDestroy(Bytes);
+    if (Pending) xrtFutureDestroy(Pending);
+    else if (Bytes) xrtNetBytesDestroy(Bytes);
     return Count;
 }
 

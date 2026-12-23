@@ -4,6 +4,9 @@
 
 struct MdoServiceServer {
     xnetlistener* Listener;
+    xtlslistener* Secure;
+    xnetaddr Network;
+    unsigned Prefix;
     xcancel* Stop;
     xthread* Workers[MDO_SERVICE_WORKERS];
     xatomic32 Ready, Connections;
@@ -14,6 +17,7 @@ struct MdoServiceServer {
 static MdoServiceServer* g_MdoServiceActive;
 static MdoServiceServer* g_MdoServiceRetired;
 
+#include "network.inc.c"
 #include "http.inc.c"
 
 static int32 MdoServiceWorker(void* Data)
@@ -24,20 +28,35 @@ static int32 MdoServiceWorker(void* Data)
             xrtSleep(5);
             continue;
         }
-        xnetstream* Tcp = xrtNetListenerAcceptWait(Server->Listener, 1000, Server->Stop);
+        xtlsstream* Tls=NULL;
+        if (Server->Secure) {
+            xfuture* Pending=xrtTlsListenerAcceptAsync(Server->Secure);
+            if (MdoServiceAwait(Pending,MDO_DEADLINE_NEVER,Server->Stop))
+                Tls=xrtTlsStreamRef((xtlsstream*)xrtFutureValue(Pending));
+            if (Pending) xrtFutureDestroy(Pending);
+        }
+        xnetstream* Tcp = Server->Secure ? (Tls ? xrtTlsStreamTransport(Tls) : NULL) :
+            xrtNetListenerAcceptWait(Server->Listener, 1000, Server->Stop);
         if (!Tcp) {
+            if (Tls) xrtTlsStreamDestroy(Tls);
             xrtClearError();
             if (!xrtCancelRequested(Server->Stop)) xrtSleep(5);
             continue;
         }
         xnetaddr Peer;
-        MdoServiceConnection Connection = {Tcp, Server->Stop, Server};
+        MdoServiceConnection Connection = {Tls, Tcp, Server->Stop, Server};
         xrtAtomic32FetchAdd(&Server->Connections, 1u, XMEMORY_RELAXED);
-        bool Ok = xrtNetStreamRemote(Tcp, &Peer) && xrtNetAddrIsLoopback(&Peer) &&
+        bool Ok = xrtNetStreamRemote(Tcp, &Peer) && MdoServiceNetworkPeer(Server,&Peer) &&
             !xrtCancelRequested(Server->Stop) && MdoServiceExchange(&Connection);
-        if (Ok) (void)xrtNetStreamClose(Tcp);
-        else (void)xrtNetStreamAbort(Tcp);
-        xrtNetStreamDestroy(Tcp);
+        if (Tls) {
+            if (Ok) (void)xrtTlsStreamClose(Tls);
+            else (void)xrtTlsStreamAbort(Tls);
+            xrtTlsStreamDestroy(Tls);
+        } else {
+            if (Ok) (void)xrtNetStreamClose(Tcp);
+            else (void)xrtNetStreamAbort(Tcp);
+            xrtNetStreamDestroy(Tcp);
+        }
         xrtAtomic32FetchSub(&Server->Connections, 1u, XMEMORY_RELAXED);
         xrtClearError();
     }
@@ -66,6 +85,7 @@ static void MdoServiceReap(bool Join)
             continue;
         }
         *Link = Server->Next;
+        if (Server->Secure) xrtTlsListenerDestroy(Server->Secure);
         if (Server->Listener) xrtNetListenerDestroy(Server->Listener);
         if (Server->Stop) xrtCancelDestroy(Server->Stop);
         xrtFree(Server);
@@ -76,6 +96,7 @@ void MdoServiceDiscard(MdoServiceServer* Server)
 {
     if (!Server) return;
     if (Server->Stop) xrtCancelRequest(Server->Stop);
+    if (Server->Secure) (void)xrtTlsListenerClose(Server->Secure);
     if (Server->Listener) (void)xrtNetListenerClose(Server->Listener);
     Server->Next = g_MdoServiceRetired;
     g_MdoServiceRetired = Server;
@@ -103,12 +124,12 @@ MdoServiceServer* MdoServicePrepare(xnetengine* Engine, const xvalue* Config)
 #ifdef _WIN32
     Options.ExclusiveAddress = true;
 #endif
-    uint16 Port = (uint16)MdoServiceNumber(Config,"port");
-    if (!Port || !xrtNetAddrParse(&Options.Address, "127.0.0.1", Port)) goto fail;
+    if (!MdoServiceNetwork(Config,&Options.Address,&Server->Network,&Server->Prefix)) goto fail;
     Server->Stop = xrtCancelCreate();
     if (!Server->Stop) goto fail;
-    Server->Listener = xrtNetListen(Engine, &Options, NULL, NULL, NULL);
-    if (!Server->Listener) goto fail;
+    if (MdoServiceBool(Config,"https")) Server->Secure=MdoServiceTlsListen(Engine,&Options);
+    else Server->Listener=xrtNetListen(Engine,&Options,NULL,NULL,NULL);
+    if (!Server->Listener && !Server->Secure) goto fail;
     for (size_t i = 0; i < MDO_SERVICE_WORKERS; ++i) {
         Server->Workers[i] = xrtThreadCreate(MdoServiceWorker, Server, 0u);
         if (!Server->Workers[i]) goto fail;

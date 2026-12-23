@@ -77,7 +77,7 @@ static bool MdoAccessValid(const xvalue* Config)
     if (!Config || MdoServiceNumber(Config, "schema") != 1u ||
         !Revision || Revision >= UINT64_C(9007199254740991) ||
         !xrtValueGetBool(SdkGet(Config, "enabled"), &Enabled) ||
-        !Address || strcmp(Address, "127.0.0.1") || !Port || Port > 65535u ||
+        !Address || !Port || Port > 65535u || !MdoServiceNetworkValid(Config) ||
         !MdoServiceHexId(SdkField(Config, "location"), 64) ||
         xrtValueType(Apps) != XVALUE_ARRAY || xrtValueCount(Apps) > MDO_SERVICE_APP_LIMIT ||
         xrtValueType(Keys) != XVALUE_ARRAY || xrtValueCount(Keys) > MDO_SERVICE_KEY_LIMIT) return false;
