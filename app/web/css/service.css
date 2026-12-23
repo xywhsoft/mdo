@@ -67,3 +67,7 @@
 #service-panel .service-network { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
 #service-panel .service-network > :not(summary) { margin-top: 10px; }
 #service-panel .service-network input:not([type=checkbox]) { flex: 1 1 150px; }
+#service-panel .service-audit { overflow: auto; max-height: 18rem; overflow-wrap: anywhere; }
+#service-panel .service-audit div { padding-block: 6px; border-bottom: 1px solid var(--border); }
+#service-panel .service-audit small { display: block; }
+#service-panel input[type=search] { width: min(100%, 20rem); min-width: 0; }

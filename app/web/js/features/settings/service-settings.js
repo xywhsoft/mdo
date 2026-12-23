@@ -22,6 +22,47 @@ function button(key, action) {
   if (action) el.onclick = action;
   return el;
 }
+function auditPanel(app, api, revision, current) {
+  const panel = node("details", node("summary", tr("audit")));
+  const log = node("div");
+  log.className = "service-audit";
+  const errors = node("input"), id = node("input");
+  errors.type = "checkbox";
+  id.type = "search";
+  id.placeholder = tr("runFilter");
+  id.setAttribute("aria-label", id.placeholder);
+  id.maxLength = 32;
+  const controls = row(id, node("label", errors, tr("errorsOnly")), button("refresh", refresh));
+  panel.append(controls, log);
+  const alive = () => current() && panel.isConnected;
+  async function refresh() {
+    if (!alive() || controls.inert) return;
+    controls.inert = true;
+    try {
+      const { data } = await api.post(admin, { revision, app_id: app.id, action: "audit",
+        errors_only: errors.checked, run_id: id.value.trim() || undefined });
+      if (!alive()) return;
+      log.replaceChildren(node("small", tr("auditTotals") + " " +
+        [data.unauthorized, data.throttled, data.write_failures].join(" / ")));
+      if (!data.items.length) log.append(node("p", tr("noEvents")));
+      for (const item of data.items) {
+        const when = new Date(item.at / 1000).toLocaleString();
+        const ref = item.run_id || item.session_id || item.request_id || item.key_id;
+        const summary = [when, item.action, item.state || item.status, item.code,
+          item.elapsed_us && Math.round(item.elapsed_us / 1000) + " ms"].filter(Boolean).join(" · ");
+        log.append(node("div", summary, node("small", ref || "")));
+      }
+    } catch {
+      if (alive()) log.replaceChildren(node("p", tr("error")));
+    } finally {
+      if (alive()) controls.inert = false;
+    }
+  }
+  errors.onchange = refresh;
+  id.onkeydown = e => { if (e.key === "Enter") refresh(); };
+  panel.ontoggle = () => { if (panel.open) refresh(); };
+  return panel;
+}
 function field(form, label, name, value, type = "text", max) {
   const input = node("input");
   input.name = name;
@@ -196,6 +237,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       const ticket = version;
       card.append(sharingPanel(app, { node, row, tr, button, api, loadSessions, sessionsStore, revision: s.revision,
         current: () => ticket === version && active && !isRemoteTarget() }));
+      card.append(auditPanel(app, api, s.revision, () => ticket === version && active && !isRemoteTarget()));
       for (const key of s.keys) if (key.app_id === app.id) card.append(credential(key));
       if (app.enabled) card.append(editor("issue", "issue_key", form => {
         field(form, "name", "name", "");

@@ -58,6 +58,12 @@ addEventListener("load", async () => {
     await wait("handback", () => action("takeover"));
     action("unshare").click(); action("confirm").click();
     await wait("unshared", () => !action("unshare") && action("share") && !action("confirm"));
+    const log = find(".service-audit");
+    log.parentElement.open = true;
+    await wait("audit", () => log.textContent.includes("unshare") && log.textContent.includes("revoke_key"));
+    if (log.textContent.includes(secret)) throw Error();
+    log.parentElement.querySelector("input[type=checkbox]").click();
+    await wait("errors only", () => log.querySelector("p") && !log.textContent.includes("unshare"));
     const panel = document.querySelector("#service-panel");
     if (!panel.clientWidth || panel.scrollWidth > panel.clientWidth + 1) throw Error();
     result.textContent = JSON.stringify({ passed: true, width: panel.clientWidth });
