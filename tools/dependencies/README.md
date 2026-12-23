@@ -1,8 +1,27 @@
 # Locked xs host source
 
-## Windows 紧凑宿主，2026-12-15
+## 当前紧凑宿主，2026-12-20
 
-`deps.lock` 使用 `xs-stability-20261215.bundle`。增量包要求本机 xs 仓库已有
+`deps.lock` 的 `xserver.upstream_commit` 指向 XS 主线
+`21918199b9e91d45cd99ff43abd41f1bbb269e4a`。`xserver.commit` 是直接基于该提交
+生成的产品适配快照 `5a9b9df7`，对应 `xs-compact-20261220.bundle` 中的固定标签
+`mdo-xs-compact-20261220`。首次构建需要相邻的 xserver 仓库包含上述主线提交。
+无需导入 12 月 15 日的旧快照，也无需切换 xserver 工作分支。
+
+- XRT 2.1.0 的实现、声明和 XRUDP 均来自 `a0423366`。xllm、xllm-session 和
+  xwork 继续按 `deps.lock.libraries` 单独锁定。宿主、构建时符号探测和 TCC
+  使用相同的内存调试开关。
+- 保留 XRTPACK 和 Application/SDK 双 VFS。重载时由快照持有脚本字节，
+  编译器借用只读视图。Windows 窗口跨服务换代时持有独立的服务名称。
+  Android 由应用管理嵌入式宿主的生命周期，不使用桌面守护进程共享内存。
+- 在 mdo 根目录执行 `python tools/build_mdo.py --edition gui`，校验
+  `.build/host/` 下的构建回执后，将 `xs.exe` 和 `xsw.exe` 一起复制到项目根目录。
+  `xs.exe --version` 显示产品适配快照的提交号。通用 XS 与产品宿主的版本文本
+  均可能为 `1.0.0`，核对时以提交号为准。
+
+## 历史版本，2026-12-15
+
+该版本使用 `xs-stability-20261215.bundle`。增量包要求本机 xs 仓库已有
 `3906503ae8229b841e51b8061b88fb7d7acb9350`。包内 `aaa014d9` 保存本次构建时
 本机 xs 工作区尚未提交的稳定性修复，`a49be2f3` 是 mdo 的适配提交。
 这两个提交仅用于固定源码，均未发布到 xs 上游。
@@ -16,9 +35,6 @@
   mdo 的 Agent 库仍使用 `deps.lock.libraries` 中的独立版本和生产树校验。
 - `xwork-mcp.patch` 保留产品专用的进程树与 ConPTY、模型、工具、MCP、
   浏览器和平台适配。上游已包含的 TCP 就绪事件和系统证书兼容修复已从补丁移除。
-- 在 mdo 根目录执行 `python tools/build_mdo.py --edition gui` 可生成
-  `.build/host/xs.exe`、`.build/host/xsw.exe`、对应的构建回执和桌面程序。
-  提供独立宿主时只将这两个可执行文件复制到项目根目录。
 
 ## 上游维护约定
 

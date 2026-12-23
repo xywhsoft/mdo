@@ -17,9 +17,8 @@ SOURCE = r'''
 #include <assert.h>
 #include <stdatomic.h>
 enum { XS_APP_NAV_LOADING, XS_APP_NAV_URL, XS_APP_NAV_FAIL, XS_APP_NAV_SHUTDOWN };
-typedef struct { const char* Name; } XS_ServerInfo;
 typedef struct {
-    XS_ServerInfo* pServer;
+    const char* sName;
     volatile LONG iNavState, iBrowserFallback;
     char sTargetUrl[1024];
 } XS_AppWindow;
@@ -40,10 +39,9 @@ static int ProbeMessage(HWND w,LPCWSTR text,LPCWSTR title,UINT flags) {
 #define ShellExecuteW ProbeOpen
 #define MessageBoxW ProbeMessage
 #include "tools/native/xs_browser_fallback_win.h"
-static XS_ServerInfo Server={"fallback-test"};
 static XS_AppWindow Window;
 static void Reset(int state) {
-    Window=(XS_AppWindow){.pServer=&Server,.iNavState=state};
+    Window=(XS_AppWindow){.sName="fallback-test",.iNavState=state};
     strcpy(Window.sTargetUrl,"http://127.0.0.1:54321/?q=a&b=1");
     g_XS_Stop=0;g_iBrowserService=0;Opened=0;Messages=0;RejectOpen=0;
     LastUrl[0]=0;LastMessage[0]=0;

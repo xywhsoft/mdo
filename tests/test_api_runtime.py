@@ -3417,6 +3417,7 @@ def run_probe(host: Path) -> None:
                 status, _, body = request(port, "GET", queue_path)
                 assert status == 200 and json.loads(body)["data"] == {
                     "items": [], "discard_images": [], "revision": 0,
+                    "compact_actions": True, "native_dispatch": True,
                     "remaining_items": 256,
                     "managed": False, "paused": False, "error": "",
                     "cancel_run_id": "", "last_run_id": "", "actions": []}, (status, body)

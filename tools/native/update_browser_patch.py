@@ -33,10 +33,10 @@ def apply_close_confirmation(change):
 }
 
 static DWORD WINAPI app_ui_thread(LPVOID pParam)''')
-    change(name, '\txws_install(pWin->hWnd,pWin->sStateFile);',
-        '\txws_install(pWin->hWnd,pWin->sStateFile);\n'
-        '\tif (pWin->hWnd && pWin->iClose == XS_APP_CLOSE_STOP && pWin->sCloseConfirm[0])\n'
-        '\t\tSetWindowSubclass(pWin->hWnd, app_close_confirm_proc, (UINT_PTR)pWin, (DWORD_PTR)pWin);')
+    change(name, '\txws_install(hWnd, pWin->sStateFile);',
+        '\txws_install(hWnd, pWin->sStateFile);\n'
+        '\tif (hWnd && pWin->iClose == XS_APP_CLOSE_STOP && pWin->sCloseConfirm[0])\n'
+        '\t\tSetWindowSubclass(hWnd, app_close_confirm_proc, (UINT_PTR)pWin, (DWORD_PTR)pWin);')
     change(name, '\t\tchar sClose[16], sFallback[16];',
         '\t\tchar sClose[16], sFallback[16], sCloseConfirm[512];')
     change(name, '\t\t\tapp_cfg_str(pCfg, "close", sClose, sizeof sClose, "stop");',
@@ -98,8 +98,6 @@ def main():
     def read(name):return subprocess.check_output(['git','show',revision+':'+name],cwd=source).decode('utf-8').replace('\r\n','\n')
     files={};name='src/webview/webview_impl.cpp';old=read(name)
     new=old.replace('#include "xs_directory_drop.inc.hpp"','#include "xs_directory_drop.inc.hpp"\n#include "xs_browser.inc.hpp"').replace('if ( pWebview != nullptr ) webview_destroy((webview_t)pWebview);','if ( pWebview != nullptr ) { xsWvDestroyBrowsers(pWebview); webview_destroy((webview_t)pWebview); }');files[name]=(old,new)
-    name='src/webview/xs_app_window.c';old=read(name)
-    new=old.replace('extern int xsWvEnableDirectoryDrop(void* pWebview, const char* sUrl);','extern int xsWvEnableDirectoryDrop(void* pWebview, const char* sUrl);\nextern int xsWvEnableBrowser(void* pWebview, const char* sUrl, const char* sProfile);').replace('xsWvEnableDirectoryDrop((void*)pWin->pWebview, pWin->sTargetUrl);','xsWvEnableDirectoryDrop((void*)pWin->pWebview, pWin->sTargetUrl);\n\t\txsWvEnableBrowser((void*)pWin->pWebview, pWin->sTargetUrl, pWin->sProfileDir);').replace('xsWvEnableDirectoryDrop(pWv, pWin->sTargetUrl);','xsWvEnableDirectoryDrop(pWv, pWin->sTargetUrl);\n\t\txsWvEnableBrowser(pWv, pWin->sTargetUrl, pWin->sProfileDir);');files[name]=(old,new)
     def change(name,old,new):
         if name in files:base,current=files[name]
         else:base=read(name);current=base
@@ -112,18 +110,26 @@ def main():
     change(name,'app_cfg_profile_text(pWin, "profile_dir");','app_cfg_profile_text(pWin, sKey);')
     change(name,'\n\n#endif','\nstatic bool app_cfg_profile_dir(xvalue* pWin,char** ppPath)\n{return app_cfg_window_path(pWin,"profile_dir",ppPath);}\n\n#endif')
     name='src/webview/xs_app_window.c'
+    hook = 'extern int xsWvEnableDirectoryDrop(void* pWebview, const char* sUrl);'
+    change(name, hook, hook + '\nextern int xsWvEnableBrowser(void* pWebview, const char* sUrl, const char* sProfile);')
+    for view in ('pWebview', 'pWv'):
+        hook = f'xsWvEnableDirectoryDrop({view}, pWin->sTargetUrl);'
+        change(name, hook, hook + f'\n\t\txsWvEnableBrowser({view}, pWin->sTargetUrl, pWin->sProfileDir);')
     change(name,'#include "xs_webview.h"','#include "xs_webview.h"\n#include "xs_window_state_win.h"')
     change(name,'char*\t\t\tsProfileDir;','char*\t\t\tsStateFile;\n\tchar*\t\t\tsProfileDir;')
-    change(name,'\t/* 创建完成，自查导航状态：早于本线程完成的通知在此生效 */','\txws_install(pWin->hWnd,pWin->sStateFile);\n\t/* 创建完成，自查导航状态：早于本线程完成的通知在此生效 */')
+    hook = '\tAcquireSRWLockExclusive(&pWin->tLock);\n\tpWin->hWnd = hWnd;'
+    change(name, hook, '\txws_install(hWnd, pWin->sStateFile);\n' + hook)
     change(name,'\t\t\tapp_cfg_str(pCfg, "title",','\t\t\tif (!app_cfg_window_path(pCfg,"state_file",&pWin->sStateFile))\n\t\t\t\tprintf("[xs] invalid window.state_file; placement persistence disabled\\n");\n\t\t\tapp_cfg_str(pCfg, "title",')
-    change(name,'xrtFree(pWin->sProfileDir);','xrtFree(pWin->sStateFile);pWin->sStateFile=NULL;\n\t\t\txrtFree(pWin->sProfileDir);')
-    change(name,'xrtFree(g_tWindows[i].sProfileDir);','xrtFree(g_tWindows[i].sStateFile);g_tWindows[i].sStateFile=NULL;\n\t\t\t\txrtFree(g_tWindows[i].sProfileDir);')
+    change(name,'\t\t\txrtFree(pWin->sProfileDir);','\t\t\txrtFree(pWin->sStateFile);pWin->sStateFile=NULL;\n\t\t\txrtFree(pWin->sProfileDir);')
+    change(name,'if ( WaitForSingleObject(pWin->hThread, INFINITE)', 'if ( pWin->hThread && WaitForSingleObject(pWin->hThread, INFINITE)')
+    change(name,'\t\tCloseHandle(pWin->hThread);','\t\txrtFree(pWin->sStateFile);\n\t\tpWin->sStateFile = NULL;\n\t\tif (pWin->hThread) CloseHandle(pWin->hThread);')
     change(name,'#include "xs_window_state_win.h"','#include "xs_window_state_win.h"\n#include <shellapi.h>')
-    change(name,'\tvolatile LONG\t\tiAlive;','\tvolatile LONG\t\tiBrowserFallback; /* -1=headless, 0=native, 1=pending, 2=opened */\n\tvolatile LONG\t\tiAlive;')
+    change(name,'} XS_AppWindow;', '\tvolatile LONG iBrowserFallback; /* -1=headless, 0=native, 1=pending, 2=opened */\n} XS_AppWindow;')
+    change(name,'pWin->iNavState = iState;', 'InterlockedExchange(&pWin->iNavState, iState);')
     change(name,'static HANDLE g_hSingleMutex, g_hWakeEvent;','static volatile LONG g_iBrowserService;\nstatic int g_iBrowserOnly;\n#include "xs_browser_fallback_win.h"\nstatic HANDLE g_hSingleMutex, g_hWakeEvent;')
     change(name,'\t\tCoUninitialize();\n\t\tif ( pWin->iClose', '\t\tapp_browser_fallback(pWin, "WebView creation failed");\n\t\tCoUninitialize();\n\t\tif ( pWin->iClose')
-    change(name,'pWin->pWebview = xsWvCreate(pWin->iDebug, pWin->sProfileDir);',
-        'pWin->pWebview = getenv("XS_WV2_FORCE_CREATE_FAILURE") ? NULL : xsWvCreate(pWin->iDebug, pWin->sProfileDir);')
+    change(name,'void* pWebview = xsWvCreate(pWin->iDebug, pWin->sProfileDir);',
+        'void* pWebview = getenv("XS_WV2_FORCE_CREATE_FAILURE") ? NULL : xsWvCreate(pWin->iDebug, pWin->sProfileDir);')
     change(name,'&& InterlockedDecrement(&g_iLiveStopWindows) == 0 )',
         '&& InterlockedDecrement(&g_iLiveStopWindows) == 0\n\t\t&& !InterlockedCompareExchange(&g_iBrowserService, 0, 0) )')
     change(name,'int iFallback = XS_APP_FB_ASK;', 'int iFallback = -1; /* Default: use the browser, without downloading a runtime. */')
@@ -138,19 +144,21 @@ def main():
     change(name,'printf("[xs] app: WebView2 install failed, headless\\n");\n\t\treturn false;',
         'printf("[xs] app: WebView2 install failed, browser fallback\\n");\n\t\tg_iBrowserOnly = 1; return true;')
     change(name,'\t\tchar sClose[16];','\t\tchar sClose[16], sFallback[16];')
-    change(name,'pWin = &g_tWindows[g_iWindowCount];','pWin = &g_tWindows[g_iWindowCount++];')
+    # Keep a slot for browser fallback even when no UI thread could be started.
+    change(name,'pWin->iServer = i;', 'pWin->iServer = i;\n\t\tg_iWindowCount++;')
     change(name,'\t\tpCfg = app_window_object(pServer);',
         '\t\tpCfg = app_window_object(pServer);\n\t\tif (pCfg) app_cfg_str(pCfg, "install_fallback", sFallback, sizeof sFallback, "browser");\n\t\telse snprintf(sFallback, sizeof sFallback, "browser");\n\t\tif (!strcmp(sFallback, "headless")) pWin->iBrowserFallback = -1;\n\t\tif (g_iBrowserOnly) { app_browser_fallback(pWin, "WebView2 Runtime unavailable"); continue; }')
-    change(name,'\t\t\t\t\t"frontend disabled (no AppData fallback)\\n", pServer->Name);\n\t\t\t\tcontinue;',
+    change(name,'\t\t\t\t\t"frontend disabled (no AppData fallback)\\n", pServer->Name);\n\t\t\t\txrtFree(pWin->sName);\n\t\t\t\tcontinue;',
         '\t\t\t\t\t"frontend disabled (no AppData fallback)\\n", pServer->Name);\n\t\t\t\tapp_browser_fallback(pWin, "Invalid WebView profile directory");\n\t\t\t\tcontinue;')
     change(name,'\t\t\t\tpServer->Name);\n\t\t\txrtFree(pWin->sStateFile);',
         '\t\t\t\tpServer->Name);\n\t\t\tapp_browser_fallback(pWin, "UI thread creation failed");\n\t\t\txrtFree(pWin->sStateFile);')
-    change(name,'\t\tg_iWindowCount++;\n\t\tprintf(', '\t\tprintf(')
-    change(name,'\t\tInterlockedExchange(&pWin->iNavState, XS_APP_NAV_URL);',
-        '\t\tInterlockedExchange(&pWin->iNavState, XS_APP_NAV_URL);\n\t\tapp_browser_open(pWin);')
+    change(name,'\t\t\txrtFree(pWin->sName);\n\t\t\tpWin->sName = NULL;\n\t\t\tcontinue;\n\t\t}\n\t\tg_iWindowCount++;',
+        '\t\t\tcontinue;\n\t\t}')
+    hook = 'app_dispatch(pWin, XS_APP_NAV_URL, app_job_navigate);'
+    change(name, hook, hook + '\n\t\tapp_browser_open(pWin);')
     # Reopening the executable also reopens its browser page in fallback mode.
-    change(name,'\t\tif ( pWin->iClose == XS_APP_CLOSE_HIDE && pWin->iAlive',
-        '\t\tif (InterlockedCompareExchange(&pWin->iBrowserFallback, 1, 2) == 2)\n\t\t\tapp_browser_open(pWin);\n\t\tif ( pWin->iClose == XS_APP_CLOSE_HIDE && pWin->iAlive')
+    hook = '\t\tif ( pWin->iClose != XS_APP_CLOSE_HIDE ) continue;'
+    change(name, hook, '\t\tif (InterlockedCompareExchange(&pWin->iBrowserFallback, 1, 2) == 2)\n\t\t\tapp_browser_open(pWin);\n' + hook)
     name='src/webview/xs_linux_window.c'
     change(name,'char* Profile = NULL;','char* Profile = NULL;char* StateFile = NULL;')
     change(name,'        char* Helper = Profile ?', '        if(Config&&!app_cfg_window_path(Config,"state_file",&StateFile))\n            printf("[xs] invalid window.state_file; placement persistence disabled\\n");\n        char* Helper = Profile ?')

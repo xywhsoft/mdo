@@ -13,7 +13,7 @@ static void app_browser_open(XS_AppWindow* pWin)
 		return;
 	if (InterlockedCompareExchange(&pWin->iBrowserFallback, 2, 1) != 1)
 		return;
-	printf("[xs] app '%s': browser/service mode -> %s\n", pWin->pServer->Name, pWin->sTargetUrl);
+	printf("[xs] app '%s': browser/service mode -> %s\n", pWin->sName, pWin->sTargetUrl);
 	fflush(stdout);
 	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pWin->sTargetUrl,
 		-1, sUrl, sizeof sUrl / sizeof sUrl[0]) > 0) {
@@ -26,7 +26,7 @@ static void app_browser_open(XS_AppWindow* pWin)
 	}
 	if (iResult <= 32) {
 		printf("[xs] app '%s': cannot open browser (%lld); open %s manually\n",
-			pWin->pServer->Name, (long long)iResult, pWin->sTargetUrl);
+			pWin->sName, (long long)iResult, pWin->sTargetUrl);
 		fflush(stdout);
 		int iChinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
 		_snwprintf(sMessage, sizeof sMessage / sizeof sMessage[0] - 1,
@@ -44,7 +44,7 @@ static void app_browser_fallback(XS_AppWindow* pWin, const char* sReason)
 		return; /* Explicit headless, or already scheduled/opened. */
 	InterlockedExchange(&g_iBrowserService, 1);
 	printf("[xs] app '%s': %s; using browser/service mode when ready\n",
-		pWin->pServer->Name, sReason);
+		pWin->sName, sReason);
 	app_browser_open(pWin);
 }
 

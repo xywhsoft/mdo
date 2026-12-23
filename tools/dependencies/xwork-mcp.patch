@@ -2580,10 +2580,10 @@ index f6c00f3..da7df68 100644
  #include "src/xoauth2_flow.c"
  #include "src/xoauth2_http.c"
 diff --git a/lib/xrt.h b/lib/xrt.h
-index fbd5c4d..6f75aaa 100644
+index 735b45d..a4fa91d 100644
 --- a/lib/xrt.h
 +++ b/lib/xrt.h
-@@ -66427,6 +66427,7 @@ struct xprocess {
+@@ -66581,6 +66581,7 @@
  		DWORD Id;
  	#else
  		pid_t Id;
@@ -2591,16 +2591,17 @@ index fbd5c4d..6f75aaa 100644
  		int Stdin;
  		int Stdout;
  		int Stderr;
-@@ -330844,7 +330845,7 @@ static bool __xrtProcessStop(
- 		return false;
- 	}
- 	(void)xrtMutexLock(&pProcess->Lock);
--	if ( pProcess->State == XPROCESS_EXITED ) {
-+	if ( pProcess->State == XPROCESS_EXITED && Stop != XPROCESS_STOP_KILL_TREE ) {
- 		(void)xrtMutexUnlock(&pProcess->Lock);
+@@ -330523,6 +330524,9 @@
+ 		if ( Stop == XPROCESS_STOP_KILL_TREE && pProcess->Job != NULL ) {
+ 			return pProc(pProcess);
+ 		}
++#else
++		if ( Stop == XPROCESS_STOP_KILL_TREE && pProcess->NewGroup && pProcess->ExitObserved )
++			return pProc(pProcess);
+ #endif
  		return true;
  	}
-@@ -332176,7 +332177,8 @@ bool __xrtProcessTerminalSpawnWindows(
+@@ -331853,7 +331857,8 @@
  			);
  			goto cleanup;
  		}
@@ -2610,7 +2611,7 @@ index fbd5c4d..6f75aaa 100644
  	}
  	if ( !CreateProcessW(
  		sProgram,
-@@ -334234,12 +334236,20 @@ bool __xrtProcessPlatformWait(
+@@ -333904,12 +333909,20 @@
  	xprocessstatus* pStatus
  )
  {
@@ -2635,7 +2636,7 @@ index fbd5c4d..6f75aaa 100644
  	if ( iResult < 0 ) {
  		int iError = errno;
  
-@@ -334527,6 +334537,12 @@ bool __xrtProcessPlatformClose(
+@@ -334197,6 +334210,12 @@
  /* 释放全部 POSIX 父端 fd。 */
  void __xrtProcessPlatformUnit(xprocess* pProcess)
  {
@@ -2648,7 +2649,7 @@ index fbd5c4d..6f75aaa 100644
  	__xrtProcessFdClose(&pProcess->Stdin);
  	__xrtProcessFdClose(&pProcess->Stdout);
  	__xrtProcessFdClose(&pProcess->Stderr);
-@@ -335781,6 +335797,10 @@ XRT_API bool xrtProcessRun(
+@@ -335451,6 +335470,10 @@
  			__xrtProcessRunFail(&State, xrtTakeError());
  		}
  	}
@@ -9218,13 +9219,15 @@ index 1b53eb6..59ee0c0 100644
  /* Host-selected filesystem scope. Defaults to workspace and explicit mounts.
   * Allowing external paths removes the workspace boundary for ordinary native
 diff --git a/src/core/api.h b/src/core/api.h
-index a4e18e8..9470c1a 100644
+index dad7487..34903d0 100644
 --- a/src/core/api.h
 +++ b/src/core/api.h
-@@ -179,6 +179,22 @@ Cleanup:
+@@ -173,6 +173,22 @@
+ 	xrtFree(pAddresses);
+ 	xrtNetAddrListDestroy(pResolved);
  	return pFiltered;
- }
- 
++}
++
 +/* Fixed-policy fetches reuse connections and DNS. Keep the public resolver
 + * separate so a private connection can never satisfy a public-only request. */
 +static xhttpclient* XS_FetchClientAcquire(XS_App* pApp, const xhttpclientconfig* pConfig,
@@ -9239,12 +9242,10 @@ index a4e18e8..9470c1a 100644
 +	xhttpclient* pClient = pApp->FetchClients[i] ? xrtHttpClientRef(pApp->FetchClients[i]) : NULL;
 +	xrtMutexUnlock(pApp->FetchClientLock);
 +	return pClient;
-+}
-+
+ }
+ 
  static str XS_FetchCopyText(const char* pData, size_t iSize)
- {
- 	str sCopy;
-@@ -346,7 +362,17 @@ bool xsFetch(const XS_FetchRequest* pRequest, XS_FetchResponse* pResponse)
+@@ -342,7 +358,17 @@
  		ClientConfig.Decompress.Enabled =
  			(pRequest->Flags & XS_FETCH_DECOMPRESS) != 0u;
  		ClientConfig.Decompress.MaxBody = (uint64)pRequest->MaxBodyBytes;
@@ -9264,36 +9265,35 @@ index a4e18e8..9470c1a 100644
  
  		pHttpRequest = xrtHttpRequestCreate(
 diff --git a/src/core/config.h b/src/core/config.h
-index 3801e2e..1d9199b 100644
+index d0f1c5a..4455911 100644
 --- a/src/core/config.h
 +++ b/src/core/config.h
-@@ -29,6 +29,10 @@
- #endif
- #endif
+@@ -40,6 +40,9 @@
+ }
  
+ /* 宿主侧应用状态（契约结构体之外的装配信息，不进 ABI） */
 +#if defined(XS_USE_XWORK)
 +struct xhttpclient;
 +#endif
-+
- /* 宿主侧应用状态（契约结构体之外的装配信息，不进 ABI） */
  struct XS_AcmeConfig;				/* acme.h 稍后给出完整定义 */
  typedef struct XS_App {
-@@ -44,6 +48,10 @@ typedef struct XS_App {
+ 	char			ParseError[512];	/* 装载失败原因 */
+@@ -55,6 +58,10 @@
  	uint32			ServerCount;
  	XS_ServerInfo**		Servers;
  	xnetengine*		Engine;			/* 引擎装配后由 engine.h 回填 */
 +#if defined(XS_USE_XWORK)
 +	xmutex*			FetchClientLock;
-+	struct xhttpclient*	FetchClients[2]; /* ordinary and public-only resolver */
++	struct xhttpclient*	FetchClients[2];
 +#endif
- 	uint32			TakenCount;		/* 持有的独立 xvalue 子树（services/hosts/...） */
- 	xvalue**			Taken;
  	struct XS_AcmeConfig*	Acme;			/* 根级 acme 节（acme.h 解析） */
+ } XS_App;
+ 
 diff --git a/src/core/engine.h b/src/core/engine.h
-index 918c4c6..0ed9c44 100644
+index d766234..45e24bf 100644
 --- a/src/core/engine.h
 +++ b/src/core/engine.h
-@@ -120,6 +120,9 @@ static bool XS_EngineStartup(XS_App* pApp)
+@@ -60,6 +60,9 @@
  	for ( i = 0; i < pApp->ServerCount; i++ ) {
  		pApp->Servers[i]->Engine = pApp->Engine;
  	}
@@ -9303,7 +9303,7 @@ index 918c4c6..0ed9c44 100644
  	printf("[xs] engine started, workers=%u\n", xrtNetEngineWorkerCount(pApp->Engine));
  	return true;
  }
-@@ -134,6 +137,15 @@ static void XS_EngineShutdown(XS_App* pApp)
+@@ -74,6 +77,15 @@
  	if ( pApp->Engine == NULL ) {
  		return;
  	}
@@ -9731,10 +9731,10 @@ index 0000000..b748dd5
 +}
 +#endif
 diff --git a/src/protocol/http.h b/src/protocol/http.h
-index e655119..dc65702 100644
+index 33e4e30..1ff9fd2 100644
 --- a/src/protocol/http.h
 +++ b/src/protocol/http.h
-@@ -676,6 +676,7 @@ static const char* XS_HttpMime(const char* sName)
+@@ -657,6 +657,7 @@
  	static const struct { const char* sExt; const char* sMime; } arrMime[] = {
  		{ ".html", "text/html; charset=utf-8" }, { ".htm", "text/html; charset=utf-8" },
  		{ ".css", "text/css; charset=utf-8" }, { ".js", "text/javascript; charset=utf-8" },
@@ -9791,10 +9791,10 @@ index 03dac83..43a90fa 100644
  XS_XWORK_SYMBOL(xworkToolResultWriterWriteText)
 +XS_XWORK_SYMBOL(xworkAgentWaitRecovery)
 diff --git a/src/script/tcc_host.h b/src/script/tcc_host.h
-index dd69412..69acd58 100644
+index 7600fe0..556ccb6 100644
 --- a/src/script/tcc_host.h
 +++ b/src/script/tcc_host.h
-@@ -81,10 +81,14 @@ static const XS_TccSymbol g_XS_ApiSymbols[] = {
+@@ -84,10 +84,14 @@
  	XS_API_SYMBOL(xsCredentialSeal)
  	XS_API_SYMBOL(xsCredentialUnseal)
  	XS_API_SYMBOL(xsOpenExternalUrl)
@@ -9830,10 +9830,10 @@ index ce17b53..fbc3e35 100644
  
  #ifdef __cplusplus
 diff --git a/src/sdk/xsbase.h b/src/sdk/xsbase.h
-index d57704b..d499ccd 100644
+index b44a324..639df2d 100644
 --- a/src/sdk/xsbase.h
 +++ b/src/sdk/xsbase.h
-@@ -333,6 +333,36 @@ XS_API bool xsCredentialUnseal(cstr Scope, const void* Envelope, size_t Envelope
+@@ -343,6 +343,36 @@
  /* Open an HTTP(S) URL in the platform browser, never in the app WebView. */
  XS_API bool xsOpenExternalUrl(cstr Url);
  
@@ -9870,7 +9870,7 @@ index d57704b..d499ccd 100644
  /* Opt-in Android CPU execution, without lighting the screen or restarting the
   * app. Leases last 1..60 seconds and must be renewed by active work. Each token
   * is independent; expired/released tokens cannot be revived. Release on Unit,
-@@ -427,6 +457,8 @@ typedef enum xs_fetch_error {
+@@ -437,6 +467,8 @@
  /* Atomic no-replace move of a file, directory or final link within an
   * anchored root. Both parents are resolved without escaping Root. */
  XS_API bool xsRootRenameNoReplace(xroot Root, cstr Source, cstr Target);
@@ -9891,7 +9891,7 @@ index 1d0c782..9128d07 100644
  
  /* 版本钉子一致性门禁：vendored 头的版本宏必须与 xs_webview.h 的
   * XS_WEBVIEW_VERSION_NUMBER 相符——升级 webview 库时忘同步会编译失败。 */
-@@ -43,7 +44,7 @@ void* xsWvCreate(int iDebug, const char* sProfileDir)
+@@ -43,7 +44,7 @@
  
  void xsWvDestroy(void* pWebview)
  {
@@ -9900,8 +9900,6 @@ index 1d0c782..9128d07 100644
  }
  
  void xsWvRun(void* pWebview)
-diff --git a/src/webview/xs_app_window.c b/src/webview/xs_app_window.c
-index 293534e..a78b5d1 100644
 --- a/src/webview/xs_app_window.c
 +++ b/src/webview/xs_app_window.c
 @@ -18,6 +18,8 @@
@@ -9913,7 +9911,7 @@ index 293534e..a78b5d1 100644
  
  /* webview_impl.cpp 提供的 C ABI 出口（webview 库薄封装，语义一致） */
  extern void* xsWvCreate(int iDebug, const char* sProfileDir);
-@@ -31,6 +33,7 @@ extern void xsWvSetTitle(void* pWebview, const char* sTitle);
+@@ -31,6 +33,7 @@
  extern void xsWvSetSize(void* pWebview, int iWidth, int iHeight, int iHint);
  extern void* xsWvGetWindow(void* pWebview);
  extern int xsWvEnableDirectoryDrop(void* pWebview, const char* sUrl);
@@ -9921,7 +9919,7 @@ index 293534e..a78b5d1 100644
  
  /* TCC 探测契约（/xs/xs_webview.h + import_webview.inc）：只回答构建期事实 */
  int xsWebviewAvailable(void)
-@@ -242,6 +245,7 @@ static int wv2_install_with_ui(void)
+@@ -242,6 +245,7 @@
   * ============================================================ */
  
  enum { XS_APP_CLOSE_STOP = 0, XS_APP_CLOSE_HIDE };
@@ -9929,8 +9927,8 @@ index 293534e..a78b5d1 100644
  enum { XS_APP_FB_ASK = 0, XS_APP_FB_SILENT, XS_APP_FB_HEADLESS };
  
  /* 前端导航状态：主线程只写状态与缓冲（Interlocked 全屏障保序），
-@@ -258,18 +262,25 @@ typedef struct XS_AppWindow {
- 	HWND			hWnd;		/* 同上 */
+@@ -260,17 +264,24 @@
+ 	int iDirectoryDropChecked;
  	WNDPROC			pOrigProc;	/* close=hide 子类化原_proc */
  	char			sTitle[128];
 +	wchar_t			sCloseConfirm[512];
@@ -9942,8 +9940,7 @@ index 293534e..a78b5d1 100644
  	int			iWidth, iHeight, iMinWidth, iMinHeight;
  	int			iClose;
  	int			iDebug;
-+	volatile LONG		iBrowserFallback; /* -1=headless, 0=native, 1=pending, 2=opened */
- 	volatile LONG		iAlive;
++	volatile LONG iBrowserFallback; /* -1=headless, 0=native, 1=pending, 2=opened */
  } XS_AppWindow;
  
  static XS_AppWindow g_tWindows[XS_MAX_APP_WINDOWS];
@@ -9954,8 +9951,8 @@ index 293534e..a78b5d1 100644
 +#include "xs_browser_fallback_win.h"
  static HANDLE g_hSingleMutex, g_hWakeEvent;
  static void* g_pWaitRegistration;
- 
-@@ -369,6 +380,27 @@ static LRESULT CALLBACK app_wnd_proc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
+ static HANDLE g_hAutoClose, g_hCancelAutoClose;
+@@ -374,6 +385,27 @@
  	return DefWindowProcW(hWnd, uMsg, wParam, lParam);
  }
  
@@ -9983,36 +9980,39 @@ index 293534e..a78b5d1 100644
  static DWORD WINAPI app_ui_thread(LPVOID pParam)
  {
  	XS_AppWindow* pWin = (XS_AppWindow*)pParam;
-@@ -376,10 +408,11 @@ static DWORD WINAPI app_ui_thread(LPVOID pParam)
+@@ -381,10 +413,11 @@
  
  	/* webview 官方契约：STA 前置（设计 §14 M0 记录第 3 条） */
  	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
--	pWin->pWebview = xsWvCreate(pWin->iDebug, pWin->sProfileDir);
-+	pWin->pWebview = getenv("XS_WV2_FORCE_CREATE_FAILURE") ? NULL : xsWvCreate(pWin->iDebug, pWin->sProfileDir);
- 	if ( pWin->pWebview == NULL ) {
+-	void* pWebview = xsWvCreate(pWin->iDebug, pWin->sProfileDir);
++	void* pWebview = getenv("XS_WV2_FORCE_CREATE_FAILURE") ? NULL : xsWvCreate(pWin->iDebug, pWin->sProfileDir);
+ 	if ( pWebview == NULL ) {
  		printf("[xs] app '%s': webview create failed, headless\n",
- 			pWin->pServer->Name);
+ 			pWin->sName);
 +		app_browser_fallback(pWin, "WebView creation failed");
  		CoUninitialize();
  		if ( pWin->iClose == XS_APP_CLOSE_STOP )
  			InterlockedDecrement(&g_iLiveStopWindows);
-@@ -398,10 +431,14 @@ static DWORD WINAPI app_ui_thread(LPVOID pParam)
- 		pWin->pOrigProc = (WNDPROC)SetWindowLongPtrW(pWin->hWnd,
+@@ -402,6 +435,9 @@
  			GWLP_WNDPROC, (LONG_PTR)app_wnd_proc);
  	}
-+	xws_install(pWin->hWnd,pWin->sStateFile);
-+	if (pWin->hWnd && pWin->iClose == XS_APP_CLOSE_STOP && pWin->sCloseConfirm[0])
-+		SetWindowSubclass(pWin->hWnd, app_close_confirm_proc, (UINT_PTR)pWin, (DWORD_PTR)pWin);
  	/* 创建完成，自查导航状态：早于本线程完成的通知在此生效 */
- 	iState = InterlockedCompareExchange(&pWin->iNavState, 0, 0);
++	xws_install(hWnd, pWin->sStateFile);
++	if (hWnd && pWin->iClose == XS_APP_CLOSE_STOP && pWin->sCloseConfirm[0])
++		SetWindowSubclass(hWnd, app_close_confirm_proc, (UINT_PTR)pWin, (DWORD_PTR)pWin);
+ 	AcquireSRWLockExclusive(&pWin->tLock);
+ 	pWin->hWnd = hWnd;
+ 	pWin->pWebview = pWebview;
+@@ -409,6 +445,7 @@
+ 	ReleaseSRWLockExclusive(&pWin->tLock);
  	if ( iState == XS_APP_NAV_URL ) {
- 		xsWvEnableDirectoryDrop((void*)pWin->pWebview, pWin->sTargetUrl);
-+		xsWvEnableBrowser((void*)pWin->pWebview, pWin->sTargetUrl, pWin->sProfileDir);
+ 		xsWvEnableDirectoryDrop(pWebview, pWin->sTargetUrl);
++		xsWvEnableBrowser(pWebview, pWin->sTargetUrl, pWin->sProfileDir);
  		pWin->iDirectoryDropChecked = 1;
- 		xsWvNavigate((void*)pWin->pWebview, pWin->sTargetUrl);
+ 		xsWvNavigate(pWebview, pWin->sTargetUrl);
  	} else if ( iState == XS_APP_NAV_FAIL )
-@@ -416,7 +453,8 @@ static DWORD WINAPI app_ui_thread(LPVOID pParam)
- 	pWin->pWebview = NULL;
+@@ -426,7 +463,8 @@
+ 	xsWvDestroy(pWebview);
  	CoUninitialize();
  	if ( pWin->iClose == XS_APP_CLOSE_STOP
 -		&& InterlockedDecrement(&g_iLiveStopWindows) == 0 ) {
@@ -10020,8 +10020,8 @@ index 293534e..a78b5d1 100644
 +		&& !InterlockedCompareExchange(&g_iBrowserService, 0, 0) ) {
  		XS_RequestStop();	/* 全部 stop 型窗口已关闭：请求优雅停机 */
  	}
- 	pWin->iAlive = 0;
-@@ -429,6 +467,7 @@ static void app_job_navigate(void* pWv, void* pArg)
+ 	return 0;
+@@ -438,6 +476,7 @@
  	XS_AppWindow* pWin = (XS_AppWindow*)pArg;
  	if ( !pWin->iDirectoryDropChecked ) {
  		xsWvEnableDirectoryDrop(pWv, pWin->sTargetUrl);
@@ -10029,25 +10029,34 @@ index 293534e..a78b5d1 100644
  		pWin->iDirectoryDropChecked = 1;
  	}
  	xsWvNavigate(pWv, pWin->sTargetUrl);
-@@ -479,6 +518,8 @@ static VOID CALLBACK app_wake_cb(PVOID pParam, BOOLEAN bTimeout)
+@@ -477,7 +516,7 @@
+ static void app_dispatch(XS_AppWindow* pWin, LONG iState, void (*pFn)(void*, void*))
+ {
+ 	AcquireSRWLockExclusive(&pWin->tLock);
+-	pWin->iNavState = iState;
++	InterlockedExchange(&pWin->iNavState, iState);
+ 	if ( pWin->pWebview != NULL ) xsWvDispatch(pWin->pWebview, pFn, pWin);
+ 	ReleaseSRWLockExclusive(&pWin->tLock);
+ }
+@@ -491,6 +530,8 @@
  	for ( i = 0; i < g_iWindowCount; i++ ) {
  		XS_AppWindow* pWin = &g_tWindows[i];
  
 +		if (InterlockedCompareExchange(&pWin->iBrowserFallback, 1, 2) == 2)
 +			app_browser_open(pWin);
- 		if ( pWin->iClose == XS_APP_CLOSE_HIDE && pWin->iAlive
- 			&& pWin->hWnd != NULL ) {
- 			app_dispatch(pWin, app_job_show, pWin->hWnd);
-@@ -537,7 +578,7 @@ static DWORD WINAPI app_autoclose_thread(LPVOID pParam)
+ 		if ( pWin->iClose != XS_APP_CLOSE_HIDE ) continue;
+ 		AcquireSRWLockShared(&pWin->tLock);
+ 		if ( pWin->pWebview && pWin->hWnd )
+@@ -550,7 +591,7 @@
  		XS_AppWindow* pWin = &g_tWindows[i];
  
- 		if ( pWin->hWnd != NULL )
--			PostMessageW(pWin->hWnd, WM_CLOSE, 0, 0);
-+			PostMessageW(pWin->hWnd, WM_CLOSE, XS_APP_TEST_AUTOCLOSE, 0);
- 		else if ( pWin->pWebview != NULL )
- 			app_dispatch(pWin, app_job_terminate, NULL);
+ 		AcquireSRWLockShared(&pWin->tLock);
+-		if ( pWin->hWnd ) PostMessageW(pWin->hWnd, WM_CLOSE, 0, 0);
++		if ( pWin->hWnd ) PostMessageW(pWin->hWnd, WM_CLOSE, XS_APP_TEST_AUTOCLOSE, 0);
+ 		ReleaseSRWLockShared(&pWin->tLock);
  	}
-@@ -622,21 +663,26 @@ bool XS_AppWindowBoot(XS_App* pApp)
+ 	return 0;
+@@ -634,21 +675,26 @@
  	XS_ServerInfo* pFirst = app_first_server(pApp);
  	xvalue* pWin;
  	char sFallback[16];
@@ -10077,7 +10086,7 @@ index 293534e..a78b5d1 100644
  	if ( iFallback == XS_APP_FB_HEADLESS ) {
  		printf("[xs] app: WebView2 Runtime missing, headless "
  			"(install_fallback=headless)\n");
-@@ -647,14 +693,14 @@ bool XS_AppWindowBoot(XS_App* pApp)
+@@ -659,14 +705,14 @@
  			L"系统缺少 WebView2 运行时（约 240 MB），需要联网下载安装。\n"
  			L"现在安装吗？（取消则转为浏览器访问）",
  			L"xs", MB_OKCANCEL | MB_ICONQUESTION) != IDOK ) {
@@ -10096,7 +10105,7 @@ index 293534e..a78b5d1 100644
  	}
  	printf("[xs] app: WebView2 Runtime installed\n");
  	return true;
-@@ -668,20 +714,27 @@ void XS_AppWindowOpen(XS_App* pApp)
+@@ -680,7 +726,7 @@
  		XS_ServerInfo* pServer = pApp->Servers[i];
  		XS_AppWindow* pWin;
  		xvalue* pCfg;
@@ -10105,10 +10114,11 @@ index 293534e..a78b5d1 100644
  
  		if ( pServer == NULL || !pServer->Enabled || !XS_ServerIsApp(pServer) )
  			continue;
--		pWin = &g_tWindows[g_iWindowCount];
-+		pWin = &g_tWindows[g_iWindowCount++];
- 		ZeroMemory(pWin, sizeof *pWin);
- 		pWin->pServer = pServer;
+@@ -693,14 +739,21 @@
+ 			continue;
+ 		}
+ 		pWin->iServer = i;
++		g_iWindowCount++;
  		pCfg = app_window_object(pServer);
 +		if (pCfg) app_cfg_str(pCfg, "install_fallback", sFallback, sizeof sFallback, "browser");
 +		else snprintf(sFallback, sizeof sFallback, "browser");
@@ -10118,15 +10128,16 @@ index 293534e..a78b5d1 100644
  			if ( !app_cfg_profile_dir(pCfg, &pWin->sProfileDir) ) {
  				printf("[xs] app '%s': invalid window.profile_dir; "
  					"frontend disabled (no AppData fallback)\n", pServer->Name);
+-				xrtFree(pWin->sName);
 +				app_browser_fallback(pWin, "Invalid WebView profile directory");
  				continue;
  			}
 +			if (!app_cfg_window_path(pCfg,"state_file",&pWin->sStateFile))
 +				printf("[xs] invalid window.state_file; placement persistence disabled\n");
  			app_cfg_str(pCfg, "title", pWin->sTitle, sizeof pWin->sTitle, "xs app");
- 			app_cfg_str(pCfg, "url", pWin->sTargetUrl, sizeof pWin->sTargetUrl, "/");
  			pWin->iWidth = app_cfg_int(pCfg, "width", 1280, 200, 32767);
-@@ -690,6 +743,10 @@ void XS_AppWindowOpen(XS_App* pApp)
+ 			pWin->iHeight = app_cfg_int(pCfg, "height", 800, 200, 32767);
+@@ -708,6 +761,10 @@
  			pWin->iMinHeight = app_cfg_int(pCfg, "min_height", 0, 0, 32767);
  			pWin->iDebug = app_cfg_bool(pCfg, "devtools", 0);
  			app_cfg_str(pCfg, "close", sClose, sizeof sClose, "stop");
@@ -10137,7 +10148,7 @@ index 293534e..a78b5d1 100644
  			pWin->iClose = strcmp(sClose, "hide") == 0
  				? XS_APP_CLOSE_HIDE : XS_APP_CLOSE_STOP;
  		}
-@@ -707,6 +764,8 @@ void XS_AppWindowOpen(XS_App* pApp)
+@@ -723,15 +780,14 @@
  		if ( pWin->hThread == NULL ) {
  			printf("[xs] app '%s': UI thread create failed, headless\n",
  				pServer->Name);
@@ -10146,33 +10157,42 @@ index 293534e..a78b5d1 100644
  			xrtFree(pWin->sProfileDir);
  			pWin->sProfileDir = NULL;
  			if ( pWin->iClose == XS_APP_CLOSE_STOP )
-@@ -714,7 +773,6 @@ void XS_AppWindowOpen(XS_App* pApp)
- 			pWin->iAlive = 0;
+ 				InterlockedDecrement(&g_iLiveStopWindows);
+-			xrtFree(pWin->sName);
+-			pWin->sName = NULL;
  			continue;
  		}
 -		g_iWindowCount++;
  		printf("[xs] app '%s': frontend window loading (close=%s)\n",
  			pServer->Name, pWin->iClose == XS_APP_CLOSE_HIDE ? "hide" : "stop");
  	}
-@@ -760,6 +818,7 @@ void XS_AppWindowNavigate(XS_App* pApp)
- 		 * 后自查生效；若窗口已就绪则直接 dispatch 导航 */
+@@ -774,6 +830,7 @@
+ 		XS_AppUrlBuild(pApp->Servers[pWin->iServer], sUrl, sizeof sUrl);
  		snprintf(pWin->sTargetUrl, sizeof pWin->sTargetUrl, "%s", sUrl);
- 		InterlockedExchange(&pWin->iNavState, XS_APP_NAV_URL);
+ 		app_dispatch(pWin, XS_APP_NAV_URL, app_job_navigate);
 +		app_browser_open(pWin);
- 		if ( pWin->iAlive && pWin->pWebview != NULL )
- 			app_dispatch(pWin, app_job_navigate, pWin);
  		printf("[xs] app '%s': frontend ready -> %s\n",
-@@ -813,6 +872,7 @@ void XS_AppWindowClose(void)
- 			g_tWindows[i].hThread = NULL;
- 			/* A timed-out UI thread still reads this path during creation. */
- 			if ( iWait == WAIT_OBJECT_0 ) {
-+				xrtFree(g_tWindows[i].sStateFile);g_tWindows[i].sStateFile=NULL;
- 				xrtFree(g_tWindows[i].sProfileDir);
- 				g_tWindows[i].sProfileDir = NULL;
- 			}
-diff --git a/src/webview/xs_browser.inc.hpp b/src/webview/xs_browser.inc.hpp
-new file mode 100644
-index 0000000..aa95f7b
+ 			pWin->sName, sUrl);
+ 	}
+@@ -825,14 +882,16 @@
+ 		app_dispatch(&g_tWindows[i], XS_APP_NAV_SHUTDOWN, app_job_terminate);
+ 	for ( i = 0; i < g_iWindowCount; i++ ) {
+ 		XS_AppWindow* pWin = &g_tWindows[i];
+-		if ( WaitForSingleObject(pWin->hThread, INFINITE) != WAIT_OBJECT_0 ) {
++		if ( pWin->hThread && WaitForSingleObject(pWin->hThread, INFINITE) != WAIT_OBJECT_0 ) {
+ 			fprintf(stderr, "[xs] app '%s': UI thread wait failed (%lu)\n",
+ 				pWin->sName, (unsigned long)GetLastError());
+ 			continue;	/* 未确认退出时保留窗口独立拥有的数据。 */
+ 		}
+ 		xrtFree(pWin->sProfileDir);
+ 		pWin->sProfileDir = NULL;
+-		CloseHandle(pWin->hThread);
++		xrtFree(pWin->sStateFile);
++		pWin->sStateFile = NULL;
++		if (pWin->hThread) CloseHandle(pWin->hThread);
+ 		pWin->hThread = NULL;
+ 		xrtFree(pWin->sName);
+ 		pWin->sName = NULL;
 --- /dev/null
 +++ b/src/webview/xs_browser.inc.hpp
 @@ -0,0 +1,545 @@
@@ -10721,9 +10741,6 @@ index 0000000..aa95f7b
 +  {std::lock_guard<std::mutex> lock(xb_hosts_mutex);auto found=xb_hosts.find(view);if(found==xb_hosts.end())return;host=found->second;xb_hosts.erase(found);}
 +  host->alive=false;for(auto& entry:host->views){entry.second->closed=true;xb_frames_close(entry.second);xb_download_close_view(host,entry.second);xb_chooser_close(entry.second);xb_close_drag(entry.second);xb_cancel_capture(entry.second);xb_cancel_popups(entry.second);entry.second->dialog.reset();xb_dialog_cleanup(entry.second->window);if(entry.second->controller)entry.second->controller->Close();xb_download_drain_closed_view(host,entry.second);xb_upload_close_view(host,entry.second);}xb_download_shutdown(host);xb_upload_shutdown(host);host->views.clear();host->main=nullptr;
 +}
-diff --git a/src/webview/xs_browser_automation.inc.hpp b/src/webview/xs_browser_automation.inc.hpp
-new file mode 100644
-index 0000000..22ede0e
 --- /dev/null
 +++ b/src/webview/xs_browser_automation.inc.hpp
 @@ -0,0 +1,350 @@
@@ -12030,7 +12047,7 @@ index 0000000..e2b2cf1
 +		return;
 +	if (InterlockedCompareExchange(&pWin->iBrowserFallback, 2, 1) != 1)
 +		return;
-+	printf("[xs] app '%s': browser/service mode -> %s\n", pWin->pServer->Name, pWin->sTargetUrl);
++	printf("[xs] app '%s': browser/service mode -> %s\n", pWin->sName, pWin->sTargetUrl);
 +	fflush(stdout);
 +	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pWin->sTargetUrl,
 +		-1, sUrl, sizeof sUrl / sizeof sUrl[0]) > 0) {
@@ -12043,7 +12060,7 @@ index 0000000..e2b2cf1
 +	}
 +	if (iResult <= 32) {
 +		printf("[xs] app '%s': cannot open browser (%lld); open %s manually\n",
-+			pWin->pServer->Name, (long long)iResult, pWin->sTargetUrl);
++			pWin->sName, (long long)iResult, pWin->sTargetUrl);
 +		fflush(stdout);
 +		int iChinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
 +		_snwprintf(sMessage, sizeof sMessage / sizeof sMessage[0] - 1,
@@ -12061,14 +12078,11 @@ index 0000000..e2b2cf1
 +		return; /* Explicit headless, or already scheduled/opened. */
 +	InterlockedExchange(&g_iBrowserService, 1);
 +	printf("[xs] app '%s': %s; using browser/service mode when ready\n",
-+		pWin->pServer->Name, sReason);
++		pWin->sName, sReason);
 +	app_browser_open(pWin);
 +}
 +
 +#endif
-diff --git a/src/webview/xs_browser_frames.inc.hpp b/src/webview/xs_browser_frames.inc.hpp
-new file mode 100644
-index 0000000..cd6e9a8
 --- /dev/null
 +++ b/src/webview/xs_browser_frames.inc.hpp
 @@ -0,0 +1,482 @@
@@ -13757,7 +13771,7 @@ index 9d3a5cb..e6b4748 100644
      Notify('C'); gtk_main_quit(); return TRUE;
  }
  static void ErrorPage(const char* Error)
-@@ -159,7 +180,7 @@ static gboolean StopSignal(gpointer Data) { (void)Data; gtk_main_quit(); return
+@@ -159,7 +180,7 @@
  
  int main(int argc, char** argv)
  {
@@ -13766,7 +13780,7 @@ index 9d3a5cb..e6b4748 100644
      /* The control descriptor must not leak into WebKit children or xdg-open. */
      fcntl(198, F_SETFD, FD_CLOEXEC);
      gchar* Cache = g_build_filename(argv[1], "cache", NULL);
-@@ -186,6 +207,8 @@ int main(int argc, char** argv)
+@@ -186,6 +207,8 @@
      gtk_window_set_default_size(GTK_WINDOW(AppWindow), atoi(argv[3]), atoi(argv[4]));
      GdkGeometry Geometry = {0}; Geometry.min_width = atoi(argv[5]); Geometry.min_height = atoi(argv[6]);
      gtk_window_set_geometry_hints(GTK_WINDOW(AppWindow), NULL, &Geometry, GDK_HINT_MIN_SIZE);
@@ -13775,7 +13789,7 @@ index 9d3a5cb..e6b4748 100644
      HideOnClose = !strcmp(argv[8], "hide");
      View = WEBKIT_WEB_VIEW(webkit_web_view_new_with_context(Context));
      WebKitSettings* Settings = webkit_web_view_get_settings(View);
-@@ -204,6 +227,7 @@ int main(int argc, char** argv)
+@@ -204,6 +227,7 @@
      g_unix_signal_add(SIGINT, StopSignal, NULL);
      webkit_web_view_load_html(View, "<!doctype html><meta charset=utf-8><style>body{background:#202020;color:#eee;font:16px sans-serif;padding:40px}</style><p>Starting application…</p>", NULL);
      gtk_widget_show_all(AppWindow); Notify('R'); gtk_main();
@@ -13783,8 +13797,6 @@ index 9d3a5cb..e6b4748 100644
      gtk_widget_destroy(AppWindow); g_object_unref(Context);
      g_byte_array_unref(Input); g_free(Origin); g_free(LastUrl); close(198);
      return 0;
-diff --git a/src/webview/xs_linux_window.c b/src/webview/xs_linux_window.c
-index c4c1c31..aa0d15a 100644
 --- a/src/webview/xs_linux_window.c
 +++ b/src/webview/xs_linux_window.c
 @@ -6,6 +6,7 @@
@@ -13795,7 +13807,7 @@ index c4c1c31..aa0d15a 100644
  #include <sys/socket.h>
  #include <sys/stat.h>
  #include <sys/wait.h>
-@@ -123,14 +124,17 @@ void XS_AppWindowOpen(XS_App* App)
+@@ -123,14 +124,17 @@
          XS_ServerInfo* Server = App->Servers[Index];
          if (!Server || !Server->Enabled || !XS_ServerIsApp(Server)) continue;
          xvalue* Config = Server->Custom ? xrtValueObjectGet(Server->Custom, XRT_STR_LITERAL("window")) : NULL;
@@ -13814,7 +13826,7 @@ index c4c1c31..aa0d15a 100644
          int Pair[2] = {-1, -1};
          if (Helper && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, Pair) == 0) {
              char Width[20], Height[20], MinWidth[20], MinHeight[20];
-@@ -142,7 +146,7 @@ void XS_AppWindowOpen(XS_App* App)
+@@ -142,7 +146,7 @@
              if (Config) xrtValueGetBool(xrtValueObjectGet(Config, XRT_STR_LITERAL("devtools")), &Debug);
              char* Arguments[] = {Helper, Profile, Title ? Title : Server->Name,
                  Width, Height, MinWidth, MinHeight, Debug ? "1" : "0",
@@ -13823,7 +13835,7 @@ index c4c1c31..aa0d15a 100644
              posix_spawn_file_actions_t Actions;
              int Error = posix_spawn_file_actions_init(&Actions);
              bool Initialized = Error == 0;
-@@ -162,7 +166,7 @@ void XS_AppWindowOpen(XS_App* App)
+@@ -162,7 +166,7 @@
                  printf("[xs] Linux window could not start: %s\n", strerror(Error));
              }
          } else printf("[xs] Linux window extraction/socket failed; using browser/service mode\n");
@@ -13832,9 +13844,6 @@ index c4c1c31..aa0d15a 100644
      }
  }
  
-diff --git a/src/webview/xs_window_geometry.h b/src/webview/xs_window_geometry.h
-new file mode 100644
-index 0000000..3f59292
 --- /dev/null
 +++ b/src/webview/xs_window_geometry.h
 @@ -0,0 +1,52 @@
@@ -13890,11 +13899,9 @@ index 0000000..3f59292
 +    g.WorkX=x;g.WorkY=y;g.WorkWidth=w;g.WorkHeight=h;g.Dpi=dpi;return g;
 +}
 +#endif
-diff --git a/src/webview/xs_window_profile.h b/src/webview/xs_window_profile.h
-index 07461d0..378b24a 100644
 --- a/src/webview/xs_window_profile.h
 +++ b/src/webview/xs_window_profile.h
-@@ -90,10 +90,10 @@ done:
+@@ -90,10 +90,10 @@
  /* A supplied profile path is an explicit storage decision. Invalid input must
   * not fall back to the library's per-exe AppData default. Relative strings
   * are confined to the app directory; the object form follows an app Home. */
@@ -13907,7 +13914,7 @@ index 07461d0..378b24a 100644
  	char* sRaw = NULL;
  	char* sJoined = NULL;
  	char* sResult = NULL;
-@@ -104,7 +104,7 @@ static bool app_cfg_profile_dir(xvalue* pWin, char** ppPath)
+@@ -104,7 +104,7 @@
  		*ppPath = app_cfg_profile_home(pValue);
  		return *ppPath != NULL;
  	}
@@ -13916,7 +13923,7 @@ index 07461d0..378b24a 100644
  	if ( sRaw == NULL ) return false;
  	if ( xrtPathIsAbs(sRaw) ) sResult = xrtPathAbs(sRaw);
  	else if ( xrtPathIsLocal(xrtStrView(sRaw), XPATH_NATIVE) ) {
-@@ -121,5 +121,7 @@ static bool app_cfg_profile_dir(xvalue* pWin, char** ppPath)
+@@ -121,5 +121,7 @@
  	return true;
  }
  
@@ -13924,9 +13931,6 @@ index 07461d0..378b24a 100644
 +{return app_cfg_window_path(pWin,"profile_dir",ppPath);}
  
  #endif
-diff --git a/src/webview/xs_window_state_gtk.h b/src/webview/xs_window_state_gtk.h
-new file mode 100644
-index 0000000..40232fd
 --- /dev/null
 +++ b/src/webview/xs_window_state_gtk.h
 @@ -0,0 +1,70 @@
@@ -14000,9 +14004,6 @@ index 0000000..40232fd
 +    if(WindowSaveTimer){g_source_remove(WindowSaveTimer);WindowSaveTimer=0;}
 +    WindowCapture();WindowSave(NULL);g_free(WindowStatePath);WindowStatePath=NULL;
 +}
-diff --git a/src/webview/xs_window_state_win.h b/src/webview/xs_window_state_win.h
-new file mode 100644
-index 0000000..cf3fa2c
 --- /dev/null
 +++ b/src/webview/xs_window_state_win.h
 @@ -0,0 +1,82 @@
@@ -14088,8 +14089,6 @@ index 0000000..cf3fa2c
 +    }
 +    if(!SetWindowSubclass(window,xws_proc,(UINT_PTR)state,(DWORD_PTR)state)){xrtFree(state->Parent);free(state->Path);free(state);}
 +}
-diff --git a/tools/extensions.json b/tools/extensions.json
-index 7f2dd84..86c2f6e 100644
 --- a/tools/extensions.json
 +++ b/tools/extensions.json
 @@ -664,6 +664,64 @@

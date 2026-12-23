@@ -2,18 +2,18 @@
   "schema_version": 1,
   "hash_algorithm": "sha256-path-nul-lf-normalized-content-nul-v1",
   "xrt": {
-    "commit": "cfeac8be96145f51d1982844878803a0ccb560ff",
-    "version": "2.0.0",
-    "single_header_sha256": "0ee6cb6c05f74a5be0f68b849e0cf9dcdbf810f39d4c09d4b19690f0f612ca82",
+    "commit": "a04233666c22b2ad936eb785b99d6e65e5797aed",
+    "version": "2.1.0",
+    "single_header_sha256": "736a4c668cd36fa0ef5ddcab66cd64905ba1cf448341abcd40f5dff1382b4cc6",
     "upstream_fixes": [
       "54c59c14491dcac91e56ba24925d95afafbfdf0f",
       "f0958579699937cdc5cbcf795a2aa86ca0ea2fc3",
       "82762f782b400bb32635296a1f074c364e6f6cef"
     ],
-    "declarations_sha256": "47069dd1f04ef6bfce34b7955beece0f895d94db273da43da2ec46b20b2a030a"
+    "declarations_sha256": "450a0bcce01af2e99c02737d9afd0fc4d77cbe75080c2fa4936fd496c76ec398"
   },
   "xserver": {
-    "commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+    "commit": "5a9b9df7ea73e73511fbb6617771914088d4f04b",
     "version": "1.0.0",
     "required_extensions": [
       "xwork",
@@ -29,8 +29,8 @@
         "tree_sha256": "2c454f809f8da1cc08bf9765deb2a2fa7e33c630abd0b1687c19dee2f5da90ee"
       },
       "xrudp": {
-        "source_commit": "cfeac8be96145f51d1982844878803a0ccb560ff",
-        "snapshot_manifest_sha256": "a5ba12cd04e000186c790e7513ac8584ca91723abcd1ca7d148ec7605c95178f"
+        "source_commit": "a04233666c22b2ad936eb785b99d6e65e5797aed",
+        "snapshot_manifest_sha256": "6ca1c30864c53ac0bb0b3989f5ffc2c669cb7566c775c3b41e8e03530dc5a651"
       },
       "xoauth2": {
         "version": "2.0.0",
@@ -43,12 +43,11 @@
       }
     },
     "source_bundle": {
-      "path": "tools/dependencies/xs-stability-20261215.bundle",
-      "sha256": "d489916c546f9ecac7e4adddfb97dd73b19fc8a31e21818ebe62549079fd2a5c",
-      "ref": "refs/tags/mdo-xs-stability-20261215"
+      "path": "tools/dependencies/xs-compact-20261220.bundle",
+      "sha256": "4e40ac9b4b8b75bb63072d7e99ef713f8df7361530082a47fa225474764f35e3",
+      "ref": "refs/tags/mdo-xs-compact-20261220"
     },
-    "upstream_commit": "3906503ae8229b841e51b8061b88fb7d7acb9350",
-    "local_snapshot_commit": "aaa014d95c0433e86fd90033f0aae3503a2d5e58"
+    "upstream_commit": "21918199b9e91d45cd99ff43abd41f1bbb269e4a"
   },
   "libraries": {
     "xllm": {
@@ -81,10 +80,10 @@
   },
   "sdk_overlay": {
     "path": "tools/dependencies/xwork-mcp.patch",
-    "sha256": "17ed968eeda0815ebfe99a687171e43a63d73460a0d00504f420e2fd7ddb9622",
-    "base_commit": "a49be2f336ab524492ce0e0d62cfca7175e2fd0a",
+    "sha256": "566ebe018623f0768cc3eeaa126042282dace3c90d49321023d89a1255f2c651",
+    "base_commit": "5a9b9df7ea73e73511fbb6617771914088d4f04b",
     "purpose": "Pinned XRT agent exports, native browser automation, lifecycle/transfer guards and model media compatibility",
-    "xrt_single_header_sha256": "65bcd66f1d13a1d7d540f34c74bfe2215f15d4807da54f146282e139d4048836",
+    "xrt_single_header_sha256": "46c4ecb8c5e767df2cb360b2772d2cc5ea8ed110f3e571a6d95d1334d38f3dd8",
     "native_sources": {
       "src/webview/xs_browser.inc.hpp": {
         "path": "tools/native/xs_browser.inc.hpp",
