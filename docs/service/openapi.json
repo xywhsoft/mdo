@@ -1129,6 +1129,10 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
+          "active_run_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
           "mode": {
             "type": "string",
             "enum": [

@@ -265,6 +265,23 @@ bool MdoServiceHistoryCheck(const MdoSessionInfo* Info, cstr Expected, xvalue* V
     return !View || SdkPut(View,"history_revision",Hash);
 }
 
+/* Only expose the public job ID for an active turn owned by this app.
+ * A local participant may also be running in the same conversation. */
+static bool MdoSessionActiveServiceJob(const MdoServicePrincipal* P,const MdoSessionInfo* Info,
+    xvalue* View,MdoOperationFailure* Failure)
+{
+    MdoRunInfo Run={.Size=sizeof(Run)};
+    if (!MdoRunGetActive(Info->ProjectId,Info->Id,&Run) || Run.Terminal ||
+        !MdoServiceReservedRun(Run.Turn.Id)) return true;
+    xvalue* Job=NULL;
+    bool Ok=MdoServiceJobRead(Run.Turn.Id,false,&Job);
+    if (Ok && SdkField(Job,"app_id") && !strcmp(P->Application,SdkField(Job,"app_id")) &&
+        SdkField(Job,"session_id") && !strcmp(Info->Id,SdkField(Job,"session_id")))
+        Ok=SdkPut(View,"active_run_id",Run.Turn.Id);
+    xrtValueRelease(Job);
+    return Ok || MdoServiceUnavailable(Failure);
+}
+
 bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
     xvalue** Result, MdoOperationFailure* Failure)
 {
@@ -283,6 +300,8 @@ bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
         if (Ok) {
             *Result = MdoServiceSessionView(&Info,MdoServiceBinding(&T,"session_id",Id ? Id : Info.Id));
             Ok = *Result && MdoServiceHistoryCheck(&Info,NULL,*Result,Failure);
+            if (Ok && !Create && !strcmp(Id,Info.Id))
+                Ok=MdoSessionActiveServiceJob(&R->Caller,&Info,*Result,Failure);
             if (Created) *Status = 201u;
         }
     } else Ok = MdoServiceSessionsList(&T,R->Target.Query,Result,Failure);

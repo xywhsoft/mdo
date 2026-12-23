@@ -76,7 +76,7 @@ session = dict(mode=dict(STR,enum=["read","continue","control"]),session_id=ID,p
 session_fields = "session_id project_id revision status title"
 page("Sessions",model("Session",session_fields,**session))
 history=dict(STR,pattern="^[a-f0-9]{64}$")
-reply("SessionReply",session_fields+" history_revision",history_revision=history,**session)
+reply("SessionReply",session_fields+" history_revision",history_revision=history,active_run_id=ID,**session)
 page("Messages",model("Message","message_id role source text created_at truncated",message_id=STR,
      role=dict(STR,enum=["user","assistant"]),source=dict(STR,enum=["local","assistant","application"]),
      text=STR,created_at=TIME,truncated=BOOL,run_id=ID),before=STR,after=STR,incomplete=BOOL)

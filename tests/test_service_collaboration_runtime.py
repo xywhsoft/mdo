@@ -22,6 +22,8 @@ def check(host):
         def questions(run_id):
             return RUNS + "/" + run_id + "/questions"
         assert start["status"] == "waiting_input", start
+        summary="/service/v1/sessions/"+sid
+        assert http(port,key,summary)["active_run_id"]==run
         local = f.ui("GET", path + "/asks")["items"][0]
         remote = http(port,key,questions(run))["items"][0]
         assert remote["id"] == local["id"] and remote["options"] == ["A","B"]
@@ -34,6 +36,7 @@ def check(host):
         live = f.ui("POST",path + "/runs",{"prompt":"second"},202)["id"]
         qid = until(lambda:f.ui("GET",path+"/asks")["items"])[0]["id"]
         assert not http(port,key,questions(run))["items"]
+        assert "active_run_id" not in http(port,key,summary)
         f.ui("PUT",path+"/asks/"+str(qid),{"answer":"B"})
         assert f.finished(live)["state"]=="succeeded"
         latest=submit(port,key,"third",dict(input="third",session_id=sid,wait_ms=3000))
