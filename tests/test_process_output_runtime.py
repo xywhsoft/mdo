@@ -36,6 +36,20 @@ def main() -> None:
 from pathlib import Path
 mode=sys.argv[1]
 if mode=='short':print('short-out');print('short-err',file=sys.stderr)
+elif mode=='git_like':
+    sys.stderr.buffer.write(b'w'*4054);sys.stderr.flush();time.sleep(.03)
+    sys.stdout.buffer.write(b's'*3329)
+elif mode=='warnings':
+    for i in range(33):
+        print("warning: in the working copy of 'file%d.py', LF will be replaced by CRLF the next time Git touches it"%i,file=sys.stderr)
+    print("real diagnostic",file=sys.stderr)
+    sys.stdout.buffer.write(b'd'*3329)
+elif mode=='unicode':
+    sys.stdout.buffer.write(('abc'+chr(0x4e2d)*400).encode())
+elif mode=='both_fail':
+    sys.stdout.buffer.write(b'o'*5000);sys.stderr.buffer.write(b'e'*5000);sys.exit(7)
+elif mode=='one':
+    sys.exit(1)
 elif mode=='failure':print('failure-out');print('failure-err',file=sys.stderr);sys.exit(7)
 elif mode in ('large','background'):
     data=Path(__file__).with_name('expected.bin').read_bytes()
@@ -100,6 +114,8 @@ elif mode=='mcp':
         expected=hashlib.sha256(payload.read_bytes()).hexdigest()
         for key in ('exec_stdout','spawn_stdout'):
             file=Path(report[key]);assert file.is_file() and hashlib.sha256(file.read_bytes()).hexdigest()==expected,(key,report)
+        assert Path(report['git_stderr']).read_bytes()==b'w'*4054
+        assert Path(report['warnings']).read_bytes().count(b'LF will be replaced by CRLF')==33
         assert Path(report['exec_stderr']).read_bytes()==b'fixture-error\n'*1000
         assert Path(report['explicit_stdout']).resolve()==(base/'workspace/sub/chosen-out.log').resolve()
         assert Path(report['explicit_stdout']).read_bytes() in (b'short-out\n',b'short-out\r\n')

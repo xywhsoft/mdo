@@ -29,6 +29,13 @@
       "model_request_timeout_seconds": 600,
       "recovery_retries": 10,
       "max_parallel_tools": 4,
+      "process_preview_kib": 32,
+      "process_turn_kib": 128,
+      "process_capture_mib": 64,
+      "process_store_mib": 1024,
+      "process_retention_days": 7,
+      "process_auto_save": true,
+      "process_fold_warnings": true,
       "max_parallel_subagents": 2
     },
     "web": {

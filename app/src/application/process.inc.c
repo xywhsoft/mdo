@@ -39,7 +39,11 @@ static void SdkProcessSmallBytes(xvalue* Result,cstr Key,const void* Bytes,size_
 static bool SdkProcessCall(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E)
 {
     cstr Program=SdkField(P,"program"),Directory=SdkField(P,"cwd"),Input=SdkField(P,"input");
-    const xvalue* Args=SdkGet(P,"args");uint64 Timeout=0,Max=64u*1024u*1024u;
+    MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
+    if(!MdoConfigGetAgentSettings(&Settings))return SdkNativeFailure(E,"process_settings");
+    const xvalue* Args=SdkGet(P,"args");uint64 Timeout=0;
+    uint64 Max=(uint64)Settings.ProcessOutput.CaptureMiB*1048576u;
+    uint64 Preview=Settings.ProcessOutput.PreviewKiB*1024u;
     bool Stream=false,Merge=false,Ok=false,HaveResult=false;
     char* Base=NULL,*Cwd=NULL,*OutPath=NULL,*ErrPath=NULL;cstr* Argv=NULL;
     xroot Root=NULL;xwork_process_output* Capture=NULL;MdoCliUse* Use=NULL;
@@ -47,7 +51,9 @@ static bool SdkProcessCall(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** 
     if(!Program||!Program[0]||(Args&&xrtValueType(Args)!=XVALUE_ARRAY)||xrtValueCount(Args)>1024||
        (SdkGet(P,"cwd")&&(!Directory||!Directory[0]))||(SdkGet(P,"input")&&!Input)||
        (SdkGet(P,"timeout_ms")&&(!SdkUInt(SdkGet(P,"timeout_ms"),&Timeout)||Timeout>INT64_MAX))||
-       (SdkGet(P,"max_output_bytes")&&(!SdkUInt(SdkGet(P,"max_output_bytes"),&Max)||!Max||Max>1024u*1024u*1024u))||
+       (SdkGet(P,"max_output_bytes")&&(!SdkUInt(SdkGet(P,"max_output_bytes"),&Preview)||!Preview||Preview>1024u*1024u*1024u))||
+       (SdkGet(P,"max_capture_bytes")&&(!SdkUInt(SdkGet(P,"max_capture_bytes"),&Max)||!Max||
+          Max>(uint64)Settings.ProcessOutput.CaptureMiB*1048576u))||
        (SdkGet(P,"stream")&&!xrtValueGetBool(SdkGet(P,"stream"),&Stream))||
        (SdkGet(P,"merge_stderr")&&!xrtValueGetBool(SdkGet(P,"merge_stderr"),&Merge)))
         return MdoApplicationError(E,"sdk_arguments_invalid","Supply a program, string argv and valid output/timeout options","process",400,false);
@@ -71,6 +77,12 @@ static bool SdkProcessCall(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** 
     xwork_process_output_options Storage;xworkProcessOutputOptionsInit(&Storage);
     Storage.Directory=Root;Storage.StdoutPath=OutPath;Storage.StderrPath=ErrPath;
     Storage.MaxBytes=Max;Storage.MergeStderr=Merge;
+    Storage.InlineBytes=Settings.ProcessOutput.PreviewKiB*1024u;
+    if(Preview<Storage.InlineBytes)Storage.InlineBytes=(size_t)Preview;
+    Storage.StoreBytes=(uint64)Settings.ProcessOutput.StoreMiB*1048576u;
+    Storage.MaxAgeSeconds=(uint64)Settings.ProcessOutput.RetentionDays*86400u;
+    Storage.DisableAutoSave=!Settings.ProcessOutput.AutoSave;
+    Storage.FoldWarnings=Settings.ProcessOutput.FoldWarnings;
     Capture=xworkProcessOutputCreate(&Storage,&Error);
     if(!Capture){MdoApplicationError(E,"sdk_output_unavailable",Error.sMessage,"process",409,false);goto done;}
     xprocessconfig Config;xrtProcessConfigInit(&Config);Config.Program=Program;Config.Args=Argv;Config.ArgCount=xrtValueCount(Args);
@@ -86,8 +98,12 @@ static bool SdkProcessCall(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** 
     if(!MdoCliUseBegin(&Use,Why)){MdoApplicationError(E,"sdk_commands_unavailable",Why,"process",503,false);goto done;}
     Ok=xrtProcessRun(&Config,&Options,&Result);HaveResult=true;
     if(!Ok){SdkNativeFailure(E,"process");if(E)E->MayHaveCompleted=Result.Status.Kind!=XPROCESS_EXIT_NONE||Result.InputWritten||Result.StdoutSize||Result.StderrSize;}
-    xworkProcessOutputFinish(Capture);*R=xworkProcessOutputSnapshot(Capture,true);
+    xworkProcessOutputFinish(Capture);
+    bool Succeeded=Ok&&Result.Wait==XWAIT_OK&&Result.Status.Kind==XPROCESS_EXIT_CODE&&Result.Status.Code==0;
+    *R=xworkProcessOutputPreview(Capture,!Succeeded);
     if(*R) {
+        SdkPut(*R,"state",Result.Wait==XWAIT_TIMEOUT?"timed_out":Result.Wait==XWAIT_CANCELLED?"cancelled":
+            Succeeded?"succeeded":"failed");
         xrtValueObjectSetNew(*R,XRT_STR_LITERAL("exit_code"),xrtValueInt(Result.Status.Code));
         xrtValueObjectSetNew(*R,XRT_STR_LITERAL("signal"),xrtValueInt(Result.Status.Signal));
         xrtValueObjectSetNew(*R,XRT_STR_LITERAL("wait_status"),xrtValueInt(Result.Wait));

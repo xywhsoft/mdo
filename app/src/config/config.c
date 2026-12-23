@@ -484,6 +484,33 @@ static bool MdoConfigModelRequestTimeout(const xvalue* Agent, uint64* Seconds)
     return MdoConfigUnsigned(Value, Seconds) && *Seconds > 0u && *Seconds <= UINT32_MAX / 1000u;
 }
 
+static bool MdoConfigOutputNumber(const xvalue* Agent,cstr Key,uint32 Default,
+    uint32 Min,uint32 Max,uint32* Out)
+{
+    const xvalue* V=xrtValueObjectGet(Agent,MdoConfigKey(Key));
+    uint64 N=Default;
+    if(V&&(!MdoConfigUnsigned(V,&N)||N<Min||N>Max))return false;
+    *Out=(uint32)N;
+    return true;
+}
+
+static bool MdoConfigOutputPolicy(const xvalue* Agent,MdoConfigProcessOutput* Out)
+{
+    MdoConfigProcessOutput P={0};
+    const xvalue* Save=xrtValueObjectGet(Agent,MdoConfigKey("process_auto_save"));
+    const xvalue* Fold=xrtValueObjectGet(Agent,MdoConfigKey("process_fold_warnings"));
+    P.AutoSave=P.FoldWarnings=true;
+    if(!MdoConfigOutputNumber(Agent,"process_preview_kib",32,1,64,&P.PreviewKiB)||
+       !MdoConfigOutputNumber(Agent,"process_turn_kib",128,1,1024,&P.TurnKiB)||
+       !MdoConfigOutputNumber(Agent,"process_capture_mib",64,1,1024,&P.CaptureMiB)||
+       !MdoConfigOutputNumber(Agent,"process_store_mib",1024,1,16384,&P.StoreMiB)||
+       !MdoConfigOutputNumber(Agent,"process_retention_days",7,1,365,&P.RetentionDays)||
+       (Save&&!xrtValueGetBool(Save,&P.AutoSave))||(Fold&&!xrtValueGetBool(Fold,&P.FoldWarnings))||
+       P.TurnKiB<P.PreviewKiB||P.StoreMiB<P.CaptureMiB)return false;
+    if(Out)*Out=P;
+    return true;
+}
+
 static bool MdoConfigSettingsValidate(const xvalue* pSettings)
 {
     static const char* const Themes[] = { "system", "light", "dark" };
@@ -575,6 +602,7 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
          !MdoConfigTaskCalls(pAgent, &iValue) ||
          !MdoConfigTaskTokens(pAgent, &iValue) ||
          !MdoConfigModelRequestTimeout(pAgent, &iValue) ||
+         !MdoConfigOutputPolicy(pAgent,NULL) ||
          (xrtValueObjectHas(pAgent,MdoConfigKey("recovery_retries")) &&
           (!MdoConfigUnsigned(xrtValueObjectGet(pAgent,MdoConfigKey("recovery_retries")),&iValue)||iValue>100u)) ||
          !MdoConfigUnsigned(xrtValueObjectGet(pAgent,
@@ -1479,6 +1507,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
     xstrview ReplyLanguage = { 0 };
     uint64 MaxTools;
     uint64 MaxSubagents;
+    MdoConfigProcessOutput Output;
     uint64 MaxTurns;
     uint64 MaxTaskModelCalls;
     uint64 MaxTaskTokens;
@@ -1530,6 +1559,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
          MdoConfigTaskCalls(pAgent, &MaxTaskModelCalls) &&
          MdoConfigTaskTokens(pAgent, &MaxTaskTokens) &&
          MdoConfigModelRequestTimeout(pAgent, &ModelRequestTimeoutSeconds) &&
+         MdoConfigOutputPolicy(pAgent,&Output) &&
          Reasoning.Size < sizeof(pSettings->ReasoningEffort) &&
          Permission.Size < sizeof(pSettings->PermissionProfile) &&
           MaxTools <= UINT32_MAX && MaxSubagents <= UINT32_MAX && MaxTurns <= 1024u ) {
@@ -1539,6 +1569,7 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
         pSettings->MemoryEnabled = MemoryEnabled;
         pSettings->SchedulesEnabled = SchedulesEnabled;
         pSettings->MaxParallelTools = (uint32)MaxTools;
+        pSettings->ProcessOutput=Output;
         pSettings->MaxParallelSubagents = (uint32)MaxSubagents;
         pSettings->MaxTurns = (uint32)MaxTurns;
         pSettings->MaxTaskModelCalls = (uint32)MaxTaskModelCalls;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { settingsPatch, validateSettingsProxy } from
+import { settingsPatch, validateOutputLimits, validateSettingsProxy } from
   "../app/web/js/features/settings/settings-view.js";
 
 function fixture() {
@@ -8,6 +8,8 @@ function fixture() {
     "prevent_sleep", "permission_profile", "reasoning_effort", "user_instructions", "reply_language",
     "reply_language_custom", "web_search", "memory", "schedules", "max_parallel_tools",
     "max_parallel_subagents", "max_turns", "max_task_model_calls", "max_task_tokens", "model_request_timeout_seconds", "recovery_retries", "ca_pem_path", "open_mode", "confirm_external_write", "proxy_kind",
+    "process_preview_kib", "process_turn_kib", "process_capture_mib", "process_store_mib",
+    "process_retention_days", "process_auto_save", "process_fold_warnings",
     "proxy_host", "proxy_port", "proxy_user", "proxy_secret_ref", "proxy_bypass", "proxy_clear_secret"];
   const elements = Object.fromEntries(names.map(name => [name, {
     value: "", checked: false, disabled: false, validity: { valid: true },
@@ -15,6 +17,23 @@ function fixture() {
   }]));
   return { elements };
 }
+
+test("process preview and log settings stay independent and preserve disabled switches", () => {
+  const form = fixture(), f = form.elements;
+  f.process_preview_kib.value = "32"; f.process_turn_kib.value = "16";
+  f.process_capture_mib.value = "64"; f.process_store_mib.value = "32";
+  assert.equal(validateOutputLimits(form), false);
+  assert.ok(f.process_turn_kib.message && f.process_store_mib.message);
+  f.process_turn_kib.value = "128"; f.process_store_mib.value = "1024";
+  f.process_retention_days.value = "7"; f.process_auto_save.checked = true;
+  assert.equal(validateOutputLimits(form), true);
+  assert.equal(f.process_turn_kib.message + f.process_store_mib.message, "");
+  const saved = settingsPatch(form).agent;
+  assert.deepEqual(Object.fromEntries(Object.entries(saved).filter(([key]) => key.startsWith("process_"))), {
+    process_preview_kib: 32, process_turn_kib: 128, process_capture_mib: 64,
+    process_store_mib: 1024, process_retention_days: 7, process_auto_save: true, process_fold_warnings: false,
+  });
+});
 
 test("system mode ignores invalid manual fields without clearing the saved manual proxy", () => {
   const form = fixture();

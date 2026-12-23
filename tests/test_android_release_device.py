@@ -80,7 +80,12 @@ def main():
         denied=c.call('process.run',dict(program='/system/bin/sh',args=['-c','printf must-not-replace'],stdout_path=chosen),expected=409)
         check(not denied['details']['may_have_completed'] and output(first['stdout'])==b'chosen','Existing explicit output is never overwritten')
         limited=run('/system/bin/toybox head -c 20000 /dev/zero',max_output_bytes=1024)
-        check(limited['truncated'] and not limited['output_complete'] and limited['output_error']=='output_limit' and limited['stdout']['bytes']==20000 and limited['stdout']['saved_bytes']==1024,'Output cap reports saved and observed byte counts')
+        check(not limited['truncated'] and limited['output_complete'] and limited['stdout']['preview_omitted'] and
+              limited['stdout']['bytes']==limited['stdout']['saved_bytes']==20000 and limited['stdout']['path'],
+              'Preview limit retains complete Android process log')
+        capped=run('/system/bin/toybox head -c 20000 /dev/zero',max_capture_bytes=1024)
+        check(capped['truncated'] and capped['stdout']['saved_bytes']==1024 and capped['state']=='succeeded',
+              'Capture limit does not mask successful exit')
         timed=c.call('process.run',dict(program='/system/bin/sh',args=['-c',"printf before-timeout; /system/bin/toybox sleep 5"],timeout_ms=300),expected=504)
         check(timed['details']['may_have_completed'] and output(timed['details']['result']['stdout'])==b'before-timeout','Timeout retains partial output')
         missing=c.call('process.run',dict(program='mdo-android-no-such-program'),expected=404)

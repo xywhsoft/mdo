@@ -55,7 +55,7 @@ void ServiceInit(XS_HostInfo* Host){
     xwork_runtime_config RC;xworkRuntimeConfigInit(&RC);RC.iMaxRetainedTaskBytes=16384;
     xwork_runtime* Runtime=xworkRuntimeCreate(&RC,&Error);xwork_agent_definition_config DC;xworkAgentDefinitionConfigInit(&DC);
     DC.sId="process-output-fixture";DC.sModel="no-model-calls";DC.bAutoSaveSession=false;DC.bRequireVerificationAfterWrite=false;
-    DC.eApprovalMode=XWORK_APPROVAL_AUTO;DC.iMaxInlineToolBytes=12288u;
+    DC.eApprovalMode=XWORK_APPROVAL_AUTO;DC.iMaxInlineToolBytes=12288u;DC.ProcessLimits.PreviewBytes=32768u;DC.ProcessLimits.TurnBytes=131072u;
     xwork_agent_definition* Definition=xworkAgentDefinitionCreate(&DC,&Error);
     xroot Root=xrtRootOpen(getenv("MDO_OUTPUT_ARTIFACTS"));xwork_artifact_store* Store=Root?xworkArtifactStoreCreate(Root,&Error):NULL;
     xwork_agent_options AO;xworkAgentOptionsInit(&AO);AO.pSession=S;AO.sWorkspaceRoot=getenv("MDO_OUTPUT_WORKSPACE");AO.pArtifactStore=Store;
@@ -102,6 +102,30 @@ void ServiceInit(XS_HostInfo* Host){
     Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));Flag("explicit_merge_retains_both_streams",R&&Last.bSuccess&&Bool(R,"stderr_merged")&&strstr(Text(Out,"text"),"short-out")&&strstr(Text(Out,"text"),"short-err"));xrtValueRelease(R);
     P=Args("long");xrtValueObjectSetNew(P,XRT_STR_LITERAL("timeout_ms"),xrtValueUInt(100));R=Tool("exec",P);
     Flag("command_timeout_is_a_tool_outcome",R&&!Last.bSuccess&&!strcmp(Text(R,"state"),"timed_out")&&Balanced());xrtValueRelease(R);
+    P=Args("git_like");xrtValueObjectSetNew(P,XRT_STR_LITERAL("max_output_bytes"),xrtValueUInt(4500));
+    R=Tool("exec",P);Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));Err=xrtValueObjectGet(R,XRT_STR_LITERAL("stderr"));
+    Flag("4500_is_only_the_preview",R&&Last.bSuccess&&Bool(R,"output_complete")&&Bool(R,"exit_expected")&&
+        Number(Out,"saved_bytes")==3329&&Number(Err,"saved_bytes")==4054&&
+        strlen(Text(Out,"text"))==3329&&strlen(Text(Err,"text"))==1171&&Number(Err,"omitted_bytes")==2883&&
+        Number(Err,"next_offset")==1171&&Text(Err,"path")[0]&&Text(R,"read_more")[0]);
+    xrtValueObjectSetNew(Report,XRT_STR_LITERAL("git_stderr"),xrtValueString(xrtStrView(Text(Err,"native_path"))));xrtValueRelease(R);
+    P=Args("warnings");xrtValueObjectSetNew(P,XRT_STR_LITERAL("max_output_bytes"),xrtValueUInt(4500));
+    R=Tool("exec",P);Err=xrtValueObjectGet(R,XRT_STR_LITERAL("stderr"));
+    Flag("warnings_folded_only_in_preview",R&&Last.bSuccess&&Number(Err,"folded_warnings")==32&&
+        !Number(Err,"next_offset")&&strstr(Text(Err,"text"),"real diagnostic")&&Text(Err,"path")[0]);
+    xrtValueObjectSetNew(Report,XRT_STR_LITERAL("warnings"),xrtValueString(xrtStrView(Text(Err,"native_path"))));xrtValueRelease(R);
+    P=Args("unicode");xrtValueObjectSetNew(P,XRT_STR_LITERAL("max_output_bytes"),xrtValueUInt(5));
+    R=Tool("exec",P);Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));
+    Flag("utf8_read_cursor",Last.bSuccess&&Bool(R,"output_complete")&&Number(Out,"next_offset")==3&&
+        !strcmp(Text(Out,"text"),"abc")&&Number(Out,"saved_bytes")==1203&&Text(Out,"path")[0]);xrtValueRelease(R);
+    P=Args("both_fail");xrtValueObjectSetNew(P,XRT_STR_LITERAL("max_output_bytes"),xrtValueUInt(400));
+    R=Tool("exec",P);Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));Err=xrtValueObjectGet(R,XRT_STR_LITERAL("stderr"));
+    Flag("failed_command_prioritizes_stderr",!Last.bSuccess&&Number(R,"exit_code")==7&&Bool(R,"output_complete")&&
+        strlen(Text(Out,"text"))==100&&strlen(Text(Err,"text"))==300);xrtValueRelease(R);
+    R=Tool("exec",Args("one"));Flag("unknown_exit_one_still_fails",!Last.bSuccess&&Number(R,"exit_code")==1);xrtValueRelease(R);
+    P=Args("one");xvalue* Codes=xrtValueArray();xrtValueArrayAppendNew(Codes,xrtValueInt(1));
+    xrtValueObjectSetNew(P,XRT_STR_LITERAL("expected_exit_codes"),Codes);
+    R=Tool("exec",P);Flag("expected_exit_codes_still_authoritative",Last.bSuccess&&Number(R,"exit_code")==1);xrtValueRelease(R);
     R=Tool("exec",Args("large"));Flag("large_exec_complete",R&&Last.bSuccess&&Bool(R,"output_complete"));
     Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));Err=xrtValueObjectGet(R,XRT_STR_LITERAL("stderr"));
     xrtValueObjectSetNew(Report,XRT_STR_LITERAL("exec_stdout"),xrtValueString(xrtStrView(Text(Out,"native_path"))));
@@ -120,12 +144,17 @@ void ServiceInit(XS_HostInfo* Host){
     R=Tool("glob",P);Flag("glob_returns_readable_log_locator",Last.bSuccess&&Last.sContent&&strstr(Last.sContent,"@results/process/")&&strstr(Last.sContent,"stdout.log"));xrtValueRelease(R);xrtFree(Parent);
     P=xrtValueObject();xrtValueObjectSetNew(P,XRT_STR_LITERAL("path"),xrtValueString(xrtStrView(Locator)));xrtValueObjectSetNew(P,XRT_STR_LITERAL("content"),xrtValueString(XRT_STR_LITERAL("must not mutate")));
     R=Tool("write",P);Flag("result_alias_read_only",!Last.bSuccess);xrtValueRelease(R);if(Locator)xrtFree(Locator);
-    R=Tool("spawn",Args("background"));uint64 Id=Number(R,"task_id");Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));
+    P=Args("background");xrtValueObjectSetNew(P,XRT_STR_LITERAL("max_output_bytes"),xrtValueUInt(800));
+    R=Tool("spawn",P);uint64 Id=Number(R,"task_id");Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));
     Flag("spawn_returns_live_log_path",Id&&Last.bSuccess&&Text(Out,"path")[0]&&!Bool(R,"output_complete"));
     xrtValueObjectSetNew(Report,XRT_STR_LITERAL("spawn_stdout"),xrtValueString(xrtStrView(Text(Out,"native_path"))));xrtValueRelease(R);
     xrtSleep(1500u);Flag("finished_without_poll_releases_owner",Balanced());
     R=Tool(getenv("MDO_OUTPUT_STATUS_TOOL"),IdArgs(Id));Flag("status_after_uncollected_exit",R&&Bool(R,"finished")&&Bool(R,"output_complete")&&!strcmp(Text(R,"state"),"succeeded"));
     Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));Flag("status_has_no_output_body",!xrtValueObjectGet(Out,XRT_STR_LITERAL("text")));xrtValueRelease(R);
+    P=IdArgs(Id);xrtValueObjectSetNew(P,XRT_STR_LITERAL("include_preview"),xrtValueBool(true));
+    R=Tool("status",P);Out=xrtValueObjectGet(R,XRT_STR_LITERAL("stdout"));
+    Flag("explicit_background_preview",Last.bSuccess&&Bool(R,"output_complete")&&Number(Out,"saved_bytes")>3000000&&
+         Number(Out,"preview_bytes")==600&&Text(Out,"path")[0]);xrtValueRelease(R);
     R=Tool("poll",IdArgs(Id));Flag("historical_poll_alias_is_status_only",R&&Last.bSuccess&&Bool(R,"finished")&&!xrtValueObjectGet(xrtValueObjectGet(R,XRT_STR_LITERAL("stdout")),XRT_STR_LITERAL("text")));xrtValueRelease(R);
     xwork_task_output O={0};bool Read=xworkRuntimeReadTaskOutput(Runtime,Id,0,0,0,1024,&O,&Error);
     Flag("sdk_read_starts_at_zero_after_status",Read&&O.iStdoutSize>=16u&&!memcmp(O.pStdout,"MDO_STDOUT_BEGIN",16u));xworkTaskOutputUnit(&O);

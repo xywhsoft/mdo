@@ -18,23 +18,48 @@ stdout、stderr 默认分开保存。短输出直接返回；输出较长时，�
 - `@results` 为只读入口，`write/edit` 不接受它作为目的地。
 - 外部程序或 SDK 文件接口使用 `native_path`。
 
-结果中的每个流包含 `bytes`（收到的字节）、`saved_bytes`（实际保留的字节）、
-`complete`、`preview_omitted`、`path` 和 `native_path`。`preview_omitted` 只说明内联
-预览省略了内容，不代表日志丢失。只有 `output_complete` 为真时，才能断言收到的
-stdout/stderr 均已完整保留；失败时还会返回 `output_error`。
+`exec` 默认优先展示 stdout，命令失败时优先展示 stderr。两个流共用预览额度。
+`max_output_bytes` 只缩小本次预览，通常可省略。重复警告会在预览中折叠，原日志保持不变。
+
+每个流的 `bytes` 表示收到的字节数，`saved_bytes` 表示保留的字节数。`preview_bytes`、
+`omitted_bytes`、`lost_bytes` 分别表示预览长度、已保存但省略的字节数、未能保留的字节数。
+有剩余内容时按 `read_more` 提示将 `path` 和 `next_offset` 传给 `read`。
+例如 stdout 共 200000 字节，预览前 1024 字节，其余部分可用
+`{"path":"@results/process/<id>/stdout.log","offset":1024}` 继续读取。
+折叠警告或转换编码后需从原始文件开头读取，`next_offset` 会返回 0。
+
+`preview_omitted` 表示预览有所省略。`output_complete` 表示收到的两个流是否均已完整保留。
+保存异常会返回 `output_error`，命令的退出状态仍由执行结果决定。
+直接调用 `grep`、`rg`、`diff`、`git grep` 及带 `--exit-code`、`--quiet` 或 `--no-index`
+的 `git diff` 时，退出码 1 可以表示未匹配或存在差异。`git diff --check` 和 shell 脚本
+沿用一般规则。显式提供的 `exec.expected_exit_codes` 优先，真实退出码始终保留。
 
 可选 `stdout_path`、`stderr_path` 指定保存位置，相对路径以命令的 `cwd` 为基准。
 它们必须是尚不存在的文件；不覆盖、不追加已有文件，并在启动命令前检查。
 使用 `merge_stderr: true` 可将两个流合并到 stdout，此时不能再指定 `stderr_path`。
 路径仍遵守当前 Agent 的访问范围及写入批准规则。
 
-默认单次输出总量上限为 64 MiB，可用 `max_output_bytes` 调整为 1 字节至 1 GiB。
-达到上限或磁盘写入失败后仍继续排空子进程的管道，防止死锁；结果明确标记不完整，
-报告已保留范围，不能把这种结果当作命令没有执行而自动重跑。
+在设置的「命令输出」中可以调整以下 `agent` 选项。
+
+| 选项 | 默认值 | 含义 |
+| --- | --- | --- |
+| `process_preview_kib` | 32 | 单次预览上限，1–64 KiB |
+| `process_turn_kib` | 128 | 一轮工具调用共享的预览额度，至少等于单次预览，最大 1024 KiB |
+| `process_capture_mib` | 64 | 单次 stdout 和 stderr 共用的保存额度，1–1024 MiB |
+| `process_store_mib` | 1024 | 自动日志总容量，至少等于单次保存额度，最大 16384 MiB |
+| `process_retention_days` | 7 | 自动日志保留期，1–365 天 |
+| `process_auto_save` | true | 前台命令自动保存长输出。关闭后超出预览的部分可能丢失 |
+| `process_fold_warnings` | true | 折叠预览中连续重复的警告 |
+
+同批调用均分预览额度。较小的模型窗口会进一步缩短预览，日志保存额度独立计算。
+日志额度被占用时，前台命令会尝试保留内存预览。达到保存上限或磁盘写入失败后仍继续
+排空子进程的管道。先检查退出状态和已保存内容，
+避免重复执行有副作用的命令。
 
 ## 状态与生命周期
 
-`status(task_id)` 只返回任务状态、退出结果及输出文件位置。
+后台任务始终创建日志。`status(task_id)` 默认只返回任务状态、退出结果及文件位置。
+进程结束后可指定 `include_preview: true` 获取预览，受启动时额度及当前批次额度约束。
 `wait(task_ids, ...)` 等待结束并返回相同的状态资料，不再收割进程输出。
 `stdin` 继续负责输入及关闭标准输入；`stop` 负责停止任务，默认保留状态收据和日志。
 SubAgent 的状态与最终报告仍通过 `status/wait` 获取，大报告同样可以返回文件位置。
@@ -45,8 +70,8 @@ SubAgent 的状态与最终报告仍通过 `status/wait` 获取，大报告同�
 即使模型从未调用 `status/wait` 也会释放。应用关闭时会停止其拥有的后台进程并等待
 读取结束。任务收据与日志的生命周期分开，释放收据不会删除日志。
 
-自动日志总预算为 1 GiB。活跃任务预留其输出上限并持有生存锁，回收器不删除它们。
-新日志预留空间时及应用运行期间的定期维护会回收已完成日志：超过七天，或为满足
+自动日志默认总预算为 1 GiB。活跃任务预留其输出上限并持有生存锁，回收器不删除它们。
+新日志预留空间时及应用运行期间的定期维护会回收已完成日志：超过保留期，或为满足
 容量限制而按时间删除最旧条目。目录扫描也有数量上限。显式输出文件不参与回收，
 由调用者负责保管。日志是临时结果，不保证永久存档或断电时的持久化。
 
@@ -70,7 +95,9 @@ SubAgent 的状态与最终报告仍通过 `status/wait` 获取，大报告同�
 ## Application SDK
 
 `process.run` 使用相同存储和路径规则，增加 `stdout_path`、`stderr_path`、
-`max_output_bytes`、`merge_stderr`。短输出保留 `text/base64` 兼容字段；大输出返回
+`max_output_bytes`、`max_capture_bytes`、`merge_stderr`。`max_output_bytes` 仅限制预览。
+需要限制实际保存量时使用 `max_capture_bytes`，不得超过配置的单次保存额度。
+短输出保留 `text/base64` 兼容字段。大输出返回
 文件位置，不将整个文件再编码到 JSON。`stream: true` 继续发送进程输出事件。
 `truncated` 表示实际保留不完整，预览省略本身不算截断。
 

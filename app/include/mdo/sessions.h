@@ -18,6 +18,12 @@ typedef struct MdoModelInputEstimate {
 bool MdoSessionEventBridgeMeasured(void* Data, const xwork_event* Event,
     const MdoModelInputEstimate* Estimate);
 
+/* A process receipt is JSON embedded in a JSONL string. Allow for a
+ * second escaping pass without enlarging ordinary streamed text. */
+#define MDO_PROCESS_RECEIPT_BYTES (144u * 1024u)
+#define MDO_SESSION_EVENT_MAX_BYTES (2u * MDO_PROCESS_RECEIPT_BYTES + 32u * 1024u)
+bool MdoSessionIsProcessReceipt(xwork_event_kind Kind, const char* ToolName);
+
 #define MDO_SESSION_ID_CAPACITY 33u
 #define MDO_PROJECT_ID_CAPACITY 65u
 #define MDO_SESSION_TITLE_CAPACITY 257u

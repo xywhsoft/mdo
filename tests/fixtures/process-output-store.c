@@ -23,6 +23,18 @@ static bool SameFile(const char* Path,const void* Expected,size_t N) {
 
 int main(int Argc,char** Argv) {
     if(Argc!=2)return 2;
+    char* GitDiff[]={"git","-C",".","diff","--exit-code","--check"};
+    CHECK(xwork__informational_exit(GitDiff,5));
+    CHECK(!xwork__informational_exit(GitDiff,6));
+    char* Search[]={"rg.exe","file"};CHECK(xwork__informational_exit(Search,2));
+    char* GitGrep[]={"git","grep","pattern"};CHECK(xwork__informational_exit(GitGrep,3));
+    char* Shell[]={"sh","-c","grep a b"};CHECK(!xwork__informational_exit(Shell,3));
+    xwork_agent Agent={0};Agent.ProcessLimits.PreviewBytes=32768;
+    Agent.ProcessLimits.TurnBytes=131072;Agent.ProcessBatchWidth=8;
+    xvalue* Args=xrtValueObject();CHECK(Args);
+    xwork_process_output* Shared=xwork__process_output_create(&Agent,Args,false,false,NULL);
+    CHECK(Shared&&Shared->InlineBytes==16384);
+    xworkProcessOutputDestroy(Shared);xrtValueRelease(Args);
     xroot Root=xrtRootOpen(Argv[1]);CHECK(Root);
     CHECK(xworkProcessOutputCollect(Root,1024u*1024u,1u));xfileinfo Empty;
     CHECK(!xrtRootStat(Root,"process",false,&Empty)&&xrtErrorKind(xrtGetError())==XERR_NOT_FOUND);
@@ -51,6 +63,19 @@ int main(int Argc,char** Argv) {
     Path=xwork__strdup(Text(Stream(V,false),"native_path"));CHECK(Path&&SameFile(Path,"",0));xrtValueRelease(V);
     CHECK(xworkProcessOutputWrite(O,false,"visible before finish",21u));CHECK(SameFile(Path,"visible before finish",21u));
     CHECK(!xworkProcessOutputCollect(Root,1u,1u));CHECK(SameFile(Path,"visible before finish",21u));
+    /* A live writer owns the entire quota. A second command still returns a
+     * prefix and an accurate loss count, without inventing a file path. */
+    xwork_process_output_options Busy=Opt;Busy.FilesFromStart=false;
+    Busy.StoreBytes=Busy.MaxBytes;Busy.InlineBytes=128;
+    Shared=xworkProcessOutputCreate(&Busy,&Error);CHECK(Shared);
+    CHECK(xworkProcessOutputWrite(Shared,false,Data,4096));
+    xworkProcessOutputFinish(Shared);V=xworkProcessOutputPreview(Shared,false);CHECK(V);
+    CHECK(!Flag(V,"output_complete")&&!strcmp(Text(V,"output_error"),"store_limit"));
+    CHECK(!Text(Stream(V,false),"path")[0]&&Number(Stream(V,false),"lost_bytes")==4096-128);
+    CHECK(strlen(Text(Stream(V,false),"text"))==128&&!memcmp(Text(Stream(V,false),"text"),Data,128));
+    xrtValueRelease(V);xworkProcessOutputDestroy(Shared);
+    V=xwork__output_snapshot(O,true,false,8);CHECK(V&&Number(Stream(V,false),"preview_bytes")==8);
+    xrtValueRelease(V);
     xworkProcessOutputFinish(O);xworkProcessOutputDestroy(O);CHECK(SameFile(Path,"visible before finish",21u));free(Path);
 
     Opt.MaxBytes=257;O=xworkProcessOutputCreate(&Opt,&Error);CHECK(O);

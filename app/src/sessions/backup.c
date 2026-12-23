@@ -15,7 +15,7 @@
 
 #define MDO_BACKUP_SCAN_NODES MDO_SESSION_PORTABLE_NODES
 #define MDO_BACKUP_READ_CHUNK 65536u
-#define MDO_BACKUP_EVENT_BYTES (96u * 1024u)
+#define MDO_BACKUP_EVENT_BYTES MDO_SESSION_EVENT_MAX_BYTES
 
 const char* const MdoBackupOptionalFiles[MDO_BACKUP_OPTIONAL_FILES] = {
     "journal.jsonl", "ui-events.jsonl", "todo.json", "draft.json", "queue.json"

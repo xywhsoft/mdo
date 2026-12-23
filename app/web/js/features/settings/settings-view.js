@@ -12,6 +12,27 @@ function number(form, name) {
   return Number(form.elements[name].value);
 }
 
+const outputDefaults = {
+  process_preview_kib: 32,
+  process_turn_kib: 128,
+  process_capture_mib: 64,
+  process_store_mib: 1024,
+  process_retention_days: 7,
+  process_auto_save: true,
+  process_fold_warnings: true,
+};
+
+export function validateOutputLimits(form) {
+  const { process_preview_kib: preview, process_turn_kib: turn,
+    process_capture_mib: capture, process_store_mib: store } = form.elements;
+  if (!preview || !turn || !store || !capture) return true;
+  const small = Number(turn.value) < Number(preview.value);
+  const full = Number(store.value) < Number(capture.value);
+  turn.setCustomValidity(small ? t("settings.outputRange") : "");
+  store.setCustomValidity(full ? t("settings.outputRange") : "");
+  return !small && !full;
+}
+
 export function settingsPatch(form) {
   const proxySecretRef = form.elements.proxy_secret_ref.value.trim();
   return {
@@ -40,6 +61,9 @@ export function settingsPatch(form) {
         model_request_timeout_seconds: number(form, "model_request_timeout_seconds"),
       } : {}),
       recovery_retries: form.elements.recovery_retries ? number(form, "recovery_retries") : 10,
+      ...Object.fromEntries(Object.keys(outputDefaults).filter(name => form.elements[name])
+        .map(name => [name, typeof outputDefaults[name] === "boolean"
+          ? form.elements[name].checked : number(form, name)])),
       max_parallel_tools: number(form, "max_parallel_tools"),
       max_parallel_subagents: number(form, "max_parallel_subagents"),
     },
@@ -261,6 +285,10 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
       ? replyLanguage : "custom";
     form.elements.reply_language_custom.value = form.elements.reply_language.value === "custom" ? replyLanguage : "";
     validateInstructions();
+    for (const [name, fallback] of Object.entries(outputDefaults)) {
+      const field = form.elements[name];
+      if (field) field[typeof fallback === "boolean" ? "checked" : "value"] = settings.agent[name] ?? fallback;
+    }
     form.elements.max_parallel_tools.value = settings.agent.max_parallel_tools;
     form.elements.max_turns.value = settings.agent.max_turns ?? 0;
     form.elements.max_task_model_calls.value = settings.agent.max_task_model_calls ?? 0;
@@ -302,6 +330,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
     syncPendingLink();
     restoreConfirm.hidden = true;
     validateInstructions();
+    validateOutputLimits(form);
     validateProxy();
     // A later confirmed read may prove an earlier save already succeeded.
     // Clear its stale warning only if no local field remains unsaved.
@@ -329,6 +358,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
     if (pages.usesPreferences(section)) lastEditedSection = section;
     if (previewActive) previewAppearance();
     const validInstructions = validateInstructions();
+    const validOutput = validateOutputLimits(form);
     const validProxy = validateProxy();
     const validPower = validatePower();
     const dirty = Boolean(snapshot) && fingerprint() !== baselineFingerprint;
@@ -338,6 +368,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
     feedbackText(!validInstructions
       ? !form.elements.reply_language_custom.validity.valid
         ? t("settings.replyLanguageInvalid") : t("settings.instructionsTooLong", {}, "自定义指令不能超过 8192 字节。")
+      : !validOutput ? t("settings.outputRange")
       : !validProxy
         ? t("settings.proxyInvalid", {}, "代理地址、端口或用户名需要检查。")
       : !validPower
@@ -349,7 +380,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
       : dirty
         ? t("settings.pending", {}, "有未保存的更改；有效输入会自动保存。")
         : t("settings.synced", {}, "配置与本地服务保持同步。"),
-    validInstructions && validProxy && validPower && !saveFailure ? "neutral" : "error");
+    validInstructions && validOutput && validProxy && validPower && !saveFailure ? "neutral" : "error");
     if (event) autosave.schedule();
   }
   form.addEventListener("input", markDirty);

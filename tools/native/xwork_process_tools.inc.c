@@ -11,7 +11,7 @@ typedef struct xwork_process_log_capture {
     xwork_process_log_capture_stream tStdout,tStderr;
 } xwork_process_log_capture;
 
-static char* xwork__process_destination(xwork_agent* Agent,xvalue* Args,const char* Key)
+char* xwork__process_destination(xwork_agent* Agent,xvalue* Args,const char* Key)
 {
     xvalue* V=xwork__json_get(Args,Key);if(!V)return NULL;
     xstrview Text={0};if(!xrtValueGetString(V,&Text)||!Text.Size||Text.Size>8192u||memchr(Text.Data,0,Text.Size)||
@@ -22,16 +22,39 @@ static char* xwork__process_destination(xwork_agent* Agent,xvalue* Args,const ch
     (void)Agent;return Result;
 }
 
+static size_t xwork__process_preview_budget(const xwork_agent* Agent)
+{
+    const xwork_process_limits* Policy=&Agent->ProcessLimits;
+    /* A model may narrow its preview, never the retained bytes. Allow room
+     * for the receipt, paths and JSON escaping before xwork's generic spill. */
+    size_t Budget=Policy->PreviewBytes;
+    if(!Budget) {
+        Budget=Agent->iMaxInlineToolBytes>4096u?(Agent->iMaxInlineToolBytes-4096u)/2u:256u;
+        if(Budget>XWORK_OUTPUT_INLINE)Budget=XWORK_OUTPUT_INLINE;
+    }
+    if(Agent->ProcessBatchWidth&&Policy->TurnBytes) {
+        size_t Share=Policy->TurnBytes/Agent->ProcessBatchWidth;
+        if(Budget>Share)Budget=Share?Share:1u;
+    }
+    return Budget;
+}
+
 static xwork_process_output* xwork__process_output_create(xwork_agent* Agent,xvalue* Args,
     bool Background,bool Merge,xwork_error* Error)
 {
     xwork_process_output_options Opt;xworkProcessOutputOptionsInit(&Opt);
     xroot Root=NULL;char* Dest[2]={0};bool Valid=true;
     Opt.FilesFromStart=Background;Opt.MergeStderr=Merge;
-    Opt.InlineBytes=Agent->iMaxInlineToolBytes;
-    if(Opt.InlineBytes<256u)Opt.InlineBytes=256u;if(Opt.InlineBytes>XWORK_OUTPUT_INLINE)Opt.InlineBytes=XWORK_OUTPUT_INLINE;
-    Opt.MaxBytes=xwork__json_u64(Args,"max_output_bytes",XWORK_OUTPUT_MAX,&Valid);
-    if(!Valid||!Opt.MaxBytes||Opt.MaxBytes>XWORK_OUTPUT_STORE_MAX)goto invalid;
+    const xwork_process_limits* Policy=&Agent->ProcessLimits;
+    if(Policy->CaptureBytes)Opt.MaxBytes=Policy->CaptureBytes;
+    if(Policy->StoreBytes)Opt.StoreBytes=Policy->StoreBytes;
+    if(Policy->MaxAgeSeconds)Opt.MaxAgeSeconds=Policy->MaxAgeSeconds;
+    Opt.FoldWarnings=!Policy->DisableFolding;
+    Opt.DisableAutoSave=Policy->DisableAutoSave||!Agent->bAllowArtifactWrites;
+    size_t Budget=xwork__process_preview_budget(Agent);
+    uint64_t Requested=xwork__json_u64(Args,"max_output_bytes",Budget,&Valid);
+    if(!Valid||!Requested||Requested>XWORK_OUTPUT_STORE_MAX)goto invalid;
+    Opt.InlineBytes=Requested<Budget?(size_t)Requested:Budget;
     for(size_t i=0;i<2u;i++) {
         const char* Key=i?"stderr_path":"stdout_path";if(!xwork__json_get(Args,Key))continue;
         char* Logical=xwork__process_destination(Agent,Args,Key);
@@ -94,7 +117,7 @@ static xwork_process_log_capture* xwork__process_log_capture_create(xprocess* Pr
     return C;
 }
 
-static bool xwork__process_output_read(xwork_process_output* O,bool Err,uint64_t Offset,size_t Max,
+bool xwork__process_output_read(xwork_process_output* O,bool Err,uint64_t Offset,size_t Max,
     unsigned char** Bytes,size_t* Size,uint64_t* Next,bool* Dropped)
 {
     *Bytes=NULL;*Size=0;*Next=Offset;*Dropped=false;if(!O||!xrtMutexLock(O->Lock))return false;
@@ -113,11 +136,14 @@ static bool xwork__process_output_read(xwork_process_output* O,bool Err,uint64_t
 done:if(!Ok){free(*Bytes);*Bytes=NULL;}xrtMutexUnlock(O->Lock);return Ok;
 }
 
-static xvalue* xwork__process_status_value(xwork_agent* Agent,xwork_process_entry* Entry)
+static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_entry* Entry,bool Preview)
 {
     if(!xrtMutexLock(Entry->pStateLock))return NULL;
     xwork__task_refresh_locked(Entry);bool Complete=Entry->eState>=XWORK_TASK_SUCCEEDED;
-    xvalue* V=Entry->Output?xworkProcessOutputSnapshot(Entry->Output,false):xrtValueObject();
+    xvalue* V=!Entry->Output?xrtValueObject():
+        Preview&&Complete&&Entry->eKind==XWORK_TASK_PROCESS?
+        xwork__output_snapshot(Entry->Output,true,!Entry->bSuccess,xwork__process_preview_budget(Agent)):
+        xworkProcessOutputSnapshot(Entry->Output,false);
     bool Ok=V&&xwork__output_uint(V,"task_id",Entry->uId)&&xwork__output_put(V,"state",xwork__task_state_name(Entry->eState))&&
         xwork__output_put(V,"kind",Entry->eKind==XWORK_TASK_PROCESS?"process":Entry->eKind==XWORK_TASK_AGENT?"agent":"scheduled")&&
         xwork__output_bool(V,"finished",Complete);
@@ -137,8 +163,14 @@ static xvalue* xwork__process_status_value(xwork_agent* Agent,xwork_process_entr
             if(Output)Ok=xrtValueObjectSetNew(V,XRT_STR_LITERAL("result"),Output);else Ok=false;
         } else Ok=xwork__output_put(V,"result",Entry->sResult);
     }
+    if(Ok&&Complete&&Entry->eKind==XWORK_TASK_AGENT&&Entry->uOwnerAgentId==Agent->uAgentId)Entry->bReportRead=true;
     xrtMutexUnlock(Entry->pStateLock);if(!Ok){xrtValueRelease(V);V=NULL;}return V;
 }
+
+static xvalue* xwork__process_status_value(xwork_agent* Agent,xwork_process_entry* Entry)
+{return xwork__process_status_snapshot(Agent,Entry,false);}
+
+static bool xwork__informational_exit(char** Argv,size_t Argc);
 
 static int32 xwork__process_monitor(void* User)
 {
@@ -158,7 +190,8 @@ static int32 xwork__process_monitor(void* User)
     xrtMutexLock(Entry->pStateLock);
     Entry->pProcessOwnerLease=NULL;Entry->bExitStatusValid=Exit.Kind!=XPROCESS_EXIT_NONE;
     Entry->iExitCode=Exit.Code;Entry->iExitSignal=Exit.Signal;Entry->iStopReason=Exit.Stop;
-    Entry->bDone=true;Entry->bSuccess=Exit.Kind==XPROCESS_EXIT_CODE&&!Exit.Code;
+    Entry->bDone=true;Entry->bSuccess=Exit.Kind==XPROCESS_EXIT_CODE&&
+        (!Exit.Code||(Exit.Code==1&&Entry->bInformationalExitOne));
     xwork_task_state State=Entry->bStopRequested?XWORK_TASK_CANCELLED:
         Exit.Kind==XPROCESS_EXIT_LOST||!Entry->bExitStatusValid?XWORK_TASK_LOST:
         Entry->bSuccess?XWORK_TASK_SUCCEEDED:XWORK_TASK_FAILED;
@@ -166,7 +199,7 @@ static int32 xwork__process_monitor(void* User)
     xrtMutexUnlock(Entry->pStateLock);xwork__task_entry_release(Entry);return 0;
 }
 
-static xwork_result xwork__tool_spawn(void* User,const xwork_tool_context* Context,
+xwork_result xwork__tool_spawn(void* User,const xwork_tool_context* Context,
     const char* Arguments,xwork_tool_output* Output,xwork_error* Error)
 {
     xwork_agent* Agent=User;xvalue* Args=xwork__json_parse_object(Arguments);
@@ -183,6 +216,7 @@ static xwork_result xwork__tool_spawn(void* User,const xwork_tool_context* Conte
     xrtClearError();if(!xrtDirExists(Cwd)){if(!xrtGetError())xrtSetErrorInfo(XERR_NOT_FOUND,"xwork.process",0,"working directory does not exist");Result=xwork__tool_process_fail(Output,"spawn/cwd",Argv[0],Cwd,xrtGetError());goto done;}
     if(!xwork__build_env(Args,&Env,&EnvCount,&EnvStorage,&EnvStorageCount))goto done;
     Entry=xwork__process_add(Agent,Context,XWORK_TASK_PROCESS);if(!Entry){Result=xwork__tool_fail(Output,"managed task limit reached");goto done;}
+    Entry->bInformationalExitOne=xwork__informational_exit(Argv,Argc);
     Entry->Output=xwork__process_output_create(Agent,Args,true,Merge,Error);if(!Entry->Output)goto fail;
     if(Agent->OnProcessAcquire) {
         if(!Agent->OnProcessAcquire(Agent->pProcessOwnerData,&Entry->pProcessOwnerLease)){Result=xwork__tool_process_fail(Output,"spawn/resources",Argv[0],Cwd,xrtGetError());goto done;}
@@ -219,11 +253,43 @@ static xwork_result xwork__tool_poll(void* User,const xwork_tool_context* Contex
     xwork_agent* Agent=User;xvalue* Args=xwork__json_parse_object(Arguments);bool Valid=false;
     uint64_t Id=Args?xwork__json_u64(Args,"task_id",0u,&Valid):0; (void)Context;
     if(!Valid||!Id){xrtValueRelease(Args);return xwork__tool_fail(Output,"positive task_id is required");}
+    bool Preview=xwork__json_bool(Args,"include_preview",false,&Valid);
+    if(!Valid){xrtValueRelease(Args);return xwork__tool_fail(Output,"include_preview must be boolean");}
     xwork_process_entry* Entry=xwork__process_find(Agent,Id,NULL);xrtValueRelease(Args);
     if(!Entry)return xwork__tool_fail(Output,"unknown task_id");
-    xvalue* V=xwork__process_status_value(Agent,Entry);char* Json=V?xrtJsonStringify(V,false,NULL):NULL;
+    xvalue* V=xwork__process_status_snapshot(Agent,Entry,Preview);char* Json=V?xrtJsonStringify(V,false,NULL):NULL;
     bool Ok=Json&&xworkToolOutputSet(Output,true,Json);if(Json)xrtFree(Json);xrtValueRelease(V);xwork__task_entry_release(Entry);
     if(!Ok)xwork__set_error(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot build task status");return Ok?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
+}
+
+/* Only recognize a documented informational 1 for direct invocations.
+ * Never infer a shell pipeline's status or override explicit exit codes. */
+static bool xwork__informational_exit(char** Argv,size_t Argc)
+{
+    const char* Name=Argv[0];
+    for(const char* P=Name;*P;P++)if(*P=='/'||*P=='\\')Name=P+1;
+    char Tool[16];size_t N=strlen(Name);
+    if(N>=sizeof(Tool))return false;
+    for(size_t I=0;I<=N;I++)Tool[I]=Name[I]>='A'&&Name[I]<='Z'?(char)(Name[I]+('a'-'A')):Name[I];
+    if(N>4&&!strcmp(Tool+N-4,".exe"))Tool[N-4]=0;
+    if(!strcmp(Tool,"grep")||!strcmp(Tool,"egrep")||!strcmp(Tool,"fgrep")||
+       !strcmp(Tool,"rg")||!strcmp(Tool,"diff"))return true;
+    if(strcmp(Tool,"git"))return false;
+    size_t I=1;
+    for(;I<Argc;I++) {
+        if(!strcmp(Argv[I],"-C")||!strcmp(Argv[I],"-c")){I++;continue;}
+        if(!strcmp(Argv[I],"--no-pager")||!strcmp(Argv[I],"--no-optional-locks"))continue;
+        break;
+    }
+    if(I>=Argc)return false;
+    if(!strcmp(Argv[I],"grep"))return true;
+    if(strcmp(Argv[I],"diff"))return false;
+    bool DiffStatus=false;
+    for(I++;I<Argc&&strcmp(Argv[I],"--");I++) {
+        if(!strcmp(Argv[I],"--check"))return false;
+        if(!strcmp(Argv[I],"--exit-code")||!strcmp(Argv[I],"--quiet")||!strcmp(Argv[I],"--no-index"))DiffStatus=true;
+    }
+    return DiffStatus;
 }
 
 static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Context,
@@ -273,15 +339,16 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
     }
     Expected=Process.Wait==XWAIT_OK&&Process.Status.Kind==XPROCESS_EXIT_CODE;
     if(Expected&&Codes) {Expected=false;for(size_t i=0;i<xrtValueCount(Codes);i++){int64_t Code=0;xrtValueGetInt(xrtValueArrayGet(Codes,i),&Code);if(Code==Process.Status.Code)Expected=true;}}
-    else if(Expected)Expected=Process.Status.Code==0;
-    xvalue* V=xworkProcessOutputSnapshot(Capture,true);char* Json=NULL;
+    else if(Expected)Expected=Process.Status.Code==0||
+        (Process.Status.Code==1&&xwork__informational_exit(Argv,Argc));
+    xvalue* V=xworkProcessOutputPreview(Capture,!Expected);char* Json=NULL;
     bool Built=V&&xrtValueObjectSetNew(V,XRT_STR_LITERAL("exit_code"),xrtValueInt(Process.Status.Code))&&
         xrtValueObjectSetNew(V,XRT_STR_LITERAL("signal"),xrtValueInt(Process.Status.Signal))&&
         xwork__output_uint(V,"duration_ms",Process.Duration)&&xwork__output_bool(V,"exit_expected",Expected)&&
         xwork__output_put(V,"state",Process.Wait==XWAIT_CANCELLED?"cancelled":Process.Wait==XWAIT_TIMEOUT?"timed_out":Expected?"succeeded":"failed");
     if(Built)Json=xrtJsonStringify(V,false,NULL);
-    bool Complete=false;if(V)xrtValueGetBool(xrtValueObjectGet(V,XRT_STR_LITERAL("output_complete")),&Complete);
-    if(Json&&xworkToolOutputSet(Output,Expected&&Complete,Json))Result=XWORK_RESULT_OK;
+    /* A log quota or IO warning must not replay effects or trip loop_guard. */
+    if(Json&&xworkToolOutputSet(Output,Expected,Json))Result=XWORK_RESULT_OK;
     if(Json)xrtFree(Json);xrtValueRelease(V);
     /* Preserve partial output in the tool receipt even on scope cancellation. */
     if(Process.Wait==XWAIT_CANCELLED){xwork__set_error(Error,XWORK_ERROR_CANCELLED,"agent operation cancelled during execution");Result=XWORK_RESULT_CANCELLED;}

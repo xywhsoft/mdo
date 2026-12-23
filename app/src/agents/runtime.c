@@ -457,8 +457,12 @@ static bool MdoAgentsSessionConfig(const xllm_model_profile* Profile,
     /* The library's 64 KiB prune threshold would exceed the largest
      * inline result. Keep the ledger intact and trim only the rendered view. */
     Config->uToolPruneBytes = 4096u;
-    Config->uToolResultCapBytes = 16u * 1024u;
-    Config->uToolResultTotalCapBytes = 64u * 1024u;
+    /* The cap checks the serialized receipt, including escaped text, native
+     * paths and the tool status. A smaller preview must not reject old rows. */
+    Config->uToolResultCapBytes = MDO_PROCESS_RECEIPT_BYTES;
+    MdoConfigAgentSettings OutputSettings={0};OutputSettings.Size=sizeof(OutputSettings);
+    Config->uToolResultTotalCapBytes = MdoConfigGetAgentSettings(&OutputSettings)
+        ? OutputSettings.ProcessOutput.TurnKiB*1024u : 128u*1024u;
     /* A narrower Agent window needs reserves derived from that same window;
      * retaining the provider recommendation can make recovery impossible. */
     bool LimitsChanged = Config->uContextWindowTokens != Profile->uContextWindowTokens ||
@@ -1956,8 +1960,16 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
                     "cannot read the saved Agent session");
             goto fail;
         }
-        if ( !xllmSessionApplyProfile(Owner->LlmSession, &SessionConfig,
-                &Profile, &ModelError) ) {
+        /* Journal replay uses the snapshot's admission cap before profiles
+         * are applied. Persist an increased finite cap once, retaining the
+         * journal, before any larger tool result can be appended. */
+        xllm_session_config Previous = {0};
+        if ( !xllmSessionGetConfig(Owner->LlmSession, &Previous) ||
+             !xllmSessionApplyProfile(Owner->LlmSession, &SessionConfig,
+                &Profile, &ModelError) ||
+             (Previous.uToolResultCapBytes &&
+              Previous.uToolResultCapBytes < SessionConfig.uToolResultCapBytes &&
+              !xllmSessionSave(Owner->LlmSession, Options->SessionPath, &ModelError)) ) {
             xllmSessionDestroy(Owner->LlmSession);
             Owner->LlmSession = NULL;
         }
@@ -2118,8 +2130,19 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     Owner->ReadBatchWidth = Settings.MaxParallelTools > 4u ? 4u : Settings.MaxParallelTools;
     DefinitionConfig.uMaxSubagentDepth = AgentInfo.MaxDepth;
     DefinitionConfig.uMaxConcurrentSubagents = Settings.MaxParallelSubagents;
-    /* xllm-session admits at most 2000 bytes per tool result by default.
-     * Leave room for xwork's status prefix and artifact locator. */
+    /* For small models reserve at most one byte per four context tokens for a
+     * single command and one byte per token for the batch. Storage is independent. */
+    xwork_process_limits* Limits=&DefinitionConfig.ProcessLimits;
+    Limits->PreviewBytes=Settings.ProcessOutput.PreviewKiB*1024u;
+    Limits->TurnBytes=Settings.ProcessOutput.TurnKiB*1024u;
+    size_t Window=SessionConfig.uContextWindowTokens;
+    if(Window&&Limits->TurnBytes>Window)Limits->TurnBytes=Window;
+    if(Window>=4u&&Limits->PreviewBytes>Window/4u)Limits->PreviewBytes=Window/4u;
+    Limits->CaptureBytes=(uint64)Settings.ProcessOutput.CaptureMiB*1048576u;
+    Limits->StoreBytes=(uint64)Settings.ProcessOutput.StoreMiB*1048576u;
+    Limits->MaxAgeSeconds=(uint64)Settings.ProcessOutput.RetentionDays*86400u;
+    Limits->DisableAutoSave=!Settings.ProcessOutput.AutoSave;
+    Limits->DisableFolding=!Settings.ProcessOutput.FoldWarnings;
     DefinitionConfig.iMaxInlineToolBytes = MDO_INLINE_TOOL_BYTES;
     DefinitionConfig.bRegisterBuiltinTools = true;
     DefinitionConfig.bAutoSaveSession =

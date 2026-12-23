@@ -24,7 +24,7 @@ static bool MdoEventsStreamDelta(const xwork_event* Event)
 
 static size_t MdoEventsStreamPrefix(const MdoEventStream* Stream, size_t Offset)
 {
-    size_t N=0u, Cost=0u, Budget=MDO_SESSION_EVENT_RECORD_LIMIT-Stream->BaseBytes-512u;
+    size_t N=0u, Cost=0u, Budget=MDO_SESSION_EVENT_NORMAL_BYTES-Stream->BaseBytes-512u;
     while (Offset+N<Stream->Size && N<MDO_SESSION_EVENT_TEXT_LIMIT) {
         unsigned char C=(unsigned char)Stream->Text[Offset+N];
         size_t Add=C<32u?6u:(C=='"'||C=='\\')?2u:1u;
@@ -56,7 +56,7 @@ static bool MdoEventsStreamCommit(MdoSessionEventBridge* Bridge, MdoEventStream*
         size_t Count=MdoEventsStreamPrefix(Stream,Stream->Written), Size=0u;
         if (!Count || !Bridge->NextEventId || Bridge->NextEventId==UINT64_MAX) return false;
         char* Json=MdoEventsStreamJson(Bridge,Stream,Stream->Written,Count,false,&Size);
-        bool Ok=Json && Size<=MDO_SESSION_EVENT_RECORD_LIMIT && MdoEventsAppendOwned(Bridge,Json,Size);
+        bool Ok=Json && Size<=MDO_SESSION_EVENT_NORMAL_BYTES && MdoEventsAppendOwned(Bridge,Json,Size);
         if (Ok) {
             MdoSessionsInternalEventIssued(Bridge->ProjectId,Bridge->SessionId,Bridge->NextEventId,true);
             MdoSessionsInternalPublish(Bridge->ProjectId,Bridge->SessionId,xrtStrViewN(Json,Size),false);
@@ -131,7 +131,7 @@ static bool MdoEventsStreamAppend(MdoSessionEventBridge* Bridge, const xwork_eve
         char* Json=MdoEventsRecord(Bridge,Bridge->NextEventId,&Base,Main?Bridge->ModelId:"",
             Main?Event->tSessionStats.uContextWindowTokens:0u,&Bridge->Source,&Bytes);
         Stream->Record=Json?xrtJsonParse(xrtStrViewN(Json,Bytes)):NULL; xrtFree(Json);
-        if (!Stream->Record || Bytes+512u>=MDO_SESSION_EVENT_RECORD_LIMIT) return false;
+        if (!Stream->Record || Bytes+512u>=MDO_SESSION_EVENT_NORMAL_BYTES) return false;
         Stream->BaseBytes=Bytes; Stream->Agent=Event->uAgentId; Stream->Run=Event->uRunId;
         Stream->Turn=Event->uAgentTurn; Stream->Depth=Event->uAgentDepth; Stream->Kind=Event->eKind;
         Stream->Source=Bridge->Source; Stream->First=Bridge->NextEventId;
@@ -151,7 +151,7 @@ static bool MdoEventsStreamAppend(MdoSessionEventBridge* Bridge, const xwork_eve
         if (!Bridge->NextEventId || Bridge->NextEventId==UINT64_MAX) return false;
         size_t Bytes=0u, Prefix=MdoEventsStreamPrefix(Stream,0u);
         char* Json=MdoEventsStreamJson(Bridge,Stream,0u,Prefix,true,&Bytes);
-        if (!Json || Bytes>MDO_SESSION_EVENT_RECORD_LIMIT) { xrtFree(Json); return false; }
+        if (!Json || Bytes>MDO_SESSION_EVENT_NORMAL_BYTES) { xrtFree(Json); return false; }
         MdoSessionsInternalEventIssued(Bridge->ProjectId,Bridge->SessionId,Bridge->NextEventId,false);
         MdoSessionsInternalPublish(Bridge->ProjectId,Bridge->SessionId,xrtStrViewN(Json,Bytes),false);
         Stream->LastPreview=Bridge->NextEventId++; Stream->LastPublish=Now;

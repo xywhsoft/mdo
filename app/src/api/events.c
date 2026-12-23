@@ -427,8 +427,10 @@ static bool MdoApiConversationHash(xstrview Bytes, char Hex[65])
 bool MdoApiSessionEventValue(const MdoSessionEventInfo* Event,
     const char* ProjectId, const char* SessionId, bool FullText, xvalue** pValue)
 {
-    return MdoApiSessionEventValueLimit(Event, ProjectId, SessionId,
-        FullText ? MDO_API_EVENT_SINGLE_TEXT_BYTES : MDO_API_EVENT_TEXT_BYTES, pValue);
+    size_t Limit = FullText ? MDO_API_EVENT_SINGLE_TEXT_BYTES : MDO_API_EVENT_TEXT_BYTES;
+    if (FullText && Event && MdoSessionIsProcessReceipt(Event->Kind, Event->ToolName))
+        Limit = MDO_PROCESS_RECEIPT_BYTES;
+    return MdoApiSessionEventValueLimit(Event, ProjectId, SessionId, Limit, pValue);
 }
 
 static xvalue* MdoApiConversationNotices(const MdoConversationPageInfo* Page)

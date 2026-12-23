@@ -32,6 +32,11 @@ typedef struct MdoConfigPreview {
 
 #define MDO_MODEL_REQUEST_TIMEOUT_DEFAULT_SECONDS 600u
 
+typedef struct MdoConfigProcessOutput {
+    uint32 PreviewKiB, TurnKiB, CaptureMiB, StoreMiB, RetentionDays;
+    bool AutoSave, FoldWarnings;
+} MdoConfigProcessOutput;
+
 typedef struct MdoConfigAgentSettings {
     uint32 Size;
     uint64 Revision;
@@ -46,6 +51,7 @@ typedef struct MdoConfigAgentSettings {
     uint32 ModelRequestTimeoutSeconds;
     uint32 MaxTaskModelCalls;    /* Shared by the root and descendants. 0 is unlimited. */
     uint32 MaxTaskTokens;        /* 0 disables the shared token ceiling. */
+    MdoConfigProcessOutput ProcessOutput;
 } MdoConfigAgentSettings;
 
 typedef struct MdoConfigPowerSettings {

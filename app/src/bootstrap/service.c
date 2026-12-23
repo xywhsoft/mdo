@@ -30,7 +30,13 @@ static void MdoServiceOutputMaintenance(void* User)
     MdoHomeSnapshot Home={0};Home.Size=sizeof(Home);
     if(MdoHomeGetSnapshot(&Home)&&!Home.RestartRequired) {
         xroot Root=MdoHomeOpenExistingStorageDirectory("artifacts");
-        if(Root){(void)xworkProcessOutputCollect(Root,1024u*1024u*1024u,7u*24u*60u*60u);xrtRootClose(Root);}
+        if(Root){
+            MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);
+            if(MdoConfigGetAgentSettings(&Settings))
+                (void)xworkProcessOutputCollect(Root,(uint64)Settings.ProcessOutput.StoreMiB*1048576u,
+                    (uint64)Settings.ProcessOutput.RetentionDays*86400u);
+            xrtRootClose(Root);
+        }
         xrtClearError();
     }
     g_MdoOutputMaintenanceTimer=xsTimerAfter(User,30u*60u*1000u,MdoServiceOutputMaintenance,User);

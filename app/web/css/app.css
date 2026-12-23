@@ -807,6 +807,8 @@ select:focus-visible,
 .timeline-fold-summary .timeline-time { white-space: nowrap; }
 .timeline-fold-body { display: grid; gap: 9px; padding: 0 11px 11px; border-top: 1px solid var(--border); }
 .timeline-fold-section { min-width: 0; }
+.timeline-process-path { display: block; overflow-wrap: anywhere; user-select: text; font-size: 12px; }
+.timeline-process-warning { color: var(--warning, #c48228); margin: 6px 0; }
 .timeline-fold-section-heading { display: flex; align-items: center; justify-content: space-between; min-height: 30px; color: var(--muted); font-size: 10px; }
 .timeline-fold-section-heading button { border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 .timeline-fold-section-heading button:hover { color: var(--ink); }

@@ -1,8 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatToolArguments, toolCallSummary, toolInputPreview,
-  resolveToolSectionText } from "../app/web/js/features/chat/tool-content.js";
+  processReceipt, resolveToolSectionText } from "../app/web/js/features/chat/tool-content.js";
 import { eventsToTimeline } from "../app/web/js/features/chat/timeline.js";
+
+test("process previews retain the continuation path across event paging", async () => {
+  const stream = { preview_bytes: 0, saved_bytes: 0, path: "" };
+  const receipt = { state: "succeeded", exit_code: 0, output_error: "", stderr: stream,
+    stdout: { ...stream, text: "<script>" + "x".repeat(65528), preview_bytes: 65536,
+      saved_bytes: 100000, path: "@results/process/id/stdout.log", next_offset: 65536 } };
+  const full = JSON.stringify(receipt);
+  for (const role of ["exec", "status", "read"]) {
+    const item = { role, outputText: full.slice(0, 4096), outputTruncated: true, outputEventId: 4 };
+    const result = await resolveToolSectionText(item, "output", {projectId:"p",sessionId:"s"}, async () => full);
+    assert.equal(result.complete, role !== "read");
+    assert.deepEqual(processReceipt(role, result.text), role === "read" ? null : receipt);
+    assert.equal(processReceipt(role, item.outputText), null);
+  }
+  assert.equal(processReceipt("exec", '{"state":"failed"}'), null);
+  assert.equal(processReceipt("other", full), null);
+});
 
 test("file/search/process/task summaries preserve the old tool-specific reading mode", () => {
   assert.equal(toolCallSummary("read", '{"path":"notes/QA notes.txt"}'), "notes/QA notes.txt");

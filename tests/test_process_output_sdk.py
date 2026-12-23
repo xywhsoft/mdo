@@ -38,6 +38,9 @@ def main():
                 with urllib.request.urlopen(url+'/api/v1/bootstrap',timeout=10) as response:
                     headers['X-Mdo-Write-Token']=response.headers.get('X-Mdo-Write-Token','')
                 headers['Content-Type']='application/json'
+                if method=='PATCH' and not path.endswith('/preview'):
+                    with urllib.request.urlopen(url+'/api/v1/settings',timeout=10) as current:
+                        headers['If-Match']=current.headers['ETag']
             req=urllib.request.Request(url+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method=method)
             try:
                 with urllib.request.urlopen(req,timeout=15) as response:status=response.status;value=json.load(response)
@@ -79,7 +82,14 @@ def main():
             for fields in ({'max_output_bytes':0},{'merge_stderr':True,'stderr_path':'bad.log'},{'args':['\0']}):
                 call('process.run',{'program':sys.executable,**fields},400)
             limited=run('import sys;sys.stdout.buffer.write(b"x"*200000)',max_output_bytes=1024)
-            check(not limited['output_complete'] and limited['truncated'] and limited['output_error']=='output_limit' and limited['stdout']['bytes']==200000 and limited['stdout']['saved_bytes']==1024,limited)
+            check(limited['output_complete'] and not limited['truncated'] and limited['state']=='succeeded' and
+                  limited['stdout']['text']=='x'*1024 and limited['stdout']['next_offset']==1024 and
+                  limited['stdout']['omitted_bytes']==198976 and limited['stdout']['saved_bytes']==200000 and
+                  Path(limited['stdout']['native_path']).read_bytes()==b'x'*200000,limited)
+            capped=run('import sys;sys.stdout.buffer.write(b"x"*200000)',max_capture_bytes=1024)
+            check(capped['state']=='succeeded' and capped['exit_code']==0 and capped['truncated'] and
+                  capped['output_error']=='output_limit' and capped['stdout']['saved_bytes']==1024 and
+                  capped['stdout']['lost_bytes']==198976,capped)
             merged=run('import sys;print("out",flush=True);print("err",file=sys.stderr,flush=True)',merge_stderr=True)
             check(merged['stderr_merged'] and 'out' in merged['stdout']['text'] and 'err' in merged['stdout']['text'],merged)
             timed=call('process.run',{'program':sys.executable,'args':['-u','-c','import time;print("before-timeout",flush=True);time.sleep(5)'],'timeout_ms':300},504)
@@ -93,6 +103,22 @@ def main():
             # executable while the UI and new model catalog use compact names.
             catalog=request('GET','/api/v1/modules')['data']
             check('ask_user' not in json.dumps(catalog),'old tool IDs still advertised')
+            settings=request('GET','/api/v1/settings')['data']['agent']
+            check(settings['process_preview_kib']==32 and settings['process_auto_save'] and
+                  settings['process_fold_warnings'] and settings['process_capture_mib']==64,settings)
+            def policy(**fields):
+                return {'schema_version':1,'patch':{'agent':fields}}
+            request('PATCH','/api/v1/settings/settings/preview',policy(process_turn_kib=1),422)
+            request('PATCH','/api/v1/settings/settings/preview',policy(process_store_mib=1),422)
+            request('PATCH','/api/v1/settings/settings',policy(process_preview_kib=1,process_capture_mib=1))
+            stored=run('import sys;sys.stdout.buffer.write(b"a"*1100000)',max_output_bytes=99999)
+            check(stored['output_error']=='output_limit' and stored['state']=='succeeded' and
+                  stored['stdout']['saved_bytes']==1048576 and stored['stdout']['preview_bytes']==1024 and
+                  Path(stored['stdout']['native_path']).stat().st_size==1048576,stored)
+            request('PATCH','/api/v1/settings/settings',policy(process_auto_save=False))
+            unsaved=run('print("q"*8000)')
+            check(unsaved['state']=='succeeded' and not unsaved['output_complete'] and
+                  unsaved['output_error']=='auto_save_disabled' and not unsaved['stdout']['path'],unsaved)
             if args.ownership:
                 subprocess.run([sys.executable,str(ROOT/'tests/test_agent_process_ownership_native.py'),
                     '--url',url,'--home',str(home),'--project','default'],check=True,timeout=45)

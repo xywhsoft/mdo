@@ -194,6 +194,13 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
             xrtValueObjectSet(AgentValue, XRT_STR_LITERAL("recovery_retries"),
                 EffectiveRecoveryRetries) :
             MdoApiValueSetUInt(AgentValue, "recovery_retries", 10u)) &&
+        MdoApiValueSetUInt(AgentValue, "process_preview_kib", Service.Agent.ProcessOutput.PreviewKiB) &&
+        MdoApiValueSetUInt(AgentValue, "process_turn_kib", Service.Agent.ProcessOutput.TurnKiB) &&
+        MdoApiValueSetUInt(AgentValue, "process_capture_mib", Service.Agent.ProcessOutput.CaptureMiB) &&
+        MdoApiValueSetUInt(AgentValue, "process_store_mib", Service.Agent.ProcessOutput.StoreMiB) &&
+        MdoApiValueSetUInt(AgentValue, "process_retention_days", Service.Agent.ProcessOutput.RetentionDays) &&
+        MdoApiValueSetBool(AgentValue, "process_auto_save", Service.Agent.ProcessOutput.AutoSave) &&
+        MdoApiValueSetBool(AgentValue, "process_fold_warnings", Service.Agent.ProcessOutput.FoldWarnings) &&
         MdoApiValueSetUInt(AgentValue, "max_parallel_tools",
             Service.Agent.MaxParallelTools) &&
         MdoApiValueSetUInt(AgentValue, "max_parallel_subagents",

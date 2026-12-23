@@ -10,7 +10,15 @@
 #include "../../include/mdo/models.h"
 
 #define MDO_SESSION_EVENT_SCHEMA 14u
-#define MDO_SESSION_EVENT_RECORD_LIMIT (96u * 1024u)
+#define MDO_SESSION_EVENT_RECORD_LIMIT MDO_SESSION_EVENT_MAX_BYTES
+#define MDO_SESSION_EVENT_NORMAL_BYTES (96u * 1024u)
+
+bool MdoSessionIsProcessReceipt(xwork_event_kind Kind, const char* ToolName)
+{
+    return Kind == XWORK_EVENT_TOOL_DONE && ToolName &&
+        (!strcmp(ToolName, "exec") || !strcmp(ToolName, "status"));
+}
+
 #define MDO_SESSION_EVENT_TEXT_LIMIT (64u * 1024u)
 #define MDO_SESSION_EVENT_METADATA_LIMIT 4096u
 #define MDO_SESSION_EVENT_REPLAY_DEFAULT 100u
@@ -246,10 +254,11 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
         Event->uRunId == Bridge->PendingRunId ?
             Bridge->PendingQueueItemId : "";
     bool Truncated = Event->bTextTruncated;
+    bool Receipt = MdoSessionIsProcessReceipt(Event->eKind, Event->sToolName);
     char* Json = NULL;
     if ( Object == NULL ||
          !MdoEventsBoundedView(Event->sText, Event->iTextLength,
-            MDO_SESSION_EVENT_TEXT_LIMIT, &Text, &Truncated) ||
+            Receipt ? MDO_PROCESS_RECEIPT_BYTES : MDO_SESSION_EVENT_TEXT_LIMIT, &Text, &Truncated) ||
          !MdoEventsBoundedView(Event->sToolName, SIZE_MAX,
             MDO_SESSION_EVENT_METADATA_LIMIT, &ToolName, &Truncated) ||
          !MdoEventsBoundedView(Event->sToolCallId, SIZE_MAX,
@@ -430,7 +439,7 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
             goto done;
     }
     Json = xrtJsonStringify(Object, false, Size);
-    if ( Json != NULL && *Size > MDO_SESSION_EVENT_RECORD_LIMIT ) {
+    if ( Json != NULL && *Size > (Receipt ? MDO_SESSION_EVENT_RECORD_LIMIT : MDO_SESSION_EVENT_NORMAL_BYTES) ) {
         xrtFree(Json);
         Json = NULL;
     }
@@ -848,7 +857,9 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         }
         memcpy(Result->Info.QueueItemId, QueueItemId.Data, 32u);
     }
-    Result->Text = MdoEventsCopy(Text, MDO_SESSION_EVENT_TEXT_LIMIT);
+    bool Receipt = MdoSessionIsProcessReceipt((xwork_event_kind)Kind, ToolName.Data);
+    if (!Receipt && Json.Size > MDO_SESSION_EVENT_NORMAL_BYTES) goto done;
+    Result->Text = MdoEventsCopy(Text, Receipt ? MDO_PROCESS_RECEIPT_BYTES : MDO_SESSION_EVENT_TEXT_LIMIT);
     Result->ToolName = MdoEventsCopy(ToolName, MDO_SESSION_EVENT_METADATA_LIMIT);
     Result->ToolCallId = MdoEventsCopy(ToolCallId,
         MDO_SESSION_EVENT_METADATA_LIMIT);

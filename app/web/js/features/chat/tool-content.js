@@ -133,13 +133,56 @@ export async function resolveToolSectionText(item, part, owner, read = readCompl
     const full = artifact ? await readArtifact(owner, id, recovery)
       : await read(owner.projectId, owner.sessionId, id,
         part === "input" ? "tool_start" : "tool_done", { recovery });
-    if (typeof full === "string" && full.length <= 65536 && (artifact || full.startsWith(text)))
+    const limit = part === "output" && ["exec", "status"].includes(item.role) ? 144 * 1024 : 65536;
+    if (typeof full === "string" && full.length <= limit && (artifact || full.startsWith(text)))
       return { text: full, complete: true };
   } catch (error) {
     if (error?.name === "AbortError") throw error;
     // Visible text remains useful when the original is unavailable.
   } finally { recovery.dispose(); }
   return { text, complete: false };
+}
+
+// Only interpret structured receipts. Paths and command output are untrusted
+// text, never HTML, shell commands or browser file links.
+export function processReceipt(role, text) {
+  if (!["exec", "spawn", "status"].includes(role)) return null;
+  const result = argumentsObject(text);
+  if (!result || typeof result.output_error !== "string" || typeof result.state !== "string") return null;
+  if (result.kind && result.kind !== "process") return null;
+  for (const name of ["stdout", "stderr"]) {
+    const stream = result[name];
+    if (!Number.isSafeInteger(stream?.preview_bytes) || !Number.isSafeInteger(stream.saved_bytes) ||
+        typeof stream.path !== "string" || typeof (stream.text ?? "") !== "string") return null;
+  }
+  return result;
+}
+
+function paintProcess(content, result, value) {
+  if (Number.isSafeInteger(result.task_id)) content.append(element("p", { className: "timeline-tool-caption",
+    text: uiMessage("toolContent.processTask", { id: result.task_id, state: result.state }) }));
+  if (Number.isInteger(result.exit_code)) content.append(element("p", { className: "timeline-tool-caption",
+    text: uiMessage("toolContent.exitCode", { code: result.exit_code }) }));
+  if (result.output_error) content.append(element("p", { className: "timeline-process-warning",
+    text: uiMessage("toolContent.outputWarning", { reason: result.output_error }) }));
+  for (const name of result.state === "failed" ? ["stderr", "stdout"] : ["stdout", "stderr"]) {
+    const stream = result[name];
+    if (!stream.bytes && !stream.path) continue;
+    content.append(element("p", { className: "timeline-tool-caption", text: name }));
+    if (stream.text) content.append(element("pre", { text: stream.text }));
+    if (stream.folded_warnings) content.append(element("p", { className: "timeline-tool-caption",
+      text: uiMessage("toolContent.foldedWarnings", { count: stream.folded_warnings }) }));
+    if (stream.omitted_bytes && stream.path) content.append(element("p", { className: "timeline-tool-caption",
+      text: uiMessage("toolContent.outputPath", { bytes: stream.omitted_bytes }) }));
+    if (stream.path) content.append(element("code", { className: "timeline-process-path", text: stream.path }));
+    if (stream.native_path && typeof stream.native_path === "string" && stream.native_path !== stream.path)
+      content.append(element("code", { className: "timeline-process-path", text: stream.native_path }));
+    if (stream.lost_bytes) content.append(element("p", { className: "timeline-process-warning",
+      text: uiMessage("toolContent.outputLost", { bytes: stream.lost_bytes }) }));
+  }
+  content.append(element("details", { className: "timeline-tool-raw" }, [
+    element("summary", { text: uiMessage("toolContent.rawReceipt") }), element("pre", { text: value }),
+  ]));
 }
 
 export function toolSectionNode(label, item, part, owner, actionRef, cache, onComplete) {
@@ -158,8 +201,9 @@ export function toolSectionNode(label, item, part, owner, actionRef, cache, onCo
     type: "button", "aria-label": uiMessage("timeline.copySection", { label }, `复制${label}`),
     "data-timeline-action": actionRef,
   } });
+  const isProcess = part === "output" && ["exec", "spawn", "status"].includes(item.role);
   const more = element("button", { className: "timeline-tool-more",
-    text: uiMessage("toolContent.loadFull", {}, "读取完整内容"), attrs: {
+    text: isProcess ? uiMessage("toolContent.loadReceipt") : uiMessage("toolContent.loadFull", {}, "读取完整内容"), attrs: {
       type: "button", "data-timeline-action": `${actionRef}/full`,
     } });
   const buttons = element("span", {}, [copy]);
@@ -193,7 +237,12 @@ export function toolSectionNode(label, item, part, owner, actionRef, cache, onCo
     const rawOpen = content.querySelector("details")?.open ?? false;
     const preview = part === "input" ? toolInputPreview(item.role, value, !complete) : null;
     content.replaceChildren();
-    if (preview) {
+    const receipt = isProcess && complete ? processReceipt(item.role, value) : null;
+    if (receipt) {
+      paintProcess(content, receipt, value);
+      const raw = content.querySelector("details");
+      if (raw) raw.open = rawOpen;
+    } else if (preview) {
       content.append(element("p", { className: "timeline-tool-caption", text: preview.kind === "edit"
         ? uiMessage("toolContent.requestedEdits", {}, "请求的修改片段") : uiMessage("toolContent.writeContent", {}, "写入内容") }));
       if (preview.kind === "write") content.append(element("pre", { text: preview.text }));
@@ -238,13 +287,18 @@ export function toolSectionNode(label, item, part, owner, actionRef, cache, onCo
     }).finally(() => { pending = null; more.removeAttribute("aria-disabled"); });
     return pending;
   }
-  more.addEventListener("click", async () => {
+  async function loadVisible() {
     try { await load(); }
     catch (error) {
       if (error?.name !== "AbortError") writeUiText(note, uiMessage("toolContent.fullUnavailable", {},
         "完整内容暂不可用；可复制可见部分，较大结果请查看产物。"));
     }
-  });
+  }
+  more.addEventListener("click", loadVisible);
+  // Only expanded calls construct this section. Load the bounded receipt,
+  // never the raw logs or other collapsed calls.
+  if (isProcess && !complete && !item.artifactId && initial.startsWith("{"))
+    queueMicrotask(() => { if (section.isConnected) void loadVisible(); });
   copy.addEventListener("click", async () => {
     if (copying) return;
     copying = true;

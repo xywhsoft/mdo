@@ -217,6 +217,17 @@ def probe(host: Path | None, packed: Path | None = None):
             _, changed = request(port, "GET", path + "/turns?limit=4")
             assert changed["data"]["epoch"] != indexed["data"]["epoch"]
             assert any(item["question"] == "Changed  69" for item in changed["data"]["items"])
+            # A process receipt is escaped again in the UI journal. Ordinary
+            # paging stays small, but expanding the tool must retain its path.
+            receipt = json.dumps({"stdout": {"text": "\n" * 60000,
+                "path": "@results/process/fixture/stdout.log", "next_offset": 60000}})
+            journal.write_text(json.dumps({**delta, "kind": 6, "event_id": 1, "tool_name": "exec",
+                "tool_call_id": "fixture", "text": receipt, "text_truncated": False}) + "\n", encoding="utf-8")
+            for suffix in ("", "&full_text=1"):
+                _, doc = request(port, "GET", path + "/events?after=0&limit=1" + suffix)
+                event = doc["data"]["items"][0]
+                assert event["text_truncated"] == (not suffix)
+                assert event["text"] == (receipt if suffix else receipt[:4096])
             # A legacy reasoning-only suffix can fill the display scan budget.
             # Its actual user prompt must still be present on the first page.
             with journal.open("wb") as file:

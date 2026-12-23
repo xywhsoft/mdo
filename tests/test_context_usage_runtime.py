@@ -64,9 +64,11 @@ void ServiceInit(XS_HostInfo* host) {
     CHECK(xllmSessionGetStats(loaded,&stats));
     CHECK(stats.bFillExactValid && stats.ePressure==XLLM_SESSION_PRESSURE_OVERFLOW);
     recovered=xllmSessionRecover("before.json","journal.jsonl",&config,&error);CHECK(recovered);
+    config.uToolResultCapBytes=144u*1024u;config.uToolResultTotalCapBytes=128u*1024u;
     CHECK(xllmSessionApplyProfile(recovered,&config,&profile,&error));
     CHECK(xllmSessionGetStats(recovered,&stats));
     CHECK(stats.bFillExactValid && stats.uIncrementMax==30012 && stats.ePressure==XLLM_SESSION_PRESSURE_OVERFLOW);
+    config.uToolResultCapBytes=16384;config.uToolResultTotalCapBytes=65536;
     snapshot=xrtFileReadAll("before.json",&snapshot_size);journal=xrtFileReadAll("journal.jsonl",&journal_size);
     CHECK(snapshot && journal);
     restored=xllmSessionRestore(snapshot,snapshot_size,journal,journal_size,NULL,&error);CHECK(restored);
@@ -74,6 +76,19 @@ void ServiceInit(XS_HostInfo* host) {
     CHECK(stats.bFillExactValid && stats.ePressure==XLLM_SESSION_PRESSURE_OVERFLOW);
     fork=xllmSessionForkAt(restored,xllmSessionLastSequence(restored),&error);CHECK(fork);
     CHECK(xllmSessionGetStats(fork,&stats));CHECK(stats.bFillExactValid && stats.uIncrementMax==30012);
+    /* A large receipt may be journaled before the next normal checkpoint. */
+    CHECK(xllmSessionSave(recovered,"before.json",&error));
+    { xllm_tool_call large={0};large.sId="exec-many";large.sName="exec";large.sArgumentsJson="{}";
+      xllm_response invoke={0};invoke.sContent="";invoke.pToolCalls=&large;invoke.iToolCallCount=1;
+      CHECK(xllmSessionAddAssistantResponse(recovered,turn,&invoke));
+      char previous=text[32768];text[32768]=0;
+      CHECK(xllmSessionAddToolResult(recovered,turn,large.sId,text));text[32768]=previous; }
+    xrtFree(snapshot);xrtFree(journal);
+    snapshot=xrtFileReadAll("before.json",&snapshot_size);journal=xrtFileReadAll("journal.jsonl",&journal_size);
+    CHECK(snapshot&&journal);
+    xllmSessionDestroy(restored);
+    restored=xllmSessionRestore(snapshot,snapshot_size,journal,journal_size,NULL,&error);CHECK(restored);
+    CHECK(xllmSessionLastSequence(restored)==xllmSessionLastSequence(recovered));
     profile.sId="other-tokenizer";config.uContextWindowTokens=40000;config.uMaxInputTokens=40000;
     CHECK(xllmSessionApplyProfile(loaded,&config,&profile,&error));
     CHECK(xllmSessionGetStats(loaded,&stats));

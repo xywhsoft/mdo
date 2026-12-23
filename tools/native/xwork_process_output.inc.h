@@ -13,6 +13,10 @@ typedef struct xwork_process_output_options {
     uint64_t MaxBytes;
     bool FilesFromStart;
     bool MergeStderr;
+    uint64_t StoreBytes;
+    uint64_t MaxAgeSeconds;
+    bool FoldWarnings;
+    bool DisableAutoSave;
 } xwork_process_output_options;
 void xworkProcessOutputOptionsInit(xwork_process_output_options* Options);
 xwork_process_output* xworkProcessOutputCreate(
@@ -21,6 +25,7 @@ bool xworkProcessOutputWrite(xwork_process_output* Output, bool Stderr,
     const void* Bytes, size_t Size);
 void xworkProcessOutputFinish(xwork_process_output* Output);
 xvalue* xworkProcessOutputSnapshot(xwork_process_output* Output, bool IncludeText);
+xvalue* xworkProcessOutputPreview(xwork_process_output* Output, bool PreferStderr);
 void xworkProcessOutputDestroy(xwork_process_output* Output);
 /* Removes only recognized, unlocked process-output directories; never follows
  * links or removes explicit output destinations. Age is measured in seconds. */

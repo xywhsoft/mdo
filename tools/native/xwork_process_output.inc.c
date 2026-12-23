@@ -1,7 +1,7 @@
 /* Sequential, bounded process logs shared by exec, spawn and the host SDK.
  * Ordinary writes enter the OS cache; no per-chunk durable flush is required.
  * File-backed output retains the prefix, never overwrites it with a tail. */
-#define XWORK_OUTPUT_INLINE (12u * 1024u)
+#define XWORK_OUTPUT_INLINE (32u * 1024u)
 #define XWORK_OUTPUT_MAX (64u * 1024u * 1024u)
 #define XWORK_OUTPUT_STORE_MAX (1024u * 1024u * 1024u)
 #define XWORK_OUTPUT_AGE (7u * 24u * 60u * 60u)
@@ -15,6 +15,7 @@ typedef struct xwork_output_stream {
     uint64_t Stored;
     uint64_t FileBytes;
     bool Explicit;
+    bool MemoryOnly;
     bool Lost;
 } xwork_output_stream;
 
@@ -28,7 +29,11 @@ struct xwork_process_output {
     int SystemCode;
     size_t InlineBytes;
     uint64_t MaxBytes;
+    uint64_t StoreBytes;
+    uint64_t MaxAgeSeconds;
     uint64_t Stored;
+    bool FoldWarnings;
+    bool DisableAutoSave;
     bool FilesFromStart;
     bool MergeStderr;
     bool Finished;
@@ -224,8 +229,8 @@ static bool xwork__output_reserve(xwork_process_output* O)
     xroot Root=xwork__output_root(O->Root);if(!Root){xrtMutexUnlock(xwork__output_gate);return false;}
     xfile Gate=xwork__output_file(Root,".quota.lock",false);bool Ok=false;
     if(!Gate||!xrtFileLock(Gate,XFILE_LOCK_EXCLUSIVE,true))goto done;
-    bool Scanned=false;uint64_t Total=xwork__output_scan(Root,XWORK_OUTPUT_STORE_MAX-O->MaxBytes,XWORK_OUTPUT_AGE,&Scanned);
-    if(!Scanned||Total>XWORK_OUTPUT_STORE_MAX-O->MaxBytes){xwork__output_error(O,"store_limit");goto done;}
+    bool Scanned=false;uint64_t Total=xwork__output_scan(Root,O->StoreBytes-O->MaxBytes,O->MaxAgeSeconds,&Scanned);
+    if(!Scanned||Total>O->StoreBytes-O->MaxBytes){xwork__output_error(O,"store_limit");goto done;}
     uint8_t Random[16];if(!xrtSecureRandom(Random,sizeof(Random)))goto done;
     for(size_t i=0;i<sizeof(Random);i++) {static const char Hex[]="0123456789abcdef";O->Id[i*2u]=Hex[Random[i]>>4];O->Id[i*2u+1u]=Hex[Random[i]&15u];}
     if(!xrtRootDirCreate(Root,O->Id,0700u))goto done;
@@ -260,12 +265,15 @@ void xworkProcessOutputOptionsInit(xwork_process_output_options* Options)
 {
     if(!Options)return;memset(Options,0,sizeof(*Options));Options->Size=sizeof(*Options);
     Options->InlineBytes=XWORK_OUTPUT_INLINE;Options->MaxBytes=XWORK_OUTPUT_MAX;
+    Options->StoreBytes=XWORK_OUTPUT_STORE_MAX;Options->MaxAgeSeconds=XWORK_OUTPUT_AGE;
+    Options->FoldWarnings=true;
 }
 
 xwork_process_output* xworkProcessOutputCreate(const xwork_process_output_options* Options,xwork_error* Error)
 {
     xwork_process_output* O=NULL;xworkErrorInit(Error);
-    if(!Options||Options->Size!=sizeof(*Options)||Options->InlineBytes<256u||Options->InlineBytes>1024u*1024u||
+    if(!Options||Options->Size!=sizeof(*Options)||!Options->InlineBytes||Options->InlineBytes>1024u*1024u||
+        Options->StoreBytes<Options->MaxBytes||
         !Options->MaxBytes||Options->MaxBytes>XWORK_OUTPUT_STORE_MAX||
         (Options->MergeStderr&&Options->StderrPath))goto invalid;
     if(Options->StdoutPath&&Options->StderrPath&&!strcmp(Options->StdoutPath,Options->StderrPath))goto invalid;
@@ -273,6 +281,9 @@ xwork_process_output* xworkProcessOutputCreate(const xwork_process_output_option
     O->Lock=xrtMutexCreate();if(!O->Lock)goto memory;
     O->Root=Options->Directory?xrtRootOpenIn(Options->Directory,"."):NULL;
     O->InlineBytes=Options->InlineBytes;O->MaxBytes=Options->MaxBytes;
+    O->StoreBytes=Options->StoreBytes;O->MaxAgeSeconds=Options->MaxAgeSeconds;
+    O->FoldWarnings=Options->FoldWarnings;
+    O->DisableAutoSave=Options->DisableAutoSave&&!Options->FilesFromStart;
     O->FilesFromStart=Options->FilesFromStart;O->MergeStderr=Options->MergeStderr;
     for(size_t i=0;i<2u;i++) {
         const char* Path=i?Options->StderrPath:Options->StdoutPath;
@@ -300,8 +311,19 @@ bool xworkProcessOutputWrite(xwork_process_output* O,bool Stderr,const void* Dat
     size_t Keep=S->Lost?0u:Size;
     if((uint64_t)Keep>O->MaxBytes-O->Stored){Keep=(size_t)(O->MaxBytes-O->Stored);S->Lost=true;xwork__output_error(O,"output_limit");}
     if(S->Lost&&O->Stored==O->MaxBytes)Keep=0;
-    if(!S->File&&S->Preview.iLen+Keep>O->InlineBytes/3u) {
-        if(!xwork__output_open(O,Index)) {S->Lost=true;xwork__output_error(O,"output_open_failed");Keep=0;}
+    /* Keep both streams independently until the exit status is known. Spill
+     * before either can exceed its guaranteed quarter of the shared preview. */
+    size_t Spill=O->InlineBytes/4u;
+    if(Spill>4096u)Spill=4096u;
+    if(!S->File&&!O->DisableAutoSave&&!S->MemoryOnly&&Keep&&(S->Preview.iLen+Keep>Spill||
+       (Index==1&&O->FoldWarnings&&S->Preview.iLen+Keep>512u)||memchr(Data,0,Keep))) {
+        if(!xwork__output_open(O,Index)) {
+            /* Quota contention or an inaccessible log directory must not
+             * discard even the first chunk. Fall back to a bounded prefix. */
+            xwork__output_error(O,"output_open_failed");S->MemoryOnly=true;
+            if(S->File){xrtClose(S->File);S->File=NULL;}
+            free(S->Path);S->Path=NULL;free(S->Locator);S->Locator=NULL;
+        }
         else if(S->Preview.iLen) {
             size_t Written=0;
             bool Ok=xrtWriteAtFull(S->File,0,S->Preview.pData,S->Preview.iLen,&Written);
@@ -309,13 +331,16 @@ bool xworkProcessOutputWrite(xwork_process_output* O,bool Stderr,const void* Dat
             if(!Ok){S->Lost=true;xwork__output_error(O,"output_write_failed");Keep=0;}
         }
     }
+    if(!S->File&&(O->DisableAutoSave||S->MemoryOnly)&&Keep>O->InlineBytes-S->Preview.iLen) {
+        Keep=O->InlineBytes-S->Preview.iLen;S->Lost=true;xwork__output_error(O,"auto_save_disabled");
+    }
     if(Keep&&S->File) {
         size_t Written=0;bool Ok=xrtWriteAtFull(S->File,S->Stored,Data,Keep,&Written);
         S->FileBytes+=Written;
         if(!Ok){S->Lost=true;xwork__output_error(O,"output_write_failed");Keep=Written;}
     }
     if(Keep) {
-        size_t PreviewKeep=O->InlineBytes/3u>S->Preview.iLen?O->InlineBytes/3u-S->Preview.iLen:0;
+        size_t PreviewKeep=O->InlineBytes-S->Preview.iLen;
         if(PreviewKeep>Keep)PreviewKeep=Keep;
         if(PreviewKeep&&!xwork__buf_append(&S->Preview,Data,PreviewKeep)) {
             S->Lost=true;xwork__output_error(O,"output_memory_failed");
@@ -350,42 +375,157 @@ void xworkProcessOutputFinish(xwork_process_output* O)
     xrtMutexUnlock(O->Lock);
 }
 
-static xvalue* xwork__output_stream_value(xwork_process_output* O,size_t Index,bool IncludeText)
+/* Fold only identical warnings or the two recognized Git line-ending
+ * messages. Never summarize unrelated diagnostics. The raw file is untouched. */
+static int xwork__warning_kind(const char* P,size_t N)
+{
+    static const char Prefix[]="warning: in the working copy of '";
+    static const char LF[]="', LF will be replaced by CRLF the next time Git touches it";
+    static const char CRLF[]="', CRLF will be replaced by LF the next time Git touches it";
+    if(N<9||memcmp(P,"warning: ",9))return 0;
+    if(N&&P[N-1]=='\r')N--;
+    if(N>=sizeof(Prefix)-1+sizeof(LF)-1&&!memcmp(P,Prefix,sizeof(Prefix)-1)) {
+        if(!memcmp(P+N-(sizeof(LF)-1),LF,sizeof(LF)-1))return 2;
+        if(!memcmp(P+N-(sizeof(CRLF)-1),CRLF,sizeof(CRLF)-1))return 3;
+    }
+    return 1;
+}
+
+static bool xwork__fold_warnings(const char* P,size_t N,xwork_buf* B,size_t* Folded)
+{
+    size_t Pos=0,PreviousSize=0;
+    int Previous=0;
+    const char* Last=NULL;
+    while(Pos<N) {
+        const char* Start=P+Pos;
+        const char* End=memchr(Start,'\n',N-Pos);
+        if(!End)return xwork__buf_append(B,Start,N-Pos);
+        size_t Length=(size_t)(End-Start);
+        int Kind=xwork__warning_kind(Start,Length);
+        if(Kind&&Kind==Previous&&(Kind>1||(Length==PreviousSize&&!memcmp(Last,Start,Length)))) {
+            ++*Folded;
+        } else if(!xwork__buf_append(B,Start,Length+1u))return false;
+        Previous=Kind;PreviousSize=Length;Last=Start;Pos+=Length+1u;
+    }
+    return true;
+}
+
+/* A preview is always a prefix unless warnings were summarized. Limit the
+ * JSON-escaped payload as well, so a binary command cannot spill the receipt
+ * itself and hide the paths. Never end in the middle of a UTF-8 scalar. */
+static size_t xwork__preview_prefix(const char* P,size_t N,size_t Limit)
+{
+    size_t Cut=0,Used=0;
+    while(Cut<N) {
+        unsigned char C=(unsigned char)P[Cut];
+        size_t Cost=C=='"'||C=='\\'||C=='\n'||C=='\r'||C=='\t'?2u:C<32u?6u:1u;
+        if(Cut==Limit||Cost>Limit*2u-Used)break;
+        Used+=Cost;Cut++;
+    }
+    while(Cut&&Cut<N&&((unsigned char)P[Cut]&0xc0)==0x80)Cut--;
+    return Cut;
+}
+
+typedef struct xwork_preview {
+    xwork_buf Text;
+    size_t Folded;
+    size_t Visible;
+    bool Transformed;
+} xwork_preview;
+
+static bool xwork__prepare_preview(xwork_process_output* O,size_t Index,xwork_preview* View)
+{
+    xwork_output_stream* S=&O->Streams[Index];
+    size_t N=S->Preview.iLen;
+    if(!N)return true;
+    const char* P=S->Preview.pData;
+    /* The capture buffer can end inside a multi-byte character. */
+    if(S->Received>N) {
+        size_t I=N-1;
+        while(I&&N-I<4u&&((unsigned char)P[I]&0xc0)==0x80)I--;
+        unsigned char Lead=(unsigned char)P[I];
+        if((Lead>=0xc2&&Lead<=0xdf&&N-I<2)||(Lead>=0xe0&&Lead<=0xef&&N-I<3)||
+           (Lead>=0xf0&&Lead<=0xf4&&N-I<4))N=I;
+    }
+    if(!xwork__buf_append_process_text(&View->Text,P,N))return false;
+    View->Transformed=N!=View->Text.iLen||(N&&memcmp(P,View->Text.pData,N));
+    if(Index==1&&O->FoldWarnings&&S->Path&&View->Text.iLen) {
+        xwork_buf Fold={0};
+        if(!xwork__fold_warnings(View->Text.pData,View->Text.iLen,&Fold,&View->Folded)) {
+            xwork__buf_unit(&Fold);return false;
+        }
+        xwork__buf_unit(&View->Text);View->Text=Fold;
+    }
+    return true;
+}
+
+static xvalue* xwork__output_stream_value(xwork_process_output* O,size_t Index,
+    bool IncludeText,xwork_preview* Preview)
 {
     xwork_output_stream* S=&O->Streams[Index];xvalue* V=xrtValueObject();if(!V)return NULL;
-    bool Ok=xwork__output_uint(V,"bytes",S->Received)&&xwork__output_uint(V,"saved_bytes",S->Path?S->FileBytes:S->Stored)&&
-        xwork__output_bool(V,"complete",O->Finished&&!S->Lost)&&xwork__output_bool(V,"preview_omitted",S->Path?S->Stored>1024u:S->Stored>S->Preview.iLen)&&
-        xwork__output_put(V,"path",S->Locator?S->Locator:S->Path)&&xwork__output_put(V,"native_path",S->Path);
-    if(Ok&&IncludeText) {
-        size_t Head=S->Path&&S->Stored>1024u&&S->Preview.iLen>512u?512u:S->Preview.iLen;
-        xwork_buf Text={0};Ok=xwork__buf_append_process_text(&Text,S->Preview.pData,Head);
-        if(Ok&&S->Stored>Head&&S->Path) {
-            xfileoptions Opt;xrtFileOptionsInit(&Opt);Opt.Flags=XFILE_READ|XFILE_NOFOLLOW;
-            xfile F=S->Explicit?xrtFileOpen(S->Path,&Opt):
-                xrtRootFileOpen(O->Run,Index?"stderr.log":"stdout.log",&Opt);
-            unsigned char Tail[512];size_t N=S->Stored-Head>sizeof(Tail)?sizeof(Tail):(size_t)(S->Stored-Head);
-            size_t Got=0;
-            if(F&&xrtReadAtFull(F,S->Stored-N,Tail,N,&Got))Ok=xwork__buf_append_cstr(&Text,"\n...[preview omitted; read file for full output]...\n")&&xwork__buf_append_process_text(&Text,Tail,Got);
-            if(F)xrtClose(F);
-        }
-        if(Ok)Ok=xwork__output_put(V,"text",Text.pData);xwork__buf_unit(&Text);
-    }
+    uint64_t Saved=S->Path?S->FileBytes:S->Stored;
+    if(!S->Path&&IncludeText&&Saved>Preview->Visible&&!Preview->Transformed)
+        Saved=Preview->Visible;
+    size_t Visible=Preview->Visible;
+    bool Changed=Preview->Folded||Preview->Transformed;
+    bool Omitted=Changed||Saved>Visible;
+    uint64_t Offset=Changed?0:Visible;
+    if(Preview->Text.pData)Preview->Text.pData[Visible]=0;
+    bool Ok=xwork__output_uint(V,"bytes",S->Received)&&xwork__output_uint(V,"saved_bytes",Saved)&&
+        xwork__output_bool(V,"complete",O->Finished&&!S->Lost)&&xwork__output_bool(V,"preview_omitted",Omitted)&&
+        xwork__output_put(V,"path",S->Locator?S->Locator:S->Path)&&xwork__output_put(V,"native_path",S->Path)&&
+        xwork__output_uint(V,"preview_bytes",Visible)&&
+        xwork__output_uint(V,"omitted_bytes",Saved>Visible?Saved-Visible:0)&&
+        xwork__output_uint(V,"lost_bytes",S->Received>Saved?S->Received-Saved:0)&&
+        xwork__output_uint(V,"next_offset",Offset)&&
+        xwork__output_uint(V,"folded_warnings",Preview->Folded);
+    if(Ok&&IncludeText)Ok=xwork__output_put(V,"text",Preview->Text.pData);
     if(!Ok){xrtValueRelease(V);return NULL;}return V;
 }
 
-xvalue* xworkProcessOutputSnapshot(xwork_process_output* O,bool IncludeText)
+static xvalue* xwork__output_snapshot(xwork_process_output* O,bool IncludeText,bool PreferStderr,size_t Budget)
 {
     if(!O||!xrtMutexLock(O->Lock))return NULL;
-    xvalue* V=xrtValueObject(),*Out=xwork__output_stream_value(O,0u,IncludeText),*Err=xwork__output_stream_value(O,1u,IncludeText);
-    bool Ok=V&&Out&&Err;
-    if(Ok){Ok=xrtValueObjectSetNew(V,XRT_STR_LITERAL("stdout"),Out);Out=NULL;}
-    if(Ok){Ok=xrtValueObjectSetNew(V,XRT_STR_LITERAL("stderr"),Err);Err=NULL;}
-    if(Ok)Ok=xwork__output_bool(V,"output_complete",O->Finished&&!O->Error[0])&&
+    xwork_preview Views[2]={0};
+    bool Ok=!IncludeText||(xwork__prepare_preview(O,0,&Views[0])&&xwork__prepare_preview(O,1,&Views[1]));
+    if(Ok&&IncludeText) {
+        xwork_preview* First=&Views[PreferStderr?1:0];
+        xwork_preview* Second=&Views[PreferStderr?0:1];
+        if(!Budget||Budget>O->InlineBytes)Budget=O->InlineBytes;
+        size_t Reserve=Second->Text.iLen<Budget/4?Second->Text.iLen:Budget/4;
+        First->Visible=xwork__preview_prefix(First->Text.pData,First->Text.iLen,Budget-Reserve);
+        Second->Visible=xwork__preview_prefix(Second->Text.pData,Second->Text.iLen,Budget-First->Visible);
+        for(size_t I=0;I<2;I++) {
+            xwork_output_stream* S=&O->Streams[I];
+            if(!S->Path&&Views[I].Visible<Views[I].Text.iLen) {
+                S->Lost=true;xwork__output_error(O,O->DisableAutoSave?"auto_save_disabled":"preview_limit");
+            }
+        }
+    }
+    xvalue* V=xrtValueObject();
+    bool More=false;
+    for(size_t I=0;I<2;I++) {
+        xwork_output_stream* S=&O->Streams[I];
+        if(S->Path&&(S->FileBytes>Views[I].Visible||Views[I].Folded||Views[I].Transformed))More=true;
+        if(V&&Ok) {
+            xvalue* Stream=xwork__output_stream_value(O,I,IncludeText,&Views[I]);
+            Ok=Stream&&xrtValueObjectSetNew(V,I?XRT_STR_LITERAL("stderr"):XRT_STR_LITERAL("stdout"),Stream);
+        }
+        xwork__buf_unit(&Views[I].Text);
+    }
+    Ok=V&&Ok&&xwork__output_bool(V,"output_complete",O->Finished&&!O->Error[0])&&
         xwork__output_bool(V,"stderr_merged",O->MergeStderr)&&xwork__output_put(V,"output_error",O->Error)&&
         xwork__output_uint(V,"output_system_code",O->SystemCode<0?0u:(uint64_t)O->SystemCode);
-    xrtMutexUnlock(O->Lock);xrtValueRelease(Out);xrtValueRelease(Err);
-    if(!Ok){xrtValueRelease(V);V=NULL;}return V;
+    if(Ok&&More)Ok=xwork__output_put(V,"read_more","Use read(path, offset=next_offset) or grep on each stream's path. Do not repeat the command.");
+    if(Ok&&O->Error[0])Ok=xwork__output_put(V,"output_warning","Capture incomplete. Only saved_bytes are available. Check exit_code before retrying.");
+    xrtMutexUnlock(O->Lock);if(!Ok){xrtValueRelease(V);return NULL;}return V;
 }
+
+xvalue* xworkProcessOutputSnapshot(xwork_process_output* O,bool IncludeText)
+{return xwork__output_snapshot(O,IncludeText,false,0);}
+
+xvalue* xworkProcessOutputPreview(xwork_process_output* O,bool PreferStderr)
+{return xwork__output_snapshot(O,true,PreferStderr,0);}
 
 void xworkProcessOutputDestroy(xwork_process_output* O)
 {
