@@ -322,7 +322,8 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
         Ok = true;
     } else MdoServiceInvalid(Failure, "Unknown service action");
     if (!Ok) goto done;
-    Ok = SdkPutUInt(Next, "revision", Revision+1u) && MdoAccessValid(Next) &&
+    Ok = MdoAccessBind(Next,Reset || Revision==1u) &&
+        SdkPutUInt(Next, "revision", Revision+1u) && MdoAccessValid(Next) &&
         (*Result = MdoAccessView(Next, Owner)) && (!Reset || MdoServicePutBool(*Result,"moved",false)) &&
         (!Plain[0] || SdkPut(*Result, "secret", Plain)) &&
         MdoServiceWrite(MDO_SERVICE_ACCESS_PATH, MDO_SERVICE_ACCESS_LIMIT, Next);

@@ -68,8 +68,27 @@ static uint32 MdoAccessMask(const xvalue* Scopes)
 static bool MdoAccessLocation(char Location[65])
 {
     MdoHomeSnapshot State = {.Size = sizeof(State)};
-    return MdoHomeGetSnapshot(&State) && State.Path &&
-        MdoServiceDigest(State.Path, strlen(State.Path), Location);
+    xfileinfo Dir={0};
+    bool Exists=false;
+    if (!MdoHomeGetSnapshot(&State) || !State.Path ||
+        !MdoServiceDigest(State.Path,strlen(State.Path),Location) ||
+        !MdoHomeExternalStat("service/private",&Exists,&Dir)) return false;
+    if (!Exists) return true; /* Fresh, still disabled. Do not create Home on read. */
+    if (Dir.Type!=XFILE_TYPE_DIRECTORY || !(Dir.Available & XFILE_INFO_IDENTITY) || !Dir.Identity) return false;
+    char Identity[100];
+    snprintf(Identity,sizeof(Identity),"%s:%016llx:%016llx",Location,
+        (unsigned long long)Dir.Device,(unsigned long long)Dir.Identity);
+    return MdoServiceDigest(Identity,strlen(Identity),Location);
+}
+
+/* Bind the saved grants to this directory instance as well as its path.
+ * A restored copy at the very same path must not automatically start. */
+static bool MdoAccessBind(xvalue* Next,bool First)
+{
+    xroot Root=MdoHomeOpenStorageDirectory("service/private");
+    char Location[65];
+    if (!Root || !xrtRootClose(Root) || !MdoAccessLocation(Location)) return false;
+    return First ? SdkPut(Next,"location",Location) : !strcmp(SdkField(Next,"location"),Location);
 }
 
 static xvalue* MdoAccessDefault(void)

@@ -37,7 +37,19 @@ def check(host):
         f.start()
         http(port,key,expected=401)
         http(port,fresh)
-        print("moved Home disabled, reset local only, grants revoked and session preserved PASS")
+        # Restore a copy into a new directory bearing exactly the old name.
+        # Keep the original directory alive to avoid recycling its identity.
+        f.stop()
+        original=(f.home/"service/private").resolve()
+        previous=original.with_name("previous")
+        assert all(p.is_relative_to(f.base.resolve()) for p in (original, previous))
+        original.rename(previous)
+        shutil.copytree(previous, original)
+        f.start()
+        view=f.ui("GET",ADMIN)
+        assert view["moved"] and not view["enabled"] and not view["keys"] and closed(port)
+        assert f.session()
+        print("moved Home and same-path replacement disabled, reset, grant and session isolation PASS")
 
 
 if __name__=="__main__":
