@@ -34,6 +34,8 @@ class Model(BaseHTTPRequestHandler):
         assert self.path == "/v1/responses"
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         inputs = payload["input"]
+        if "Never repeat side effects to recover output" in json.dumps(payload, ensure_ascii=False):
+            Model.has_output_guidance = True
         content = next(v["content"] for v in inputs if v.get("role") == "user")
         label = content if isinstance(content, str) else content[0]["text"]
         index = Model.counts.get(label, 0)
@@ -169,7 +171,7 @@ def probe(host):
         shutil.copytree(ROOT / "app", site)
         workspace = base / "workspace 中文"
         workspace.mkdir()
-        Model.cases, Model.counts = cases(workspace), {}
+        Model.cases, Model.counts, Model.has_output_guidance = cases(workspace), {}, False
         port = free_port()
         config = site / "xs.json"
         config.write_text(json.dumps({"services": [{"enabled": True, "class": "http", "name": "probe",
@@ -244,6 +246,7 @@ def probe(host):
                               "failure_diagnostic": text[:3000] if not case["success"] else None})
                 print("Tool diagnostic PASS: " + label, flush=True)
             assert process.poll() is None
+            assert Model.has_output_guidance, "Missing tool output guidance in model requests"
         except BaseException:
             if (base / "xs.log").exists():
                 print((base / "xs.log").read_text(encoding="utf-8", errors="replace")[-5000:])

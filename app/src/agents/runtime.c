@@ -63,6 +63,10 @@ static void MdoHistoryDigestRelease(MdoHistoryDigestCache* Cache);
 #define MDO_OBSERVATIONS 128u
 #define MDO_REPEAT_LIMIT 8u
 #define MDO_INLINE_TOOL_BYTES (12u * 1024u)
+#define MDO_RESULT_READ_GUIDANCE \
+    " If a tool shows a preview, use read on its @results/ path with the supplied byte offset " \
+    "or grep the file for details. For a paged source, continue from its cursor. " \
+    "Respect partial or unavailable results. Never repeat side effects to recover output."
 typedef struct MdoObservation {
     uint8 Key[32],Value[32];
 } MdoObservation;
@@ -2088,7 +2092,8 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
             "In full access mode, use read directly for user-specified native paths outside the workspace; "
             "ordinary OS permissions still apply. In ask or read-only mode, file tools are confined "
             "to the workspace and explicit host-mounted @alias/ directories. Tool policy is authoritative. "
-            "Use @memory-global/ and @memory-project/ for memory. Read pages include continuation offsets.\n</file_access>\n";
+            "Use @memory-global/ and @memory-project/ for memory. Read pages include continuation offsets."
+            MDO_RESULT_READ_GUIDANCE "\n</file_access>\n";
         if ( !MdoAgentsAppendPrompt(&Prompt, FileAccess, strlen(FileAccess), Error) ) goto fail;
         if ( Options->Recover && !xllmSessionSetSystemPrompt(Owner->LlmSession, Prompt, &ModelError) ) {
             MdoAgentsModelError(Error, &ModelError, "cannot refresh file access and memory context");
