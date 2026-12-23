@@ -1,0 +1,290 @@
+#include <stdio.h>
+#include "runs.h"
+#include "job.h"
+#include "../application/submission.h"
+#include "../../include/mdo/asks.h"
+
+#define MDO_SERVICE_PENDING_LIMIT (128u * 1024u)
+static xatomic32 g_MdoServiceWaiting;
+
+static bool MdoServiceJobOwned(const MdoServicePrincipal* P, const xvalue* Job)
+{
+    cstr App = SdkField(Job,"app_id");
+    return App && !strcmp(App,P->Application);
+}
+
+static bool MdoServiceJobView(const MdoServicePrincipal* P, cstr Id, const xvalue* Job, xvalue* Result)
+{
+    cstr Client = SdkField(Job,"client_request_id");
+    return SdkPut(Result,"run_id",Id) && SdkPut(Result,"session_id",SdkField(Job,"session_id")) &&
+        SdkPut(Result,"app_id",P->Application) && SdkPut(Result,"model_id",SdkField(Job,"model_id")) &&
+        SdkPutUInt(Result,"created_at",MdoServiceNumber(Job,"created_at")) &&
+        (!Client || SdkPut(Result,"client_request_id",Client));
+}
+
+static bool MdoServiceHasQuestion(cstr Project, cstr Session, uint64 Native)
+{
+    size_t Count = 0;
+    if (!Native || !MdoAskList(Project,Session,NULL,0,&Count) || !Count) return false;
+    MdoAskInfo* Items = xrtCalloc(MDO_ASK_PENDING_MAX,sizeof(*Items));
+    bool Found = false;
+    if (Items && MdoAskList(Project,Session,Items,MDO_ASK_PENDING_MAX,&Count))
+        for (size_t i=0; i<Count; ++i) if (Items[i].RunId == Native) Found=true;
+    xrtFree(Items);
+    return Found;
+}
+
+static bool MdoServiceRunState(const MdoServicePrincipal* P, cstr Session, cstr Id, xvalue* Result,
+    uint64* Native, MdoOperationFailure* Failure)
+{
+    MdoSubmissionReceipt Receipt;
+    MdoOperationFailure Check = {0};
+    cstr State="reconciling", Reason=NULL;
+    if (MdoReadSubmissionReceipt(P->Project,Session,Id,&Receipt,&Check)) {
+        MdoRunInfo Info = {.Size=sizeof(Info)};
+        bool Known = Receipt.RunId[0] && MdoRunGetInfo(Receipt.RunId,&Info) &&
+            !strcmp(Info.SessionId,Session) && !strcmp(Info.ProjectId,P->Project);
+        if (Receipt.Cancelled && (!Known || Info.Terminal)) State="cancelled";
+        else if (Known && !Info.Terminal) {
+            *Native=Info.AgentRunId;
+            if (Info.CancelRequested || Receipt.CancelRequested) State="cancelling";
+            else if (MdoServiceHasQuestion(P->Project,Session,*Native)) State="waiting_input";
+            else if (Info.ModelWait) State="retrying";
+            else if (Info.StorageWait) { State="waiting_service"; Reason="storage"; }
+            else State="running";
+        } else Reason="pending_confirmation";
+    } else if (Check.Status == 404u) {
+        MdoSubmissionTarget Target;
+        MdoQueue Q;
+        if (!MdoSubmissionResolve(xrtStrView(P->Project),xrtStrView(Session),&Target) ||
+            !MdoReadSubmissions(&Target,&Q,Failure)) return false;
+        size_t Index=MdoQueueFind(&Q,Id);
+        if (Index!=SIZE_MAX) {
+            State=Q.Paused ? "paused" : "queued";
+            if (Q.Paused && Q.Error[0] && !SdkPut(Result,"reason",Q.Error)) {
+                MdoQueueRelease(&Q); return false;
+            }
+        } else Reason="pending_confirmation";
+        MdoQueueRelease(&Q);
+    } else { *Failure=Check; return false; }
+    return SdkPut(Result,"status",State) && MdoServicePutBool(Result,"terminal",!strcmp(State,"cancelled")) &&
+        (!Reason || SdkPut(Result,"reason",Reason));
+}
+
+bool MdoServiceRunRead(MdoServiceTransaction* T, cstr Id, xvalue** Result,
+    uint64* Native, MdoOperationFailure* Failure)
+{
+    *Native=0;
+    const MdoServicePrincipal* P = T->Principal;
+    if (!MdoServiceReservedRun(Id)) return MdoServiceMissing(Failure);
+    xvalue* Job=NULL;
+    if (!MdoServiceJobRead(Id,false,&Job)) return MdoServiceUnavailable(Failure);
+    MdoSessionInfo Info;
+    bool Ok = MdoServiceJobOwned(P,Job) &&
+        MdoServiceFindSession(T,SdkField(Job,"session_id"),&Info,Failure);
+    if (!Ok && !Failure->Status) MdoServiceMissing(Failure);
+    if (Ok) {
+        Ok = MdoServiceJobRead(Id,true,Result);
+        if (Ok && !*Result) {
+            *Result=xrtValueObject();
+            Ok=*Result && MdoServiceRunState(P,Info.Id,Id,*Result,Native,Failure);
+        }
+        Ok=Ok && MdoServiceJobView(P,Id,Job,*Result);
+    }
+    xrtValueRelease(Job);
+    return Ok;
+}
+
+/* Bound how many outstanding jobs an application can publish. Never scan
+ * completed history on submission. Terminal jobs are pruned at next use. */
+static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, MdoOperationFailure* Failure)
+{
+    char Path[128];
+    snprintf(Path,sizeof(Path),"service/apps/%s/pending.json",P->Application);
+    xvalue* Old=NULL, *Next=xrtValueObject(), *Pending=xrtValueArray();
+    bool Ok=Next && Pending && MdoServiceRead(Path,MDO_SERVICE_PENDING_LIMIT,&Old);
+    const xvalue* Previous=SdkGet(Old,"items");
+    if (Old && xrtValueType(Previous)!=XVALUE_ARRAY) Ok=false;
+    for (size_t i=0; Ok && i<xrtValueCount(Previous); ++i) {
+        cstr Other=SdkText(xrtValueArrayGet(Previous,i));
+        if (!MdoServiceHexId(Other,32)) { Ok=false; break; }
+        if (!strcmp(Id,Other)) continue;
+        xvalue* Final=NULL;
+        Ok=MdoServiceJobRead(Other,true,&Final);
+        if (Ok && !Final) {
+            xvalue* Job=NULL;
+            Ok=MdoServiceJobRead(Other,false,&Job);
+            if (Ok && MdoServiceJobOwned(P,Job)) {
+                MdoSubmissionReceipt Receipt;
+                MdoOperationFailure Check={0};
+                cstr Session=SdkField(Job,"session_id");
+                if (!MdoServiceHexId(Session,32)) Ok=false;
+                else if (!MdoReadSubmissionReceipt(P->Project,Session,Other,&Receipt,&Check) ||
+                    !Receipt.Cancelled) Ok=xrtValueArrayAppendNew(Pending,SdkString(Other));
+            }
+            xrtValueRelease(Job);
+        }
+        xrtValueRelease(Final);
+    }
+    if (Ok && xrtValueCount(Pending)>=P->QueueLimit)
+        Ok=MdoOperationFail(Failure,429,"application_busy","Application work limit reached");
+    Ok=Ok && xrtValueArrayAppendNew(Pending,SdkString(Id)) &&
+        xrtValueObjectSet(Next,XRT_STR_LITERAL("items"),Pending) &&
+        MdoServiceWrite(Path,MDO_SERVICE_PENDING_LIMIT,Next);
+    xrtValueRelease(Old);
+    xrtValueRelease(Pending);
+    xrtValueRelease(Next);
+    return Ok;
+}
+
+static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* R,
+    MdoSessionInfo* Info, char Id[33], MdoOperationFailure* Failure)
+{
+    const MdoServicePrincipal* P=T->Principal;
+    cstr Prompt=SdkField(R->Input,"input"), Busy=SdkField(R->Input,"if_busy");
+    cstr Client=SdkField(R->Input,"client_request_id");
+    bool Reject=Busy && !strcmp(Busy,"reject");
+    if (!Prompt || !MdoQueueText(xrtStrView(Prompt),false) ||
+        (SdkGet(R->Input,"if_busy") && (!Busy || (!Reject && strcmp(Busy,"queue")))) ||
+        (SdkGet(R->Input,"client_request_id") && !MdoServiceText(Client,128u)))
+        return MdoServiceInvalid(Failure,"Expected input, optional client request ID and queue or reject");
+    if (!MdoServiceIntent(T,R,"submit",Failure)) return false;
+    if (T->Repeated) {
+        cstr Previous=SdkField(T->Intent,"run_id");
+        if (!MdoServiceReservedRun(Previous) || !MdoServiceHexId(Previous,32)) return MdoServiceUnavailable(Failure);
+        memcpy(Id,Previous,33);
+    } else {
+        if (!MdoServiceRandom(Id,16)) return false;
+        memcpy(Id,MDO_SERVICE_RUN_PREFIX,sizeof(MDO_SERVICE_RUN_PREFIX)-1);
+        if (!SdkPut(T->Intent,"run_id",Id)) return false;
+    }
+    bool Created=false;
+    if (!MdoServiceSelectSession(T,R->Input,Info,&Created,Failure)) return false;
+    if (T->Repeated) {
+        xvalue* Prior=NULL;
+        if (!MdoServiceJobRead(Id,false,&Prior)) return MdoServiceUnavailable(Failure);
+        if (Prior) {
+            bool Same=MdoServiceJobOwned(P,Prior) && SdkField(Prior,"session_id") &&
+                !strcmp(SdkField(Prior,"session_id"),Info->Id);
+            xrtValueRelease(Prior);
+            /* A published request may already have run even if the caller
+             * never saw the response. Only inspect the durable receipt. */
+            return Same || MdoServiceMissing(Failure);
+        }
+        if (P->Policy!=MdoServiceNumber(T->Intent,"policy")) return MdoServiceMissing(Failure);
+    }
+    if (strcmp(P->Model,Info->ModelId) || strcmp(P->Agent,Info->AgentId))
+        return MdoOperationFail(Failure,409,"profile_changed","Session profile no longer matches the application");
+    MdoSubmissionTarget Target;
+    if (!MdoSubmissionResolve(xrtStrView(P->Project),xrtStrView(Info->Id),&Target)) return MdoServiceMissing(Failure);
+    if (Reject) {
+        MdoRunInfo Active={.Size=sizeof(Active)};
+        if (MdoRunGetActive(P->Project,Info->Id,&Active)) return MdoOperationFail(Failure,409,"session_busy","Session is busy");
+    }
+    char Hash[65];
+    if (!MdoServiceDigest(Prompt,strlen(Prompt),Hash) || !SdkPut(T->Intent,"hash",Hash) ||
+        !SdkPut(T->Intent,"app_id",P->Application) || !SdkPut(T->Intent,"model_id",P->Model) ||
+        (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
+        !MdoServicePending(P,Id,Failure) || !MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) ||
+        !MdoServiceJobWrite(Id,false,T->Intent)) return false;
+    MdoTurnSubmission Input={.Managed=true,.RejectBusy=Reject};
+    Input.Text=xrtStrView(Prompt);
+    memcpy(Input.Id,Id,33);
+    MdoQueue Queue;
+    bool Inserted=false;
+    if (!MdoSubmitTurn(&Target,&Input,&Queue,&Inserted,Failure)) {
+        if (!Failure->MayHaveExecuted) {
+            xvalue* Rejected=xrtValueObject();
+            if (Rejected && SdkPut(Rejected,"status","rejected") &&
+                MdoServicePutBool(Rejected,"terminal",true) && SdkPut(Rejected,"reason",Failure->Code))
+                (void)MdoServiceJobWrite(Id,true,Rejected);
+            xrtValueRelease(Rejected);
+        }
+        return false;
+    }
+    MdoQueueRelease(&Queue);
+    return true;
+}
+
+static bool MdoServiceViewRun(const MdoServicePrincipal* P, cstr Id, xvalue** Result, MdoOperationFailure* Failure)
+{
+    MdoServiceTransaction T;
+    uint64 Native;
+    if (!MdoServiceBegin(&T,P,MDO_SERVICE_READ,false,false,Failure)) return false;
+    bool Ok=MdoServiceRunRead(&T,Id,Result,&Native,Failure);
+    MdoServiceEnd(&T);
+    return Ok;
+}
+
+bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, MdoOperationFailure* Failure)
+{
+    uint64 Wait=0;
+    if (R->Target.Query.Size || !MdoServiceFields(R->Input,
+        "project_id external_id session_id input if_busy client_request_id wait_ms") ||
+        (SdkGet(R->Input,"wait_ms") && (!SdkUInt(SdkGet(R->Input,"wait_ms"),&Wait) || Wait>30000u)))
+        return MdoServiceInvalid(Failure,"Unexpected run field or wait_ms outside 0..30000");
+    MdoServiceTransaction T;
+    if (!MdoServiceBegin(&T,&R->Caller,MDO_SERVICE_SUBMIT,true,false,Failure)) return false;
+    MdoSessionInfo Info;
+    char Id[33];
+    bool Ok=MdoServicePublishInput(&T,R,&Info,Id,Failure);
+    MdoServiceEnd(&T);
+    if (!Ok) return false;
+    Failure->MayHaveExecuted=true;
+    *Status=202u;
+    if (!Wait || !(R->Caller.Scopes & MDO_SERVICE_READ)) {
+        *Result=xrtValueObject();
+        return *Result && SdkPut(*Result,"session_id",Info.Id) && SdkPut(*Result,"run_id",Id) &&
+            SdkPut(*Result,"status","queued") && MdoServicePutBool(*Result,"terminal",false);
+    }
+    bool Held=xrtAtomic32FetchAdd(&g_MdoServiceWaiting,1u,XMEMORY_RELAXED)<2u;
+    uint64 Until=MdoDeadlineAfterUs(Wait*1000u);
+    for (;;) {
+        xrtValueRelease(*Result);
+        *Result=NULL;
+        Ok=MdoServiceViewRun(&R->Caller,Id,Result,Failure);
+        if (!Ok) break;
+        if (MdoServiceBool(*Result,"terminal")) { *Status=200u; break; }
+        cstr State=SdkField(*Result,"status");
+        if (!Held || !State || !strcmp(State,"waiting_input") || !strcmp(State,"paused") ||
+            xrtCancelRequested(R->Connection->Stop) || MdoDeadlineExpired(Until)) break;
+        xrtSleep(50);
+    }
+    xrtAtomic32FetchSub(&g_MdoServiceWaiting,1u,XMEMORY_RELAXED);
+    return Ok;
+}
+
+bool MdoServiceRunResource(MdoServiceRequest* R, cstr Id, xstrview Tail, uint16* Status,
+    xvalue** Result, MdoOperationFailure* Failure)
+{
+    (void)Status;
+    bool Get=R->Head->MethodCode==XHTTP_METHOD_GET;
+    if (!Tail.Size && Get && !R->Target.Query.Size)
+        return MdoServiceViewRun(&R->Caller,Id,Result,Failure);
+    if (!Get && xrtStrEqual(Tail,XRT_STR_LITERAL("/cancel")) && !R->Target.Query.Size &&
+        !xrtValueCount(R->Input)) {
+        MdoServiceTransaction T;
+        if (!MdoServiceBegin(&T,&R->Caller,MDO_SERVICE_CANCEL,true,true,Failure)) return false;
+        uint64 Native;
+        MdoSubmissionTarget Target;
+        xvalue* View=NULL;
+        bool Ok=MdoServiceRunRead(&T,Id,&View,&Native,Failure) &&
+            MdoServiceIntent(&T,R,"cancel",Failure) &&
+            (T.Repeated || MdoServiceSaveIntent(&T,Failure));
+        if (Ok && !MdoServiceBool(View,"terminal")) {
+            Ok=MdoSubmissionResolve(xrtStrView(R->Caller.Project),xrtStrView(SdkField(View,"session_id")),&Target) &&
+                MdoCancelSubmission(&Target,Id,false,Failure);
+        }
+        xrtValueRelease(View);
+        if (Ok) {
+            Ok=MdoServiceRunRead(&T,Id,Result,&Native,Failure);
+            if (Ok && !(R->Caller.Scopes & MDO_SERVICE_READ)) {
+                xrtValueObjectRemove(*Result,XRT_STR_LITERAL("output"));
+                xrtValueObjectRemove(*Result,XRT_STR_LITERAL("usage"));
+            }
+        }
+        MdoServiceEnd(&T);
+        return Ok;
+    }
+    return MdoOperationFail(Failure,404u,"route_not_found","Unknown service endpoint");
+}

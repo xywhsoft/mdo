@@ -167,6 +167,7 @@
     "src/service/server.c",
     "src/service/sessions.c",
     "src/service/job.c",
+    "src/service/runs.c",
     "src/service/dispatch.c",
     "src/api/router.c",
     "src/bootstrap/service.c"
