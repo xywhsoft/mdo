@@ -89,6 +89,7 @@ typedef struct MdoWebRecovery {
     bool Exhausted;
     bool WaitExceedsBudget;
     bool Cancelled;
+    bool Prefix;
 } MdoWebRecovery;
 
 static uint64 MdoWebRecoveryDelay(uint32 Attempt, uint64* Jitter, uint64 Minimum)
@@ -146,6 +147,26 @@ static bool MdoWebFetchPage(MdoWebState* State, const xwork_tool_context* Contex
         if ( Context->pCancel && xrtCancelRequested(Context->pCancel) ) {
             Recovery->Cancelled = true; break;
         }
+        /* A failed bounded GET owns no usable body. Ask for a prefix once,
+         * under the same URL, redirect, deadline and decompression limits.
+         * Never replay search POSTs, or retry an ignored Range indefinitely. */
+        if (!Ok && MdoWebTransportKind()==XERR_RANGE && HeaderCount==2u &&
+            Count<MDO_WEB_OPEN_MAX_ATTEMPTS && !MdoDeadlineExpired(End) &&
+            State->Settings.MaxResponseBytes>0u) {
+            char Range[64];
+            snprintf(Range,sizeof(Range),"bytes=0-%llu",
+                (unsigned long long)State->Settings.MaxResponseBytes-1u);
+            XS_FetchHeader Partial[3];
+            Partial[0]=Headers[0]; Partial[1]=Headers[1];
+            Partial[2].Name="Range"; Partial[2].Value=Range;
+            State->Transport.ResponseUnit(State->Transport.Context,Response);
+            memset(Response,0,sizeof(*Response));
+            xrtClearError();
+            ++Recovery->Attempts;
+            Ok=MdoWebFetchRequest(State,&Attempt,Url,Partial,3u,false,NULL,0u,Response,&RetryAfter);
+            Recovery->Cancelled=Context->pCancel && xrtCancelRequested(Context->pCancel);
+            break;
+        }
         if ( Ok ? !MdoWebTransientStatus(Response->Status) :
                   !MdoWebTransientTransport() ) break;
         Recovery->Exhausted = true;
@@ -162,6 +183,7 @@ static bool MdoWebFetchPage(MdoWebState* State, const xwork_tool_context* Contex
             break;
         }
     }
+    Recovery->Prefix=Ok && Response->Status==206u;
     return Ok;
 }
 

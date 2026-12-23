@@ -770,12 +770,22 @@ static xwork_result MdoWebOpenExecute(void* pUserData,
             "open received a non-text response");
         goto done;
     }
+    size_t ExtractBytes = Response.BodySize;
+    if (Recovery.Prefix && Response.Body && ExtractBytes) {
+        /* Range may split one UTF-8 scalar. Do not accept malformed interior bytes. */
+        size_t At=ExtractBytes-1u;
+        while (At && ExtractBytes-At<4u && (Response.Body[At]&0xc0u)==0x80u) --At;
+        unsigned char Lead=Response.Body[At];
+        size_t Need=Lead>=0xc2u && Lead<=0xdfu?2u:Lead>=0xe0u && Lead<=0xefu?3u:
+                    Lead>=0xf0u && Lead<=0xf4u?4u:1u;
+        if (Need>ExtractBytes-At) ExtractBytes=At;
+    }
     Document.Url = xrtStrDup(Response.FinalUrl != NULL ? Response.FinalUrl : Url);
     Document.ContentType = xrtStrDup(Response.ContentType != NULL ?
         Response.ContentType : "application/octet-stream");
     Document.FetchedAt = Response.FetchedAt;
     if ( Document.Url == NULL || Document.ContentType == NULL ||
-         !MdoWebExtract(Response.Body, Response.BodySize, Response.ContentType,
+         !MdoWebExtract(Response.Body, ExtractBytes, Response.ContentType,
             (size_t)Maximum, &Document.Title, &Document.Content,
             &Document.ContentBytes, &Document.Truncated) ) {
         if ( xrtGetError() == NULL )
@@ -784,6 +794,7 @@ static xwork_result MdoWebOpenExecute(void* pUserData,
         else goto memory_failed;
         goto done;
     }
+    if (Recovery.Prefix) Document.Truncated=true;
     if ( !MdoWebPageUrl(xrtStrView(Document.Url),
             pState->Settings.AllowHttp, NULL) ) {
         Result = MdoWebToolFail(pWriter, pError,
@@ -799,6 +810,7 @@ static xwork_result MdoWebOpenExecute(void* pUserData,
     if ( pOutput == NULL || !MdoWebDocumentResult(pOutput, &Document,
             "web_document", true) )
         goto memory_failed;
+    if (Recovery.Prefix && !MdoWebObjectBool(pOutput,"partial_response",true)) goto memory_failed;
     if ( !MdoWebCacheInsert(pState, &Document) ) goto memory_failed;
     if ( !MdoWebWriteFileResult(pContext, pWriter, pOutput, pError) ) {
         Result = XWORK_RESULT_LIMIT; goto done;

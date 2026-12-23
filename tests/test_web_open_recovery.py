@@ -56,9 +56,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in ("/denied", "/missing"):
             status = 403 if self.path == "/denied" else 404
         body = b"recovered page" if status == 200 else b"HOSTILE_UPSTREAM_BODY_DO_NOT_SHOW"
-        if self.path == "/large":
+        if self.path in ("/large","/ranged"):
             body = b"x" * 32768
+        if self.path == "/ranged" and self.headers.get("Range") == "bytes=0-16383":
+            status = 206
+            body = b"prefix-text" + b"x" * (16383-11) + b"\xe4"
         self.send_response(status)
+        if status == 206:
+            self.send_header("Content-Range", "bytes 0-16383/32768")
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         if self.path.startswith("/limited"):
@@ -113,11 +118,11 @@ static bool Fetch(void* data, const XS_FetchRequest* request,
 ''' + text[end:]
     text = text.replace("context.uDeadline = MdoDeadlineAfterUs(5000000u);",
                         "context.uDeadline = ProbeDeadline; context.pCancel = ProbeCancel;")
-    start = text.index('    if (!Execute(agent, "web_search"')
+    start = text.index('    if (!Execute(agent, "search"')
     end = text.index('    printf("probe_done=1', start)
     cases = ["recover", "disconnect", "denied", "missing", "deadline", "cancel"]
     if not baseline:
-        cases += ["partial", "malformed", "policy", "large", "limited", "date", "limited-long",
+        cases += ["partial", "malformed", "policy", "large", "ranged", "limited", "date", "limited-long",
                   "limited-overflow", "limited-invalid", "limited-duplicate", "deadline-late", "short-network", "cancel-wait", "exhausted"]
     calls = []
     for name in cases:
@@ -127,7 +132,7 @@ static bool Fetch(void* data, const XS_FetchRequest* request,
     ProbeDeadline = MdoDeadlineAfterUs({200000 if name in ('deadline', 'short-network') else 800000 if name == 'deadline-late' else 25000000}u);
     ProbeCancel = {'xrtCancelCreate()' if name.startswith('cancel') else 'NULL'};
     uint64 started_{name.replace('-', '_')} = MdoMonotonicUs();
-    bool ok_{name.replace('-', '_')} = Execute(agent, "web_open", {json.dumps(arguments)}, &open);
+    bool ok_{name.replace('-', '_')} = Execute(agent, "open", {json.dumps(arguments)}, &open);
     printf("case={name} success:%d fetches:%u elapsed_ms:%llu\\n", ok_{name.replace('-', '_')},
         probe.Fetches, (unsigned long long)((MdoMonotonicUs() - started_{name.replace('-', '_')}) / 1000u));
     xrtFree(open); open = NULL;
@@ -208,7 +213,10 @@ def run(host: Path, baseline: bool, output_file: Path | None) -> None:
                 assert "case=limited-long success:0 fetches:1" in output, output
                 assert "case=exhausted success:0 fetches:6" in output, output
                 assert "case=partial success:1 fetches:3" in output, output
-                for name in ("malformed", "policy", "large", "limited-overflow", "short-network", "cancel-wait"):
+                assert "case=large success:0 fetches:2" in output, output
+                assert "case=ranged success:1 fetches:2" in output, output
+                assert '"partial_response":true' in output and 'prefix-text' in output, output
+                for name in ("malformed", "policy", "limited-overflow", "short-network", "cancel-wait"):
                     assert f"case={name} success:0 fetches:1" in output, output
                 assert "case=deadline-late success:0 fetches:2" in output, output
                 for name in ("limited-invalid", "limited-duplicate"):
@@ -219,8 +227,8 @@ def run(host: Path, baseline: bool, output_file: Path | None) -> None:
                 for marker in ("protocol validation", "policy denied", "response size limit"):
                     assert marker in output, output
                 assert "Web page could not be reached (1 attempt). The next retry would exceed" in output, output
-                assert output.count("execute_web_open=") == 20, output
-                assert "summary=permissions:20 docs:7 completed:7 failed:13" in output, output
+                assert output.count("execute_open=") == 21, output
+                assert "summary=permissions:21 docs:8 completed:8 failed:13" in output, output
             record = {"baseline": baseline, "native_output": output,
                       "requests": {name: [round(t - times[0], 3) for t in times]
                                    for name, times in Handler.calls.items()}}
