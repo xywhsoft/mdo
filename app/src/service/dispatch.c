@@ -1,5 +1,5 @@
 #include <string.h>
-#include "server.h"
+#include "sessions.h"
 #include "../application/admission.h"
 #include "../../include/mdo/projects.h"
 
@@ -31,10 +31,15 @@ static bool MdoServiceCatalog(cstr Id, xvalue** Result)
 bool MdoServiceDispatch(MdoServiceRequest* Request, uint16* Status, xvalue** Result,
     MdoOperationFailure* Failure)
 {
-    (void)Status;
     const MdoServicePrincipal* P = &Request->Caller;
     xstrview Path = Request->Target.Path;
     bool Get = Request->Head->MethodCode == XHTTP_METHOD_GET;
+    char IdText[33];
+    xstrview Rest;
+    if (xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/sessions")))
+        return MdoServiceSessionResource(Request, NULL, Status, Result, Failure);
+    if (MdoServiceRouteId(Path, "/service/v1/sessions/", IdText, &Rest) && !Rest.Size)
+        return MdoServiceSessionResource(Request, IdText, Status, Result, Failure);
     bool Identity = Get && xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/me"));
     cstr Id = !Get ? NULL : xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/projects")) ? P->Project :
         xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/agents")) ? P->Agent :

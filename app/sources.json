@@ -165,6 +165,7 @@
     "src/service/ledger.c",
     "src/service/access.c",
     "src/service/server.c",
+    "src/service/sessions.c",
     "src/service/dispatch.c",
     "src/api/router.c",
     "src/bootstrap/service.c"

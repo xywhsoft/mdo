@@ -1,0 +1,210 @@
+#include <stdio.h>
+#include "sessions.h"
+#include "../application/session_create.h"
+
+#define MDO_SERVICE_SESSIONS_LIMIT (4u*1024u*1024u)
+
+bool MdoServiceRouteId(xstrview Path, cstr Prefix, char Id[33], xstrview* Rest)
+{
+    size_t Size = strlen(Prefix);
+    if (Path.Size < Size+32u || memcmp(Path.Data, Prefix, Size)) return false;
+    memcpy(Id, Path.Data+Size, 32u);
+    Id[32]=0;
+    *Rest = xrtStrViewN(Path.Data+Size+32u, Path.Size-Size-32u);
+    return MdoServiceHexId(Id, 32u);
+}
+
+static bool MdoServiceSessionsOpen(MdoServiceTransaction* T, MdoOperationFailure* Failure)
+{
+    if (T->Sessions) return true;
+    snprintf(T->SessionsPath, sizeof(T->SessionsPath), "service/apps/%s/sessions.json", T->Principal->Application);
+    if (!MdoServiceRead(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, &T->Sessions)) return MdoServiceUnavailable(Failure);
+    if (!T->Sessions) {
+        T->Sessions = xrtValueObject();
+        if (!T->Sessions || !SdkPut(T->Sessions, "app_id", T->Principal->Application) ||
+            !xrtValueObjectSetNew(T->Sessions, XRT_STR_LITERAL("items"), xrtValueArray())) return MdoServiceUnavailable(Failure);
+    }
+    cstr App = SdkField(T->Sessions, "app_id");
+    return (App && !strcmp(App, T->Principal->Application) && xrtValueType(SdkGet(T->Sessions, "items")) == XVALUE_ARRAY)
+        || MdoServiceUnavailable(Failure);
+}
+
+static xvalue* MdoServiceBinding(MdoServiceTransaction* T, cstr Field, cstr Value)
+{
+    const xvalue* Items = SdkGet(T->Sessions, "items");
+    for (size_t i=xrtValueCount(Items); i; --i) {
+        xvalue* Entry = xrtValueArrayGet(Items, i-1u);
+        cstr Text = SdkField(Entry, Field);
+        if (Text && !strcmp(Text, Value)) return Entry;
+    }
+    return NULL;
+}
+
+static bool MdoServiceSessionVisible(const MdoServicePrincipal* P, const xvalue* Entry,
+    MdoSessionInfo* Info)
+{
+    cstr Id = SdkField(Entry, "session_id");
+    if (!MdoServiceHexId(Id,32u) || !MdoServiceReservedSession(Id) ||
+        !MdoServiceNumber(Entry, "created") || !SdkGet(Entry, "epoch")) return false;
+    xwork_error Error = {0};
+    MdoSession* Session = MdoSessionLoad(P->Project, Id, &Error);
+    if (!Session) return false;
+    Info->Size = sizeof(*Info);
+    bool Ok = MdoSessionGetInfo(Session, Info) && Info->Status != MDO_SESSION_TRASH &&
+        Info->AccessEpoch == MdoServiceNumber(Entry, "epoch") &&
+        (uint64)Info->CreatedAt == MdoServiceNumber(Entry, "created") &&
+        !strcmp(Info->ProjectId, P->Project) && !strcmp(Info->Id, Id);
+    MdoSessionRelease(Session);
+    return Ok;
+}
+
+bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
+    MdoSessionInfo* Info, MdoOperationFailure* Failure)
+{
+    if (!MdoServiceSessionsOpen(T, Failure)) return false;
+    return (MdoServiceHexId(Id, 32u) &&
+        MdoServiceSessionVisible(T->Principal, MdoServiceBinding(T, "session_id", Id), Info)) ||
+        MdoServiceMissing(Failure);
+}
+
+/* Persist the selected ID before creating the native session. A deleted
+ * published binding is never silently recreated, even with another key. */
+bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
+    MdoSessionInfo* Info, bool* Created, MdoOperationFailure* Failure)
+{
+    const MdoServicePrincipal* P = T->Principal;
+    cstr Project = SdkField(Input, "project_id"), Id = SdkField(Input, "session_id");
+    cstr External = SdkField(Input, "external_id"), Title = SdkField(Input, "title");
+    *Created = false;
+    if ((SdkGet(Input, "external_id") && !MdoServiceText(External, 256u)) ||
+        (SdkGet(Input, "title") && !MdoServiceText(Title, MDO_SESSION_TITLE_CAPACITY-1u)) ||
+        (SdkGet(Input, "session_id") && (!MdoServiceHexId(Id,32u) || External || SdkGet(Input,"project_id"))) ||
+        (SdkGet(Input, "project_id") && !Project))
+        return MdoServiceInvalid(Failure, "Use a session ID or a project and external ID");
+    if (Project && strcmp(P->Project, Project)) return MdoServiceMissing(Failure);
+    if (!MdoServiceSessionsOpen(T, Failure)) return false;
+    bool Reserved = false;
+    if (T->Repeated) {
+        Id = SdkField(T->Intent, "session_id");
+        if (!MdoServiceHexId(Id,32u)) return MdoServiceUnavailable(Failure);
+        Reserved = MdoServiceBool(T->Intent, "new_session");
+    }
+    xvalue* Entry = Id ? MdoServiceBinding(T, "session_id", Id) :
+        External ? MdoServiceBinding(T, "external_id", External) : NULL;
+    if (Entry && MdoServiceNumber(Entry, "created")) {
+        if (!MdoServiceSessionVisible(P, Entry, Info)) return MdoServiceMissing(Failure);
+        return T->Repeated || (SdkPut(T->Intent, "session_id", Info->Id) && MdoServiceSaveIntent(T, Failure));
+    }
+    if (Entry && !Reserved)
+        return MdoOperationFail(Failure,409,"session_pending","Retry the original request to finish session creation");
+    if (Id && !Reserved) return MdoServiceMissing(Failure);
+    if (Reserved && (!MdoServiceReservedSession(Id) || (External && MdoServiceBinding(T, "external_id", External) != Entry)))
+        return MdoServiceMissing(Failure);
+    char NewId[33];
+    if (!Id) {
+        if (!MdoServiceRandom(NewId,16u)) return false;
+        memcpy(NewId, MDO_SERVICE_SESSION_PREFIX, sizeof(MDO_SERVICE_SESSION_PREFIX)-1u);
+        Id = NewId;
+        if (!SdkPut(T->Intent, "session_id", Id) || !MdoServicePutBool(T->Intent, "new_session", true) ||
+            !MdoServiceSaveIntent(T, Failure)) return false;
+    }
+    if (!Entry) {
+        xvalue* Items = xrtValueObjectGet(T->Sessions, XRT_STR_LITERAL("items"));
+        if (xrtValueCount(Items)>=8192u)
+            return MdoOperationFail(Failure, 409, "session_limit", "Application session limit reached");
+        if (!xrtValueArrayAppendNew(Items, xrtValueObject())) return false;
+        Entry = xrtValueArrayGet(Items, xrtValueCount(Items)-1u);
+        if (!Entry || !SdkPut(Entry, "session_id", Id) || (External && !SdkPut(Entry, "external_id", External)) ||
+            !MdoServiceWrite(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, T->Sessions)) return false;
+    }
+    MdoSessionCreateOptions Options;
+    MdoSessionCreateOptionsInit(&Options);
+    Options.ProjectId = P->Project;
+    Options.RequestedId = Id;
+    Options.Title = Title ? Title : "Service";
+    Options.Agent.AgentId = P->Agent;
+    Options.Agent.ModelId = P->Model;
+    Options.Agent.PermissionProfile = "read-only";
+    bool Matched = false;
+    if (!MdoResolveSession(&Options, Info, &Matched, Failure)) return false;
+    if (Matched && (!Reserved || Info->AccessEpoch || Info->Status != MDO_SESSION_ACTIVE))
+        return MdoServiceMissing(Failure);
+    if (!SdkPutUInt(Entry, "created", (uint64)Info->CreatedAt) || !SdkPutUInt(Entry, "epoch", Info->AccessEpoch) ||
+        !MdoServiceWrite(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, T->Sessions))
+        return MdoServiceUnavailable(Failure);
+    *Created = !Matched;
+    return true;
+}
+
+static xvalue* MdoServiceSessionView(const MdoSessionInfo* Info, const xvalue* Entry)
+{
+    xvalue* View = xrtValueObject();
+    cstr External = SdkField(Entry, "external_id");
+    if (View && SdkPut(View,"session_id",Info->Id) && SdkPut(View,"project_id",Info->ProjectId) &&
+        SdkPutUInt(View,"revision",Info->Revision) && SdkPut(View,"title",Info->Title) &&
+        SdkPut(View,"status",Info->Status==MDO_SESSION_ACTIVE ? "active" : "archived") &&
+        (!External || SdkPut(View,"external_id",External))) return View;
+    xrtValueRelease(View);
+    return NULL;
+}
+
+static bool MdoServiceSessionsList(MdoServiceTransaction* T, xstrview Query,
+    xvalue** Result, MdoOperationFailure* Failure)
+{
+    xvalue* Params = MdoServiceQuery(Query, "project_id external_id cursor limit", Failure);
+    if (!Params) return false;
+    cstr Project = SdkField(Params,"project_id"), External = SdkField(Params,"external_id");
+    cstr Cursor = SdkField(Params,"cursor");
+    size_t Limit;
+    bool Ok = MdoServicePageLimit(Params,&Limit,Failure) && MdoServiceSessionsOpen(T,Failure);
+    if (Ok && Project && strcmp(Project,T->Principal->Project)) Ok = MdoServiceMissing(Failure);
+    const xvalue* Items = SdkGet(T->Sessions,"items");
+    xvalue* List = xrtValueArray();
+    *Result = xrtValueObject();
+    Ok = Ok && List && *Result;
+    bool Ready = !Cursor;
+    for (size_t i=xrtValueCount(Items); Ok && i; --i) {
+        const xvalue* Entry = xrtValueArrayGet(Items,i-1u);
+        cstr Id = SdkField(Entry,"session_id");
+        if (!Ready) { Ready = Id && !strcmp(Id,Cursor); continue; }
+        if (External && (!SdkField(Entry,"external_id") || strcmp(External,SdkField(Entry,"external_id")))) continue;
+        MdoSessionInfo Info;
+        if (!MdoServiceSessionVisible(T->Principal,Entry,&Info)) continue;
+        xvalue* Item = MdoServiceSessionView(&Info,Entry);
+        Ok = Item && xrtValueArrayAppendNew(List,Item);
+        if (Ok && xrtValueCount(List)==Limit) {
+            if (i>1u) Ok = SdkPut(*Result,"next_cursor",Info.Id);
+            break;
+        }
+    }
+    if (Ok && !Ready) Ok = MdoServiceInvalid(Failure,"Unknown session cursor");
+    Ok = Ok && xrtValueObjectSet(*Result,XRT_STR_LITERAL("items"),List);
+    xrtValueRelease(List);
+    xrtValueRelease(Params);
+    return Ok;
+}
+
+bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
+    xvalue** Result, MdoOperationFailure* Failure)
+{
+    bool Create = R->Head->MethodCode == XHTTP_METHOD_POST;
+    if (Create && (Id || !MdoServiceFields(R->Input,"project_id external_id title")))
+        return MdoServiceInvalid(Failure,"Unsupported session creation field or path");
+    if ((Create || Id) && R->Target.Query.Size) return MdoServiceInvalid(Failure,"Unexpected query");
+    MdoServiceTransaction T;
+    if (!MdoServiceBegin(&T,&R->Caller,Create ? MDO_SERVICE_SUBMIT : MDO_SERVICE_READ,Create,false,Failure)) return false;
+    MdoSessionInfo Info;
+    bool Ok, Created = false;
+    if (Create || Id) {
+        Ok = Create ? MdoServiceIntent(&T,R,"session",Failure) &&
+            MdoServiceSelectSession(&T,R->Input,&Info,&Created,Failure) :
+            MdoServiceFindSession(&T,Id,&Info,Failure);
+        if (Ok) {
+            *Result = MdoServiceSessionView(&Info,MdoServiceBinding(&T,"session_id",Info.Id));
+            Ok = *Result != NULL;
+            if (Created) *Status = 201u;
+        }
+    } else Ok = MdoServiceSessionsList(&T,R->Target.Query,Result,Failure);
+    MdoServiceEnd(&T);
+    return Ok;
+}
