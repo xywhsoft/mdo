@@ -192,15 +192,19 @@ class ApiContractTests(unittest.TestCase):
             self.router,
         )
         self.assertIn('"/api/v1/runs/{run}"', self.router)
-        self.assertIn("MdoRunStart", runs)
+        core = (ROOT / "app/src/application/turn_start.c").read_text(encoding="utf-8")
+        self.assertIn("MdoStartAcceptedTurn(", runs)
+        self.assertIn("MdoRunStartWithOutcome(", core)
+        self.assertNotIn("MdoApiContext", core)
+        self.assertNotIn("MdoApiReply", core)
         self.assertIn("MdoRunStop(RunId, &Info, &Error)", runs)
         manager = (ROOT / "app/src/runs/manager.c").read_text(encoding="utf-8")
         self.assertIn("MdoRunRequestCancellation(RunId, Info, true, Error)", manager)
         self.assertIn("MdoRunSnapshotCreate", runs)
         self.assertIn("MdoRunSnapshotResult", runs)
-        self.assertIn("Present == xrtValueCount(Body.Value)", runs)
+        self.assertIn("Present != xrtValueCount(Body)", runs)
         self.assertIn('"final_text_truncated"', runs)
-        self.assertIn('"run_limit_reached"', runs)
+        self.assertIn('"run_limit_reached"', core)
 
     def test_durable_recovery_is_bounded_token_checked_and_explicit(self) -> None:
         recovery = (ROOT / "app/src/api/recovery.c").read_text(

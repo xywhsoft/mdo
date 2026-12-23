@@ -58,16 +58,17 @@ def check(host, temp_root=None):
         # Lose the last available slot after the dispatcher's capacity check,
         # then outlast the old five-failure session read ceiling. Exercise claim
         # release, re-admission and ordering without starting extra jobs.
-        runs = base / "src/api/runs.c"
+        runs = base / "src/application/turn_start.c"
         source = runs.read_text(encoding="utf-8")
-        marker = "Valid = MdoRunStartWithOutcome(&Options, &Info, &Error,"
+        marker = "bool Started = MdoRunStartWithOutcome(&Options, Info, &Error, &Failure->MayHaveExecuted);"
         assert source.count(marker) == 1
         runs.write_text(source.replace(marker, """static unsigned AdmissionFailures;
-    if (Context->ApplicationResponse && QueueItemId[0] && AdmissionFailures < 9u) {
+    bool Started;
+    if (Queued && AdmissionFailures < 9u) {
         Error.eCode = AdmissionFailures++ ? XWORK_ERROR_IO : XWORK_ERROR_LIMIT;
-        Valid = false;
-        MayHaveExecuted = false;
-    } else """ + marker), encoding="utf-8")
+        Started = false;
+        Failure->MayHaveExecuted = false;
+    } else """ + marker.removeprefix("bool ")), encoding="utf-8")
         dispatch = base / "src/api/queue_dispatch.inc.c"
         source = dispatch.read_text(encoding="utf-8")
         # Shorten only the fixture clock so eight failed reads fit the test timeout.

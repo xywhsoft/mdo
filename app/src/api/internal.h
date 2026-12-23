@@ -6,6 +6,7 @@
 
 #include "../../include/mdo/api.h"
 #include "profile.h"
+#include "../application/turn_start.h"
 #include "../../include/mdo/application.h"
 #include "../../include/mdo/runs.h"
 
@@ -256,8 +257,6 @@ bool MdoApiQueueActionsRoute(MdoApiContext* Context);
 bool MdoApiQueueCancelRoute(MdoApiContext* Context);
 bool MdoApiQueueStageReplacement(MdoApiContext* Context, const char* Id, const xvalue* Input);
 bool MdoApiQueueCommitReplacement(const char* Project, const char* Session, const char* Id);
-bool MdoApiQueueRunRecordReserved(const char* ProjectId,
-    const char* SessionId, const char* Id, const char* RunId, xwork_error* Error);
 bool MdoApiQueueStart(void);
 bool MdoApiGoalRoute(MdoApiContext* Context);
 void MdoApiQueueWake(void);
@@ -276,29 +275,6 @@ bool MdoApiQueueAttachmentReferenced(const char* ProjectId,
     const char* SessionId, const char* Id, bool* Referenced);
 bool MdoApiQueueDiscardAcknowledged(const char* ProjectId,
     const char* SessionId, const char* Id);
-typedef enum MdoApiQueueRunStatus {
-    MDO_API_QUEUE_RUN_READY,
-    MDO_API_QUEUE_RUN_CONFLICT,
-    MDO_API_QUEUE_RUN_ACCEPTED,
-    MDO_API_QUEUE_RUN_STARTING,
-    MDO_API_QUEUE_RUN_UNAVAILABLE
-} MdoApiQueueRunStatus;
-MdoApiQueueRunStatus MdoApiQueueRunPrepare(const char* ProjectId,
-    const char* SessionId, const char* Id, xstrview Prompt,
-    const char Attachments[4][33], size_t AttachmentCount,
-    MdoApiProfile* Profile);
-MdoApiQueueRunStatus MdoApiQueueRunClaim(const char* ProjectId,
-    const char* SessionId, const char* Id, xstrview Prompt,
-    const char Attachments[4][33], size_t AttachmentCount,
-    const MdoApiProfile* ExpectedProfile);
-bool MdoApiQueueRunReleaseClaim(const char* ProjectId,
-    const char* SessionId, const char* Id);
-bool MdoApiQueueRunRecordPrepared(const char* ProjectId,
-    const char* SessionId, const char* Id, const char* RunId,
-    uint64 AgentRunId);
-bool MdoApiQueueRunBind(const char* ProjectId, const char* SessionId,
-    const char* Id, xstrview Prompt, const char Attachments[4][33],
-    size_t AttachmentCount, const char* RunId);
 bool MdoApiTodoRoute(MdoApiContext* pContext);
 bool MdoApiOperationsRoute(MdoApiContext* pContext);
 bool MdoApiOperationRoute(MdoApiContext* pContext);
@@ -386,8 +362,6 @@ bool MdoApiAttachmentRoute(MdoApiContext* pContext);
 bool MdoApiAttachmentInfoRoute(MdoApiContext* pContext);
 bool MdoApiAttachmentsInit(void);
 void MdoApiAttachmentsUnit(void);
-bool MdoApiAttachmentLock(void);
-void MdoApiAttachmentUnlock(void);
 /* Best-effort cleanup for old, unreferenced uploads when a session reopens.
  * The caller must not hold the draft or queue lock. */
 bool MdoApiAttachmentSweepExpired(const char* ProjectId,

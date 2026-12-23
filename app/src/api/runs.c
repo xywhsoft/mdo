@@ -233,40 +233,6 @@ static bool MdoApiRunQueueId(const xvalue* Object, char Id[33],
     return true;
 }
 
-static bool MdoApiRunBuildMessage(const char* Project,const char* Session,const char* Prompt,char Ids[4][33],size_t Count,xllm_message* Message)
-{return MdoSessionAttachmentBuildMessage(Project,Session,Prompt,Ids,Count,Message);}
-
-static bool MdoApiRunStartFailure(MdoApiContext* Context,
-    const xwork_error* Error)
-{
-    bool Reply=false;if(MdoApiReplyAgentFailure(Context,Error,&Reply))return Reply;
-    const xerror* Cause = xrtGetError();
-    xerrkind Kind = Cause != NULL ? xrtErrorKind(Cause) : XERR_NONE;
-    xrtClearError();
-    if ( Kind == XERR_NOT_FOUND )
-        return MdoApiReplyError(Context, 404u, "session_not_found",
-            "The requested session does not exist", NULL);
-    if ( Error != NULL && Error->eCode == XWORK_ERROR_LIMIT )
-        return MdoApiReplyError(Context, 429u, "run_limit_reached",
-            "The interactive run limit was reached", NULL);
-    if ( Error != NULL &&
-         (Error->eCode == XWORK_ERROR_CONTEXT ||
-          Error->eCode == XWORK_ERROR_POLICY) )
-        return MdoApiReplyError(Context, 409u, "session_busy",
-            "The session is unavailable for a new run", NULL);
-    if ( Error != NULL && Error->eCode == XWORK_ERROR_INVALID_ARGUMENT )
-        return MdoApiReplyError(Context, 422u, "run_start_invalid",
-            "The interactive run request is invalid", NULL);
-    if ( Error != NULL && Error->eCode == XWORK_ERROR_IO )
-        return MdoApiReplyError(Context, 500u, "session_read_failed",
-            "The session could not be opened", NULL);
-    if ( Error != NULL && Error->eCode == XWORK_ERROR_MODEL )
-        return MdoApiReplyModelProfileFailure(Context, &Error->tModelError,
-            "run_service_unavailable");
-    return MdoApiReplyError(Context, 503u, "run_service_unavailable",
-        "The interactive run service is unavailable", NULL);
-}
-
 bool MdoApiRunsRoute(MdoApiContext* Context)
 {
     MdoRunManagerStatus Status;
@@ -317,246 +283,55 @@ bool MdoApiRunsRoute(MdoApiContext* Context)
     return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
 }
 
-static bool MdoApiRunQueueFailure(MdoApiContext* Context,
-    MdoApiQueueRunStatus Status)
+/* Product UI and native SDK accept the same bounded input document. The
+ * resulting turn borrows the xvalue string only through synchronous start. */
+static bool MdoApiDecodeTurn(const xvalue* Body, MdoAcceptedTurn* Turn)
 {
-    if ( Status == MDO_API_QUEUE_RUN_UNAVAILABLE )
-        return MdoApiReplyError(Context, 503u, "queue_unavailable",
-            "The queue could not be checked", NULL);
-    if ( Status == MDO_API_QUEUE_RUN_ACCEPTED )
-        return MdoApiReplyError(Context, 409u, "queue_run_started",
-            "This queue item already started a run", NULL);
-    if ( Status == MDO_API_QUEUE_RUN_STARTING )
-        return MdoApiReplyError(Context, 409u, "queue_run_starting",
-            "This queue item has a start in progress or needs review", NULL);
-    return MdoApiReplyError(Context, 409u, "queue_run_conflict",
-        "The sending queue item does not match this run", NULL);
-}
-
-typedef struct MdoApiRunPreparedContext {
-    const char* ProjectId;
-    const char* SessionId;
-    const char* QueueItemId;
-} MdoApiRunPreparedContext;
-
-static bool MdoApiRunRecordPrepared(void* UserData, const char* RunId,
-    uint64 AgentRunId)
-{
-    const MdoApiRunPreparedContext* Prepared =
-        (const MdoApiRunPreparedContext*)UserData;
-    return MdoApiQueueRunRecordPrepared(Prepared->ProjectId,
-        Prepared->SessionId, Prepared->QueueItemId, RunId, AgentRunId);
-}
-
-static bool MdoApiRunRecordReserved(void* UserData, const char* RunId, xwork_error* Error)
-{
-    const MdoApiRunPreparedContext* Prepared = (const MdoApiRunPreparedContext*)UserData;
-    return MdoApiQueueRunRecordReserved(Prepared->ProjectId,
-        Prepared->SessionId, Prepared->QueueItemId, RunId, Error);
+    if (xrtValueType(Body) != XVALUE_OBJECT) return false;
+    const xvalue* Value = xrtValueObjectGet(Body, XRT_STR_LITERAL("prompt"));
+    xstrview Prompt;
+    size_t Present = 1u;
+    if (!xrtValueGetString(Value, &Prompt) || memchr(Prompt.Data, 0, Prompt.Size) ||
+        !xrtUtf8Valid(Prompt, NULL) ||
+        !MdoApiRunAttachmentIds(Body, Turn->AttachmentIds, &Turn->AttachmentCount, &Present) ||
+        !MdoApiRunQueueId(Body, Turn->QueueItemId, &Present) ||
+        (!Prompt.Size && !Turn->AttachmentCount) ||
+        !MdoApiRunReadUInt32(Body, "timeout_ms", &Turn->TimeoutMilliseconds, &Present) ||
+        Present != xrtValueCount(Body)) return false;
+    Turn->Prompt = Prompt.Size ? Prompt.Data : "";
+    return true;
 }
 
 bool MdoApiRunStartRoute(MdoApiContext* Context)
 {
-    MdoApiJsonBody Body;
-    MdoApiBodyStatus BodyStatus;
-    MdoRunStartOptions Options;
-    MdoRunInfo Info;
-    MdoSession* Session;
-    MdoSessionInfo SessionInfo;
-    xwork_error Error;
-    const xvalue* PromptValue;
-    xstrview Prompt;
-    MdoModelCatalog* Catalog;
-    MdoModelInfo Model;
-    xllm_message UserMessage;
-    char AttachmentIds[4][33] = {{ 0 }};
-    size_t AttachmentCount = 0u;
-    MdoApiProfile QueueProfile = { 0 };
-    MdoApiRunPreparedContext Prepared;
-    char QueueItemId[33] = { 0 };
     char Project[MDO_PROJECT_ID_CAPACITY];
     char SessionId[MDO_SESSION_ID_CAPACITY];
-    char* PromptText = NULL;
-    size_t Present = 0u;
-    bool Valid;
-    bool AttachmentLocked = false;
-    bool QueueBound = true;
-    bool MayHaveExecuted = false;
-    bool ClaimReleased = true;
-    if ( !MdoApiRunSessionPath(Context, Project, SessionId) )
+    if (!MdoApiRunSessionPath(Context, Project, SessionId))
         return MdoApiReplyError(Context, 400u, "invalid_run_path",
             "The project or session ID is invalid", NULL);
-    BodyStatus = MdoApiJsonBodyReadBounded(Context, &Body,
-        MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
-    if ( BodyStatus != MDO_API_BODY_OK )
-        return MdoApiReplyBodyError(Context, BodyStatus);
-    MdoRunStartOptionsInit(&Options);
-    Options.Origin = Context->ApplicationContext ? mdoCallOrigin(Context->ApplicationContext) : MDO_ORIGIN_USER;
-    PromptValue = xrtValueType(Body.Value) == XVALUE_OBJECT ?
-        xrtValueObjectGet(Body.Value, XRT_STR_LITERAL("prompt")) : NULL;
-    Valid = xrtValueType(Body.Value) == XVALUE_OBJECT &&
-        PromptValue != NULL && xrtValueType(PromptValue) == XVALUE_STRING &&
-        xrtValueGetString(PromptValue, &Prompt) &&
-        memchr(Prompt.Data, 0, Prompt.Size) == NULL &&
-        xrtUtf8Valid(Prompt, NULL);
-    if ( PromptValue != NULL ) Present++;
-    Valid = Valid && MdoApiRunAttachmentIds(Body.Value, AttachmentIds,
-        &AttachmentCount, &Present) &&
-        MdoApiRunQueueId(Body.Value, QueueItemId, &Present) &&
-        (Prompt.Size != 0u || AttachmentCount != 0u) &&
-        MdoApiRunReadUInt32(Body.Value, "timeout_ms",
-        &Options.TimeoutMilliseconds, &Present) &&
-        Present == xrtValueCount(Body.Value);
-    if ( !Valid ) {
+    MdoApiJsonBody Body;
+    MdoApiBodyStatus Status = MdoApiJsonBodyReadBounded(Context, &Body, MDO_SESSION_INPUT_DOCUMENT_MAX_BYTES);
+    if (Status != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context, Status);
+    MdoAcceptedTurn Turn = {0};
+    Turn.ProjectId = Project;
+    Turn.SessionId = SessionId;
+    Turn.Origin = Context->ApplicationContext ? mdoCallOrigin(Context->ApplicationContext) : MDO_ORIGIN_USER;
+    if (!MdoApiDecodeTurn(Body.Value, &Turn)) {
         MdoApiJsonBodyUnit(&Body);
         return MdoApiReplyError(Context, 422u, "run_start_invalid",
             "The interactive run document is invalid", NULL);
     }
-    PromptText = (char*)xrtMalloc(Prompt.Size + 1u);
-    if ( PromptText == NULL ) {
-        MdoApiJsonBodyUnit(&Body);
-        return MdoApiReplyError(Context, 503u, "run_service_unavailable",
-            "The interactive run service is unavailable", NULL);
-    }
-    memcpy(PromptText, Prompt.Data, Prompt.Size);
-    PromptText[Prompt.Size] = '\0';
-    memset(&Error, 0, sizeof(Error));
-    xrtClearError();
-    Session = MdoSessionLoad(Project, SessionId, &Error);
-    if ( Session == NULL ) {
-        xrtFree(PromptText);
-        MdoApiJsonBodyUnit(&Body);
-        return MdoApiRunStartFailure(Context, &Error);
-    }
-    memset(&SessionInfo, 0, sizeof(SessionInfo));
-    SessionInfo.Size = sizeof(SessionInfo);
-    Valid = MdoSessionGetInfo(Session, &SessionInfo);
-    MdoSessionRelease(Session);
-    if ( !Valid ) {
-        xrtFree(PromptText);
-        MdoApiJsonBodyUnit(&Body);
-        return MdoApiReplyError(Context, 500u, "session_read_failed",
-            "The session metadata could not be read", NULL);
-    }
-    if ( QueueItemId[0] != '\0' ) {
-        MdoApiQueueRunStatus QueueStatus = MdoApiQueueRunPrepare(Project,
-            SessionId, QueueItemId, Prompt, AttachmentIds,
-            AttachmentCount, &QueueProfile);
-        if ( QueueStatus != MDO_API_QUEUE_RUN_READY ) {
-            xrtFree(PromptText);
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiRunQueueFailure(Context, QueueStatus);
-        }
-    }
-    if ( SessionInfo.Status != MDO_SESSION_ACTIVE || SessionInfo.RuntimeOpen ) {
-        xrtFree(PromptText);
-        MdoApiJsonBodyUnit(&Body);
-        return MdoApiReplyError(Context, 409u,
-            SessionInfo.RuntimeOpen ? "session_busy" :
-                "session_state_conflict",
-            SessionInfo.RuntimeOpen ?
-                "The session already has an active runtime" :
-                "The session must be active before starting a run", NULL);
-    }
-    if ( AttachmentCount != 0u ) {
-        Catalog = MdoModelCatalogSnapshot();
-        memset(&Model, 0, sizeof(Model)); Model.Size = sizeof(Model);
-        Valid = Catalog != NULL &&
-            MdoModelCatalogModelFind(Catalog,
-                QueueProfile.Present ? QueueProfile.ModelId :
-                    SessionInfo.ModelId, &Model) &&
-            (Model.Capabilities & XLLM_CAP_IMAGE_IN) != 0u &&
-            (Model.Attachments & MDO_MODEL_ATTACHMENT_IMAGE) != 0u;
-        MdoModelCatalogRelease(Catalog);
-        if ( !Valid ) {
-            xrtFree(PromptText);
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiReplyError(Context, 422u,
-                "image_model_unsupported",
-                "The selected model does not support image input", NULL);
-        }
-        AttachmentLocked = MdoApiAttachmentLock();
-        if ( !AttachmentLocked ) {
-            xrtFree(PromptText);
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiReplyError(Context, 503u,
-                "attachment_unavailable", "Image storage is unavailable",
-                NULL);
-        }
-        if ( !MdoApiRunBuildMessage(Project, SessionId, PromptText,
-                AttachmentIds, AttachmentCount, &UserMessage) ) {
-            MdoApiAttachmentUnlock();
-            xrtFree(PromptText);
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiReplyError(Context, 422u,
-                "attachment_invalid",
-                "An image reference is missing, corrupt, or exceeds the limit",
-                NULL);
-        }
-        Options.UserMessage = &UserMessage;
-        Options.AttachmentIds = AttachmentIds;
-        Options.AttachmentCount = AttachmentCount;
-    }
-    Options.ProjectId = Project;
-    Options.SessionId = SessionId;
-    Options.Prompt = PromptText;
-    if ( QueueProfile.Present ) {
-        Options.ProfileModelId = QueueProfile.ModelId;
-        Options.ProfileReasoningEffort = QueueProfile.ReasoningEffort;
-        Options.ProfilePermissionProfile = QueueProfile.PermissionProfile;
-    }
-    if ( QueueItemId[0] != '\0' ) {
-        Prepared.ProjectId = Project;
-        Prepared.SessionId = SessionId;
-        Prepared.QueueItemId = QueueItemId;
-        Options.QueueItemId = QueueItemId;
-        Options.OnPrepared = MdoApiRunRecordPrepared;
-        Options.OnReserved = MdoApiRunRecordReserved;
-        Options.PreparedUserData = &Prepared;
-        MdoApiQueueRunStatus QueueStatus = MdoApiQueueRunClaim(Project,
-            SessionId, QueueItemId, Prompt, AttachmentIds,
-            AttachmentCount, &QueueProfile);
-        if ( QueueStatus != MDO_API_QUEUE_RUN_READY ) {
-            if ( AttachmentLocked ) MdoApiAttachmentUnlock();
-            if ( AttachmentCount != 0u ) xllmMessageUnit(&UserMessage);
-            xrtFree(PromptText);
-            MdoApiJsonBodyUnit(&Body);
-            return MdoApiRunQueueFailure(Context, QueueStatus);
-        }
-    }
-    memset(&Info, 0, sizeof(Info)); Info.Size = sizeof(Info);
-    memset(&Error, 0, sizeof(Error));
-    xrtClearError();
-    Valid = MdoRunStartWithOutcome(&Options, &Info, &Error,
-        &MayHaveExecuted);
-    if ( Valid && QueueItemId[0] != '\0' )
-        QueueBound = MdoApiQueueRunBind(Project, SessionId,
-            QueueItemId, Prompt, AttachmentIds, AttachmentCount, Info.Id);
-    if ( !Valid && !MayHaveExecuted && QueueItemId[0] != '\0' )
-        ClaimReleased = MdoApiQueueRunReleaseClaim(Project, SessionId,
-            QueueItemId);
-    if ( AttachmentLocked ) MdoApiAttachmentUnlock();
-    if ( AttachmentCount != 0u ) xllmMessageUnit(&UserMessage);
-    xrtFree(PromptText);
+    MdoOperationFailure Failure;
+    MdoRunInfo Info;
+    bool Started = MdoStartAcceptedTurn(&Turn, &Info, &Failure);
     MdoApiJsonBodyUnit(&Body);
-    if ( !Valid && MayHaveExecuted )
-        return MdoApiReplyError(Context, 503u, "run_start_uncertain",
-            "The run may have started; review its record before retrying",
-            NULL);
-    if ( !ClaimReleased ) return MdoApiReplyError(Context, 503u,
-        "queue_unavailable", "The queue start claim could not be cleared",
-        NULL);
-    if ( !Valid ) return MdoApiRunStartFailure(Context, &Error);
-    if ( !QueueBound ) return MdoApiReplyError(Context, 503u,
-        "run_receipt_unavailable",
-        "The run started but its queue receipt could not be saved", NULL);
-    {
-        xvalue* Data = NULL;
-        if ( !MdoApiRunValue(&Info, NULL, 0u, false, &Data) )
-            return MdoApiReplyError(Context, 500u, "run_result_unavailable",
-                "The run started but its result could not be created", NULL);
-        return MdoApiReplySuccessTake(Context, 202u, Data, NULL);
-    }
+    if (!Started)
+        return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
+    xvalue* Data = NULL;
+    if (!MdoApiRunValue(&Info, NULL, 0u, false, &Data))
+        return MdoApiReplyError(Context, 500u, "run_result_unavailable",
+            "The run started but its result could not be created", NULL);
+    return MdoApiReplySuccessTake(Context, 202u, Data, NULL);
 }
 
 bool MdoApiRunModelRoute(MdoApiContext* Context)
