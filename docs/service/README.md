@@ -1,0 +1,39 @@
+# mdo 服务化实施记录
+
+[六阶段目标与验收条件](mdo-service-api.zh-CN.md) · [改造前操作清单](mdo-service-routes.zh-CN.html)
+
+| 阶段 | 进展 | 验收依据 |
+| --- | --- | --- |
+| 0 现状基线 | 已通过 | 下方的隔离探针与入口清单 |
+| 1 公共执行服务 | 进行中 | 前端和 SDK 保持原契约，原生队列无需构造 HTTP |
+| 2 提交与查询 | 待实施 | 无页面派发、回执、取消、恢复、问答和历史一致性 |
+| 3 本机接入 | 待实施 | 开关、应用与 Key、权限、幂等、上游与界面协作闭环 |
+| 4 稳定服务 | 待实施 | SSE、附件、重启、共享与接管、HTTPS、审计、故障和性能验证 |
+| 5 增强集成 | 待实施 | 签名回调、客户端 SDK、结构化输出与协议适配 |
+
+## 阶段 0
+
+产品基线为 `e3911d0a`。测试使用 Windows XS、锁定的 SDK、隔离 Home 和本机模拟模型。
+先运行 `python tools/build_mdo.py --prepare-only --xserver-root <SDK>`，确保版本与生成代码一致。
+下表中运行时探针的调用方式为 `python tests/test_<名称>_runtime.py --host <xs.exe>`。
+
+| 通过的探针 | 固定行为 |
+| --- | --- |
+| service_parity | UI → 原生队列 → SDK 各执行一次，共三次模型请求。无令牌 428、非法输入 422、忙碌与重复认领 409 均未增加调用。进程重启后回执、会话内容和事件序列一致 |
+| api | 正常发送与停止、附件能力、等待提问、会话历史、恢复计划及队列回执冲突 |
+| application_sdk | 真实 TCC 调用、原生服务、钩子、错误与重入 |
+| write_admission | 双客户端、排他清理、旧页面和重启令牌 |
+| queue_actions | 受理前连续失败、手动停止、优先项、队列接续、草稿、预备阶段取消不调用模型 |
+| queue_event_cursor | 8 MiB 初次扫描，第二次只补读 64 KiB |
+
+另运行 `node tests/test_submission_lifecycle.mjs`（11 项）和
+`python -m unittest discover -s tests -p test_application_sdk_contract.py`（14 项）。
+
+### 运行入口与边界
+
+- `api/runs.c` 接收直接启动和带队列编号的启动。原 SDK 通过 `application/broker.c` 选择路由。普通新消息可产生新输入。
+- `api/queue_dispatch.inc.c` 启动已认领的输入，另有继续、更新重启与计时恢复。恢复必须保留原输入及停止意图。
+- `api/recovery.c` 处理用户提交的恢复计划。不可将其转为新消息。
+- `api/goal.inc.c` 负责目标续跑。`application/state_run_route.inc.c` 处理显式实例，保持各自的执行身份。
+- `runs/manager.c` 保留执行前预留、准备完成、可能已执行三个边界。队列抢占的取消和用户明确停止使用不同语义。
+- 计划任务、子智能体与本机受信扩展保留自身生命周期。外部接入不能从这些路径获得额外授权。
