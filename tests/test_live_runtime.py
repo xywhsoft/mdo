@@ -53,7 +53,9 @@ class Model(BaseHTTPRequestHandler):
             finish = "tool_calls"
         else:
             output = [{"reasoning_content": "Inspecting live delivery."}]
-            output += [{"content": f"part-{index} " + ("x" * 26000 if "live large" in prompt else "")}
+            # A repeating single character triggers model loop recovery before
+            # the transport can emit the large completed message under test.
+            output += [{"content": f"part-{index} " + (hashlib.shake_256(str(index).encode()).hexdigest(13000) if "live large" in prompt else "")}
                        for index in range(12)]
             finish = "stop"
         chunks = [{"role": "assistant"}] + output
@@ -340,12 +342,14 @@ console.log(JSON.stringify(mergeTimelineEvents([],JSON.parse(fs.readFileSync(0,'
             status, document = request(port, "POST", path + "/runs", {"prompt": "live large", "timeout_ms": 10000})
             assert status == 202, document
             large = []
+            deadline = time.monotonic() + 15
             while not any(item['kind'] == 'agent_done' for item in large):
+                assert time.monotonic() < deadline, "large message did not complete"
                 packet = client.json()
                 if packet['type'] == 'events': large += packet['items']
             reconciled = subprocess.run(['node','--input-type=module','-e',merge_source],
                 cwd=ROOT,input=json.dumps(large),text=True,capture_output=True,check=True)
-            expected_large = ''.join(f'part-{i} ' + 'x' * 26000 for i in range(12))
+            expected_large = ''.join(f'part-{i} ' + hashlib.shake_256(str(i).encode()).hexdigest(13000) for i in range(12))
             assert ''.join(item['text'] for item in json.loads(reconciled.stdout)
                            if item['kind'] == 'model_text_delta') == expected_large
             _, document = request(port, 'GET', path + '/conversation?limit=1')
