@@ -72,6 +72,45 @@ def main():
         ('edit', {'path':'lf.txt','edits':[{'old_text':'one\rtwo','new_text':'foo\nbar'}]}, 'applied 1'),
         ('spawn', {'argv':[sys.executable,'-V'],'stdout_path':'crlf.txt'}, 'automatic log names', False),
     ]
+    cases.extend([
+        ('read', {'path':'utf16.txt','max_lines':1}, 'offset=10,'),
+        ('read', {'path':'utf16.txt','offset':10}, '2: next'),
+        ('read', {'path':'utf16.txt','offset':5}, 'effective_offset=2'),
+        ('read', {'path':'utf32.txt'}, '2: tail'),
+        ('read', {'path':'wide.txt'}, '1: no-bom'),
+        ('read', {'path':'utf8.txt','offset':1}, 'effective_offset=0'),
+        ('read', {'path':'utf8.txt','start_line':3,'max_lines':1}, '3: next'),
+        ('read', {'path':'garbage.txt'}, 'binary_data',False),
+        ('read', {'path':'gbk.txt','encoding':'utf-8'}, 'invalid_encoding',False),
+        ('read', {'path':'utf16.txt','offset':99999}, 'eof=true'),
+        ('grep', {'path':'large.txt','pattern':'ACTUAL_TARGET'}, 'large.txt:262145:'),
+        ('grep', {'path':'long-line.txt','pattern':'ACTUAL_TARGET'}, 'long-line.txt:2:'),
+        ('grep', {'path':'long-line.txt','pattern':'missing'}, 'partial search'),
+        ('grep', {'path':'garbage.txt','pattern':'missing'}, 'partial search'),
+        ('grep', {'path':'utf32.txt','pattern':'tail'}, 'utf32.txt:2:'),
+        ('grep', {'path':'utf16.txt','pattern':'next'}, 'utf16.txt:2:'),
+        ('grep', {'path':'utf8.txt','pattern':'a(b'}, 'regex=false',False),
+        ('grep', {'path':'utf8.txt','pattern':'a(b','regex':False}, 'utf8.txt:1:'),
+        ('grep', {'path':'page','pattern':'HIT','max_results':1}, 'next_result_offset=1'),
+        ('grep', {'path':'page','pattern':'HIT','result_offset':1}, 'b.txt:1:'),
+        ('ls', {'path':'page','max_results':1}, 'next_result_offset=1'),
+        ('ls', {'path':'page','result_offset':1}, 'b.txt'),
+        ('ls', {'path':'utf8.txt'}, 'use read',False),
+        ('glob', {'path':'page','pattern':'*.txt','max_results':1}, 'next_result_offset=1'),
+        ('glob', {'path':'page','pattern':'*.txt','result_offset':1}, 'b.txt'),
+        ('grep', {'path':'spill.txt','pattern':'HIT','max_results':300}, '@results/'),
+        ('grep', {'path':'spill.txt','pattern':'HIT','max_results':300}, 'next_result_offset=300'),
+        ('exec', {'argv':[sys.executable,'child.py']}, 'utf-16le'),
+    ])
+    if os.name=='nt':
+        cases.extend([
+            ('read', {'path':'gbk.txt','encoding':'cp936','max_lines':1}, 'offset=6,'),
+            ('read', {'path':'gbk.txt','encoding':'gbk','offset':6}, '2: GbkNext'),
+            ('grep', {'path':'gbk.txt','pattern':'GbkNext','encoding':'gbk'}, 'gbk.txt:2:'),
+        ])
+        import ctypes
+        if ctypes.windll.kernel32.GetACP()==936:
+            cases.append(('read', {'path':'gbk.txt'}, 'encoding: ansi'))
     base_fixture = (ROOT/'tests/fixtures/process-output-runtime.c').read_text(encoding='utf8')
     body = base_fixture[:base_fixture.index('    bool Compact=false')]
     for index, case in enumerate(cases):
@@ -86,6 +125,19 @@ def main():
         (work/'mixed.txt').write_bytes(b'a\r\nb\rc\nd\r\nend\r')
         (work/'lf.txt').write_bytes(b'one\ntwo\n')
         (work/'crlf.txt').write_bytes(b'one\r\ntwo\r\n')
+        (work/'utf8.txt').write_bytes('你a(b\rok\r\nnext\n'.encode())
+        (work/'utf16.txt').write_bytes('😀\r\nnext\n'.encode('utf-16'))
+        (work/'utf32.txt').write_bytes(b'\x00\x00\xfe\xff'+'ok\rtail'.encode('utf-32be'))
+        (work/'wide.txt').write_bytes('no-bom\r\n'.encode('utf-16le'))
+        (work/'gbk.txt').write_bytes('你好\r\nGbkNext'.encode('gbk'))
+        (work/'garbage.txt').write_bytes(b'abcd\0efghijk123')
+        (work/'large.txt').write_bytes(b'1234567\n'*262144+b'ACTUAL_TARGET\n')
+        (work/'long-line.txt').write_bytes(b'Z'*2100000+b'\nACTUAL_TARGET\n')
+        (work/'spill.txt').write_bytes((b'HIT'+b'z'*88+b'\n')*310)
+        (work/'page').mkdir()
+        for n in ('a','b'):
+            (work/'page'/f'{n}.txt').write_bytes(b'HIT')
+        (work/'child.py').write_text("import sys; sys.stdout.buffer.write('wide'.encode('utf-16'))")
         (site/'web/index.html').write_text('QA')
         (site/'tool-catalog.h').write_bytes((ROOT/'app/include/mdo/tool_catalog.h').read_bytes())
         (site/'probe.c').write_text(body,encoding='utf8')

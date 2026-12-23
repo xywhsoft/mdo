@@ -121,9 +121,9 @@ def cases(workspace):
         [{"old_text": 'const char* title = "中文标题!";', "new_text": "new"}],
         contains=("similar anchor at line 61", "中文标题", "line truncated"), bounded=True)
     edit("edit-crlf", "alpha();\r\nbeta();\r\n", [{"old_text": "alpha();\nbeta();\n", "new_text": "gamma();\n"}],
-        success=True, expected=b"gamma();\r\n")
+        success=True, expected=b"gamma();"+os.linesep.encode())
     edit("edit-replace-all", "old();\nold();\n", [{"old_text": "old();", "new_text": "new();", "replace_all": True}],
-        success=True, expected=b"new();\nnew();\n")
+        success=True, expected=(b"new();"+os.linesep.encode())*2)
     return result
 
 

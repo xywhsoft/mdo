@@ -2673,7 +2673,7 @@ index eb38380..f8d1b8a 100644
  
  Exported by tools/export_agent_libraries.py. Implementations retain the
 diff --git a/lib/xwork/src/xwork_agent.c b/lib/xwork/src/xwork_agent.c
-index c1cc54f..b8f03d7 100644
+index c1cc54f..a7199a6 100644
 --- a/lib/xwork/src/xwork_agent.c
 +++ b/lib/xwork/src/xwork_agent.c
 @@ -29,22 +29,6 @@ static uint64_t xwork__hash_bytes(uint64_t uHash, const char *sText)
@@ -2715,7 +2715,28 @@ index c1cc54f..b8f03d7 100644
      {
          *ppInline = xwork__strdup(sContent);
          if (!*ppInline)
-@@ -539,6 +530,7 @@ xwork_result xwork__execute_tool_prepared(
+@@ -185,6 +176,20 @@ static bool xwork__spill_tool_output(xwork_agent *pAgent, const char *sToolName,
+         free(Locator);
+         if (!IndexOk)
+             goto oom;
++        /* Discovery pages keep the first hits and the continuation footer. */
++        if ((!strcmp(sToolName,"grep") || !strcmp(sToolName,"ls") || !strcmp(sToolName,"glob") ||
++             !strcmp(sToolName,"open")) && Inline>tInline.iLen+128u)
++        {
++            size_t Budget=Inline-tInline.iLen-64u;
++            iTail=Budget/3u;
++            if (iTail>640u) iTail=640u;
++            iHead=Budget-iTail;
++            while (iHead && ((unsigned char)sContent[iHead]&0xc0u)==0x80u) --iHead;
++            while (iTail && ((unsigned char)sContent[iLength-iTail]&0xc0u)==0x80u) --iTail;
++            if (!xwork__buf_append(&tInline,sContent,iHead) ||
++                !xwork__buf_append_cstr(&tInline,"\n[... preview omitted ...]\n") ||
++                !xwork__buf_append(&tInline,sContent+iLength-iTail,iTail)) goto oom;
++        }
+     }
+     *ppInline = xwork__buf_detach(&tInline);
+     *ppArtifact = sArtifactRelative;
+@@ -539,6 +544,7 @@ xwork_result xwork__execute_tool_prepared(
      xwork_result eResult = XWORK_RESULT_ERROR;
      size_t iResultLimit = 0u;
      uint64_t uAgentDeadline;
@@ -2723,7 +2744,7 @@ index c1cc54f..b8f03d7 100644
      xwork_error tPermissionError;
      if (ppSessionContent)
          *ppSessionContent = NULL;
-@@ -739,11 +731,14 @@ xwork_result xwork__execute_tool_prepared(
+@@ -739,11 +745,14 @@ xwork_result xwork__execute_tool_prepared(
              /* Ordinary execution/argument/IO failures belong in the tool
               * result so the model can recover. Scope termination, loss of
               * durable context, OOM and uncertain receipts remain fatal. */
@@ -2739,7 +2760,7 @@ index c1cc54f..b8f03d7 100644
                    pError->eCode == XWORK_ERROR_RECOVERY_REQUIRED)))
                  goto cleanup;
              {
-@@ -938,6 +933,17 @@ tool_ready:
+@@ -938,6 +947,17 @@ tool_ready:
      goto cleanup;
  oom:
      xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to prepare tool result");
@@ -2757,7 +2778,7 @@ index c1cc54f..b8f03d7 100644
  cleanup:
      if (eResult != XWORK_RESULT_OK)
      {
-@@ -965,6 +971,35 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
+@@ -965,6 +985,35 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                          ppImageBytes, piImageSize, psImageMime, pError);
  }
  
@@ -2793,7 +2814,7 @@ index c1cc54f..b8f03d7 100644
  static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn,
                                               xwork_run_result *pRun, bool bForce,
                                               xwork_error *pError)
-@@ -983,24 +1018,56 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -983,24 +1032,56 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
      uint32_t uAttempt;
      uint32_t uMaxAttempts;
      char *sRejectedSummary = NULL;
@@ -2852,7 +2873,7 @@ index c1cc54f..b8f03d7 100644
          return XWORK_RESULT_ERROR;
      }
      memset(&tEvent, 0, sizeof(tEvent));
-@@ -1016,26 +1083,24 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1016,26 +1097,24 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
      }
      memset(&tQuality, 0, sizeof(tQuality));
      uMaxAttempts = pAgent->uCompactionQualityRetries + 1u;
@@ -2883,7 +2904,7 @@ index c1cc54f..b8f03d7 100644
              goto cleanup;
          }
          if (sRejectedSummary)
-@@ -1045,18 +1110,23 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1045,18 +1124,23 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
                  sPolicy, sizeof(sPolicy),
                  "The previous candidate was rejected (missing_sections=0x%08x, tokens=%llu, "
                  "required_min=%u, allowed_max=%u). Produce a complete replacement, not "
@@ -2910,7 +2931,7 @@ index c1cc54f..b8f03d7 100644
                  goto cleanup;
              }
          }
-@@ -1066,7 +1136,14 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1066,7 +1150,14 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
              tRequest.uMaxOutputTokens = tConfig.uSummaryMaxTokens;
          }
          tRequest.eToolChoice = XLLM_TOOL_CHOICE_NONE;
@@ -2925,7 +2946,7 @@ index c1cc54f..b8f03d7 100644
          eModelResult = xwork__model_complete(pAgent, &tRequest, NULL, &pResponse, &tModelError);
          xllmRequestUnit(&tRequest);
          ++pRun->uModelCalls;
-@@ -1095,6 +1172,16 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1095,6 +1186,16 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
          if (eModelResult != XLLM_RESULT_OK || !pResponse)
          {
              xwork__copy_model_error(pError, &tModelError);
@@ -2942,7 +2963,7 @@ index c1cc54f..b8f03d7 100644
              goto cleanup;
          }
          if (!xllmCompactionEvaluateSummary(pCompaction,
-@@ -1108,6 +1195,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1108,6 +1209,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
          }
          if (pResponse->iToolCallCount == 0u && tQuality.bAccepted)
              break;
@@ -2956,7 +2977,7 @@ index c1cc54f..b8f03d7 100644
          ++pRun->uRejectedCompactionSummaries;
          memset(&tEvent, 0, sizeof(tEvent));
          tEvent.eKind = XWORK_EVENT_COMPACTION_REJECTED;
-@@ -1121,16 +1215,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1121,16 +1229,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
              eResult = XWORK_RESULT_CANCELLED;
              goto cleanup;
          }
@@ -2977,7 +2998,7 @@ index c1cc54f..b8f03d7 100644
      }
      if (!pResponse || pResponse->iToolCallCount != 0u || !tQuality.bAccepted)
      {
-@@ -1140,20 +1231,29 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1140,20 +1245,29 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
              "compaction summary failed quality policy after %u attempt(s); missing_sections=0x%08x",
              (unsigned)uMaxAttempts, (unsigned)tQuality.uMissingSections);
          xwork__set_error(pError, XWORK_ERROR_CONTEXT, sMessage);
@@ -3008,7 +3029,7 @@ index c1cc54f..b8f03d7 100644
      (void)xllmSessionGetStats(pAgent->pSession, &tStats);
      memset(&tEvent, 0, sizeof(tEvent));
      tEvent.eKind = XWORK_EVENT_COMPACTION_DONE;
-@@ -1170,6 +1270,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
+@@ -1170,6 +1284,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
          goto cleanup;
      }
      eResult = XWORK_RESULT_OK;
@@ -3022,7 +3043,7 @@ index c1cc54f..b8f03d7 100644
  cleanup:
      free(sRejectedSummary);
      xllmResponseDestroy(pResponse);
-@@ -1177,6 +1284,113 @@ cleanup:
+@@ -1177,6 +1298,113 @@ cleanup:
      return eResult;
  }
  
@@ -3136,7 +3157,7 @@ index c1cc54f..b8f03d7 100644
  static void xwork__emit_error(xwork_agent *pAgent, uint64_t uTurn, const xwork_error *pError)
  {
      xwork_event tEvent;
-@@ -1282,8 +1496,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1282,8 +1510,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
  {
      uint64_t uTurn = 0u;
      uint64_t uUserMessageSequence = 0u;
@@ -3145,7 +3166,7 @@ index c1cc54f..b8f03d7 100644
      uint32_t uConsecutiveToolFailures = 0u;
      uint32_t uExtensionCompactions = 0u;
      uint32_t uVerificationPrompts = 0u;
-@@ -1296,6 +1508,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1296,6 +1522,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
      xwork_result eResult = XWORK_RESULT_ERROR;
      xwork_run_result tRun;
      xwork_event tEvent;
@@ -3154,7 +3175,7 @@ index c1cc54f..b8f03d7 100644
      if (pResult)
          memset(pResult, 0, sizeof(*pResult));
      memset(&tRun, 0, sizeof(tRun));
-@@ -1363,18 +1577,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1363,18 +1591,17 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                               "another prompt");
              goto cleanup;
          }
@@ -3180,7 +3201,7 @@ index c1cc54f..b8f03d7 100644
          }
          uUserMessageSequence = xllmSessionLastSequence(pAgent->pSession);
          if (!uUserMessageSequence)
-@@ -1383,9 +1596,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1383,9 +1610,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                               "user prompt has no durable ledger sequence");
              goto cleanup;
          }
@@ -3193,7 +3214,7 @@ index c1cc54f..b8f03d7 100644
      memset(&tEvent, 0, sizeof(tEvent));
      tEvent.eKind = XWORK_EVENT_AGENT_START;
      tEvent.uAgentTurn = uTurn;
-@@ -1408,7 +1622,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1408,7 +1636,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
          xllm_stream_callbacks tCallbacks;
          xwork_stream_bridge tBridge;
          xllm_result eModelResult;
@@ -3201,7 +3222,7 @@ index c1cc54f..b8f03d7 100644
          size_t i;
          if (xwork__operation_status(pAgent) == XWORK_OPERATION_TIMED_OUT)
          {
-@@ -1593,20 +1806,29 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1593,20 +1820,29 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              if (eResult != XWORK_RESULT_OK)
                  goto cleanup;
          }
@@ -3233,7 +3254,7 @@ index c1cc54f..b8f03d7 100644
          xllmRequestInit(&tRequest);
          xllmErrorInit(&tModelError);
          if (!xllmSessionBuildRequest(pAgent->pSession, &tRequest, &tModelError))
-@@ -1616,6 +1838,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1616,6 +1852,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                                   ? tModelError.sMessage
                                   : "failed to build model request from session");
              xllmRequestUnit(&tRequest);
@@ -3241,7 +3262,7 @@ index c1cc54f..b8f03d7 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1628,6 +1851,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1628,6 +1865,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                               "failed to apply model request profile");
              xllmRequestUnit(&tRequest);
@@ -3249,7 +3270,7 @@ index c1cc54f..b8f03d7 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1640,6 +1864,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1640,6 +1878,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                  xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                                   "failed to add tool definitions to model request");
                  xllmRequestUnit(&tRequest);
@@ -3257,7 +3278,7 @@ index c1cc54f..b8f03d7 100644
                  eResult = XWORK_RESULT_ERROR;
                  goto cleanup;
              }
-@@ -1736,8 +1961,21 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1736,8 +1975,21 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
          }
          if (eModelResult != XLLM_RESULT_OK || !pResponse)
          {
@@ -3280,7 +3301,7 @@ index c1cc54f..b8f03d7 100644
              eResult = XWORK_RESULT_ERROR;
              goto cleanup;
          }
-@@ -1768,14 +2006,27 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1768,14 +2020,27 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              goto cleanup;
          }
          uExtensionCompactions = 0u;
@@ -3314,7 +3335,7 @@ index c1cc54f..b8f03d7 100644
          }
          if (!xwork__save(pAgent, pError))
          {
-@@ -1805,6 +2056,14 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1805,6 +2070,14 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
          }
          if (pResponse->iToolCallCount == 0u)
          {
@@ -3329,7 +3350,7 @@ index c1cc54f..b8f03d7 100644
              if (pAgent->bRequireVerificationAfterWrite && bWorkspaceChanged &&
                  !bVerifiedAfterChange)
              {
-@@ -1822,11 +2081,14 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1822,11 +2095,14 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                      xwork__set_error(
                          pError, XWORK_ERROR_LOOP_GUARD,
                          "agent repeatedly attempted to finish without verifying workspace changes");
@@ -3345,7 +3366,7 @@ index c1cc54f..b8f03d7 100644
                  if (!uTurn ||
                      !xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,
                                          sVerificationPrompt, XLLM_SESSION_ENTRY_SYNTHETIC))
-@@ -1855,25 +2117,18 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1855,25 +2131,18 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              eResult = XWORK_RESULT_OK;
              break;
          }
@@ -3376,7 +3397,7 @@ index c1cc54f..b8f03d7 100644
                  eResult = XWORK_RESULT_ERROR;
                  goto cleanup;
              }
-@@ -1882,8 +2137,12 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1882,8 +2151,12 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
              tBatchContext.uTurn = uTurn;
              tBatchContext.pCancel = xwork__active_cancel(pAgent);
              tBatchContext.uDeadline = xwork__active_deadline(pAgent);
@@ -3391,7 +3412,7 @@ index c1cc54f..b8f03d7 100644
              {
                  xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
                  free(pOutputs);
-@@ -1908,6 +2167,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1908,6 +2181,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                      xllmResponseDestroy(pResponse);
                      goto cleanup;
                  }
@@ -3400,7 +3421,7 @@ index c1cc54f..b8f03d7 100644
                  if (pOutputs[i].pImageBytes && pOutputs[i].iImageSize && pOutputs[i].sImageMime[0])
                  {
                      bRecorded = xllmSessionAddToolResultWithImage(
-@@ -1923,6 +2184,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1923,6 +2198,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                  {
                      xwork__set_error(pError, XWORK_ERROR_CONTEXT,
                                       "failed to append an ordered tool result to session");
@@ -3411,7 +3432,7 @@ index c1cc54f..b8f03d7 100644
                      eResult = XWORK_RESULT_ERROR;
                      xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
                      free(pOutputs);
-@@ -1938,7 +2203,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1938,7 +2217,6 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                  }
                  if (pOutputs[i].bSuccess)
                  {
@@ -3419,7 +3440,7 @@ index c1cc54f..b8f03d7 100644
                      uConsecutiveToolFailures = 0u;
                      if (bWorkspaceChanged && pExecutedTool &&
                          strcmp(pExecutedTool->sName, "exec") == 0)
-@@ -1948,37 +2212,38 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1948,37 +2226,38 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                  }
                  else
                  {
@@ -3481,7 +3502,7 @@ index c1cc54f..b8f03d7 100644
              }
          }
          xllmResponseDestroy(pResponse);
-@@ -1990,6 +2255,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
+@@ -1990,6 +2269,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
          bNeedNewTurn = true;
      }
  
@@ -3492,7 +3513,7 @@ index c1cc54f..b8f03d7 100644
      (void)xllmSessionGetStats(pAgent->pSession, &tRun.tFinalSessionStats);
      memset(&tEvent, 0, sizeof(tEvent));
      tEvent.eKind = XWORK_EVENT_AGENT_DONE;
-@@ -2009,6 +2278,10 @@ cleanup:
+@@ -2009,6 +2292,10 @@ cleanup:
                           "available for recovery");
          xwork__atomic_store(&pAgent->iCancelled, 0);
      }
@@ -3503,7 +3524,7 @@ index c1cc54f..b8f03d7 100644
      if (eResult != XWORK_RESULT_OK)
      {
          (void)xllmSessionGetStats(pAgent->pSession, &tRun.tFinalSessionStats);
-@@ -2048,7 +2321,7 @@ xwork_result xwork__agent_run_claimed(xwork_agent *Agent, const char *Prompt,
+@@ -2048,7 +2335,7 @@ xwork_result xwork__agent_run_claimed(xwork_agent *Agent, const char *Prompt,
          xwork_result Status = xwork__agent_extension(Agent, &Context, Error);
          if (Status != XWORK_RESULT_OK || Context.bHandled)
          {
@@ -4901,78 +4922,147 @@ index 7db7f80..9f1ec29 100644
      }
 diff --git a/lib/xwork/src/xwork_process_grep.inc.c b/lib/xwork/src/xwork_process_grep.inc.c
 new file mode 100644
-index 0000000..122d59f
+index 0000000..66afec5
 --- /dev/null
 +++ b/lib/xwork/src/xwork_process_grep.inc.c
-@@ -0,0 +1,62 @@
-+/* Search large result files with bounded memory. Ordinary workspace limits
-+ * stay unchanged. A snapshot ends at the size observed when the file opens. */
-+static xwork_explore_status xwork__explore_grep_log_line(const xwork_explore_file* File,
-+    xwork_grep_state* State,const char* Text,size_t Size,size_t Line)
+@@ -0,0 +1,131 @@
++static xwork_explore_status xwork__explore_grep_log_line(const xwork_explore_file *File,
++                                                         xwork_grep_state *State, const char *Text,
++                                                         size_t Size, size_t Line)
 +{
-+    if(Size&&Text[Size-1u]=='\r')Size--;
-+    if(memchr(Text,0,Size)||!xrtUtf8Valid((xstrview){Text,Size},NULL))return XWORK_EXPLORE_IO;
-+    if(State->bTruncated)return XWORK_EXPLORE_OK;
-+    size_t Begin=0,End=0;bool Match=false;
-+    xwork_explore_status Result=xwork__explore_line_match(State,Text,Size,&Begin,&End,&Match);
-+    if(Result!=XWORK_EXPLORE_OK||!Match)return Result;
-+    State->iMatches++;
-+    if(State->iShown>=State->iMaxResults){State->bTruncated=true;return XWORK_EXPLORE_OK;}
-+    if(!xwork__buf_appendf(State->pOutput,"%s:%zu: ",File->sWorkspaceRelative,Line)||
-+        !xwork__explore_append_preview(State->pOutput,Text,Size,Begin,End)||
-+        !xwork__buf_append_char(State->pOutput,'\n'))return XWORK_EXPLORE_OUT_OF_MEMORY;
-+    State->iShown++;return XWORK_EXPLORE_OK;
++    if (Size && Text[Size - 1u] == '\r')
++        Size--;
++    if (memchr(Text, 0, Size) || !xrtUtf8Valid((xstrview){Text, Size}, NULL))
++        return XWORK_EXPLORE_IO;
++    if (State->bTruncated)
++        return XWORK_EXPLORE_OK;
++    size_t Begin = 0, End = 0;
++    bool Match = false;
++    xwork_explore_status Result =
++        xwork__explore_line_match(State, Text, Size, &Begin, &End, &Match);
++    if (Result != XWORK_EXPLORE_OK || !Match)
++        return Result;
++    if (++State->iMatches <= State->Offset) return XWORK_EXPLORE_OK;
++    if (State->iShown >= State->iMaxResults)
++    {
++        State->bTruncated = true;
++        return XWORK_EXPLORE_OK;
++    }
++    if (!xwork__buf_appendf(State->pOutput, "%s:%zu: ", File->sWorkspaceRelative, Line) ||
++        !xwork__explore_append_preview(State->pOutput, Text, Size, Begin, End) ||
++        !xwork__buf_append_char(State->pOutput, '\n'))
++        return XWORK_EXPLORE_OUT_OF_MEMORY;
++    State->iShown++;
++    return XWORK_EXPLORE_OK;
 +}
 +
-+static xwork_explore_status xwork__explore_grep_log(const xwork_explore_file* File,xwork_grep_state* State)
++/* One streaming path for workspace files and retained logs. Never allocate
++ * a file-sized buffer. A skipped giant line must not hide following lines. */
++static xwork_explore_status xwork__explore_grep_file(const xwork_explore_file *File,
++                                                     xwork_grep_state *State)
 +{
-+    if(xwork__explore_binary_extension(File->sWorkspaceRelative)){State->iBinarySkipped++;return XWORK_EXPLORE_OK;}
-+    xfileoptions Options;xrtFileOptionsInit(&Options);Options.Flags=XFILE_READ|XFILE_NOFOLLOW;
-+    xfile Handle=xrtFileOpen(File->sAbsolute,&Options);xfileinfo Info;
-+    if(!Handle||!xrtFileStat(Handle,&Info)||Info.Type!=XFILE_TYPE_FILE){if(Handle)xrtClose(Handle);return XWORK_EXPLORE_IO;}
-+    if(Info.Size>XWORK_EXPLORE_MAX_TOTAL_BYTES-State->iBytesScanned){State->bScanLimited=true;xrtClose(Handle);return XWORK_EXPLORE_LIMIT;}
-+    size_t BeforeSize=State->pOutput->iLen,BeforeShown=State->iShown,BeforeMatches=State->iMatches;
-+    bool BeforeTruncated=State->bTruncated,Binary=false;xwork_buf Line={0};size_t LineNumber=0;
-+    uint64_t Remaining=Info.Size;unsigned char Chunk[32768];xwork_explore_status Result=XWORK_EXPLORE_OK;
-+    while(Remaining) {
-+        Result=xwork__explore_scope_status(State->pContext);if(Result!=XWORK_EXPLORE_OK)break;
-+        size_t Want=Remaining>sizeof(Chunk)?sizeof(Chunk):(size_t)Remaining,Got=0;
-+        if(!xrtRead(Handle,Chunk,Want,&Got)){Result=XWORK_EXPLORE_IO;break;}
-+        if(!Got){State->bScanLimited=true;Result=XWORK_EXPLORE_LIMIT;break;}
-+        Remaining-=Got;State->iBytesScanned+=Got;size_t At=0;
-+        while(At<Got) {
-+            const unsigned char* Newline=memchr(Chunk+At,'\n',Got-At);
-+            size_t N=Newline?(size_t)(Newline-(Chunk+At)):Got-At;
-+            if(N>XWORK_EXPLORE_MAX_FILE_BYTES-Line.iLen){State->bScanLimited=true;Result=XWORK_EXPLORE_LIMIT;break;}
-+            if(!xwork__buf_append(&Line,Chunk+At,N)){Result=XWORK_EXPLORE_OUT_OF_MEMORY;break;}
-+            At+=N+(Newline?1u:0u);
-+            if(Newline) {
-+                Result=xwork__explore_grep_log_line(File,State,Line.pData?Line.pData:"",Line.iLen,++LineNumber);
-+                if(Result==XWORK_EXPLORE_IO){Binary=true;break;}
-+                if(Result!=XWORK_EXPLORE_OK)break;
-+                Line.iLen=0;if(Line.pData)Line.pData[0]=0;
-+            }
++    if (xwork__explore_binary_extension(File->sWorkspaceRelative))
++    {
++        ++State->iBinarySkipped;
++        return XWORK_EXPLORE_OK;
++    }
++    xfileoptions Options;
++    xrtFileOptionsInit(&Options);
++    Options.Flags = XFILE_READ | XFILE_NOFOLLOW;
++    xwork_text_reader R = {0};
++    R.File = xrtFileOpen(File->sAbsolute,&Options);
++    xfileinfo Info;
++    if (!R.File || !xrtFileStat(R.File,&Info) || Info.Type!=XFILE_TYPE_FILE)
++    {
++        if (R.File) xrtClose(R.File);
++        return XWORK_EXPLORE_IO;
++    }
++    size_t Budget = XWORK_EXPLORE_MAX_TOTAL_BYTES-State->iBytesScanned;
++    bool Limited = Info.Size>Budget, Skip=false, Binary=false;
++    R.Size = Limited ? Budget : Info.Size;
++    size_t BeforeSize=State->pOutput->iLen, BeforeShown=State->iShown, BeforeMatches=State->iMatches;
++    xwork_buf Line={0};
++    size_t LineNumber=0;
++    xwork_explore_status Result=XWORK_EXPLORE_OK;
++    if (!xwork__text_fill(&R) || !xwork__codec_probe(&R.Codec,State->Encoding,R.Data,
++            R.Count,R.Count<Info.Size,State->ResultLogs))
++    {
++        xrtClose(R.File);
++        return XWORK_EXPLORE_IO;
++    }
++    R.Position=R.At=R.Codec.Bom;
++    while (R.Position<R.Size && !State->bTruncated)
++    {
++        Result=xwork__explore_scope_status(State->pContext);
++        if (Result!=XWORK_EXPLORE_OK) break;
++        if (!xwork__text_fill(&R)) { Result=XWORK_EXPLORE_IO;break; }
++        const char *P=(const char*)R.Data+R.At;
++        size_t N=0;
++        if (R.Codec.Unicode==XENCODING_UTF8)
++        {
++            while (N<R.Count-R.At && P[N]!='\n' && P[N]!='\r') ++N;
++            R.Position+=N;
++            R.At+=N;
 +        }
-+        if(Binary||Result!=XWORK_EXPLORE_OK)break;
++        bool End=false;
++        char ScalarBytes[4];
++        if (!N)
++        {
++            uint32 Scalar;
++            int Step=xwork__text_next(&R,&Scalar);
++            if (Step<0)
++            {
++                if (Step==-1) Result=XWORK_EXPLORE_IO;
++                else if (!Limited || R.Size-R.Position>4u) Binary=true;
++                break;
++            }
++            End=Scalar=='\n';
++            if (!End) { N=xrtUtf8Encode(Scalar,ScalarBytes); P=ScalarBytes; }
++        }
++        if (N>XWORK_EXPLORE_MAX_FILE_BYTES-Line.iLen) Skip=true;
++        if (N && !Skip && !xwork__buf_append(&Line,P,N))
++        { Result=XWORK_EXPLORE_OUT_OF_MEMORY;break; }
++        if (End || (!Limited && R.Position==R.Size))
++        {
++            ++LineNumber;
++            if (Skip) ++State->iOversizedSkipped;
++            else
++            {
++                Result=xwork__explore_grep_log_line(File,State,Line.pData?Line.pData:"",
++                                                     Line.iLen,LineNumber);
++                if (Result==XWORK_EXPLORE_IO) Binary=true;
++                if (Result!=XWORK_EXPLORE_OK) break;
++            }
++            Skip=false;
++            Line.iLen=0;
++            if (Line.pData) Line.pData[0]=0;
++        }
 +    }
-+    if(!Binary&&Result==XWORK_EXPLORE_OK&&Line.iLen) {
-+        Result=xwork__explore_grep_log_line(File,State,Line.pData,Line.iLen,++LineNumber);
-+        if(Result==XWORK_EXPLORE_IO)Binary=true;
++    State->iBytesScanned+=(size_t)R.Position+(R.Count-R.At);
++    if (Binary)
++    {
++        State->pOutput->iLen=BeforeSize;
++        if (State->pOutput->pData) State->pOutput->pData[BeforeSize]=0;
++        State->iShown=BeforeShown;
++        State->iMatches=BeforeMatches;
++        ++State->iBinarySkipped;
++        Result=XWORK_EXPLORE_OK;
 +    }
-+    if(Binary) {
-+        State->pOutput->iLen=BeforeSize;if(State->pOutput->pData)State->pOutput->pData[BeforeSize]=0;
-+        State->iShown=BeforeShown;State->iMatches=BeforeMatches;State->bTruncated=BeforeTruncated;
-+        State->iBinarySkipped++;Result=XWORK_EXPLORE_OK;
++    else if (Limited && !State->bTruncated && Result==XWORK_EXPLORE_OK)
++    {
++        State->bScanLimited=true;
++        Result=XWORK_EXPLORE_LIMIT;
 +    }
-+    xwork__buf_unit(&Line);if(!xrtClose(Handle)&&Result==XWORK_EXPLORE_OK)Result=XWORK_EXPLORE_IO;
++    xwork__buf_unit(&Line);
++    if (!xrtClose(R.File) && Result==XWORK_EXPLORE_OK) Result=XWORK_EXPLORE_IO;
 +    return Result;
 +}
 diff --git a/lib/xwork/src/xwork_process_output.inc.c b/lib/xwork/src/xwork_process_output.inc.c
 new file mode 100644
-index 0000000..54f280f
+index 0000000..a5ee19a
 --- /dev/null
 +++ b/lib/xwork/src/xwork_process_output.inc.c
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,564 @@
 +/* Sequential, bounded process logs shared by exec, spawn and the host SDK.
 + * Ordinary writes enter the OS cache; no per-chunk durable flush is required.
 + * File-backed output retains the prefix, never overwrites it with a tail. */
@@ -5413,6 +5503,7 @@ index 0000000..54f280f
 +
 +typedef struct xwork_preview {
 +    xwork_buf Text;
++    const char* Encoding;
 +    size_t Folded;
 +    size_t Visible;
 +    bool Transformed;
@@ -5424,15 +5515,30 @@ index 0000000..54f280f
 +    size_t N=S->Preview.iLen;
 +    if(!N)return true;
 +    const char* P=S->Preview.pData;
-+    /* The capture buffer can end inside a multi-byte character. */
-+    if(S->Received>N) {
-+        size_t I=N-1;
-+        while(I&&N-I<4u&&((unsigned char)P[I]&0xc0)==0x80)I--;
-+        unsigned char Lead=(unsigned char)P[I];
-+        if((Lead>=0xc2&&Lead<=0xdf&&N-I<2)||(Lead>=0xe0&&Lead<=0xef&&N-I<3)||
-+           (Lead>=0xf0&&Lead<=0xf4&&N-I<4))N=I;
++    const unsigned char* Raw=(const unsigned char*)P;
++    size_t Sample=N<12288u?N:12288u;
++    xwork_text_codec Codec;
++    if(!xwork__codec_probe(&Codec,NULL,Raw,Sample,S->Received>Sample,true))return false;
++    View->Encoding=Codec.Name;
++    if(Codec.Unicode==XENCODING_UTF8) {
++        if(S->Received>N)N=xwork__utf8_prefix(Raw,N);
++        if(!xwork__buf_append_process_text(&View->Text,P+Codec.Bom,N-Codec.Bom))return false;
++    } else {
++        for(size_t I=Codec.Bom;I<N;) {
++            uint32 Scalar;char Encoded[4];
++            size_t Step=xwork__text_scalar(&Codec,Raw+I,N-I,&Scalar);
++            if(!Step&&S->Received>N&&N-I<4u)break;
++            size_t Length=Step&&Scalar?xrtUtf8Encode(Scalar,Encoded):0;
++            if(!Length){
++                xwork__buf_unit(&View->Text);
++                View->Encoding="escaped-bytes";
++                if(!xwork__buf_append_escaped_bytes(&View->Text,Raw,N))return false;
++                break;
++            }
++            if(!xwork__buf_append(&View->Text,Encoded,Length))return false;
++            I+=Step;
++        }
 +    }
-+    if(!xwork__buf_append_process_text(&View->Text,P,N))return false;
 +    View->Transformed=N!=View->Text.iLen||(N&&memcmp(P,View->Text.pData,N));
 +    if(Index==1&&O->FoldWarnings&&S->Path&&View->Text.iLen) {
 +        xwork_buf Fold={0};
@@ -5464,6 +5570,8 @@ index 0000000..54f280f
 +        xwork__output_uint(V,"lost_bytes",S->Received>Saved?S->Received-Saved:0)&&
 +        xwork__output_uint(V,"next_offset",Offset)&&
 +        xwork__output_uint(V,"folded_warnings",Preview->Folded);
++    if(Ok&&IncludeText&&Preview->Encoding)
++        Ok=xwork__output_put(V,"encoding",Preview->Encoding);
 +    if(Ok&&IncludeText)Ok=xwork__output_put(V,"text",Preview->Text.pData);
 +    if(!Ok){xrtValueRelease(V);return NULL;}return V;
 +}
@@ -6029,10 +6137,53 @@ index eec4377..93ca81d 100644
      /* The entry owns the cancel token and destroys it after joining this
       * thread; the foreground path destroys it in tool_agent cleanup. */
 diff --git a/lib/xwork/src/xwork_tools.c b/lib/xwork/src/xwork_tools.c
-index 0e1c0ed..196ae42 100644
+index 0e1c0ed..408dd13 100644
 --- a/lib/xwork/src/xwork_tools.c
 +++ b/lib/xwork/src/xwork_tools.c
-@@ -204,768 +204,7 @@ static xwork_result xwork__tool_process_fail(xwork_tool_output *pOutput, const c
+@@ -1,4 +1,5 @@
+ #include "xwork_internal.h"
++#include "xwork_text.inc.h"
+ 
+ static bool xwork__buf_append_escaped_bytes(xwork_buf *pBuf, const unsigned char *pData,
+                                             size_t iSize)
+@@ -34,35 +35,7 @@ bool xwork__buf_append_process_text(xwork_buf *pBuf, const void *pData, size_t i
+     {
+         return xwork__buf_append(pBuf, pData, iSize);
+     }
+-#if defined(_WIN32)
+-    if (memchr(pData, 0, iSize) == NULL)
+-    {
+-        int iWide = MultiByteToWideChar(GetOEMCP(), 0, (const char *)pData, (int)iSize, NULL, 0);
+-        wchar_t *pWide =
+-            iWide > 0 ? (wchar_t *)malloc(((size_t)iWide + 1u) * sizeof(wchar_t)) : NULL;
+-        int iUtf8 = pWide ? MultiByteToWideChar(GetOEMCP(), 0, (const char *)pData, (int)iSize,
+-                                                pWide, iWide)
+-                          : 0;
+-        char *sConverted = NULL;
+-        if (iUtf8 > 0)
+-        {
+-            int iBytes = WideCharToMultiByte(CP_UTF8, 0, pWide, iWide, NULL, 0, NULL, NULL);
+-            sConverted = iBytes > 0 ? (char *)malloc((size_t)iBytes + 1u) : NULL;
+-            if (sConverted &&
+-                WideCharToMultiByte(CP_UTF8, 0, pWide, iWide, sConverted, iBytes, NULL, NULL) > 0)
+-                sConverted[iBytes] = '\0';
+-        }
+-        free(pWide);
+-        if (sConverted && sConverted[0] &&
+-            xrtUtf8Valid((xstrview){sConverted, strlen(sConverted)}, NULL))
+-        {
+-            bool bOk = xwork__buf_append_cstr(pBuf, sConverted);
+-            free(sConverted);
+-            return bOk;
+-        }
+-        free(sConverted);
+-    }
+-#endif
++    /* Invalid text is losslessly escaped. Never silently substitute glyphs. */
+     return xwork__buf_append_escaped_bytes(pBuf, pBytes, iSize);
+ }
+ 
+@@ -204,768 +177,7 @@ static xwork_result xwork__tool_process_fail(xwork_tool_output *pOutput, const c
      return bOk ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
  }
  
@@ -6802,22 +6953,43 @@ index 0e1c0ed..196ae42 100644
  
  /* Bounded text reads. Byte cursors continue even one very long line without
   * constructing a whole-file tool response or splitting a UTF-8 scalar. */
-@@ -1275,12 +514,12 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+@@ -1113,13 +325,14 @@ static xwork_result xwork__read_fail(xwork_agent *Agent, xwork_tool_output *Outp
+         Ok = xwork__buf_appendf(&Text, "filesystem_error: kind=%s system_code=%d\n",
+                                 xwork__process_error_reason(xrtErrorKind(Saved)),
+                                 (int)xrtErrorSystemCode(Saved));
+-    if (Ok)
++    bool LocatorError = strcmp(Reason,"invalid_encoding") && strcmp(Reason,"binary_data");
++    if (Ok && LocatorError)
+         Ok = xwork__buf_append_cstr(
+             &Text, "Relative paths resolve under the workspace; mounted roots require their "
+                    "explicit @alias/ prefix.\n"
+                    "Do not repeat this unchanged read. Correct the locator using the reported "
+                    "reason; if the file is missing or access is denied, report that cause.\n");
+-    for (i = 0u; Ok && Agent && i < Agent->iPathMountCount; ++i)
++    for (i = 0u; Ok && LocatorError && Agent && i < Agent->iPathMountCount; ++i)
+     {
+         const char *Alias = Agent->PathMounts[i].sAlias;
+         if (!strcmp(Alias, "memory-global") || !strcmp(Alias, "memory-project"))
+@@ -1275,12 +488,15 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
      char *RecoveredPath = NULL;
      char *Resolved = NULL;
      unsigned char *Image = NULL;
 -    unsigned char Buffer[8196];
-+    unsigned char Buffer[12288 + 4];
++    unsigned char Buffer[32];
++    xwork_text_reader Reader = {0};
++    const char *Encoding = xwork__json_text(Args, "encoding");
++    int Step = 0;
      xfile File = NULL;
      xfileoptions Options;
      uint64_t Size = 0u, Position = 0u, StartLine, MaxLines, MaxBytes, Line = 1u;
-     size_t Read = 0u, i = 0u, Lines = 0u;
+-    size_t Read = 0u, i = 0u, Lines = 0u;
 -    bool Valid, HasOffset, AtLineStart = true;
++    size_t Read = 0u, Lines = 0u;
 +    bool Valid, HasOffset, AtLineStart = true, AbsoluteLines = true;
      const char *Mime;
      xwork_buf Text = {0};
      xwork_result Result = XWORK_RESULT_ERROR;
-@@ -1339,8 +578,8 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+@@ -1339,8 +555,8 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
          goto invalid;
      if (MaxBytes < 256u)
          MaxBytes = 256u;
@@ -6828,78 +7000,222 @@ index 0e1c0ed..196ae42 100644
      HasOffset = xwork__json_get(Args, "offset") != NULL;
      Position = xwork__json_u64(Args, "offset", 0u, &Valid);
      if (!Valid)
-@@ -1420,6 +659,12 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+@@ -1420,117 +636,120 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
          Result = XWORK_RESULT_OK;
          goto done;
      }
+-    /* Skip to a requested line with bounded IO rather than a whole-file copy. */
+-    while (!HasOffset && Line < StartLine && Position < Size)
 +    /* Whole source files often fit with their line numbers in the inline
 +     * tool budget. Keep targeted reads, artifacts and huge logs compact. */
 +    if (!xwork__json_get(Args, "max_bytes") && !xwork__json_get(Args, "max_lines") &&
 +        (StartLine == 1u || HasOffset) && strncmp(Path, "@results/", 9u) &&
 +        Size <= 256u * 1024u)
 +        MaxBytes = Size <= 12288u ? 12288u : 8192u;
-     /* Skip to a requested line with bounded IO rather than a whole-file copy. */
-     while (!HasOffset && Line < StartLine && Position < Size)
++    Reader.File = File;
++    Reader.Size = Size;
++    if (!xwork__text_fill(&Reader)) goto io;
++    if (!xwork__codec_probe(&Reader.Codec, Encoding, Reader.Data, Reader.Count,
++                            Reader.Count < Size, !strncmp(Path, "@results/process/", 17u)))
++    {
++        Result = xwork__tool_fail(Output, "unknown or unavailable encoding; use auto, utf-8, "
++            "utf-16le/be, utf-32le/be, or on Windows gbk, oem or ansi");
++        goto done;
++    }
++    Reader.At = Reader.Codec.Bom;
++    Reader.Position = Reader.At;
++    if (Reader.Codec.Unicode != XENCODING_UTF8 || Reader.Codec.Bom)
      {
-@@ -1466,13 +711,33 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+-        if (xwork__is_cancelled(Agent))
+-            goto cancelled;
+-        if (!xrtReadAt(File, Position, Buffer, sizeof(Buffer), &Read) || !Read)
+-            goto io;
+-        for (i = 0u; i < Read && Line < StartLine; ++i)
+-            if (Buffer[i] == '\n')
+-                ++Line;
+-        Position += i;
++        if (!xwork__buf_appendf(&Text,"encoding: %s (offsets in original bytes)\n",Reader.Codec.Name))
++            goto memory;
+     }
+-    if (HasOffset)
++    /* Count real lines for nearby offsets. Distant cursors are byte-labeled
++     * so paging through a long log does not rescan it from the beginning. */
++    if (HasOffset && Position > 1024u * 1024u)
+     {
+-        /* A model may estimate a byte offset inside a UTF-8 scalar. Rewind
+-         * at most three bytes, only after verifying the complete scalar. */
+-        if (Position < Size && Position > 0u)
++        AbsoluteLines = false;
++        uint64_t Effective = Position;
++        if (Position < Size && !Reader.Codec.Page)
+         {
+-            uint64_t Begin = Position > 3u ? Position - 3u : 0u;
+-            size_t Span = (size_t)(Position - Begin), Count = 0u, Back;
+-            unsigned char Prefix[7];
+-            if (!xrtReadAt(File, Begin, Prefix, sizeof(Prefix), &Count))
+-                goto io;
+-            if (Span < Count && (Prefix[Span] & 0xc0u) == 0x80u)
++            size_t Unit = xrtEncodingUnitSize(Reader.Codec.Unicode);
++            Effective -= Effective % Unit;
++            if (Unit <= 2u)
+             {
+-                for (Back = 1u; Back <= Span; ++Back)
++                uint64_t Begin = Effective - (Unit==1u ? 3u : 2u);
++                size_t Span = (size_t)(Effective-Begin);
++                if (!xrtReadAt(File, Begin, Buffer, 8u, &Read)) goto io;
++                for (size_t Back=Unit; Back<=Span; Back+=Unit)
+                 {
+-                    size_t ScalarBytes = 0u;
+                     uint32 Scalar;
+-                    if (xrtUtf8Decode(
+-                            xrtStrViewN((const char *)Prefix + Span - Back, Count - Span + Back),
+-                            &Scalar, &ScalarBytes) == XUTF_OK &&
+-                        ScalarBytes > Back)
++                    if (Read>Span && xwork__text_scalar(&Reader.Codec,Buffer+Span-Back,
++                            Read-Span+Back,&Scalar)>Back)
+                     {
+-                        if (!xwork__buf_appendf(&Text,
+-                                                "read_cursor: requested_offset=%llu "
+-                                                "effective_offset=%llu (UTF-8 boundary)\n",
+-                                                (unsigned long long)Position,
+-                                                (unsigned long long)(Position - Back)))
+-                            goto memory;
+-                        Position -= Back;
++                        Effective-=Back;
+                         break;
+                     }
                  }
              }
          }
 -        AtLineStart = false;
-+        /* An arbitrary byte cursor does not carry its absolute line.
-+         * Bound the prefix scan; for distant cursors use byte labels. */
-+        AbsoluteLines = Position <= 1024u * 1024u;
-+        AtLineStart = true;
-+        if (AbsoluteLines)
-+        {
-+            uint64_t Cursor = 0;
-+            while (Cursor < Position)
-+            {
-+                size_t Want = Position-Cursor < sizeof(Buffer) ? (size_t)(Position-Cursor) : sizeof(Buffer);
-+                if (xwork__is_cancelled(Agent))
-+                    goto cancelled;
-+                if (!xrtReadAt(File, Cursor, Buffer, Want, &Read) || !Read)
-+                    goto io;
-+                for (i = 0; i < Read; ++i)
-+                    if (Buffer[i] == '\n')
-+                        ++Line;
-+                Cursor += Read;
-+                AtLineStart = Buffer[Read-1] == '\n';
-+            }
-+        }
++        xwork__text_seek(&Reader,Effective);
      }
++    else
++    {
++        while (Reader.Position < Size && (HasOffset ? Reader.Position < Position : Line < StartLine))
++        {
++            uint32 Scalar;
++            uint64_t Before = Reader.Position;
++            if (xwork__is_cancelled(Agent)) goto cancelled;
++            Step = xwork__text_next(&Reader,&Scalar);
++            if (Step<=0) goto decode;
++            if (HasOffset && Reader.Position > Position)
++            {
++                xwork__text_seek(&Reader,Before);
++                break;
++            }
++            AtLineStart = Scalar=='\n';
++            if (AtLineStart) ++Line;
++        }
++    }
++    if (HasOffset && Reader.Position!=Position && Position>=Reader.Codec.Bom &&
++        !xwork__buf_appendf(&Text,"read_cursor: requested_offset=%llu effective_offset=%llu (%s boundary)\n",
++            (unsigned long long)Position,(unsigned long long)Reader.Position,
++            Reader.Codec.Unicode==XENCODING_UTF8?"UTF-8":Reader.Codec.Name)) goto memory;
      if (!xwork__buf_appendf(&Text, "file: %s (%llu bytes)\n", Path, (unsigned long long)Size))
          goto memory;
-     if (Text.iLen + 256u > MaxBytes)
-         MaxBytes = Text.iLen + 256u;
+-    if (Text.iLen + 256u > MaxBytes)
+-        MaxBytes = Text.iLen + 256u;
 -    if (MaxBytes > 8192u)
++    if (Text.iLen + 256u > MaxBytes) MaxBytes = Text.iLen + 256u;
 +    if (MaxBytes > 12288u)
      {
          Result = xwork__tool_fail(Output, "file locator exceeds the read page limit");
          goto done;
-@@ -1490,7 +755,8 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
-         {
-             if (Text.iLen + 224u >= MaxBytes)
-                 break;
--            if (!xwork__buf_appendf(&Text, "%6llu | ", (unsigned long long)Line))
-+            if (!xwork__buf_appendf(&Text, AbsoluteLines ? "%llu: " : "@%llu: ",
-+                                    (unsigned long long)(AbsoluteLines ? Line : Position+i)))
-                 goto memory;
-             AtLineStart = false;
-         }
-@@ -1533,6 +799,11 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
-                 (unsigned long long)Position, (unsigned long long)MaxBytes))
-             goto memory;
      }
+-    if (!xrtReadAt(File, Position, Buffer, (size_t)MaxBytes + 4u, &Read))
+-        goto io;
+-    i = 0u;
+-    while (i < Read && Lines < MaxLines)
++    Position=Reader.Position;
++    while (Position < Size && Lines < MaxLines)
+     {
+-        size_t ScalarBytes = 0u;
+         uint32 Scalar;
+-        if (xwork__is_cancelled(Agent))
+-            goto cancelled;
+-        if (AtLineStart)
+-        {
+-            if (Text.iLen + 224u >= MaxBytes)
+-                break;
+-            if (!xwork__buf_appendf(&Text, "%6llu | ", (unsigned long long)Line))
+-                goto memory;
+-            AtLineStart = false;
+-        }
+-        if (xrtUtf8Decode(xrtStrViewN((const char *)Buffer + i, Read - i), &Scalar, &ScalarBytes) !=
+-            XUTF_OK)
+-        {
+-            Result = xwork__read_fail(Agent, Output, "invalid_encoding",
+-                                      "file contains invalid UTF-8 in the requested page; choose "
+-                                      "the correct text encoding instead of repeating this read",
+-                                      Path, Resolved, NULL);
+-            goto done;
+-        }
+-        if (Scalar == 0u)
+-        {
+-            Result = xwork__read_fail(
+-                Agent, Output, "binary_data",
+-                "file contains NUL bytes; read expects UTF-8 text or a supported image", Path,
+-                Resolved, NULL);
+-            goto done;
+-        }
+-        if (Text.iLen + ScalarBytes + 192u >= MaxBytes)
+-            break;
+-        if (!(Scalar == '\r' && i + 1u < Read && Buffer[i + 1u] == '\n') &&
+-            !xwork__buf_append(&Text, Buffer + i, ScalarBytes))
+-            goto memory;
+-        i += ScalarBytes;
+-        if (Scalar == '\n')
+-        {
+-            ++Line;
+-            ++Lines;
+-            AtLineStart = true;
+-        }
++        char Encoded[4];
++        if (xwork__is_cancelled(Agent)) goto cancelled;
++        if (AtLineStart && Text.iLen + 224u >= MaxBytes) break;
++        Step=xwork__text_next(&Reader,&Scalar);
++        if (Step<=0) goto decode;
++        size_t Bytes=xrtUtf8Encode(Scalar,Encoded);
++        if (!Bytes) goto decode;
++        if (Text.iLen+Bytes+192u>=MaxBytes) break;
++        if (AtLineStart && !xwork__buf_appendf(&Text,AbsoluteLines?"%llu: ":"@%llu: ",
++                    (unsigned long long)(AbsoluteLines?Line:Position))) goto memory;
++        if (!xwork__buf_append(&Text,Encoded,Bytes)) goto memory;
++        Position=Reader.Position;
++        AtLineStart=Scalar=='\n';
++        if (AtLineStart) { ++Line; ++Lines; }
+     }
+-    Position += i;
+     if (Position < Size)
+     {
+         if (!xwork__buf_appendf(
+                 &Text,
+-                "\n[truncated: more content remains; continue with offset=%llu, max_bytes=%llu]\n",
+-                (unsigned long long)Position, (unsigned long long)MaxBytes))
++                "\n[truncated: more content remains; continue with offset=%llu, max_bytes=%llu%s%s]\n",
++                (unsigned long long)Position, (unsigned long long)MaxBytes,
++                Reader.Codec.Unicode==XENCODING_UTF8?"":", encoding=",
++                Reader.Codec.Unicode==XENCODING_UTF8?"":Reader.Codec.Name))
++            goto memory;
++    }
 +    else if (!AbsoluteLines)
 +    {
 +        if (!xwork__buf_append_cstr(&Text, "\n[complete: end of file; eof=true]\n"))
-+            goto memory;
-+    }
+             goto memory;
+     }
      else if (!xwork__buf_appendf(&Text, "\n[complete: end of file at line %llu; eof=true]\n",
-                                  (unsigned long long)(Line - (AtLineStart && Line > 1u ? 1u : 0u))))
+@@ -1540,10 +759,17 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
          goto memory;
-@@ -1543,7 +814,7 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
+     Result = XWORK_RESULT_OK;
+     goto done;
++decode:
++    if (Step==-1) goto io;
++    Result=xwork__read_fail(Agent,Output,Step==-3?"binary_data":"invalid_encoding",
++        Step==-3?"NUL in decoded content; use a binary viewer or specify the file encoding":
++        "Invalid text for the selected encoding. Specify encoding=utf-8, utf-16le, utf-16be, "
++        "utf-32le or utf-32be; Windows also supports gbk, oem and ansi.", Path,Resolved,NULL);
++    goto done;
  invalid:
      Result = xwork__tool_fail(
          Output,
@@ -6908,7 +7224,7 @@ index 0e1c0ed..196ae42 100644
      goto done;
  cancelled:
      (void)Context;
-@@ -1589,29 +860,7 @@ static bool xwork__write_atomic_bytes(const char *sPath, const char *sContent, s
+@@ -1589,29 +815,7 @@ static bool xwork__write_atomic_bytes(const char *sPath, const char *sContent, s
  }
  
  /* ------------------------------------------------------------------ */
@@ -6939,7 +7255,7 @@ index 0e1c0ed..196ae42 100644
  static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piOut)
  {
      char *sOut = (char *)malloc(iSize + 1u);
-@@ -1621,9 +870,14 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
+@@ -1621,9 +825,14 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
          return NULL;
      for (i = 0u; i < iSize; ++i)
      {
@@ -6957,7 +7273,7 @@ index 0e1c0ed..196ae42 100644
      }
      sOut[n] = '\0';
      if (piOut)
-@@ -1633,7 +887,7 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
+@@ -1633,7 +842,7 @@ static char *xwork__normalize_to_lf(const char *sData, size_t iSize, size_t *piO
  
  /* Convert LF to the storage ending; returns a malloc'd copy. */
  static char *xwork__apply_storage_eol(const char *sLf, size_t iLen, const xwork_agent *pAgent,
@@ -6966,7 +7282,7 @@ index 0e1c0ed..196ae42 100644
  {
      bool bCrlf;
      char *sOut;
-@@ -1653,7 +907,11 @@ static char *xwork__apply_storage_eol(const char *sLf, size_t iLen, const xwork_
+@@ -1653,7 +862,11 @@ static char *xwork__apply_storage_eol(const char *sLf, size_t iLen, const xwork_
      }
      else
      {
@@ -6979,7 +7295,7 @@ index 0e1c0ed..196ae42 100644
      }
      if (!bCrlf)
      {
-@@ -1716,7 +974,6 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+@@ -1716,7 +929,6 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
      const char *sMode;
      char *sResolved = NULL;
      char *sStored = NULL;
@@ -6987,7 +7303,7 @@ index 0e1c0ed..196ae42 100644
      bool bAppend = false;
      bool bCreate = false;
      bool bCreatedDirs = false;
-@@ -1770,15 +1027,8 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+@@ -1770,15 +982,8 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
          eResult = xwork__tool_fail(pOutput, "failed to create parent directories");
          goto cleanup;
      }
@@ -7003,7 +7319,7 @@ index 0e1c0ed..196ae42 100644
          if (pAgent->eEolPolicy == XWORK_EOL_PRESERVE)
          {
              sStored = xwork__strdup(sContent);
-@@ -1794,9 +1044,7 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
+@@ -1794,9 +999,7 @@ static xwork_result xwork__tool_write(void *pUserData, const xwork_tool_context
              sLf = xwork__normalize_to_lf(sContent, strlen(sContent), NULL);
              if (!sLf)
                  goto oom;
@@ -7014,7 +7330,7 @@ index 0e1c0ed..196ae42 100644
              free(sLf);
              if (!sStored)
                  goto oom;
-@@ -1821,8 +1069,6 @@ cleanup:
+@@ -1821,8 +1024,6 @@ cleanup:
          xrtValueRelease(tArgs);
      free(sResolved);
      free(sStored);
@@ -7023,7 +7339,7 @@ index 0e1c0ed..196ae42 100644
      xwork__buf_unit(&tOutput);
      return eResult;
  }
-@@ -2026,6 +1272,14 @@ static bool xwork__append_edit_candidates(xwork_buf *pOut, const char *sLf, size
+@@ -2026,6 +1227,14 @@ static bool xwork__append_edit_candidates(xwork_buf *pOut, const char *sLf, size
          if (!bExact && !xwork__buf_appendf(pOut, " (old_text line %zu; similarity %u/1000)",
                                             tBest[j].iAnchorLine, tBest[j].uScore))
              return false;
@@ -7038,7 +7354,7 @@ index 0e1c0ed..196ae42 100644
          if (!xwork__buf_append_cstr(pOut, " ---\n") ||
              !xwork__edit_candidate_context(pOut, sLf, iLen, tBest[j].iLine))
              return false;
-@@ -2047,6 +1301,7 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2047,6 +1256,7 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      char *sLf = NULL;
      char *sStored = NULL;
      char **psNew = NULL;
@@ -7046,7 +7362,7 @@ index 0e1c0ed..196ae42 100644
      bool *pbAll = NULL;
      xwork_edit_span *pSpans = NULL;
      size_t iSpanCount = 0u;
-@@ -2056,7 +1311,6 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2056,7 +1266,6 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      size_t iEditCount = 0u;
      size_t i;
      xvalue *tEdits;
@@ -7054,7 +7370,7 @@ index 0e1c0ed..196ae42 100644
      xwork_buf tNext = {0};
      xwork_buf tOutput = {0};
      xwork_result eResult = XWORK_RESULT_ERROR;
-@@ -2088,7 +1342,10 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2088,7 +1297,10 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
          if (!tEdit || !xwork__json_text(tEdit, "old_text") ||
              !xwork__json_text(tEdit, "old_text")[0] || !sNew)
          {
@@ -7066,7 +7382,7 @@ index 0e1c0ed..196ae42 100644
              goto cleanup;
          }
          pbAll[i] = xwork__json_bool(tEdit, "replace_all", false, &bValid);
-@@ -2097,7 +1354,9 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2097,7 +1309,9 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
              eResult = xwork__tool_fail(pOutput, "replace_all must be boolean");
              goto cleanup;
          }
@@ -7077,7 +7393,7 @@ index 0e1c0ed..196ae42 100644
          if (!psNew[i])
              goto oom;
      }
-@@ -2132,7 +1391,6 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2132,7 +1346,6 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
          eResult = xwork__tool_fail(pOutput, "binary file; edit supports UTF-8 text only");
          goto cleanup;
      }
@@ -7085,7 +7401,7 @@ index 0e1c0ed..196ae42 100644
      if (pAgent->eEolPolicy == XWORK_EOL_PRESERVE)
      {
          sLf = xwork__strdup(sRaw);
-@@ -2154,6 +1412,13 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2154,6 +1367,13 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      {
          xvalue *tEdit = xrtValueArrayGet(tEdits, i);
          const char *sOld = xwork__json_text(tEdit, "old_text");
@@ -7099,7 +7415,7 @@ index 0e1c0ed..196ae42 100644
          size_t iOld = strlen(sOld);
          size_t iFrom = 0u;
          size_t iMatches = 0u;
-@@ -2186,6 +1451,8 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2186,6 +1406,8 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
          {
              if (!xwork__buf_appendf(&tOutput,
                                      "edit %zu failed: old_text was not found (0 matches).\n", i) ||
@@ -7108,7 +7424,7 @@ index 0e1c0ed..196ae42 100644
                  !xwork__append_edit_candidates(&tOutput, sLf, iLf, sOld, false))
                  goto oom;
              eResult =
-@@ -2234,8 +1501,7 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
+@@ -2234,8 +1456,7 @@ static xwork_result xwork__tool_edit(void *pUserData, const xwork_tool_context *
      }
      else
      {
@@ -7118,7 +7434,7 @@ index 0e1c0ed..196ae42 100644
      }
      if (!sStored)
          goto oom;
-@@ -2269,6 +1535,7 @@ cleanup:
+@@ -2269,6 +1490,7 @@ cleanup:
      }
      free(sLf);
      free(sStored);
@@ -7126,7 +7442,7 @@ index 0e1c0ed..196ae42 100644
      if (psNew)
      {
          for (i = 0u; i < iEditCount; ++i)
-@@ -2782,53 +2049,52 @@ xwork_process_entry *xwork__process_find(xwork_agent *pAgent, uint64_t uId, size
+@@ -2782,53 +2004,52 @@ xwork_process_entry *xwork__process_find(xwork_agent *pAgent, uint64_t uId, size
      return NULL;
  }
  
@@ -7210,7 +7526,7 @@ index 0e1c0ed..196ae42 100644
      if (pRuntime->iTaskCount == pRuntime->iTaskCap)
      {
          iCap = pRuntime->iTaskCap ? pRuntime->iTaskCap * 2u : 8u;
-@@ -2872,11 +2138,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
+@@ -2872,11 +2093,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
      pRuntime->ppTasks[pRuntime->iTaskCount++] = pNew;
  done_locked:
      (void)xrtMutexUnlock(pRuntime->pLock);
@@ -7223,7 +7539,7 @@ index 0e1c0ed..196ae42 100644
      return pNew;
  }
  
-@@ -2905,12 +2167,12 @@ static const char *xwork__task_state_name(xwork_task_state eState)
+@@ -2905,12 +2122,12 @@ static const char *xwork__task_state_name(xwork_task_state eState)
  
  static bool xwork__append_process_status(xwork_agent *Agent, xwork_buf *Buffer,
                                           xwork_process_entry *Entry, uint32_t WaitMs,
@@ -7238,7 +7554,7 @@ index 0e1c0ed..196ae42 100644
      char *Json = V ? xrtJsonStringify(V, false, NULL) : NULL;
      bool Ok = Json && xwork__buf_append_cstr(Buffer, Json) && xwork__buf_append_char(Buffer, '\n');
      if (Json)
-@@ -3219,718 +2481,7 @@ bool xworkTaskWatchdog(xwork_agent *pAgent, xwork_watchdog_digest *pDigest)
+@@ -3219,718 +2436,7 @@ bool xworkTaskWatchdog(xwork_agent *pAgent, xwork_watchdog_digest *pDigest)
      return true;
  }
  
@@ -7958,7 +8274,7 @@ index 0e1c0ed..196ae42 100644
  
  static xwork_result xwork__tool_stdin(void *pUserData, const xwork_tool_context *pContext,
                                        const char *sArgumentsJson, xwork_tool_output *pOutput,
-@@ -4139,11 +2690,12 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
+@@ -4139,11 +2645,12 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
      {
          (void)xwork__wait_task(pAgent, pEntry, uWaitMs);
      }
@@ -7973,7 +8289,7 @@ index 0e1c0ed..196ae42 100644
      if (bRelease && !bRunning)
          xwork__process_remove_entry(pAgent, pEntry);
      eResult = XWORK_RESULT_OK;
-@@ -4244,12 +2796,14 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
+@@ -4244,12 +2751,14 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
          xrtValueRelease(Items);
          goto oom;
      }
@@ -7988,7 +8304,7 @@ index 0e1c0ed..196ae42 100644
          if (!Item || !xrtValueArrayAppendNew(Items, Item))
          {
              Built = false;
-@@ -4271,6 +2825,13 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
+@@ -4271,6 +2780,13 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
      xrtValueRelease(Envelope);
      if (!Written)
          goto oom;
@@ -8002,7 +8318,7 @@ index 0e1c0ed..196ae42 100644
      eResult = XWORK_RESULT_OK;
      goto cleanup;
  oom:
-@@ -4292,12 +2853,12 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
+@@ -4292,12 +2808,14 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
           "relative path resolves under the workspace. Use mounted memory paths exactly as supplied "
           "in the system prompt. Common path formatting mistakes and uniquely matching missing "
           "memory topics are corrected only after verifying the target exists. Text is paged by "
@@ -8014,10 +8330,12 @@ index 0e1c0ed..196ae42 100644
           "\"type\":\"integer\",\"minimum\":1},\"max_lines\":{\"type\":\"integer\",\"minimum\":1,"
 -         "\"maximum\":10000},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256,\"maximum\":8192},"
 +         "\"maximum\":10000},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256,\"maximum\":12288},"
++         "\"encoding\":{\"type\":\"string\",\"description\":\"auto (default), utf-8, utf-16le, "
++         "utf-16be, utf-32le, utf-32be; Windows also gbk, cp936, oem, ansi\"},"
           "\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"path\"],"
           "\"additionalProperties\":false}",
           true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_read, NULL, NULL, NULL, NULL, 0u, NULL,
-@@ -4355,7 +2916,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4355,7 +2873,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          {"spawn",
           "Start a background process. Returns task_id and complete stdout/stderr log paths "
           "immediately. Use status/wait for completion and read/grep for output; resources are "
@@ -8026,7 +8344,7 @@ index 0e1c0ed..196ae42 100644
           "{\"type\":\"object\",\"properties\":{\"argv\":{\"type\":\"array\",\"minItems\":1,"
           "\"maxItems\":256,\"items\":{\"type\":\"string\"}},\"cwd\":{\"type\":\"string\"},\"env\":{"
           "\"type\":\"array\",\"maxItems\":128,\"items\":{\"type\":\"string\"}},\"merge_stderr\":{"
-@@ -4367,9 +2928,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4367,9 +2885,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
           true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_spawn, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
           false, NULL},
          {"status",
@@ -8038,7 +8356,7 @@ index 0e1c0ed..196ae42 100644
           "\"required\":[\"task_id\"],\"additionalProperties\":false}",
           true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_poll, NULL, NULL, NULL, NULL, 0u, NULL,
           NULL, false, NULL},
-@@ -4402,7 +2963,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
+@@ -4402,7 +2920,9 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
           false, NULL},
          {"exec",
           "Run argv directly to completion. Returns exit status and short stdout/stderr; long "
@@ -8050,19 +8368,21 @@ index 0e1c0ed..196ae42 100644
           "{\"type\":\"object\",\"properties\":{\"argv\":{\"type\":\"array\",\"minItems\":1,"
           "\"maxItems\":256,\"items\":{\"type\":\"string\"}},\"cwd\":{\"type\":\"string\"},\"env\":{"
 diff --git a/lib/xwork/xwork-xrt-roots.h b/lib/xwork/xwork-xrt-roots.h
-index 04bd0f3..73d2684 100644
+index 04bd0f3..26bcfe3 100644
 --- a/lib/xwork/xwork-xrt-roots.h
 +++ b/lib/xwork/xwork-xrt-roots.h
-@@ -7,6 +7,8 @@
+@@ -6,7 +6,10 @@
+ /* xwork-specific roots beyond the xllm + xllm-session module surface. */
  #define XRT_MODULE_JSON_WRITE
  #define XRT_MODULE_REGEX
++#define XRT_MODULE_CHARSET_DETECT
  #define XRT_MODULE_FILE_TEMP
 +#define XRT_MODULE_ONCE
 +#define XRT_MODULE_FILE_LOCK
  #define XRT_MODULE_FILE_ROOT
  #define XRT_MODULE_FILE_TREE
  #define XRT_MODULE_PROCESS_RUN
-@@ -16,6 +18,7 @@
+@@ -16,6 +19,7 @@
  /* Optional high-level transport used by runtime-owned MCP HTTP servers. */
  #define XHTTP_MODULE_HTTP_CLIENT_EASY_FUTURE
  #define XHTTP_MODULE_HTTP_CLIENT_HTTPS
@@ -13242,6 +13562,584 @@ index c49715c..289e565 100644
          if (tStatus.Data && !xllm__assemble_finish(pCall, tStatus))
          {
              bOk = false;
+diff --git a/lib/xwork/src/xwork_explore.c b/lib/xwork/src/xwork_explore.c
+index 12472e4..264cf68 100644
+--- a/lib/xwork/src/xwork_explore.c
++++ b/lib/xwork/src/xwork_explore.c
+@@ -1,4 +1,5 @@
+ #include "xwork_internal.h"
++#include "xwork_text.inc.h"
+ 
+ #include <inttypes.h>
+ 
+@@ -167,10 +168,15 @@ static char *xwork__explore_resolve_existing(xwork_agent *pAgent, const char *sP
+     sTargetReal = xrtPathReal(sResolved);
+     if (!sRootReal || !sTargetReal)
+     {
++        const xerror *Cause = xrtGetError();
++        xerrkind Kind = Cause ? xrtErrorKind(Cause) : XERR_NONE;
+         xrtFree(sRootReal);
+         xrtFree(sTargetReal);
+         free(sResolved);
+-        xwork__set_error(pError, XWORK_ERROR_IO, "failed to resolve the physical discovery path");
++        xwork__set_error(pError, XWORK_ERROR_IO,
++            Kind == XERR_NOT_FOUND ? "discovery path not found; list the parent directory" :
++            Kind == XERR_PERMISSION ? "access denied to discovery path" :
++            "failed to resolve the physical discovery path");
+         return NULL;
+     }
+     bInside = xwork__explore_path_inside(sRootReal, sTargetReal);
+@@ -675,6 +681,12 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
+         eResult = xwork__tool_fail(pOutput, "long must be boolean");
+         goto cleanup;
+     }
++    uint64_t Offset = xwork__json_u64(tArgs, "result_offset", 0u, &bValid);
++    if (!bValid || Offset > XWORK_EXPLORE_MAX_TOTAL_BYTES)
++    {
++        eResult = xwork__tool_fail(pOutput, "invalid result_offset; use the returned next_result_offset");
++        goto cleanup;
++    }
+     uMax = xwork__json_u64(tArgs, "max_results", 500u, &bValid);
+     if (!bValid || !uMax || uMax > 2000u)
+     {
+@@ -690,9 +702,18 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
+     }
+     {
+         xfileinfo tInfo;
+-        if (!xrtPathStat(sResolved, false, &tInfo) || tInfo.Type != XFILE_TYPE_DIRECTORY)
++        if (!xrtPathStat(sResolved, false, &tInfo))
+         {
+-            eResult = xwork__tool_fail(pOutput, "path is not a directory or is a symbolic link");
++            const xerror *Cause=xrtGetError();
++            eResult=xwork__tool_fail(pOutput, Cause && xrtErrorKind(Cause)==XERR_PERMISSION
++                ? "access denied to directory" : "cannot inspect directory; check path and parent");
++            goto cleanup;
++        }
++        if (tInfo.Type != XFILE_TYPE_DIRECTORY)
++        {
++            eResult=xwork__tool_fail(pOutput, tInfo.Type==XFILE_TYPE_LINK ?
++                "symbolic link not traversed; provide the real directory" :
++                "path is not a directory; use read for a file or list its parent");
+             goto cleanup;
+         }
+     }
+@@ -702,12 +723,15 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
+         eResult = xwork__explore_status_result(eStatus, "failed to enumerate directory", pError);
+         goto cleanup;
+     }
+-    for (i = 0u; i < tEntries.iCount && iShown < (size_t)uMax; ++i)
++    size_t Visible = 0u;
++    for (i = 0u; i < tEntries.iCount; ++i)
+     {
+         xwork_explore_entry *pEntry = &tEntries.pItems[i];
+         const char *sSuffix;
+         if (!bAll && pEntry->sName[0] == '.')
+             continue;
++        if (Visible++ < Offset) continue;
++        if (iShown >= (size_t)uMax) break;
+         sSuffix = pEntry->tInfo.Type == XFILE_TYPE_DIRECTORY ? "/"
+                   : pEntry->tInfo.Type == XFILE_TYPE_LINK
+                       ? "@"
+@@ -736,13 +760,13 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
+         }
+         ++iShown;
+     }
+-    if (!iShown && !xwork__buf_append_cstr(&tOutput, "(empty directory)\n"))
++    if (!iShown && !xwork__buf_append_cstr(&tOutput, Offset ? "(end of listing)\n" : "(empty directory)\n"))
+     {
+         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
+         goto cleanup;
+     }
+     if (i < tEntries.iCount &&
+-        !xwork__buf_appendf(&tOutput, "[truncated: shown=%" PRIu64 " entries]\n", uMax))
++        !xwork__buf_appendf(&tOutput, "[truncated: shown=%" PRIu64 " entries; next_result_offset=%" PRIu64 "]\n", uMax, Offset+uMax))
+     {
+         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
+         goto cleanup;
+@@ -999,6 +1023,12 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
+     sPath = xwork__json_text(tArgs, "path");
+     if (!sPath || !sPath[0])
+         sPath = ".";
++    uint64_t Offset = xwork__json_u64(tArgs, "result_offset", 0u, &bValid);
++    if (!bValid || Offset > XWORK_EXPLORE_MAX_TOTAL_BYTES)
++    {
++        eResult = xwork__tool_fail(pOutput, "invalid result_offset; use the returned next_result_offset");
++        goto cleanup;
++    }
+     uMax = xwork__json_u64(tArgs, "max_results", 200u, &bValid);
+     if (!bValid || !uMax || uMax > 1000u)
+     {
+@@ -1032,9 +1062,18 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
+     }
+     {
+         xfileinfo tInfo;
+-        if (!xrtPathStat(sResolved, false, &tInfo) || tInfo.Type != XFILE_TYPE_DIRECTORY)
++        if (!xrtPathStat(sResolved, false, &tInfo))
++        {
++            const xerror *Cause=xrtGetError();
++            eResult=xwork__tool_fail(pOutput, Cause && xrtErrorKind(Cause)==XERR_PERMISSION
++                ? "access denied to directory" : "cannot inspect directory; check path and parent");
++            goto cleanup;
++        }
++        if (tInfo.Type != XFILE_TYPE_DIRECTORY)
+         {
+-            eResult = xwork__tool_fail(pOutput, "path is not a directory or is a symbolic link");
++            eResult=xwork__tool_fail(pOutput, tInfo.Type==XFILE_TYPE_LINK ?
++                "symbolic link not traversed; provide the real directory" :
++                "path is not a directory; use read for a file or list its parent");
+             goto cleanup;
+         }
+     }
+@@ -1059,7 +1098,7 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
+         if (xwork__explore_glob_match(sPattern, tFiles.pItems[i].sSearchRelative, bIgnoreCase))
+         {
+             ++iMatches;
+-            if (iShown < (size_t)uMax)
++            if (iMatches > Offset && iShown < (size_t)uMax)
+             {
+                 if (!xwork__buf_appendf(&tOutput, "%s\n", tFiles.pItems[i].sWorkspaceRelative))
+                 {
+@@ -1071,13 +1110,16 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
+             }
+         }
+     }
+-    if (!iMatches && !xwork__buf_append_cstr(&tOutput, "(no matches)\n"))
++    bool Partial = tFiles.bScanLimited || tFiles.iDepthSkipped || tFiles.iInvalidUtf8 || tFiles.iLinksSkipped;
++    if (!iShown && !xwork__buf_append_cstr(&tOutput, Partial ? "(no further matches in scanned portion; partial search)\n"
++            : Offset ? "(end of results)\n" : "(no matches)\n"))
+     {
+         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
+         goto cleanup;
+     }
+-    if (iMatches > iShown &&
+-        !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches=%zu]\n", iShown, iMatches))
++    if (iMatches > Offset+iShown &&
++        !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches=%zu; next_result_offset=%zu]\n",
++                             iShown, iMatches, (size_t)Offset+iShown))
+     {
+         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
+         goto cleanup;
+@@ -1112,6 +1154,8 @@ typedef struct xwork_grep_state
+     size_t iLiteralLength;
+     bool bIgnoreCase;
+     size_t iMaxResults;
++    size_t Offset;
++    const char *Encoding;
+     size_t iMatches;
+     size_t iShown;
+     size_t iBytesScanned;
+@@ -1235,290 +1279,7 @@ static bool xwork__explore_append_preview(xwork_buf *pOutput, const char *pLine,
+     return true;
+ }
+ 
+-static xwork_explore_status xwork__explore_read_file(const xwork_explore_file *pFile,
+-                                                     xwork_grep_state *pState,
+-                                                     unsigned char **ppData, size_t *piSize)
+-{
+-    xfileoptions tOptions;
+-    xfile hFile;
+-    xfileinfo tInfo;
+-    unsigned char *pData;
+-    size_t iUsed = 0u;
+-    size_t iRead;
+-    xwork_explore_status eStatus;
+-    *ppData = NULL;
+-    *piSize = 0u;
+-    if (xwork__explore_binary_extension(pFile->sWorkspaceRelative))
+-    {
+-        ++pState->iBinarySkipped;
+-        return XWORK_EXPLORE_OK;
+-    }
+-    xrtFileOptionsInit(&tOptions);
+-    hFile = xrtFileOpen(pFile->sAbsolute, &tOptions);
+-    if (!hFile || !xrtFileStat(hFile, &tInfo) || tInfo.Type != XFILE_TYPE_FILE)
+-    {
+-        if (hFile)
+-            (void)xrtClose(hFile);
+-        return XWORK_EXPLORE_IO;
+-    }
+-    if (tInfo.Size > XWORK_EXPLORE_MAX_FILE_BYTES)
+-    {
+-        ++pState->iOversizedSkipped;
+-        (void)xrtClose(hFile);
+-        return XWORK_EXPLORE_OK;
+-    }
+-    if (tInfo.Size > XWORK_EXPLORE_MAX_TOTAL_BYTES - pState->iBytesScanned)
+-    {
+-        pState->bScanLimited = true;
+-        (void)xrtClose(hFile);
+-        return XWORK_EXPLORE_LIMIT;
+-    }
+-    if (tInfo.Size > SIZE_MAX - 1u)
+-    {
+-        (void)xrtClose(hFile);
+-        return XWORK_EXPLORE_LIMIT;
+-    }
+-    pData = (unsigned char *)malloc((size_t)tInfo.Size + 1u);
+-    if (!pData)
+-    {
+-        (void)xrtClose(hFile);
+-        return XWORK_EXPLORE_OUT_OF_MEMORY;
+-    }
+-    while (iUsed < (size_t)tInfo.Size)
+-    {
+-        size_t iChunk = (size_t)tInfo.Size - iUsed;
+-        if (iChunk > 64u * 1024u)
+-            iChunk = 64u * 1024u;
+-        eStatus = xwork__explore_scope_status(pState->pContext);
+-        if (eStatus != XWORK_EXPLORE_OK)
+-        {
+-            free(pData);
+-            (void)xrtClose(hFile);
+-            return eStatus;
+-        }
+-        if (!xrtRead(hFile, pData + iUsed, iChunk, &iRead))
+-        {
+-            free(pData);
+-            (void)xrtClose(hFile);
+-            return XWORK_EXPLORE_IO;
+-        }
+-        if (!iRead)
+-            break;
+-        iUsed += iRead;
+-    }
+-    if (!xrtClose(hFile))
+-    {
+-        free(pData);
+-        return XWORK_EXPLORE_IO;
+-    }
+-    pData[iUsed] = 0u;
+-    pState->iBytesScanned += iUsed;
+-    if (memchr(pData, 0, iUsed) || !xrtUtf8Valid((xstrview){(const char *)pData, iUsed}, NULL))
+-    {
+-        ++pState->iBinarySkipped;
+-        free(pData);
+-        return XWORK_EXPLORE_OK;
+-    }
+-    *ppData = pData;
+-    *piSize = iUsed;
+-    return XWORK_EXPLORE_OK;
+-}
+-
+-/* Search large result files with bounded memory. Ordinary workspace limits
+- * stay unchanged. A snapshot ends at the size observed when the file opens. */
+-static xwork_explore_status xwork__explore_grep_log_line(const xwork_explore_file *File,
+-                                                         xwork_grep_state *State, const char *Text,
+-                                                         size_t Size, size_t Line)
+-{
+-    if (Size && Text[Size - 1u] == '\r')
+-        Size--;
+-    if (memchr(Text, 0, Size) || !xrtUtf8Valid((xstrview){Text, Size}, NULL))
+-        return XWORK_EXPLORE_IO;
+-    if (State->bTruncated)
+-        return XWORK_EXPLORE_OK;
+-    size_t Begin = 0, End = 0;
+-    bool Match = false;
+-    xwork_explore_status Result =
+-        xwork__explore_line_match(State, Text, Size, &Begin, &End, &Match);
+-    if (Result != XWORK_EXPLORE_OK || !Match)
+-        return Result;
+-    State->iMatches++;
+-    if (State->iShown >= State->iMaxResults)
+-    {
+-        State->bTruncated = true;
+-        return XWORK_EXPLORE_OK;
+-    }
+-    if (!xwork__buf_appendf(State->pOutput, "%s:%zu: ", File->sWorkspaceRelative, Line) ||
+-        !xwork__explore_append_preview(State->pOutput, Text, Size, Begin, End) ||
+-        !xwork__buf_append_char(State->pOutput, '\n'))
+-        return XWORK_EXPLORE_OUT_OF_MEMORY;
+-    State->iShown++;
+-    return XWORK_EXPLORE_OK;
+-}
+-
+-static xwork_explore_status xwork__explore_grep_log(const xwork_explore_file *File,
+-                                                    xwork_grep_state *State)
+-{
+-    if (xwork__explore_binary_extension(File->sWorkspaceRelative))
+-    {
+-        State->iBinarySkipped++;
+-        return XWORK_EXPLORE_OK;
+-    }
+-    xfileoptions Options;
+-    xrtFileOptionsInit(&Options);
+-    Options.Flags = XFILE_READ | XFILE_NOFOLLOW;
+-    xfile Handle = xrtFileOpen(File->sAbsolute, &Options);
+-    xfileinfo Info;
+-    if (!Handle || !xrtFileStat(Handle, &Info) || Info.Type != XFILE_TYPE_FILE)
+-    {
+-        if (Handle)
+-            xrtClose(Handle);
+-        return XWORK_EXPLORE_IO;
+-    }
+-    if (Info.Size > XWORK_EXPLORE_MAX_TOTAL_BYTES - State->iBytesScanned)
+-    {
+-        State->bScanLimited = true;
+-        xrtClose(Handle);
+-        return XWORK_EXPLORE_LIMIT;
+-    }
+-    size_t BeforeSize = State->pOutput->iLen, BeforeShown = State->iShown,
+-           BeforeMatches = State->iMatches;
+-    bool BeforeTruncated = State->bTruncated, Binary = false;
+-    xwork_buf Line = {0};
+-    size_t LineNumber = 0;
+-    uint64_t Remaining = Info.Size;
+-    unsigned char Chunk[32768];
+-    xwork_explore_status Result = XWORK_EXPLORE_OK;
+-    while (Remaining)
+-    {
+-        Result = xwork__explore_scope_status(State->pContext);
+-        if (Result != XWORK_EXPLORE_OK)
+-            break;
+-        size_t Want = Remaining > sizeof(Chunk) ? sizeof(Chunk) : (size_t)Remaining, Got = 0;
+-        if (!xrtRead(Handle, Chunk, Want, &Got))
+-        {
+-            Result = XWORK_EXPLORE_IO;
+-            break;
+-        }
+-        if (!Got)
+-        {
+-            State->bScanLimited = true;
+-            Result = XWORK_EXPLORE_LIMIT;
+-            break;
+-        }
+-        Remaining -= Got;
+-        State->iBytesScanned += Got;
+-        size_t At = 0;
+-        while (At < Got)
+-        {
+-            const unsigned char *Newline = memchr(Chunk + At, '\n', Got - At);
+-            size_t N = Newline ? (size_t)(Newline - (Chunk + At)) : Got - At;
+-            if (N > XWORK_EXPLORE_MAX_FILE_BYTES - Line.iLen)
+-            {
+-                State->bScanLimited = true;
+-                Result = XWORK_EXPLORE_LIMIT;
+-                break;
+-            }
+-            if (!xwork__buf_append(&Line, Chunk + At, N))
+-            {
+-                Result = XWORK_EXPLORE_OUT_OF_MEMORY;
+-                break;
+-            }
+-            At += N + (Newline ? 1u : 0u);
+-            if (Newline)
+-            {
+-                Result = xwork__explore_grep_log_line(File, State, Line.pData ? Line.pData : "",
+-                                                      Line.iLen, ++LineNumber);
+-                if (Result == XWORK_EXPLORE_IO)
+-                {
+-                    Binary = true;
+-                    break;
+-                }
+-                if (Result != XWORK_EXPLORE_OK)
+-                    break;
+-                Line.iLen = 0;
+-                if (Line.pData)
+-                    Line.pData[0] = 0;
+-            }
+-        }
+-        if (Binary || Result != XWORK_EXPLORE_OK)
+-            break;
+-    }
+-    if (!Binary && Result == XWORK_EXPLORE_OK && Line.iLen)
+-    {
+-        Result = xwork__explore_grep_log_line(File, State, Line.pData, Line.iLen, ++LineNumber);
+-        if (Result == XWORK_EXPLORE_IO)
+-            Binary = true;
+-    }
+-    if (Binary)
+-    {
+-        State->pOutput->iLen = BeforeSize;
+-        if (State->pOutput->pData)
+-            State->pOutput->pData[BeforeSize] = 0;
+-        State->iShown = BeforeShown;
+-        State->iMatches = BeforeMatches;
+-        State->bTruncated = BeforeTruncated;
+-        State->iBinarySkipped++;
+-        Result = XWORK_EXPLORE_OK;
+-    }
+-    xwork__buf_unit(&Line);
+-    if (!xrtClose(Handle) && Result == XWORK_EXPLORE_OK)
+-        Result = XWORK_EXPLORE_IO;
+-    return Result;
+-}
+-
+-static xwork_explore_status xwork__explore_grep_file(const xwork_explore_file *pFile,
+-                                                     xwork_grep_state *pState)
+-{
+-    if (pState->ResultLogs)
+-        return xwork__explore_grep_log(pFile, pState);
+-    unsigned char *pData = NULL;
+-    size_t iSize = 0u;
+-    size_t iOffset = 0u;
+-    size_t iLine = 0u;
+-    xwork_explore_status eStatus = xwork__explore_read_file(pFile, pState, &pData, &iSize);
+-    if (eStatus != XWORK_EXPLORE_OK || !pData)
+-        return eStatus;
+-    while (iOffset < iSize)
+-    {
+-        const char *pLine = (const char *)pData + iOffset;
+-        const char *pNewline = (const char *)memchr(pLine, '\n', iSize - iOffset);
+-        size_t iLength = pNewline ? (size_t)(pNewline - pLine) : iSize - iOffset;
+-        size_t iBegin;
+-        size_t iEnd;
+-        bool bMatch;
+-        ++iLine;
+-        if (iLength && pLine[iLength - 1u] == '\r')
+-            --iLength;
+-        eStatus = xwork__explore_scope_status(pState->pContext);
+-        if (eStatus != XWORK_EXPLORE_OK)
+-            break;
+-        eStatus = xwork__explore_line_match(pState, pLine, iLength, &iBegin, &iEnd, &bMatch);
+-        if (eStatus != XWORK_EXPLORE_OK)
+-            break;
+-        if (bMatch)
+-        {
+-            ++pState->iMatches;
+-            if (pState->iShown >= pState->iMaxResults)
+-            {
+-                pState->bTruncated = true;
+-                break;
+-            }
+-            if (!xwork__buf_appendf(pState->pOutput, "%s:%zu: ", pFile->sWorkspaceRelative,
+-                                    iLine) ||
+-                !xwork__explore_append_preview(pState->pOutput, pLine, iLength, iBegin, iEnd) ||
+-                !xwork__buf_append_cstr(pState->pOutput, "\n"))
+-            {
+-                eStatus = XWORK_EXPLORE_OUT_OF_MEMORY;
+-                break;
+-            }
+-            ++pState->iShown;
+-        }
+-        iOffset = pNewline ? (size_t)(pNewline - (const char *)pData) + 1u : iSize;
+-    }
+-    free(pData);
+-    return eStatus;
+-}
++#include "xwork_process_grep.inc.c"
+ 
+ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *pContext,
+                                      const char *sArgumentsJson, xwork_tool_output *pOutput,
+@@ -1573,6 +1334,12 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
+         eResult = xwork__tool_fail(pOutput, "hidden must be boolean");
+         goto cleanup;
+     }
++    uint64_t Offset = xwork__json_u64(tArgs, "result_offset", 0u, &bValid);
++    if (!bValid || Offset > XWORK_EXPLORE_MAX_TOTAL_BYTES)
++    {
++        eResult = xwork__tool_fail(pOutput, "invalid result_offset; use the returned next_result_offset");
++        goto cleanup;
++    }
+     uMax = xwork__json_u64(tArgs, "max_results", 100u, &bValid);
+     if (!bValid || !uMax || uMax > 500u)
+     {
+@@ -1628,6 +1395,14 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
+     tGrep.sLiteral = sPattern;
+     tGrep.iLiteralLength = strlen(sPattern);
+     tGrep.bIgnoreCase = bIgnoreCase;
++    tGrep.Offset = (size_t)Offset;
++    tGrep.Encoding = xwork__json_text(tArgs,"encoding");
++    xwork_text_codec Requested;
++    if (!xwork__codec_name(tGrep.Encoding,&Requested))
++    {
++        eResult=xwork__tool_fail(pOutput,"unsupported encoding; use auto or specify a supported Unicode encoding");
++        goto cleanup;
++    }
+     tGrep.iMaxResults = (size_t)uMax;
+     tGrep.pContext = pContext;
+     tGrep.pOutput = &tOutput;
+@@ -1641,7 +1416,7 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
+         tGrep.pRegex = xrtRegexCompileConfig((xstrview){sPattern, strlen(sPattern)}, &tRegexConfig);
+         if (!tGrep.pRegex)
+         {
+-            eResult = xwork__tool_fail(pOutput, "invalid or over-budget regex pattern");
++            eResult = xwork__tool_fail(pOutput, "invalid or over-budget regex pattern; check groups and escapes, or use regex=false for literal text");
+             goto cleanup;
+         }
+         tGrep.pMatcher = xrtRegexMatcherCreate(tGrep.pRegex);
+@@ -1665,27 +1440,29 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
+             goto cleanup;
+         }
+     }
+-    if (tGrep.ResultLogs && tGrep.bScanLimited &&
++    if (tGrep.bScanLimited &&
+         !xwork__buf_append_cstr(&tOutput,
+                                 "[partial search: byte or line limit reached; read in pages or use "
+                                 "an external tool for the remaining data]\n"))
+         goto cleanup;
+-    if (!tGrep.iMatches &&
+-        !xwork__buf_append_cstr(&tOutput, tGrep.bScanLimited ? "(no matches in scanned portion)\n"
+-                                                             : "(no matches)\n"))
++    bool Partial=tGrep.bScanLimited || tFiles.bScanLimited || tFiles.iInvalidUtf8 ||
++                 tFiles.iDepthSkipped || tFiles.iLinksSkipped || tGrep.iBinarySkipped || tGrep.iOversizedSkipped;
++    if (!tGrep.iShown && !xwork__buf_append_cstr(&tOutput, Partial ?
++            "(no matches in scanned portion; partial search, check skipped files or encoding)\n"
++            : Offset ? "(end of results)\n" : "(no matches)\n"))
+     {
+         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
+         goto cleanup;
+     }
+-    if (tGrep.bTruncated && !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches>=%zu]\n",
+-                                                tGrep.iShown, tGrep.iMatches))
++    if (tGrep.bTruncated && !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches>=%zu; next_result_offset=%zu]\n",
++                                                tGrep.iShown, tGrep.iMatches, tGrep.Offset+tGrep.iShown))
+     {
+         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
+         goto cleanup;
+     }
+     tFiles.bScanLimited = tFiles.bScanLimited || tGrep.bScanLimited;
+     if ((tGrep.iBinarySkipped || tGrep.iOversizedSkipped) &&
+-        !xwork__buf_appendf(&tOutput, "[skipped: binary_or_invalid_utf8=%zu oversized=%zu]\n",
++        !xwork__buf_appendf(&tOutput, "[skipped: binary_or_invalid_text=%zu oversized_lines=%zu]\n",
+                             tGrep.iBinarySkipped, tGrep.iOversizedSkipped))
+     {
+         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
+@@ -1723,9 +1500,10 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
+          "List one workspace directory in deterministic UTF-8 order. "
+          "Directories end with '/', links with '@', and special entries "
+          "with '?'. Long mode adds stable type, byte-size, and Unix-epoch-"
+-         "microsecond columns.",
++         "microsecond columns. Continue with result_offset=next_result_offset.",
+          "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},"
+          "\"all\":{\"type\":\"boolean\"},\"long\":{\"type\":\"boolean\"},"
++         "\"result_offset\":{\"type\":\"integer\",\"minimum\":0},"
+          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2000}},"
+          "\"additionalProperties\":false}",
+          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_ls, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
+@@ -1733,25 +1511,28 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
+         {"glob",
+          "Find regular workspace files with deterministic native globbing. "
+          "'*' and '?' stay within one path segment; a complete '**' segment "
+-         "crosses directories. Matching is case-sensitive unless requested.",
++         "crosses directories. Case-sensitive by default. Continue with result_offset=next_result_offset.",
+          "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\","
+          "\"minLength\":1,\"maxLength\":4096},\"path\":{\"type\":\"string\"},"
+          "\"ignore_case\":{\"type\":\"boolean\"},\"hidden\":{\"type\":\"boolean\"},"
+          "\"max_depth\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":64},"
++         "\"result_offset\":{\"type\":\"integer\",\"minimum\":0},"
+          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000}},"
+          "\"required\":[\"pattern\"],\"additionalProperties\":false}",
+          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_glob, NULL, NULL, NULL, NULL, 0u, NULL,
+          NULL, false, NULL},
+         {"grep",
+-         "Search UTF-8 text in regular workspace files without external "
++         "Search text in regular workspace files without external "
+          "programs. Results are deterministic workspace-relative "
+-         "file:line previews; links, binary files, and oversized files "
+-         "are skipped and reported.",
++         "file:line previews; regex defaults to true. Continue with result_offset=next_result_offset. "
++         "Skipped files and lines are reported.",
+          "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\","
+          "\"minLength\":1,\"maxLength\":4096},\"path\":{\"type\":\"string\"},"
++         "\"encoding\":{\"type\":\"string\",\"description\":\"same as read\"},"
+          "\"regex\":{\"type\":\"boolean\"},\"ignore_case\":{\"type\":\"boolean\"},"
+          "\"hidden\":{\"type\":\"boolean\"},\"max_depth\":{\"type\":\"integer\","
+-         "\"minimum\":1,\"maximum\":64},\"max_results\":{\"type\":\"integer\","
++         "\"minimum\":1,\"maximum\":64},\"result_offset\":{\"type\":\"integer\",\"minimum\":0},"
++         "\"max_results\":{\"type\":\"integer\","
+          "\"minimum\":1,\"maximum\":500}},\"required\":[\"pattern\"],"
+          "\"additionalProperties\":false}",
+          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_grep, NULL, NULL, NULL, NULL, 0u, NULL,
 diff --git a/lib/xwork/src/xwork_task.c b/lib/xwork/src/xwork_task.c
 index 833e885..eefa8a5 100644
 --- a/lib/xwork/src/xwork_task.c
@@ -13286,3 +14184,186 @@ index 833e885..eefa8a5 100644
      xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to allocate task entry");
      return NULL;
  }
+diff --git a/lib/xwork/src/xwork_text.inc.h b/lib/xwork/src/xwork_text.inc.h
+new file mode 100644
+index 0000000..1b902c5
+--- /dev/null
++++ b/lib/xwork/src/xwork_text.inc.h
+@@ -0,0 +1,177 @@
++#ifndef XWORK_TEXT_INC_H
++#define XWORK_TEXT_INC_H
++
++/* Shared by file pages, process previews and grep. Never transcode the
++ * retained file. Cursors and scan budgets always refer to source bytes. */
++typedef struct {
++    xencoding Unicode;
++    unsigned Page;
++    size_t Bom;
++    const char *Name;
++} xwork_text_codec;
++
++static bool xwork__codec_name(const char *Name, xwork_text_codec *C)
++{
++    static const struct { const char *Name; xencoding Unicode; } Known[] = {
++        {"utf-8",XENCODING_UTF8}, {"utf-16le",XENCODING_UTF16_LE},
++        {"utf-16be",XENCODING_UTF16_BE}, {"utf-32le",XENCODING_UTF32_LE},
++        {"utf-32be",XENCODING_UTF32_BE}
++    };
++    memset(C,0,sizeof(*C));
++    if (!Name || !strcmp(Name,"auto")) return true;
++    for (size_t i=0;i<sizeof(Known)/sizeof(*Known);i++)
++        if (!strcmp(Name,Known[i].Name)) {
++            C->Name=Known[i].Name;
++            C->Unicode=Known[i].Unicode;
++            return true;
++        }
++#ifdef _WIN32
++    if (!strcmp(Name,"oem")) { C->Page=GetOEMCP(); C->Name="oem"; }
++    else if (!strcmp(Name,"ansi")) { C->Page=GetACP(); C->Name="ansi"; }
++    else if (!strcmp(Name,"gbk") || !strcmp(Name,"cp936")) { C->Page=936; C->Name="gbk"; }
++    else return false;
++    if (C->Page==CP_UTF8) return xwork__codec_name("utf-8",C);
++    return IsValidCodePage(C->Page)!=0;
++#else
++    return false;
++#endif
++}
++
++static size_t xwork__utf8_prefix(const unsigned char *P,size_t N)
++{
++    if (!N) return 0;
++    size_t I=N-1;
++    while (I && N-I<4 && (P[I]&0xc0)==0x80) I--;
++    unsigned char B=P[I];
++    if ((B>=0xc2 && B<=0xdf && N-I<2) || (B>=0xe0 && B<=0xef && N-I<3) ||
++        (B>=0xf0 && B<=0xf4 && N-I<4)) return I;
++    return N;
++}
++
++static bool xwork__codec_probe(xwork_text_codec *C,const char *Name,const unsigned char *P,
++                                size_t N,bool More,bool Process)
++{
++    if (!xwork__codec_name(Name,C)) return false;
++    xencodingguess G=xrtEncodingGuess((xbytesview){P,N});
++    if (C->Name) {
++        if (G.BomSize && C->Unicode==G.Encoding) C->Bom=G.BomSize;
++        return true;
++    }
++    if (G.BomSize || (G.Confidence>=70 && G.Encoding!=XENCODING_UTF8)) {
++        const char *Wide=G.Encoding==XENCODING_UTF16_LE?"utf-16le":
++                         G.Encoding==XENCODING_UTF16_BE?"utf-16be":
++                         G.Encoding==XENCODING_UTF32_LE?"utf-32le":
++                         G.Encoding==XENCODING_UTF32_BE?"utf-32be":"utf-8";
++        xwork__codec_name(Wide,C);
++        C->Bom=G.BomSize;
++        return true;
++    }
++    if (G.Encoding==XENCODING_UTF8 || !N ||
++        (More && xrtUtf8Valid(xrtStrViewN((const char*)P,xwork__utf8_prefix(P,N)),NULL)))
++        return xwork__codec_name("utf-8",C);
++#ifdef _WIN32
++    /* Only accept a legacy text sample after a strict conversion. Never
++     * use a replacement character to turn arbitrary binary into text. */
++    for (size_t i=0;i<N;i++)
++        if (P[i]<32 && P[i]!='\r' && P[i]!='\n' && P[i]!='\t' &&
++            P[i]!='\f' && !(Process && P[i]==27))
++            return xwork__codec_name("utf-8",C);
++    for (unsigned i=0;i<3;i++) {
++        const char *Candidate=i==2?"gbk":(Process==(i==0)?"oem":"ansi");
++        if (!xwork__codec_name(Candidate,C) || !C->Page) continue;
++        if (i==2 && GetACP()!=936 && GetOEMCP()!=936) continue;
++        if (MultiByteToWideChar(C->Page,MB_ERR_INVALID_CHARS,(const char*)P,(int)N,NULL,0)>0 ||
++            (More && N>1 && IsDBCSLeadByteEx(C->Page,P[N-1]) &&
++             MultiByteToWideChar(C->Page,MB_ERR_INVALID_CHARS,(const char*)P,(int)N-1,NULL,0)>0))
++            return true;
++    }
++#else
++    (void)Process;
++#endif
++    return xwork__codec_name("utf-8",C);
++}
++
++static uint16 xwork__text_unit(const unsigned char *P,bool BE)
++{
++    return (uint16)(BE ? (P[0]<<8)|P[1] : (P[1]<<8)|P[0]);
++}
++
++/* Return consumed bytes, zero on malformed or incomplete input. */
++static size_t xwork__text_scalar(const xwork_text_codec *C,const unsigned char *P,size_t N,
++                                  uint32 *Scalar)
++{
++    if (!N) return 0;
++    size_t Used=0;
++    if (C->Unicode==XENCODING_UTF8)
++        return xrtUtf8Decode(xrtStrViewN((const char*)P,N),Scalar,&Used)==XUTF_OK?Used:0;
++    uint16 Units[2];
++    size_t Bytes;
++    if (C->Page) {
++#ifdef _WIN32
++        if (P[0]<128) { *Scalar=P[0];return 1; }
++        Bytes=IsDBCSLeadByteEx(C->Page,P[0])?2:1;
++        if (Bytes>N || MultiByteToWideChar(C->Page,MB_ERR_INVALID_CHARS,(const char*)P,
++                                           (int)Bytes,(wchar_t*)Units,2)!=1) return 0;
++        *Scalar=Units[0];
++        return Bytes;
++#else
++        return 0;
++#endif
++    }
++    if (N<2) return 0;
++    bool BE=C->Unicode==XENCODING_UTF16_BE || C->Unicode==XENCODING_UTF32_BE;
++    Units[0]=xwork__text_unit(P,BE);
++    if (N>=4) Units[1]=xwork__text_unit(P+2,BE);
++    if (C->Unicode==XENCODING_UTF32_LE || C->Unicode==XENCODING_UTF32_BE) {
++        if (N<4) return 0;
++        *Scalar=((uint32)Units[BE?0:1]<<16)|Units[BE?1:0];
++        return *Scalar<=0x10ffff && (*Scalar<0xd800 || *Scalar>0xdfff)?4:0;
++    }
++    return xrtUtf16Decode((xutf16view){Units,N>=4?2u:1u},Scalar,&Used)==XUTF_OK?Used*2:0;
++}
++
++typedef struct {
++    xwork_text_codec Codec;
++    xfile File;
++    uint64_t Size,Position;
++    size_t At,Count;
++    unsigned char Data[12288];
++} xwork_text_reader;
++
++static bool xwork__text_fill(xwork_text_reader *R)
++{
++    uint64_t Remaining=R->Size-R->Position;
++    if (R->Count-R->At>=8 || R->Count-R->At==Remaining) return true;
++    size_t Want=Remaining>sizeof(R->Data)?sizeof(R->Data):(size_t)Remaining;
++    R->At=0;
++    return xrtReadAtFull(R->File,R->Position,R->Data,Want,&R->Count) && R->Count==Want;
++}
++
++static void xwork__text_seek(xwork_text_reader *R,uint64_t Offset)
++{
++    R->At=R->Count=0;
++    R->Position=Offset;
++}
++
++/* Read a scalar with universal newlines. The caller may roll back by
++ * retaining Position before a scalar that does not fit the preview. */
++static int xwork__text_next(xwork_text_reader *R,uint32 *Scalar)
++{
++    if (R->Position==R->Size) return 0;
++    if (!xwork__text_fill(R)) return -1;
++    const unsigned char *P=R->Data+R->At;
++    size_t Left=R->Count-R->At;
++    size_t N=xwork__text_scalar(&R->Codec,P,Left,Scalar);
++    if (!N) return -2;
++    if (!*Scalar) return -3;
++    if (*Scalar=='\r') {
++        uint32 Next;
++        size_t Extra=xwork__text_scalar(&R->Codec,P+N,Left-N,&Next);
++        if (Extra && Next=='\n') N+=Extra;
++        *Scalar='\n';
++    }
++    R->At+=N;
++    R->Position+=N;
++    return 1;
++}
++#endif

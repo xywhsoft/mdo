@@ -72,6 +72,9 @@ def main() -> int:
     process_tools.write_bytes((native / process_tools.name).read_bytes())
     process_grep = sdk / 'lib/xwork/src/xwork_process_grep.inc.c'
     process_grep.write_bytes((native / process_grep.name).read_bytes())
+    codec = sdk / 'lib/xwork/src/xwork_text.inc.h'
+    codec.write_bytes((native / codec.name).read_bytes())
+    names.add('lib/xwork/src/xwork_text.inc.h')
     header = (sdk / 'lib/xwork/xwork.h').read_text(encoding='utf-8')
     declarations = (native / 'xwork_process_output.inc.h').read_text(encoding='utf-8')
     if declarations not in header:

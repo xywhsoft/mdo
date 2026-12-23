@@ -438,6 +438,7 @@ static size_t xwork__preview_prefix(const char* P,size_t N,size_t Limit)
 
 typedef struct xwork_preview {
     xwork_buf Text;
+    const char* Encoding;
     size_t Folded;
     size_t Visible;
     bool Transformed;
@@ -449,15 +450,30 @@ static bool xwork__prepare_preview(xwork_process_output* O,size_t Index,xwork_pr
     size_t N=S->Preview.iLen;
     if(!N)return true;
     const char* P=S->Preview.pData;
-    /* The capture buffer can end inside a multi-byte character. */
-    if(S->Received>N) {
-        size_t I=N-1;
-        while(I&&N-I<4u&&((unsigned char)P[I]&0xc0)==0x80)I--;
-        unsigned char Lead=(unsigned char)P[I];
-        if((Lead>=0xc2&&Lead<=0xdf&&N-I<2)||(Lead>=0xe0&&Lead<=0xef&&N-I<3)||
-           (Lead>=0xf0&&Lead<=0xf4&&N-I<4))N=I;
+    const unsigned char* Raw=(const unsigned char*)P;
+    size_t Sample=N<12288u?N:12288u;
+    xwork_text_codec Codec;
+    if(!xwork__codec_probe(&Codec,NULL,Raw,Sample,S->Received>Sample,true))return false;
+    View->Encoding=Codec.Name;
+    if(Codec.Unicode==XENCODING_UTF8) {
+        if(S->Received>N)N=xwork__utf8_prefix(Raw,N);
+        if(!xwork__buf_append_process_text(&View->Text,P+Codec.Bom,N-Codec.Bom))return false;
+    } else {
+        for(size_t I=Codec.Bom;I<N;) {
+            uint32 Scalar;char Encoded[4];
+            size_t Step=xwork__text_scalar(&Codec,Raw+I,N-I,&Scalar);
+            if(!Step&&S->Received>N&&N-I<4u)break;
+            size_t Length=Step&&Scalar?xrtUtf8Encode(Scalar,Encoded):0;
+            if(!Length){
+                xwork__buf_unit(&View->Text);
+                View->Encoding="escaped-bytes";
+                if(!xwork__buf_append_escaped_bytes(&View->Text,Raw,N))return false;
+                break;
+            }
+            if(!xwork__buf_append(&View->Text,Encoded,Length))return false;
+            I+=Step;
+        }
     }
-    if(!xwork__buf_append_process_text(&View->Text,P,N))return false;
     View->Transformed=N!=View->Text.iLen||(N&&memcmp(P,View->Text.pData,N));
     if(Index==1&&O->FoldWarnings&&S->Path&&View->Text.iLen) {
         xwork_buf Fold={0};
@@ -489,6 +505,8 @@ static xvalue* xwork__output_stream_value(xwork_process_output* O,size_t Index,
         xwork__output_uint(V,"lost_bytes",S->Received>Saved?S->Received-Saved:0)&&
         xwork__output_uint(V,"next_offset",Offset)&&
         xwork__output_uint(V,"folded_warnings",Preview->Folded);
+    if(Ok&&IncludeText&&Preview->Encoding)
+        Ok=xwork__output_put(V,"encoding",Preview->Encoding);
     if(Ok&&IncludeText)Ok=xwork__output_put(V,"text",Preview->Text.pData);
     if(!Ok){xrtValueRelease(V);return NULL;}return V;
 }
