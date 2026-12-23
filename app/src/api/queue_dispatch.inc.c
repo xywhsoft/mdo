@@ -37,8 +37,8 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested,
 {
     MdoRecoveryView View;
     xwork_error Error;
-    if (!MdoApiRecoveryInspect(Session->ProjectId, Session->Id, &View, &Error)) {
-        bool Retry = MdoApiRecoveryRetryable(&Error);
+    if (!MdoRecoveryInspect(Session->ProjectId, Session->Id, &View, &Error)) {
+        bool Retry = MdoRecoveryRetryable(&Error);
         if (Requested && !Retry) MdoRunFinishContinue(Session->ProjectId, Session->Id, Requested, true);
         return Retry;
     }
@@ -52,7 +52,7 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested,
             !View.GoalContinuation && MdoTurnScheduled(&View.Turn) &&
             !strcmp(View.Turn.Attempt, Timer->Attempt) && !xworkRecoverySnapshotCount(View.Snapshot) :
             View.Interrupted || (Requested && View.StableHistory)) &&
-        MdoApiRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
+        MdoRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
         MdoRunStartOptions Options;
         MdoRunInfo Run = {.Size = sizeof(Run)};
         MdoQueueContinuation Intent = {Session, Requested};
@@ -71,12 +71,11 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested,
             Options.PreparedUserData = &Intent;
         }
         bool Entered = false;
-        if (MdoRunStartWithOutcome(&Options, &Run, &Error, &Entered)) {
-            Blocked = false;
-            MdoApiQueueFollowRecovery(Session->ProjectId, Session->Id, Run.Id, Timer ? Timer->Attempt : Requested);
-        } else if (!Entered) Retry = MdoApiRecoveryRetryable(&Error);
+        if (MdoStartContinuation(&Options, MDO_CONTINUE_QUEUE, Timer ? Timer->Attempt : Requested,
+            &Run, &Error, &Entered)) Blocked = false;
+        else if (!Entered) Retry = MdoRecoveryRetryable(&Error);
     }
-    MdoApiRecoveryUnit(&View);
+    MdoRecoveryUnit(&View);
     if (Timer && !Retry && Blocked) (void)MdoTurnPause(Session->ProjectId, Session->Id, Timer->Attempt);
     if (Requested && !Retry) MdoRunFinishContinue(Session->ProjectId, Session->Id, Requested, Blocked);
     return Retry;

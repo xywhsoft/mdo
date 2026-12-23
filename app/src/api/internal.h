@@ -311,26 +311,7 @@ static inline bool MdoApiTurnFields(xvalue* Data, const MdoTurnRecovery* Turn)
         MdoApiValueSetUInt(Data, "turn_retry_at", Turn->RetryAt));
 }
 
-typedef struct MdoRecoveryView {
-    MdoSessionInfo Info;
-    xwork_recovery_snapshot* Snapshot;
-    MdoTurnRecovery Turn;
-    uint64 LastSequence;
-    bool CheckpointUnavailable;
-    bool Required;
-    bool Interrupted;
-    bool UserStopped;
-    bool GoalContinuation;
-    bool StableHistory;
-    char Epoch[65];
-    char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
-    char GoalRun[MDO_RUN_ID_CAPACITY];
-} MdoRecoveryView;
-bool MdoApiRecoveryInspect(cstr Project, cstr Session, MdoRecoveryView* View, xwork_error* Error);
-bool MdoApiRecoveryRetryable(const xwork_error* Error);
-void MdoApiRecoveryUnit(MdoRecoveryView* View);
-bool MdoApiRecoveryPlan(const MdoRecoveryView* View, xwork_recovery_decision* Decisions,
-    size_t Capacity, xwork_resume_options* Resume);
+#include "../application/recovery.h"
 bool MdoApiSessionResumeRoute(MdoApiContext* pContext);
 bool MdoApiSessionAbandonRoute(MdoApiContext* pContext);
 bool MdoApiSessionForkRoute(MdoApiContext* pContext);

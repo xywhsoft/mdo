@@ -505,29 +505,29 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
     xwork_resume_options Resume;
     xwork_error Error = {0};
     if (Run.Recover || Run.ManualResume || Run.RestartRun) {
-        if (!MdoApiRecoveryInspect(Run.Project, Run.Session, &View, &Error)) {
-            if (MdoApiRecoveryRetryable(&Error)) {
+        if (!MdoRecoveryInspect(Run.Project, Run.Session, &View, &Error)) {
+            if (MdoRecoveryRetryable(&Error)) {
                 if (Run.RestartRun) *RetryRestart = true;
             } else
                 MdoGoalRecoveryNeedsReview(&Run, "start_unavailable");
             return;
         }
         if (VerifyPredecessor && (!View.Required || strcmp(View.GoalRun, QueueWaitRun))) {
-            MdoApiRecoveryUnit(&View);
+            MdoRecoveryUnit(&View);
             MdoGoalRecoveryNeedsReview(&Run, "review_run");
             return;
         }
         if (View.Required) {
             if (!View.StableHistory || View.CheckpointUnavailable) {
                 if (Run.RestartRun) *RetryRestart = true;
-                MdoApiRecoveryUnit(&View);
+                MdoRecoveryUnit(&View);
                 return;
             }
             cstr Previous = Run.RestartRun ? Run.RestartRun : Goal.InterruptedRun;
             bool Owned = View.GoalRun[0] && (!Previous[0] || !strcmp(View.GoalRun, Previous));
             if (!Owned || (!Run.ManualResume && !View.Interrupted) ||
-                !MdoApiRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
-                MdoApiRecoveryUnit(&View);
+                !MdoRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
+                MdoRecoveryUnit(&View);
                 MdoGoalRecoveryNeedsReview(&Run, "review_run");
                 return;
             }
@@ -538,20 +538,19 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
             Options.RecoveryToken = View.Token;
             Options.ResumeOptions = &Resume;
         } else if (Run.Recover && !Run.ManualResume) {
-            MdoApiRecoveryUnit(&View);
+            MdoRecoveryUnit(&View);
             MdoGoalRecoveryNeedsReview(&Run, "review_run");
             return;
         }
     }
 
     bool Attempted = false;
-    bool Started = MdoRunStartWithOutcome(&Options, NULL, &Error, &Attempted);
-    MdoApiRecoveryUnit(&View);
-    if (Started) {
-        if (QueueWaitRun) MdoApiQueueFollowRecovery(Run.Project, Run.Session, Run.Run, QueueWaitRun);
-        return;
-    }
-    if (Run.RestartRun && !Attempted && MdoApiRecoveryRetryable(&Error)) *RetryRestart = true;
+    MdoRunInfo Continued;
+    bool Started = MdoStartContinuation(&Options, MDO_CONTINUE_GOAL, QueueWaitRun,
+        &Continued, &Error, &Attempted);
+    MdoRecoveryUnit(&View);
+    if (Started) return;
+    if (Run.RestartRun && !Attempted && MdoRecoveryRetryable(&Error)) *RetryRestart = true;
     if (Attempted || !Run.Run[0]) return;
 
     xrtMutexLock(g_MdoQueueLock);
@@ -561,7 +560,7 @@ static void MdoGoalDispatch(const MdoSessionInfo* Session, bool AllowStart,
         if (Goal.Status == MDO_GOAL_ACTIVE && Goal.Generation == Run.Generation) {
             /* Admission may have consumed the one automatic recovery attempt.
              * With no worker started, a transient failure must restore it. */
-            if (MdoApiRecoveryRetryable(&Error) || MdoGoalQueueBlock(&Run)) {
+            if (MdoRecoveryRetryable(&Error) || MdoGoalQueueBlock(&Run)) {
                 MdoGoalStatusSet(&Goal, Run.PreviousStatus, Run.PreviousReason);
                 Goal.RecoveryChecked = Run.PreviousRecoveryChecked;
             } else if (!Goal.Member || Goal.Member == MdoAccountMemberIdentity()) {

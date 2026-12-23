@@ -247,6 +247,15 @@ class ApiContractTests(unittest.TestCase):
         self.assertIn("XWORK_RECOVERY_RECORD_UNCERTAIN", recovery)
         self.assertIn('"recovery_view_too_large"', recovery)
         self.assertIn("MdoAgentSessionRecoverySnapshot", agents)
+        core = (ROOT / "app/src/application/recovery.c").read_text(encoding="utf-8")
+        self.assertNotIn("MdoApiContext", core)
+        self.assertIn("MdoRecoveryInspect(", core)
+        self.assertIn("MdoRunStartWithOutcome(", core)
+        for path in ("api/recovery.c", "api/queue_dispatch.inc.c", "api/goal.inc.c",
+                     "application/state_run_route.inc.c"):
+            entry = (ROOT / "app/src" / path).read_text(encoding="utf-8")
+            self.assertIn("MdoStartContinuation(", entry)
+            self.assertNotIn("MdoRunStartWithOutcome(", entry)
         self.assertIn("MdoRunsRecoveryTokenValid", runs)
         self.assertIn("MdoAgentRecoverySnapshotToken", runs)
         self.assertIn("recovery_token", recovery)

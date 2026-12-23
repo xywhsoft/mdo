@@ -1,3 +1,4 @@
+#include "recovery.h"
 #include "../../include/mdo/runs.h"
 
 /* Read projection only. A plugin selects a persistent member; the host
@@ -135,7 +136,7 @@ bool MdoApplicationMemberResumeManaged(const mdo_sdk_context_v1* C,const xvalue*
     MdoRunStartOptions O;MdoRunStartOptionsInit(&O);O.ProjectId=C->ProjectId;O.SessionId=C->SessionId;O.Resume=true;O.RecoveryToken=Token;
     O.MemberRoute=P;O.ResumeOptions=&Resume;O.Origin=mdoCallOrigin(C);
     MdoRunInfo Info={0};Info.Size=sizeof(Info);xwork_error Error;xworkErrorInit(&Error);bool MayHaveExecuted=false;
-    if(!MdoRunStartWithOutcome(&O,&Info,&Error,&MayHaveExecuted))return MdoApplicationError(E,"sdk_instance_main_run",Error.sMessage,"instance",Error.eCode==XWORK_ERROR_LIMIT?429:409,MayHaveExecuted);
+    if(!MdoStartContinuation(&O,MDO_CONTINUE_MEMBER,NULL,&Info,&Error,&MayHaveExecuted))return MdoApplicationError(E,"sdk_instance_main_run",Error.sMessage,"instance",Error.eCode==XWORK_ERROR_LIMIT?429:409,MayHaveExecuted);
     for(;;){
         if(SdkCancelled(C))MdoRunCancel(Info.Id,NULL,&Error);
         MdoRunInfo Current={0};Current.Size=sizeof(Current);
