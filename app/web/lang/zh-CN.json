@@ -1869,6 +1869,7 @@
   "service.tlsHint": "HTTPS 从 mdo-home/service/private/ 加载 fullchain.pem 和 server-key.pem。替换证书后重新开启监听。",
   "service.resetAccess": "重置服务授权",
   "service.resetWarning": "迁移后需重新添加接入应用并签发密钥。重置将作废此副本的全部旧授权，保留会话，服务仍为关闭状态。",
+  "service.rpm": "每分钟请求数",
   "service.title": "服务 API",
   "service.local": "请切回本机管理服务与密钥。",
   "service.intro": "让其他系统通过接入应用使用本机的对话能力。每个应用独立授权。",

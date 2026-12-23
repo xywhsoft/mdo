@@ -9,11 +9,19 @@
 #define MDO_SERVICE_APP_LIMIT 64u
 #define MDO_SERVICE_KEY_LIMIT 512u
 
+#define MDO_SERVICE_DEFAULT_RPM 600u
+typedef struct MdoRequestBucket {
+    char Application[33];
+    uint64 Updated, Credits;
+    uint32 Rate;
+} MdoRequestBucket;
+
 typedef struct MdoServiceAccess {
     xmutex* Lock;
     xvalue* Config;
     bool Moved, StartupError;
     xnetengine* Engine;
+    MdoRequestBucket Buckets[MDO_SERVICE_APP_LIMIT];
 } MdoServiceAccess;
 
 static MdoServiceAccess g_MdoAccess;
@@ -92,6 +100,8 @@ static bool MdoAccessValid(const xvalue* Config)
             !MdoServiceText(SdkField(App, "project_id"), MDO_PROJECT_ID_CAPACITY-1u) ||
             !MdoServiceText(SdkField(App, "model_id"), MDO_SESSION_IDENTITY_CAPACITY-1u) ||
             !MdoServiceText(SdkField(App, "agent_id"), MDO_SESSION_IDENTITY_CAPACITY-1u) ||
+            (SdkGet(App,"requests_per_minute") && (!MdoServiceNumber(App,"requests_per_minute") ||
+                MdoServiceNumber(App,"requests_per_minute")>6000u)) ||
             !MdoServiceNumber(App, "max_active") || MdoServiceNumber(App, "max_active") > 16u ||
             !MdoServiceNumber(App, "max_pending") || MdoServiceNumber(App, "max_pending") > 1000u) return false;
     }
@@ -164,6 +174,8 @@ static bool MdoAccessPrincipal(const xvalue* Key, uint64 Owner, MdoServicePrinci
     const xvalue* App = MdoAccessFind(g_MdoAccess.Config, "applications", SdkField(Key, "app_id"));
     if (g_MdoAccess.Moved || !App || !MdoServiceBool(App, "enabled") || !MdoAccessKeyLive(Key) ||
         Owner != MdoServiceNumber(App, "owner")) return false;
+    Out->Rate=(uint32)MdoServiceNumber(App,"requests_per_minute");
+    if (!Out->Rate) Out->Rate=MDO_SERVICE_DEFAULT_RPM;
     Out->Owner = Owner;
     Out->Scopes = MdoAccessMask(SdkGet(App, "scopes")) & MdoAccessMask(SdkGet(Key, "scopes"));
     Out->Policy = MdoServiceNumber(App, "policy");
@@ -176,6 +188,33 @@ static bool MdoAccessPrincipal(const xvalue* Key, uint64 Owner, MdoServicePrinci
     snprintf(Out->Agent, sizeof(Out->Agent), "%s", SdkField(App, "agent_id"));
     snprintf(Out->Key, sizeof(Out->Key), "%s", SdkField(Key, "id"));
     return true;
+}
+
+/* One minute of credits at most, shared across all keys of an application.
+ * Integer microseconds preserve partial refills even under rapid polling. */
+static bool MdoAccessTakeCredit(const MdoServicePrincipal* P)
+{
+    const uint64 Unit=60000000u;
+    uint64 Now=MdoMonotonicUs(), Capacity=P->Rate*Unit;
+    for (size_t i=0;i<MDO_SERVICE_APP_LIMIT;++i) {
+        MdoRequestBucket* B=&g_MdoAccess.Buckets[i];
+        if (!B->Application[0]) {
+            memcpy(B->Application,P->Application,33);
+            B->Updated=Now;
+            B->Credits=Capacity;
+            B->Rate=P->Rate;
+        }
+        if (strcmp(B->Application,P->Application)) continue;
+        uint64 Delta=Now>=B->Updated ? Now-B->Updated : 0;
+        B->Updated=Now;
+        B->Credits+=B->Rate*(Delta>Unit ? Unit : Delta);
+        B->Rate=P->Rate;
+        if (B->Credits>Capacity) B->Credits=Capacity;
+        if (B->Credits<Unit) return false;
+        B->Credits-=Unit;
+        return true;
+    }
+    return false;
 }
 
 bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Principal,
@@ -193,9 +232,11 @@ bool MdoServiceAuthenticate(xstrview Authorization, MdoServicePrincipal* Princip
     xvalue* Key = MdoAccessFind(g_MdoAccess.Config, "keys", Id);
     bool Ok = MdoServiceBool(g_MdoAccess.Config,"enabled") && Key && MdoAccessEqual(SdkField(Key, "digest"), Digest) &&
         MdoAccessPrincipal(Key, Owner, Principal);
-    if (Ok) (void)SdkPutUInt(Key, "last_used_at", (uint64)MdoUtcUs()/1000000u);
+    bool Limited=Ok && !MdoAccessTakeCredit(Principal);
+    if (Ok && !Limited) (void)SdkPutUInt(Key, "last_used_at", (uint64)MdoUtcUs()/1000000u);
     xrtMutexUnlock(g_MdoAccess.Lock);
     xrtSecureZero(Digest, sizeof(Digest));
+    if (Limited) return MdoOperationFail(Failure,429,"rate_limited","Application request rate exceeded");
     return Ok || MdoAccessInvalidCredential(Failure);
 }
 
@@ -236,6 +277,7 @@ bool MdoServiceIdentity(const MdoServicePrincipal* P, xvalue** Result, MdoOperat
     Ok = Ok && SdkPut(Data, "app_id", P->Application) && SdkPut(Data, "key_id", P->Key) &&
         SdkPut(Data, "version", "v1") && SdkPut(Data, "project_id", P->Project) &&
         SdkPut(Data, "model_id", P->Model) && SdkPut(Data, "agent_id", P->Agent) &&
+        SdkPutUInt(Data,"requests_per_minute",P->Rate) &&
         SdkPutUInt(Data, "max_active", P->ActiveLimit) && SdkPutUInt(Data, "max_pending", P->QueueLimit) &&
         xrtValueObjectSet(Data, XRT_STR_LITERAL("scopes"), Scopes);
     xrtValueRelease(Scopes);

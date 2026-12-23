@@ -70,8 +70,13 @@ static bool MdoServiceRespond(MdoServiceRequest* Request, uint16 Status, xvalue*
     };
     size_t Count = 6u, HeadSize = 0u;
     if (Status == 401u) Fields[Count++] = (xhttpfield){XRT_STR_LITERAL("WWW-Authenticate"), XRT_STR_LITERAL("Bearer")};
-    if (Status == 503u || Status == 429u)
-        Fields[Count++] = (xhttpfield){XRT_STR_LITERAL("Retry-After"), XRT_STR_LITERAL("2")};
+    char Retry[16];
+    if (Status == 503u || Status == 429u) {
+        uint32 Rate=Request->Caller.Rate;
+        unsigned Seconds=Rate && !strcmp(Failure->Code,"rate_limited") ? (59u+Rate)/Rate : 2u;
+        snprintf(Retry,sizeof(Retry),"%u",Seconds);
+        Fields[Count++] = (xhttpfield){XRT_STR_LITERAL("Retry-After"), xrtStrView(Retry)};
+    }
     uint64 Until = MdoDeadlineAfterUs(10000000u);
     bool Ok = xrtHttp1ResponseWrite(XHTTP_VERSION_1_1, Status, xrtHttpStatusText(Status),
         Fields, Count, Head, sizeof(Head), &HeadSize) &&

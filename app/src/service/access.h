@@ -20,7 +20,7 @@ typedef struct MdoServicePrincipal {
     uint64 ProjectCreated;
     char Model[MDO_SESSION_IDENTITY_CAPACITY];
     char Agent[MDO_SESSION_IDENTITY_CAPACITY];
-    uint32 ActiveLimit, QueueLimit;
+    uint32 ActiveLimit, QueueLimit, Rate;
 } MdoServicePrincipal;
 
 bool MdoServiceAccessInit(xnetengine* Engine);

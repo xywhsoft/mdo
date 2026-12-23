@@ -53,7 +53,7 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
 static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool Create,
     MdoOperationFailure* Failure)
 {
-    if (!MdoServiceFields(Doc, "revision action app_id name project_id agent_id model_id enabled scopes max_active max_pending"))
+    if (!MdoServiceFields(Doc, "revision action app_id name project_id agent_id model_id enabled scopes max_active max_pending requests_per_minute"))
         return MdoServiceInvalid(Failure, "Unknown application field");
     xvalue* Apps = xrtValueObjectGet(Config, XRT_STR_LITERAL("applications"));
     xvalue* App = Create ? NULL : MdoAccessFind(Config, "applications", SdkField(Doc, "app_id"));
@@ -66,6 +66,8 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
     if (!Name && !SdkGet(Doc, "name") && !Create) Name = SdkField(App, "name");
     const xvalue* Scopes = SdkGet(Doc, "scopes");
     if (!Scopes && !Create) Scopes = SdkGet(App, "scopes");
+    uint64 Rate=Create ? MDO_SERVICE_DEFAULT_RPM : MdoServiceNumber(App,"requests_per_minute");
+    if (!Rate) Rate=MDO_SERVICE_DEFAULT_RPM;
     uint64 Active = Create ? 2u : MdoServiceNumber(App, "max_active");
     uint64 Pending = Create ? 100u : MdoServiceNumber(App, "max_pending");
     bool Enabled = Create || MdoServiceBool(App, "enabled");
@@ -76,7 +78,8 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
         (SdkGet(Doc, "enabled") && !xrtValueGetBool(SdkGet(Doc, "enabled"), &Enabled)) ||
         (SdkGet(Doc, "max_active") && !SdkUInt(SdkGet(Doc, "max_active"), &Active)) ||
         (SdkGet(Doc, "max_pending") && !SdkUInt(SdkGet(Doc, "max_pending"), &Pending)) ||
-        !Active || Active > 16u || !Pending || Pending > 1000u)
+        (SdkGet(Doc,"requests_per_minute") && !SdkUInt(SdkGet(Doc,"requests_per_minute"),&Rate)) ||
+        !Rate || Rate>6000u || !Active || Active > 16u || !Pending || Pending > 1000u)
         return MdoServiceInvalid(Failure, "Invalid application name, project, model, agent, scopes or limits");
     if (Create) {
         if (xrtValueCount(Apps) >= MDO_SERVICE_APP_LIMIT)
@@ -97,6 +100,7 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
         ((!Create && !SdkGet(Doc, "name")) || SdkPut(App, "name", Name)) &&
         ((!Create && !SdkGet(Doc, "model_id")) || SdkPut(App, "model_id", Model)) &&
         ((!Create && !SdkGet(Doc, "agent_id")) || SdkPut(App, "agent_id", Agent)) &&
+        SdkPutUInt(App,"requests_per_minute",Rate) &&
         SdkPutUInt(App, "max_active", Active) && SdkPutUInt(App, "max_pending", Pending) &&
         MdoServicePutBool(App, "enabled", Enabled) &&
         SdkPutUInt(App, "policy", MdoServiceNumber(App, "policy") + 1u);
@@ -258,7 +262,10 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
         (!Plain[0] || SdkPut(*Result, "secret", Plain)) &&
         MdoServiceWrite(MDO_SERVICE_ACCESS_PATH, MDO_SERVICE_ACCESS_LIMIT, Next);
     if (Ok) {
-        if (Reset) g_MdoAccess.Moved=false;
+        if (Reset) {
+            g_MdoAccess.Moved=false;
+            memset(g_MdoAccess.Buckets,0,sizeof(g_MdoAccess.Buckets));
+        }
         g_MdoAccess.Config = Next;
         Next = NULL;
         xrtValueRelease(Current);

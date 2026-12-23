@@ -68,7 +68,7 @@ function editor(title, action, build, save) {
       fields.scopes = data.getAll("scope");
       delete fields.scope;
     }
-    for (const key of ["port", "max_active", "max_pending"]) if (key in fields) fields[key] = Number(fields[key]);
+    for (const key of ["port", "max_active", "max_pending", "requests_per_minute"]) if (key in fields) fields[key] = Number(fields[key]);
     if ("expires_at" in fields) fields.expires_at = fields.expires_at ? Date.parse(fields.expires_at) / 1000 : 0;
     if (action === "configure") {
       fields.enabled = data.has("enabled");
@@ -140,6 +140,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       select(form, "model", "model_id", modelsStore.get().data?.models || [], app?.model_id);
       field(form, "active", "max_active", app?.max_active ?? 2, "number", 16);
       field(form, "pending", "max_pending", app?.max_pending ?? 100, "number", 1000);
+      field(form, "rpm", "requests_per_minute", app?.requests_per_minute ?? 600, "number", 6000);
       permissions(form, scopes, app?.scopes ?? ["read", "submit"]);
     }, (action, data) => load(action, app ? { ...data, app_id: app.id } : data));
   }

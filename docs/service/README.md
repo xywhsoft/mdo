@@ -80,3 +80,16 @@
 - `test_service_openapi_runtime.py` 用 OpenAPI 3.1 验证器检查契约，并对照模拟模型、真实网络和隔离 Home 的 15 项 HTTP 操作。覆盖会话及任务分页、时间与业务编号过滤、撤权、应用归属、业务问答和双方继续。
 - `test_service_artifacts_runtime.py` 的 102,500 字节 UTF-8 回复，首屏受限、分段可取回。撤销旧密钥后读取被拒，重启后使用同应用的另一把授权密钥拼回完整内容。
 - 历史节点根据持久任务记录标识外部来源。普通输入不显示来源标签。时间线、成员和历史合并 17 项 Node 测试通过。
+
+## 阶段 4 的分项验收
+
+| 隔离用例 | 已验证的结果 |
+| --- | --- |
+| `test_service_restart_runtime.py` | 模拟模型收到请求后杀掉宿主。单轮、排队续接及恢复后按原编号取消均通过。模型调用次数含中断前已登记的一次 |
+| `test_service_crash_runtime.py` | 仅向临时副本插入 9 个停点。受理、入队和已提交结果可用原键重试。认领、预留、启动及结果提交前出现不确定记录时保留核对状态，没有隐式重复投递 |
+| `test_service_events_runtime.py` | SSE 双订阅、容量耗尽时查询、撤权、重启补读、过期游标和终态关闭。仅承诺已观察到的状态变化 |
+| `test_service_upload_runtime.py` | 二进制上传、重复上传、权限与跨会话隔离、模型能力校验。模拟模型收到原图。新增 SSE 和附件后，OpenAPI 实际请求及响应校验覆盖 17 项操作 |
+| `test_service_sharing_runtime.py`、`test_service_consent_runtime.py` | 只读授权、隔离续聊与控制，接管后隐藏并暂停，重启和明确交回。私密测试原文没有进入共享副本的模型请求 |
+| `test_service_settings_runtime.py` | 1366 和 390 像素宽度实际浏览器操作。创建应用、密钥轮换、启停和会话授权管理 |
+| `test_service_tls_runtime.py`、`test_service_move_runtime.py` | 回环临时证书 P-256 与 RSA，HTTPS 提交，拒绝伪造转发来源，证书缺失保留旧端口。不同 Home 路径下默认锁定，重置后旧密钥失效且会话保留 |
+| `test_service_limits_runtime.py` | 按应用共享请求额度，轮换密钥不能绕开。验证 429 等待提示、补充额度和其他应用隔离 |

@@ -69,7 +69,7 @@ reply("Failure","error",error=model("Problem","code message retryable may_have_e
       code=STR,message=STR,retryable=BOOL,may_have_executed=BOOL))
 reply("Identity","app_id key_id version scopes project_id agent_id model_id max_active max_pending",
       app_id=ID,key_id=ID,version=STR,scopes=array(STR),project_id=STR,agent_id=STR,model_id=STR,
-      max_active=UINT,max_pending=UINT)
+      max_active=UINT,max_pending=UINT,requests_per_minute=UINT)
 page("Catalog",model("Resource","id",id=STR))
 model("NewSession",closed=True,title=dict(STR,maxLength=256),project_id=STR,external_id=dict(STR,maxLength=256))
 session = dict(mode=dict(STR,enum=["read","continue","control"]),session_id=ID,project_id=STR,revision=UINT,status=STR,title=STR,external_id=STR)
