@@ -99,8 +99,9 @@ export function sharingPanel(app, { node, row, tr, button, api, current, loadSes
     source.onchange = () => { excerpt.value = ""; update(); };
     excerpt.oninput = () => { check.checked = false; };
     update();
-    form.append(node("label", tr("shareSession"), source), node("label", tr("grant"), mode),
-      warning, excerpt, node("label", check, tr("consent")), button("shareSave"));
+    const fields = node("div", node("label", tr("shareSession"), source), node("label", tr("grant"), mode));
+    fields.className = "service-fields";
+    form.append(fields, warning, excerpt, node("label", check, tr("consent")), button("shareSave"));
     form.onsubmit = event => {
       event.preventDefault();
       if (!check.checked || !source.value) return;

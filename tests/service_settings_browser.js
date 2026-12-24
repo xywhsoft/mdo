@@ -16,8 +16,30 @@ addEventListener("load", async () => {
     const form = action("create_app");
     form.parentNode.open = true;
     form.elements.name.value = "Service UI";
+    step = "model catalog and layout";
+    const { modelsStore } = await import("/js/state/catalogs.js");
+    const catalog = modelsStore.get().data;
+    const model = form.elements.model_id, save = form.querySelector('[type="submit"]');
+    const rect = el => el.getBoundingClientRect();
+    const setModels = models => modelsStore.setData({ ...catalog, login_state: "ready", models });
+    setModels([]);
+    if (!model.disabled || !save.disabled || model.value || !model.selectedOptions[0]?.textContent ||
+        !model.parentElement.querySelector("small").textContent) throw Error();
+    if (rect(model).width < form.clientWidth - 1 || rect(model).top <= rect(form.elements.project_id).bottom ||
+        rect(form.elements.max_active).top <= rect(model).bottom || form.scrollWidth > form.clientWidth + 1) throw Error();
+    const limits = ["max_active", "max_pending", "requests_per_minute"].map(name => rect(form.elements[name]).top);
+    if (new Set(limits).size !== (form.clientWidth < 500 ? 3 : 1)) throw Error();
+    setModels(catalog.models);
+    if (model.disabled || !model.value || save.disabled || form.elements.name.value !== "Service UI") throw Error();
     form.requestSubmit();
     await wait("create", () => action("issue_key"));
+    step = "unavailable saved model";
+    const settings = action("update_app");
+    const original = settings.elements.model_id.value;
+    setModels([{ id: "another-model", name: "Long model title ".repeat(20) }]);
+    if (!original || settings.elements.model_id.value || !settings.querySelector('[type="submit"]').disabled) throw Error();
+    modelsStore.setData(catalog);
+    if (settings.elements.model_id.value !== original || settings.querySelector('[type="submit"]').disabled) throw Error();
     const issue = action("issue_key");
     issue.parentNode.open = true;
     issue.elements.name.value = "Automation";

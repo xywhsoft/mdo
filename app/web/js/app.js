@@ -1572,7 +1572,7 @@ export async function boot() {
   const account = createAccount({ navigation, onModelsChange: loadModels });
   window.addEventListener("pagehide", () => account.dispose(), { once: true });
   const remotePanel = createRemotePanel();
-  const serviceSettings = createServiceSettings($("#service-panel"), { api, modelsStore, projectsStore, sessionsStore, loadSessions,
+  const serviceSettings = createServiceSettings($("#service-panel"), { api, modelsStore, loadModels, projectsStore, sessionsStore, loadSessions,
     isRemoteTarget, subscribeTarget, copyText,
     openSession(projectId, sessionId) {
       if (isRemoteTarget()) return;

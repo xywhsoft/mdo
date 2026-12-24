@@ -9,11 +9,12 @@ function node(tag, ...children) {
   el.append(...children);
   return el;
 }
-function row(...nodes) {
+function group(className, ...nodes) {
   const result = node("div", ...nodes);
-  result.className = "service-row";
+  result.className = className;
   return result;
 }
+const row = (...nodes) => group("service-row", ...nodes);
 function button(key, action) {
   const el = node("button", tr(key));
   el.dataset.action = key;
@@ -163,6 +164,13 @@ function auditPanel(app, api, revision, current) {
   panel.ontoggle = () => { if (panel.open) refresh(); };
   return panel;
 }
+function labelled(form, label, input) {
+  const check = input.type === "checkbox";
+  const wrapper = check ? node("label", input, tr(label)) : node("label", tr(label), input);
+  wrapper.className = check ? "service-check" : "service-field";
+  form.append(wrapper);
+  return input;
+}
 function field(form, label, name, value, type = "text", max) {
   const input = node("input");
   input.name = name;
@@ -173,16 +181,47 @@ function field(form, label, name, value, type = "text", max) {
   else input.value = value;
   if (type === "number") { input.min = 1; input.max = max; }
   if (type === "text") input.maxLength = 96;
-  form.append(type === "checkbox" ? node("label", input, tr(label)) : node("label", tr(label), input));
-  return input;
+  return labelled(form, label, input);
 }
-function select(form, label, name, items, value) {
+function select(form, label, name, items = [], value) {
   const input = node("select");
   input.name = name;
   input.required = true;
   for (const entry of items) input.add(new Option(entry.name || entry.id, entry.id));
   if (value) input.value = value;
-  form.append(node("label", tr(label), input));
+  return labelled(form, label, input);
+}
+function updateModelPicker(input, catalog) {
+  const models = catalog.data?.models ?? [];
+  // Only auto-select for a new app with no explicit choice. Never silently
+  // replace a saved or manually selected model if a provider disappears.
+  const wanted = input.dataset.modelId;
+  const selected = models.find(model => model.id === (wanted || input.value));
+  const missing = wanted && !selected;
+  const hint = input.parentElement.querySelector("small");
+  const submit = input.form.querySelector('button[type="submit"]');
+  const empty = !models.length;
+  input.replaceChildren();
+  if (empty || missing) {
+    let key = "modelMissing";
+    if (empty) {
+      if (catalog.status === "error" || catalog.data?.login_state === "unavailable") key = "modelsFailed";
+      else if (catalog.status !== "ready" || catalog.data?.login_state === "pending") key = "modelsLoading";
+      else key = "modelsEmpty";
+    }
+    const placeholder = new Option(tr(key), "");
+    placeholder.disabled = true;
+    input.add(placeholder);
+    hint.textContent = key === "modelsEmpty" ? tr("modelsHint") : "";
+  } else hint.textContent = "";
+  for (const model of models) input.add(new Option(model.name || model.id, model.id));
+  input.value = empty || missing ? "" : selected?.id || models[0].id;
+  input.disabled = empty;
+  input.onchange = () => {
+    input.dataset.modelId = input.value;
+    submit.disabled = !input.value;
+  };
+  submit.disabled = !input.value;
 }
 function permissions(form, choices, checked) {
   const box = node("fieldset", node("legend", tr("scopes")));
@@ -203,6 +242,7 @@ function editor(title, action, build, save) {
   form.append(button("save"));
   form.onsubmit = event => {
     event.preventDefault();
+    if (form.elements.model_id && !form.elements.model_id.value) return;
     const data = new FormData(form);
     const fields = Object.fromEntries(data);
     if (data.has("scope")) {
@@ -220,7 +260,7 @@ function editor(title, action, build, save) {
   return title ? node("details", node("summary", tr(title)), form) : form;
 }
 
-export function createServiceSettings(panel, { api, projectsStore, modelsStore, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
+export function createServiceSettings(panel, { api, projectsStore, modelsStore, loadModels, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
   let active = false, version = 0, busy = false, state = null;
   const content = node("div"), notice = node("div");
   notice.setAttribute("role", "status");
@@ -236,7 +276,8 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     clear();
     if (!active) return;
     if (isRemoteTarget()) return panel.append(node("p", tr("local")));
-    const header = node("div", row(node("h2", tr("title")), button("refresh", refresh)), node("p", tr("intro")));
+    const reload = () => { void loadModels(); refresh(); };
+    const header = node("div", row(node("h2", tr("title")), button("refresh", reload)), node("p", tr("intro")));
     header.className = "settings-section-heading";
     panel.append(header, notice, content);
     load();
@@ -271,18 +312,27 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       if (version === ticket) { busy = false; content.inert = Boolean(notice.querySelector("code")); }
     }
   }
+  function updateModels(catalog) {
+    for (const input of content.querySelectorAll('select[name="model_id"]')) updateModelPicker(input, catalog);
+  }
   function appForm(app) {
     return editor(app ? "settings" : "newApp", app ? "update_app" : "create_app", form => {
-      field(form, "name", "name", app?.name || "");
+      const identity = group("service-fields");
+      field(identity, "name", "name", app?.name || "").placeholder = tr("appNameHint");
       if (!app) {
         const projects = projectsStore.get().data?.items || [];
-        select(form, "project", "project_id", projects.some(p => p.id === "default") ? projects :
+        select(identity, "project", "project_id", projects.some(p => p.id === "default") ? projects :
           [{ id: "default" }, ...projects], "default");
       }
-      select(form, "model", "model_id", modelsStore.get().data?.models || [], app?.model_id);
-      field(form, "active", "max_active", app?.max_active ?? 2, "number", 16);
-      field(form, "pending", "max_pending", app?.max_pending ?? 100, "number", 1000);
-      field(form, "rpm", "requests_per_minute", app?.requests_per_minute ?? 600, "number", 6000);
+      form.append(identity);
+      const model = select(form, "model", "model_id");
+      model.dataset.modelId = app?.model_id || "";
+      model.parentElement.append(node("small"));
+      const limits = group("service-limits");
+      field(limits, "active", "max_active", app?.max_active ?? 2, "number", 16);
+      field(limits, "pending", "max_pending", app?.max_pending ?? 100, "number", 1000);
+      field(limits, "rpm", "requests_per_minute", app?.requests_per_minute ?? 600, "number", 6000);
+      form.append(limits);
       permissions(form, scopes, app?.scopes ?? ["read", "submit"]);
     }, (action, data) => load(action, app ? { ...data, app_id: app.id } : data));
   }
@@ -328,20 +378,23 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     }
     const host = s.address.includes(":") ? "[" + s.address + "]" : s.address;
     const url = (s.https ? "https://" : "http://") + host + ":" + s.port + "/service/v1";
-    content.replaceChildren(node("article", row(status, node("code", url)),
-      node("small", tr("requests") + " " + s.requests + " · " + tr("connections") + " " + s.connections +
-        (s.last_request_at ? " · " + tr("lastRequest") + " " + new Date(s.last_request_at * 1000).toLocaleString() : "")),
-      node("small", tr("switchHint")),
+    const metrics = node("small", tr("requests") + " " + s.requests + " · " + tr("connections") + " " + s.connections +
+      (s.last_request_at ? " · " + tr("lastRequest") + " " + new Date(s.last_request_at * 1000).toLocaleString() : ""));
+    content.replaceChildren(node("article", group("service-status", row(status, metrics), node("code", url)),
       editor("", "configure", form => {
-        field(form, "enabled", "enabled", s.enabled, "checkbox");
-        field(form, "port", "port", s.port, "number", 65535);
+        const listener = group("service-listener");
+        field(listener, "enabled", "enabled", s.enabled, "checkbox");
+        field(listener, "port", "port", s.port, "number", 65535);
+        form.append(listener, node("small", tr("switchHint")));
         const net = node("details", node("summary", tr("network")), node("small", tr("networkHint")));
         net.className = "service-network";
-        field(net, "address", "address", s.address);
-        field(net, "https", "https", s.https, "checkbox");
-        const range = field(net, "cidr", "cidr", s.cidr);
+        const addresses = group("service-fields");
+        field(addresses, "address", "address", s.address);
+        const range = field(addresses, "cidr", "cidr", s.cidr);
         range.required = false;
         range.placeholder = "192.168.1.0/24";
+        net.append(addresses);
+        field(net, "https", "https", s.https, "checkbox");
         net.append(node("small", tr("tlsHint")));
         form.append(net);
       }, load)));
@@ -380,14 +433,18 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       card.append(auditPanel(app, api, s.revision, () => ticket === version && active && !isRemoteTarget()));
       for (const key of s.keys) if (key.app_id === app.id) card.append(credential(key));
       if (app.enabled) card.append(editor("issue", "issue_key", form => {
-        field(form, "name", "name", "");
-        field(form, "expire", "expires_at", "", "datetime-local");
+        const fields = group("service-fields");
+        field(fields, "name", "name", "");
+        field(fields, "expire", "expires_at", "", "datetime-local");
+        form.append(fields);
         permissions(form, app.scopes, app.scopes);
       }, (action, data) => load(action, { ...data, app_id: app.id })));
       content.append(card);
     }
     content.append(node("article", appForm()));
+    updateModels(modelsStore.get());
   }
+  modelsStore.subscribe(updateModels);
   subscribeTarget(refresh);
   subscribeLocale(refresh);
   return { setActive(value) { if (value !== active) { active = value; refresh(); } } };
