@@ -13,6 +13,7 @@ import { mergeConversationNotices } from "./conversation-notices.js";
 
 const MAX_PAGES_PER_REFRESH = 4;
 const FALLBACK_POLL_MS = 2500;
+const LIVE_QUIET_MS = 8000;
 
 export const timelineStore = createResourceStore({
   projectId: "",
@@ -29,6 +30,7 @@ let refreshVersion = 0;
 let refreshAbort = null;
 let pollTimer = 0;
 let pollDelay = FALLBACK_POLL_MS;
+let watchedRun = null;
 let historyRequest = null;
 let indexRequest = null;
 let selectionAbort = null;
@@ -47,12 +49,14 @@ function rememberTimeline() {
 }
 // Runtime previews are deliberately absent after a process crash. Never save
 // their cursors in the session cache or resume a socket past durable history.
+function committedCursor(data) {
+  return data.events?.reduce((cursor, event) => event.stream_volatile
+    ? Math.min(cursor, (event.stream_first_id || event.event_id) - 1) : cursor, data.cursor) ?? data.cursor;
+}
 function committedTimeline(data) {
-  const volatile = data.events?.filter(event => event.stream_volatile);
-  if (!volatile?.length) return data;
+  const cursor = committedCursor(data);
+  if (cursor === data.cursor) return data;
   const events = data.events.filter(event => !event.stream_volatile);
-  const first = Math.min(...volatile.map(event => event.stream_first_id || event.event_id));
-  const cursor = Math.min(data.cursor, first - 1);
   return { ...data, events, cursor, latestEventId: cursor, turns: summarizeConversationEvents(events) };
 }
 export function clearTimelineCache() { sessionCache.clear(); }
@@ -189,13 +193,32 @@ function indexProgress(current, before, hasMore) {
     indexInitialized: Boolean(current.indexInitialized || !hasMore) };
 }
 
+function matchesRun(data, run) {
+  return Boolean(run && data?.sessionId && data.projectId === run.project_id && data.sessionId === run.session_id);
+}
+
+// A working socket and its pings don't prove that this conversation is
+// advancing. Check only the selected running turn, after a quiet interval.
+export function watchTimelineRun(run) {
+  const previous = watchedRun;
+  if (previous?.id === run?.id) return;
+  watchedRun = run;
+  const current = timelineStore.get().data;
+  if (!liveConnection.isConnected() || !current?.sessionId || current.initializing || paused || document.hidden) return;
+  if (matchesRun(current, previous)) {
+    // A terminal notification (or a successor) can precede the final events.
+    subscribeLiveTimeline();
+  } else if (matchesRun(current, run) && !refreshAbort) schedulePoll(generation);
+}
+
 function schedulePoll(token) {
   stopTimer();
   const current = timelineStore.get().data;
-  if (token !== generation || paused || document.hidden ||
-      (liveConnection.isConnected() && !current?.initializing && !current?.syncing && !current?.syncError)) return;
+  if (token !== generation || paused || document.hidden || !current?.sessionId) return;
+  const quiet = liveConnection.isConnected() && !current.initializing && !current.syncing && !current.syncError;
+  if (quiet && !matchesRun(current, watchedRun)) return;
   pollTimer = window.setTimeout(() => current?.initializing
-    ? loadInitialTimeline(token) : refreshTimeline(token), pollDelay);
+    ? loadInitialTimeline(token) : refreshTimeline(token), quiet ? Math.max(LIVE_QUIET_MS, pollDelay) : pollDelay);
 }
 
 async function refreshTimeline(token = generation) {
@@ -299,9 +322,13 @@ async function refreshSnapshot(token) {
   try {
     for (let i = 0; i < MAX_PAGES_PER_REFRESH; ++i) {
       const current = timelineStore.get().data;
-      const page = await readConversation(current, `after=${current.cursor}&epoch=${current.epoch}&limit=4`, controller.signal);
+      // Stream previews can be ahead of the journal. A quiet check must not
+      // replace them with an older non-delta snapshot or duplicate a draft.
+      const after = liveConnection.isConnected() ? committedCursor(current) : current.cursor;
+      const page = await readConversation(current, `after=${after}&epoch=${current.epoch}&limit=4`, controller.signal);
       if (!isCurrent()) return;
-      if (page.delta && page.next_cursor < current.cursor) throw new Error(uiErrorText("error.detail.conversationCursorMovedBackwards", {}, "Conversation cursor moved backwards"));
+      if (page.delta && page.next_cursor < after) throw new Error(uiErrorText("error.detail.conversationCursorMovedBackwards", {}, "Conversation cursor moved backwards"));
+      if (after < current.cursor && page.epoch === current.epoch && page.next_cursor < current.cursor) break;
       if (!page.delta || page.items.some(event => historyRemovalRange(event)?.first === 1))
         resetHistoryReads();
       // Older pages and the navigation index can finish during this GET.
@@ -547,6 +574,7 @@ export function refreshSelectedTimeline() {
 
 export function clearTimeline() {
   rememberTimeline();
+  watchedRun = null;
   generation += 1;
   cancelRefresh();
   stopTimer();
@@ -564,7 +592,7 @@ function subscribeLiveTimeline() {
   cancelRefresh();
   stopTimer();
   liveConnection.select(current.projectId, current.sessionId, () => timelineStore.get().data?.cursor ?? 0);
-  if (current.syncing || current.syncError) schedulePoll(generation);
+  schedulePoll(generation);
 }
 
 // WebSocket and HTTP replay share the same merge rules, retention and renderer.
@@ -580,6 +608,13 @@ export function applyLiveTimeline(replay) {
   const latest = Number(replay.latest_event_id);
   if (!Number.isSafeInteger(next) || next < current.cursor ||
       !Number.isSafeInteger(latest) || latest < next) return;
+  // The server's baseline, unlike adjacent event IDs, must be contiguous.
+  // Don't advance over a missing batch, even if later frames keep arriving.
+  if (Number.isSafeInteger(replay.after) && replay.after > current.cursor) {
+    if (liveConnection.isConnected()) subscribeLiveTimeline();
+    else if (!refreshAbort) void refreshTimeline(generation);
+    return;
+  }
   const additions = replay.items.filter((item) => Number.isSafeInteger(Number(item.event_id)) &&
     Number(item.event_id) > current.cursor && Number(item.event_id) <= next);
   const merged = mergeTimelineEvents(current.events, additions);
@@ -595,7 +630,7 @@ export function applyLiveTimeline(replay) {
       indexHasMore: false, indexBefore: 0,
       olderScanBefore: undefined, historyNotices: [],
       firstLoadedTurn: turns[0]?.first_event_id ?? 0 } : {}) });
-  if (next < latest) schedulePoll(generation);
+  if (next < latest || matchesRun(current, watchedRun)) schedulePoll(generation);
 }
 
 liveConnection.subscribe((event) => {
@@ -605,6 +640,7 @@ liveConnection.subscribe((event) => {
     if (event.connected) {
       stopTimer();
       if (timelineStore.get().data?.initializing) void loadInitialTimeline(generation);
+      else schedulePoll(generation);
     }
     else {
       const current = timelineStore.get().data;
@@ -628,6 +664,7 @@ function resumeTimelineReads() {
   if (paused) { paused = false; selectionAbort = new AbortController(); }
   if (timelineStore.get().data?.initializing) void loadInitialTimeline(generation);
   else if (!liveConnection.isConnected()) void refreshTimeline(generation);
+  else schedulePoll(generation);
 }
 window.addEventListener("pagehide", pauseTimelineReads);
 window.addEventListener("pageshow", resumeTimelineReads);

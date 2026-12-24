@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test, { after, beforeEach } from "node:test";
 
 const previous = { window: globalThis.window, document: globalThis.document };
@@ -24,8 +25,9 @@ globalThis.window = Object.assign(new EventTarget(), {
 });
 globalThis.document = Object.assign(new EventTarget(), { hidden: false });
 const { timelineStore, applyLiveTimeline, refreshSelectedTimeline, clearTimeline,
-  selectTimeline, clearTimelineCache, isTransientTimelineError } =
+  selectTimeline, clearTimelineCache, isTransientTimelineError, watchTimelineRun } =
   await import("../app/web/js/features/chat/timeline-store.js");
+const { liveConnection } = await import("../app/web/js/api/live.js");
 const event = (id, fields = {}) => ({ event_id: id, kind: "model_text_delta", text: `part ${id}`, ...fields });
 function packet(items, fields = {}) {
   return { type: "events", project_id: "qa", session_id: "a", items,
@@ -37,6 +39,64 @@ beforeEach(() => {
     latestEventId: 1, historyLost: false, events: [event(1)] });
 });
 after(() => { clearTimeline(); Object.assign(globalThis, previous); });
+
+const running = { id: "resume", project_id: "qa", session_id: "a", resume: true };
+const quietTimer = () => [...timers].find(([, timer]) => timer.delay === 8000);
+const epoch = "a".repeat(64);
+function delta(items, cursor) {
+  const json = JSON.stringify(items.map(item => ({ ...item, node_id: `a:${epoch}:${item.event_id}`,
+    projection_epoch: epoch, aggregate_end_id: 0, content_hash: "0".repeat(64) })));
+  return Response.json({ ok: true, data: { project_id: "qa", session_id: "a", epoch, delta: true,
+    latest_event_id: cursor, next_cursor: cursor, next_before: 0, has_more: false, items_json: json,
+    items_hash: createHash("sha256").update(json).digest("hex") } });
+}
+
+test("a silent connected subscription catches up during the run without waiting for completion", async t => {
+  t.mock.method(liveConnection, "isConnected", () => true);
+  const select = t.mock.method(liveConnection, "select", () => {});
+  timelineStore.setData({ ...timelineStore.get().data, epoch });
+  watchTimelineRun({ ...running, id: "other", session_id: "b" });
+  assert.equal(quietTimer(), undefined);
+  watchTimelineRun(running);
+  const [first] = quietTimer();
+  applyLiveTimeline(packet([event(2, { kind: "compaction_start" })], { after: 1 }));
+  assert.equal(timers.has(first), false);
+  const [id, timer] = quietTimer();
+  watchTimelineRun({ ...running });
+  assert.equal(quietTimer()[0], id, "run list polling must not postpone the check");
+  const fetch = t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.match(path, /conversation\?after=2&epoch=/);
+    assert.equal(options.method, "GET");
+    return delta([event(3, { kind: "compaction_done" }), event(4, { kind: "tool_start" })], 4);
+  });
+  timers.delete(id); await timer.fn();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(timelineStore.get().data.events.at(-1).kind, "tool_start");
+  applyLiveTimeline(packet([event(4), event(5, { kind: "tool_done" })], { after: 3 }));
+  assert.deepEqual(timelineStore.get().data.events.map(item => item.event_id), [1, 2, 3, 4, 5]);
+  applyLiveTimeline(packet([event(7)], { after: 6 }));
+  assert.equal(timelineStore.get().data.cursor, 5, "a missing batch must be replayed");
+  assert.equal(select.mock.calls.at(-1).arguments[2](), 5);
+  watchTimelineRun(null);
+  assert.equal(quietTimer(), undefined);
+});
+
+test("a quiet check keeps newer volatile progress, including across hide and resume", async t => {
+  t.mock.method(liveConnection, "isConnected", () => true);
+  timelineStore.setData({ ...timelineStore.get().data, epoch });
+  watchTimelineRun(running);
+  applyLiveTimeline(packet([event(6, {stream_first_id: 2, stream_volatile: true})]));
+  document.hidden = true; document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(quietTimer(), undefined);
+  document.hidden = false; document.dispatchEvent(new Event("visibilitychange"));
+  const [id, timer] = quietTimer();
+  const fetch = t.mock.method(globalThis, "fetch", async () => delta([], 1));
+  timers.delete(id); await timer.fn();
+  assert.match(fetch.mock.calls[0].arguments[0], /conversation\?after=1&epoch=/);
+  assert.equal(timelineStore.get().data.cursor, 6);
+  assert.equal(timelineStore.get().data.events.at(-1).stream_volatile, true);
+  assert.equal(timelineStore.get().data.syncError, null);
+});
 
 test("replay/live overlap is deduplicated without rewinding the cursor", () => {
   applyLiveTimeline(packet([event(1), event(2), event(3)]));

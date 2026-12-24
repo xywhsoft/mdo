@@ -45,7 +45,7 @@ import { createSessionBackupExport, saveBackupFile } from "./features/sessions/s
 import { createSessionBackupImport } from "./features/sessions/session-backup-import.js";
 import { createProjectDialog } from "./features/sessions/project-dialog.js";
 import { createDirectoryPicker } from "./features/sessions/directory-picker.js";
-import { timelineStore, selectTimeline, clearTimeline, refreshSelectedTimeline, reloadSelectedTimeline,
+import { timelineStore, selectTimeline, clearTimeline, refreshSelectedTimeline, reloadSelectedTimeline, watchTimelineRun,
   loadOlderTimeline, loadOlderConversationIndex, revealConversationTurn, readConversation } from "./features/chat/timeline-store.js";
 import { todoStore, selectTodo, clearTodo, refreshSelectedTodo } from "./state/todo.js";
 import { createTimelineView } from "./features/chat/timeline.js";
@@ -1810,6 +1810,7 @@ export async function boot() {
     const wasActive = Boolean(previousRun);
     const previousStorageWait = runStorageWaitKey(activeRun);
     activeRun = run && !terminalState(run) ? run : null;
+    watchTimelineRun(activeRun);
     const released = previousRun && (run?.id === previousRun.id && terminalState(run) ||
       !run && observeRun.isRetired(previousRun));
     if (activeRun) stoppedRecoveryOwner = null;
