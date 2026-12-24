@@ -1,7 +1,7 @@
 import { currentLocale, setUiAttribute as writeUiAttribute, setUiText as writeUiText, uiMessage, t as uiText } from "../../i18n.js";
 
 import { element as make, icon, iconButton, popupMenu } from "./controls.js";
-import { changesTree, changeStats, changePath, changeDetails, canOpenChange, emptyDiffMessage, changeSource } from "./changes-model.js";
+import { changesTree, changeStats, changePath, changeDetails, changeOrigin, canOpenChange, emptyDiffMessage, changeSource } from "./changes-model.js";
 import { renderDiffRows, diffLabels, diffProvenance } from "./diff-render.js";
 import { mountContinuousChanges } from "./continuous-changes.js";
 import { readOperation } from "./read-operation.js";
@@ -40,7 +40,8 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
   const next = action("arrow-right", uiMessage("ui.changesView.nextDiffPage", {}, "下一页差异"), () => { if (page?.more) { previousPages.push(page.offset); return loadDiff(page.next, false); } });
   fileBar.append(fileName, fileStats, open, quote); main.append(fileBar, diff, info);
   treeTitle.append(make("span", "", uiMessage("ui.changesView.changedFiles", {}, "变更文件"))); tree.append(search, treeTitle, treeList); tree.style.width = `${treeWidth}px`; tree.hidden = Boolean(saved.treeHidden);
-  body.append(main, tree); root.append(bar, body);
+  const notes = make("div", "wb-changes-notes");
+  body.append(main, tree); root.append(bar, notes, body);
   const remember = () => {
     clearTimeout(saveTimer); saveTimer = setTimeout(() => {
       if (!signal.aborted) void update({ view_state: { ...viewState, changes: { repository, scope: scope.value, base: base.value, selected, split, continuous, treeHidden: tree.hidden, treeWidth, collapsed: [...collapsed].slice(0, 256) } } }).catch(errorToast);
@@ -166,6 +167,7 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
   separator.onpointerup = event => { if (separator.hasPointerCapture(event.pointerId)) { separator.releasePointerCapture(event.pointerId); remember(); } };
   separator.onkeydown = event => { if (["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); setWidth(treeWidth + (event.key === "ArrowLeft" ? 20 : -20)); remember(); } };
   async function refreshChanges() {
+    notes.replaceChildren();
     const controller = task(), request = ++generation; page = null; state = null; controls(); filterTree(); diff.replaceChildren(make("p", "wb-change-message", uiMessage("ui.changesView.readingProjectChanges", {}, "正在读取项目变更…")));
     base.hidden = scope.value !== "branch";
     try {
@@ -179,6 +181,10 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
       const result = await readOperation(sdk, "changes.list", comparison(), controller.signal);
       if (request !== generation || signal.aborted) return;
       state = result; repository = result.repository; controls(); filterTree();
+      if (state.scope === "turn") {
+        if (state.partial) notes.append(make("div", "", uiMessage("turnChanges.partial", {}, "部分文件未能完整记录，行数仅统计可比较的文件。")));
+        if (state.files.some(file => file.source === "workspace")) notes.append(make("div", "", changeOrigin()));
+      }
       if (!state.files.length) { selected = ""; diff.replaceChildren(make("p", "wb-change-message", uiMessage("ui.changesView.noChangesInThisComparisonScope", {}, "此比较范围没有变更。"))); info.replaceChildren(); controls(); remember(); return; }
       if (!state.files.some(file => file.path === selected)) selected = state.files[0].path;
       await loadDiff();

@@ -1,5 +1,6 @@
 import { element } from "../../utils/dom.js";
-import { setUiText, setUiAttribute, uiMessage } from "../../i18n.js";
+import { mountIcons } from "../../components/icons.js";
+import { setUiAttribute, uiMessage } from "../../i18n.js";
 import { createApplicationClient } from "../../api/application.js";
 import { readOperation } from "../workbench/read-operation.js";
 import { changeDetails, changeLabel, changeOrigin, changePath, changeStats } from "../workbench/changes-model.js";
@@ -43,12 +44,19 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
   const keyFor = (item, context) => JSON.stringify([context.projectId, context.sessionId, item.turn]);
   const button = (message, action, className = "turn-changes-button") => {
     const node = element("button", { className, text: message, attrs: { type: "button" } });
-    node.onclick = () => Promise.resolve().then(action).catch(error => {
-      if (error.name !== "AbortError") { setUiText(node, uiMessage("turnChanges.openFailed", {}, "打开失败，点击重试")); setUiAttribute(node, "title", error.message); }
-    });
+    node.onclick = action;
     return node;
   };
-  function renderUndo(entry, data, heading) {
+  function headerButton(name, label, shortLabel, action) {
+    const node = button(undefined, action, `turn-changes-button turn-changes-${name}`);
+    setUiAttribute(node, "aria-label", label);
+    setUiAttribute(node, "title", label);
+    node.append(element("span", { className: "turn-changes-full", text: label }),
+      element("span", { className: "turn-changes-short", text: shortLabel }));
+    return node;
+  }
+  const icon = name => element("span", { className: "icon", attrs: { "data-icon": name, "aria-hidden": "true" } });
+  function renderUndo(entry, data, actions) {
     const { root, context, item, controller } = entry;
     const targets = data.files.filter(file => file.undoable);
     if (!targets.length || targets.length !== data.undo_count) return;
@@ -70,9 +78,12 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
     }
     if (entry.problem) note(entry.problem);
     if (!entry.confirming) {
-      heading.append(button(uiMessage("turnChanges.undo", {}, "撤销本轮修改"), () => {
-        entry.confirming = true; entry.problem = null; refresh();
-      }));
+      const undoButton = headerButton("revert", uiMessage("turnChanges.undo", {}, "撤销本轮修改"),
+        uiMessage("turnChanges.undoShort", {}, "撤销"), () => {
+          entry.confirming = true; entry.problem = null; refresh();
+        });
+      undoButton.append(icon("undo"));
+      actions.append(undoButton);
       return;
     }
     const box = element("div", { className: "turn-changes-undo" });
@@ -107,23 +118,42 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
   function render(entry, data) {
     const { root, context, item } = entry; root.hidden = !data.files?.length;
     if (root.hidden) return;
-    const go = path => open?.({ ...context, turn: item.turn, path, repository: data.repository });
     const heading = element("div", { className: "turn-changes-heading" });
-    const total = button(uiMessage("turnChanges.files", { count: data.files.length }, "已修改 {count} 个文件"), () => go());
+    let opening = 0, retry;
+    const go = async path => {
+      const request = ++opening;
+      retry?.remove();
+      try {
+        await open?.({ ...context, turn: item.turn, path, repository: data.repository });
+      } catch (error) {
+        if (error.name === "AbortError" || entry.controller.signal.aborted || request !== opening || heading.parentNode !== root) return;
+        retry = button(uiMessage("turnChanges.openFailed", {}, "打开失败，点击重试"),
+          () => go(path), "turn-changes-button turn-changes-retry");
+        setUiAttribute(retry, "title", error.message);
+        root.append(retry);
+      }
+    };
+    const count = data.files.length;
+    const total = headerButton("total", uiMessage("turnChanges.files", { count }, "已修改 {count} 个文件"),
+      uiMessage("turnChanges.filesShort", { count }, "{count} 个文件"), () => go());
     const stats = element("span", { className: "turn-changes-stats" }, [
       element("span", { className: "turn-changes-added", text: `+${data.additions}` }),
       element("span", { className: "turn-changes-removed", text: `−${data.deletions}` }),
     ]);
-    const view = button(uiMessage("turnChanges.view", {}, "查看变更"), () => go());
+    const actions = element("div", { className: "turn-changes-actions" });
     heading.append(total);
-    if (data.unmeasured_files !== data.files.length) heading.append(stats);
-    heading.append(view);
+    if (data.unmeasured_files !== count) heading.append(stats);
+    heading.append(actions);
     const list = element("div", { className: "turn-changes-files" });
     for (const file of data.files.slice(0, entry.expanded ? undefined : 3)) {
-      const row = button(file.path, () => go(file.path), "turn-changes-file");
-      row.replaceChildren();
+      const row = button(undefined, () => go(file.path), "turn-changes-file");
       if (file.source) row.append(element("span", { className: `turn-changes-status status-${file.status}`, text: changeLabel(file) }));
-      row.append(element("span", { className: "turn-changes-path", text: changePath(file) }));
+      const path = changePath(file), name = file.path.split(/[\\/]/).at(-1);
+      const prefix = path.endsWith(name) ? path.length - name.length : 0;
+      row.append(element("span", { className: "turn-changes-path" }, [
+        prefix ? element("span", { className: "turn-changes-dir", text: path.slice(0, prefix) }) : null,
+        element("span", { className: "turn-changes-name", text: path.slice(prefix) }),
+      ]));
       setUiAttribute(row, "title", changeDetails(file));
       if (file.binary || file.notice) row.append(element("span", { className: "turn-changes-file-stats", text: changeStats(file) }));
       else if (file.stats_available) row.append(element("span", { className: "turn-changes-file-stats" }, [
@@ -133,14 +163,21 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
       list.append(row);
     }
     root.replaceChildren(heading, list);
-    renderUndo(entry, data, heading);
-    if (data.partial) root.append(element("div", { className: "turn-changes-note",
-      text: uiMessage("turnChanges.partial", {}, "部分文件未能完整记录，行数仅统计可比较的文件。") }));
-    if (data.files.some(file => file.source === "workspace")) root.append(element("div", {
-      className: "turn-changes-note", text: changeOrigin() }));
-    if (data.files.length > 3) root.append(button(entry.expanded ? uiMessage("turnChanges.less", {}, "收起文件") :
-      uiMessage("turnChanges.more", { count: data.files.length - 3 }, "再显示 {count} 个文件"),
-    () => change(() => { entry.expanded = !entry.expanded; render(entry, data); })));
+    if (count > 3) {
+      const label = entry.expanded ? uiMessage("turnChanges.less", {}, "收起文件") :
+        uiMessage("turnChanges.more", { count: count - 3 }, "再显示 {count} 个文件");
+      const toggle = button(label, () => change(() => {
+        entry.expanded = !entry.expanded;
+        render(entry, data);
+      }), "turn-changes-button turn-changes-more");
+      toggle.setAttribute("aria-expanded", String(entry.expanded));
+      toggle.append(icon("chevron-down"));
+      root.append(toggle);
+    }
+    renderUndo(entry, data, actions);
+    actions.append(headerButton("view", uiMessage("turnChanges.view", {}, "查看变更"),
+      uiMessage("turnChanges.viewShort", {}, "查看"), () => go()));
+    mountIcons(root);
     setUiAttribute(root, "aria-label", uiMessage("turnChanges.label", {}, "本轮文件变更"));
     setUiAttribute(root, "title", data.representation === "native-turn-v2"
       ? uiMessage("turnChanges.label", {}, "本轮文件变更") : changeOrigin());

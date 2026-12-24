@@ -124,6 +124,7 @@
 .wb-changes-toolbar select { max-width:170px;min-width:0;border:1px solid var(--border);background:var(--surface);color:inherit;border-radius:6px;font:inherit;font-size:11px;padding:5px; }
 .wb-changes-toolbar select[hidden] { display:none; }
 .wb-changes-summary { flex:1;min-width:50px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.wb-changes-notes:not(:empty) { flex:none;padding:6px 10px;border-bottom:1px solid var(--border);color:var(--muted);font-size:12px;line-height:1.5; }
 .wb-change-filebar { display:flex;align-items:center;gap:3px;flex:none;min-height:38px;padding:4px 6px;border-bottom:1px solid var(--border); }
 .wb-change-filebar[hidden] { display:none; }
 .wb-continuous-file { border-bottom:1px solid var(--border);scroll-margin-top:38px;min-width:0; }

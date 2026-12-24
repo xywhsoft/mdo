@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="/app/web/css/app.css"><div id="cards"></div><output id="result">Preparing</output>
+<link rel="stylesheet" href="/app/web/css/app.css"><div id="cards" class="timeline"></div><output id="result" hidden>Preparing</output>
 <script type="module">
 import {createTurnChanges} from '/app/web/js/features/chat/turn-changes.js';
 import {loadLocale} from '/app/web/js/i18n.js';
@@ -36,7 +36,57 @@ try{
  checks.disposedReadNotRetried=calls.get(5)===1;
  checks.exhaustedReadQuiet=calls.get(9)===4&&roots[8].hidden&&roots[8].children.length===0;
  checks.failedSummaryNotReopened=view.node({kind:'changes',turn:4,time:now},context)===roots[3]&&roots[3].hidden&&calls.get(4)===1;
- view.destroy();checks.noOverflow=document.documentElement.scrollWidth<=innerWidth;
+ view.destroy();
+
+ const paths=['tools/inspect.py','docs/examples/long-directory-name/expectations.md',
+   'docs/examples/long-directory-name/make_example.py'];
+ const files=Array.from({length:39},(_,i)=>({source:'workspace',status:'A',path:paths[i]||`changes-${i}.md`,
+   before_size:0,after_size:100,additions:[27,21,217,46][i]??16,deletions:i===4?2:0,stats_available:true,undoable:i===0}));
+ const opened=[];
+ const review=createTurnChanges({
+   read:async()=>({files,partial:true,additions:871,deletions:2,undo_state:'ready',undo_count:1}),
+   open:({path})=>{opened.push(path);if(opened.length===3)throw Error('review unavailable');}
+ });
+ const card=review.node({kind:'changes',turn:10,time:now},context);
+ document.querySelector('#cards').prepend(card);
+ await wait(0);
+ const find=selector=>card.querySelector(selector);
+ const click=async selector=>{find(selector).click();await wait(0);};
+ const touch=matchMedia('(pointer: coarse)').matches,headerHeight=touch?44:42;
+ checks.compact=card.offsetHeight===(touch?224:178)&&find('.turn-changes-heading').offsetHeight===headerHeight&&
+   find('.turn-changes-file').offsetHeight===(touch?44:34)&&!find('.turn-changes-note');
+ checks.actionOrder=find('.turn-changes-actions').firstChild===find('.turn-changes-revert')&&
+   find('.turn-changes-actions').lastChild===find('.turn-changes-view');
+ for(const width of [760,545,430,390,320,280,255]){
+   card.style.width=width+'px';
+   const heading=find('.turn-changes-heading'),undo=find('.turn-changes-revert'),details=find('.turn-changes-view');
+   const filename=find('.turn-changes-file:nth-child(2) .turn-changes-name');
+   const fits=()=>heading.scrollWidth<=heading.clientWidth&&
+     [...heading.querySelectorAll('button span')].every(span=>span.scrollWidth<=span.clientWidth);
+   checks['layout'+width]=fits()&&undo.offsetTop===details.offsetTop&&
+     undo.offsetHeight===26&&details.offsetHeight===26&&filename.clientWidth===filename.scrollWidth&&
+     details.getBoundingClientRect().right>=card.getBoundingClientRect().right-14;
+   const stats=find('.turn-changes-stats');
+   stats.firstChild.textContent='+123456';stats.lastChild.textContent='−12345';
+   checks['largeCounts'+width]=fits();
+   stats.firstChild.textContent='+871';stats.lastChild.textContent='−2';
+ }
+ card.style.removeProperty('width');
+ await click('.turn-changes-more');
+ checks.expanded=find('.turn-changes-more').ariaExpanded==='true'&&card.querySelectorAll('.turn-changes-file').length===39;
+ await click('.turn-changes-more');
+ checks.collapsed=find('.turn-changes-more').ariaExpanded==='false'&&card.querySelectorAll('.turn-changes-file').length===3;
+ await click('.turn-changes-file:nth-child(2)');await click('.turn-changes-view');
+ checks.originalPaths=opened.length===2&&opened[0]===paths[1]&&opened[1]===undefined;
+ await click('.turn-changes-file');
+ checks.retryOutsideHeader=Boolean(find('.turn-changes-retry'))&&find('.turn-changes-heading').offsetHeight===headerHeight;
+ await click('.turn-changes-retry');
+ checks.retrySamePath=opened[3]===paths[0]&&!find('.turn-changes-retry');
+ await click('.turn-changes-revert');
+ checks.confirmation=Boolean(find('.turn-changes-undo li'))&&!find('.turn-changes-revert')&&Boolean(find('.turn-changes-view'));
+ await click('.turn-changes-undo button');
+ checks.cancelled=Boolean(find('.turn-changes-revert'))&&!find('.turn-changes-undo');
+ review.destroy();checks.noOverflow=document.documentElement.scrollWidth<=innerWidth;
  document.querySelector('#result').textContent=JSON.stringify({passed:errors.length===0&&Object.values(checks).every(Boolean),checks,errors});
 }catch(error){document.querySelector('#result').textContent=JSON.stringify({passed:false,checks,error:String(error.stack),errors});}
 </script></html>
