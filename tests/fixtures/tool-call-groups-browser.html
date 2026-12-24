@@ -9,7 +9,7 @@
 <script type="module">
 import {createTimelineView} from "/app/web/js/features/chat/timeline.js";
 import {createResourceStore} from "/app/web/js/state/store.js";
-import {loadLocale} from "/app/web/js/i18n.js";
+import {loadLocale,t} from "/app/web/js/i18n.js";
 const output=document.querySelector("#result"),container=document.querySelector("#timeline");
 const checks={},errors=[];window.addEventListener("error",event=>errors.push(event.message));
 try {
@@ -91,6 +91,30 @@ try {
   checks.childRestored=process().querySelector("details[data-timeline-key='tool-4']")?.open===true;
   process().querySelector("summary").click();await paint();
   checks.noOverflow=document.documentElement.scrollWidth<=innerWidth;
+  // Simulate a long interrupted turn, including two zero-input starts.
+  events=[e(20,"agent_start",{user_message_sequence:5,text:"继续下一批"})];
+  let id=20;
+  const push=(kind,fields={})=>events.push(e(++id,kind,fields));
+  for(let n=0;n<88;n++){
+    push("tool_start",{tool_name:"exec",tool_call_id:String(n)});
+    push("tool_done",{tool_call_id:String(n),success:true});
+  }
+  push("agent_start",{user_message_sequence:0});push("agent_start",{user_message_sequence:0});
+  push("compaction_start");await publish();
+  const fold=process(),status=()=>fold.querySelector(".conversation-process-status");
+  checks.resumeCompaction=!fold.open&&!status().hidden&&status().textContent===t("timeline.compacting");
+  push("compaction_done");push("model_start");await publish();
+  checks.resumeWaiting=!status().hidden&&status().textContent===t("timeline.toolGroup.waiting");
+  for(let n=88;n<107;n++){
+    push("model_done",{success:true});push("tool_start",{tool_name:"write",tool_call_id:String(n)});
+    if(n===88||n===106){
+      await publish();
+      checks["liveCount"+(n+1)]=fold===process()&&!fold.open&&!status().hidden&&
+        status().textContent===t("timeline.executing")&&fold.querySelector(".conversation-process-count").textContent.includes(String(n+1));
+    }
+    push("tool_done",{tool_call_id:String(n),success:true});push("model_start");
+  }
+  checks.noPhantomReply=container.querySelectorAll('[data-kind="user"]').length===1&&!container.querySelector('[data-kind="assistant"]');
   output.textContent=JSON.stringify({passed:errors.length===0&&Object.values(checks).every(Boolean),checks,errors},null,2);
 }catch(error){output.textContent=JSON.stringify({passed:false,error:String(error.stack),checks,errors});}
 </script>

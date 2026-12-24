@@ -283,6 +283,7 @@
   "timeline.toolGroup.count": "Вызовов: {count}",
   "timeline.toolGroup.more": " +{count} типов",
   "timeline.toolGroup.running": "Выполняется",
+  "timeline.toolGroup.waiting": "Ожидание ответа модели…",
   "timeline.processRunning": "Ход выполнения",
   "timeline.processComplete": "Показать рассуждения и выполнение",
   "timeline.processTools": "Вызовов инструментов: {count}",

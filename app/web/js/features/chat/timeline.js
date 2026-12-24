@@ -131,7 +131,7 @@ export function eventsToTimeline(events, historyLost = false,
   const terminalRuns = new Map();
   const compactions = new Map();
   const scopedModelKey = (event, runKey, epoch, scope) => {
-    const compaction = compactions.get(scope);
+    const compaction = compactions.get(scope)?.sourceEventId;
     return `${runKey}-${epoch}-${event.agent_turn || 0}${compaction === undefined ? "" : `-compaction-${compaction}`}`;
   };
   const finalErrors = new Map();
@@ -191,11 +191,18 @@ export function eventsToTimeline(events, historyLost = false,
     const runKey = eventRunKey(event);
     const epoch = runEpochs.get(runKey) ?? 0;
     const scope = `${runKey}:${epoch}`;
-    if (event.kind === "compaction_start") compactions.set(scope, event.event_id);
     if ((["model_text_delta", "model_reasoning_delta"].includes(event.kind) && event.text) ||
         event.kind === "model_done" || event.kind === "tool_start" ||
-        event.kind === "tool_done" || event.kind === "compaction_done") clearRetryNotice(event, runKey, epoch, scope);
+        event.kind === "tool_done" || event.kind === "compaction_done" ||
+        event.kind === "compaction_rejected") clearRetryNotice(event, runKey, epoch, scope);
     if (["error", "agent_done", "agent_start"].includes(event.kind)) clearRetryNotice(event, runKey, epoch, scope, true);
+    // Settle the original row as well as recording the final event. Otherwise
+    // the folded group advertises a live compaction for the rest of the turn.
+    if (compactions.has(scope) && ["compaction_start", "compaction_done", "compaction_rejected",
+        "agent_done", "error", "agent_start"].includes(event.kind)) {
+      compactions.get(scope).state = event.kind === "error" ? "failed" : "done";
+      compactions.delete(scope);
+    }
     switch (event.kind) {
       case "model_retry": {
         if (terminalRuns.has(`${runKey}:${epoch}`)) break;
@@ -471,6 +478,10 @@ export function eventsToTimeline(events, historyLost = false,
               ? t("timeline.compacted", {}, "上下文整理完成")
               : t("timeline.compactionRejected", {}, "上下文整理未应用")),
           state: event.kind === "compaction_start" ? "running" : "done", time: event.time });
+        if (event.kind === "compaction_start") {
+          const start = items.at(-1);
+          compactions.set(scope, start);
+        }
         break;
       case "recovery_required":
       case "recovery_resolved":
@@ -617,10 +628,23 @@ export function eventsToTimeline(events, historyLost = false,
         items[index].executionDetail = true;
       if (event.source?.member) items[index].executionSource ??= { ...event.source };
     }
-    if (["compaction_done", "compaction_rejected", "agent_done", "error"].includes(event.kind))
-      compactions.delete(scope);
     if (latestMainPrompt) promptsBySource.set(sourceKey, latestMainPrompt);
     else promptsBySource.delete(sourceKey);
+  }
+  // A model request has no text row until its first delta. Show that wait
+  // in the existing fold, without manufacturing a reply or a tool call.
+  const lastMain = events.findLast(event => !event.agent_depth);
+  if (lastMain) {
+    const run = eventRunKey(lastMain);
+    const epoch = runEpochs.get(run) ?? 0;
+    const compacting = compactions.get(`${run}:${epoch}`);
+    if (compacting) compacting.compacting = true;
+    else if (lastMain.kind === "model_start") {
+      const prior = items.findLast(item => !item.agentDepth);
+      if (prior?.runKey === run && prior.runEpoch === epoch &&
+          (prior.executionDetail || ["tool", "reasoning"].includes(prior.kind)))
+        prior.waitingForModel = true;
+    }
   }
   const memberHistory = events.some(event => event.source?.member && !(event.agent_depth > 0));
   for (const item of items) {
@@ -909,8 +933,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
     const label = element("span");
     const countText = element("span", { className: "conversation-process-count" });
     const namesText = element("span", { className: "conversation-process-names" });
-    const status = element("span", { className: "conversation-process-status",
-      text: t("timeline.toolGroup.running", {}, "进行中") });
+    const status = element("span", { className: "conversation-process-status" });
     const summary = element("summary", {}, [actionIcon("chevron-down"),
       label, countText, namesText, status]);
     details.append(summary);
@@ -952,7 +975,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
     }
     function update(next) {
       item = next;
-      const { count, names, retry: nextRetry } = conversationProcessSummary(item);
+      const { count, names, activity, retry: nextRetry } = conversationProcessSummary(item);
       details.dataset.state = item.state;
       writeUiText(label, count ? t("timeline.toolGroup.title", {}, "工具调用") : t("timeline.toolGroup.thinking", {}, "思考与执行"));
       countText.hidden = !count;
@@ -961,6 +984,11 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
       writeUiText(namesText, names.slice(0, 3).join(" · ") + (names.length > 3
         ? t("timeline.toolGroup.more", { count: names.length - 3 }, ` 等 ${names.length - 3} 种`) : ""));
       namesText.title = names.join(" · ");
+      writeUiText(status, activity === "compacting" ? t("timeline.compacting", {}, "正在整理上下文…") :
+        activity === "waiting" ? t("timeline.toolGroup.waiting", {}, "等待模型回复…") :
+        activity === "reasoning" ? t("timeline.thinking", {}, "正在思考…") :
+        activity === "tool" ? t("timeline.executing", {}, "正在执行…") :
+        t("timeline.toolGroup.running", {}, "进行中"));
       status.hidden = item.state !== "running" || Boolean(nextRetry);
       retry = nextRetry;
       const signature = JSON.stringify(retry ?? null);
@@ -1324,8 +1352,9 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       }
     }
     const events = data?.events, historyLost = data?.historyLost, historyNotices = data?.historyNotices;
-    // Cursor, loading and selection updates can reuse the same transcript.
-    if (!projection || projection.events !== events || projection.eventCount !== events?.length ||
+    // Layout refreshes can reuse a snapshot. A newly published snapshot can
+    // also update an earlier stream in place without changing the tail.
+    if (!projection || projection.data !== data || projection.events !== events || projection.eventCount !== events?.length ||
         projection.lastEvent !== events?.at(-1) || projection.historyLost !== historyLost ||
         projection.historyNotices !== historyNotices) {
       const noticeText = code => t(code === "scan_limit" ? "timeline.historyScanLimited" :
@@ -1334,7 +1363,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       const items = appendTurnChanges(insertConversationNotices(eventsToTimeline(events ?? [], historyLost,
         { showHistoryTruncations: false, historyNotices }), historyNotices, noticeText));
       const groups = conversationGroups(items);
-      projection = { events, eventCount: events?.length, lastEvent: events?.at(-1),
+      projection = { data, events, eventCount: events?.length, lastEvent: events?.at(-1),
         historyLost, historyNotices, items, groups,
         loadedTurns: new Set(groups.map(group => group.firstEventId)) };
     }

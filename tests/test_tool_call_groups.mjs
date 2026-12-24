@@ -4,6 +4,28 @@ import { conversationGroups, conversationProcessSummary } from "../app/web/js/fe
 import { eventsToTimeline } from "../app/web/js/features/chat/timeline.js";
 const e=(id,kind,fields={})=>({event_id:id,kind,schema_version:9,run_id:1,agent_depth:0,agent_turn:1,time:id*1e6,...fields});
 
+test("resumed compaction, waiting and tool progress update before a final answer",()=>{
+  const events=[e(1,"agent_start",{user_message_sequence:1}),e(2,"tool_start",{tool_call_id:"a",tool_name:"exec"}),
+    e(3,"tool_done",{tool_call_id:"a",success:true}),e(4,"agent_start",{user_message_sequence:0}),
+    e(5,"compaction_start")];
+  const fold=()=>conversationGroups(eventsToTimeline(events))[0].entries.at(-1);
+  const activity=()=>conversationProcessSummary(fold()).activity;
+  assert.equal(activity(),"compacting");
+  events.push(e(6,"model_start"),e(7,"model_reasoning_delta",{text:"summary"}));
+  assert.equal(activity(),"compacting");
+  events.push(e(8,"model_done",{success:true}),e(9,"compaction_done"));
+  assert.equal(fold().state,"done");
+  events.push(e(10,"model_start"));
+  assert.equal(fold().state,"running");assert.equal(activity(),"waiting");
+  events.push(e(11,"model_reasoning_delta",{text:"planning"}));
+  assert.equal(activity(),"reasoning");
+  events.push(e(12,"model_done",{success:true}),e(13,"tool_start",{tool_call_id:"b",tool_name:"write"}));
+  assert.equal(activity(),"tool");assert.equal(conversationProcessSummary(fold()).count,2);
+  events.push(e(14,"tool_done",{tool_call_id:"b",success:true}),e(15,"compaction_start"),e(16,"compaction_rejected"));
+  assert.equal(fold().state,"done");
+  assert.equal(activity(),undefined);
+});
+
 test("consecutive calls include intervening progress and artifacts without folding replies",()=>{
   const events=[e(1,"agent_start",{text:"Fix the project",user_message_sequence:1}),
     e(2,"model_text_delta",{text:"Inspecting files"}),

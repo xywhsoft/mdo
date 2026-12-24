@@ -79,7 +79,7 @@ export function conversationGroups(items) {
   for (const group of groups) {
     for (const entry of group.entries) {
       if (entry.kind === "process") entry.state = group.state === "running" &&
-        entry.items.some(item => item.state === "running") ? "running" : "done";
+        entry.items.some(item => item.state === "running" || item.waitingForModel) ? "running" : "done";
     }
   }
   return groups;
@@ -87,7 +87,10 @@ export function conversationGroups(items) {
 
 export function conversationProcessSummary(entry) {
   const tools = entry.items.filter(item => item.kind === "tool");
+  const current = entry.items.findLast(item => !item.agentDepth && (item.waitingForModel || item.state === "running"));
   return { count: tools.length, failed: tools.filter(item => item.state === "failed").length,
     names: [...new Set(tools.map(item => item.role).filter(Boolean))],
+    activity: entry.items.some(item => item.compacting) ? "compacting" :
+      current?.waitingForModel ? "waiting" : current?.kind,
     retry: entry.items.findLast(item => item.kind === "retry" && item.state === "running") };
 }
