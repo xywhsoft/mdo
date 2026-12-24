@@ -105,6 +105,31 @@ test("replay/live overlap is deduplicated without rewinding the cursor", () => {
   assert.equal(timelineStore.get().data.cursor, 3);
 });
 
+test("a duplicate live frame cannot abort gap recovery or hide known outstanding events", async t => {
+  t.mock.method(liveConnection, "isConnected", () => true);
+  timelineStore.setData({ ...timelineStore.get().data, epoch });
+  applyLiveTimeline(packet([event(2)], { after: 1, latest_event_id: 5 }));
+  const [id, check] = [...timers][0];
+  let finish;
+  t.mock.method(globalThis, "fetch", () => new Promise(resolve => { finish = resolve; }));
+  timers.delete(id);
+  const pending = check.fn(); await flush();
+  const old = timelineStore.get().data;
+  applyLiveTimeline(packet([event(2)], { after: 1 }));
+  assert.equal(timelineStore.get().data, old);
+  finish(delta([event(3), event(4), event(5)], 5));
+  await pending;
+  assert.equal(timelineStore.get().data.cursor, 5);
+  assert.equal(timelineStore.get().data.syncing, false);
+});
+
+test("partial live batches retain the known end of this epoch", () => {
+  applyLiveTimeline(packet([event(2)], { after: 1, latest_event_id: 5 }));
+  applyLiveTimeline(packet([event(3)], { after: 2 }));
+  assert.equal(timelineStore.get().data.latestEventId, 5);
+  assert.equal(timelineStore.get().data.syncing, true);
+});
+
 test("temporary background read failures retain messages and back off without error cards", async () => {
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new TypeError("offline"); };

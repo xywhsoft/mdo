@@ -615,9 +615,10 @@ export function applyLiveTimeline(replay) {
     void reloadSelectedTimeline(); return;
   }
   const next = Number(replay.next_cursor);
-  const latest = Number(replay.latest_event_id);
+  const announced = Number(replay.latest_event_id);
   if (!Number.isSafeInteger(next) || next < current.cursor ||
-      !Number.isSafeInteger(latest) || latest < next) return;
+      !Number.isSafeInteger(announced) || announced < next) return;
+  const latest = Math.max(announced, current.latestEventId ?? 0);
   // The server's baseline, unlike adjacent event IDs, must be contiguous.
   // Don't advance over a missing batch, even if later frames keep arriving.
   if (Number.isSafeInteger(replay.after) && replay.after > current.cursor) {
@@ -625,6 +626,10 @@ export function applyLiveTimeline(replay) {
     else if (!refreshAbort) void refreshTimeline(generation);
     return;
   }
+  // A subscription acknowledgement can overlap a newer replay. Do not
+  // interrupt its read or hide an already announced gap at this cursor.
+  if (next === current.cursor && latest <= current.latestEventId &&
+      (!replay.history_lost || current.historyLost)) return;
   const additions = replay.items.filter((item) => Number.isSafeInteger(Number(item.event_id)) &&
     Number(item.event_id) > current.cursor && Number(item.event_id) <= next);
   const merged = mergeTimelineEvents(current.events, additions);
