@@ -2872,6 +2872,13 @@ final class MdoBrowser {
         if(!"mdo-browser".equals(request.optString("channel"))||id.length()!=36)return;
         try {
             if("capabilities".equals(command)) {reply(id,capabilities(),null);return;}
+            if ("file_action".equals(command) && !request.has("browser") && !request.has("agent")) {
+                try {
+                    MdoFileProvider.launch(activity,request.getString("action"),request.getString("path"),request.getBoolean("parent"));
+                    reply(id,new JSONObject(),null);
+                } catch (Exception failure) { reply(id,null,"file_action_unavailable"); }
+                return;
+            }
             if(key.isEmpty()||key.length()>100)throw new IllegalArgumentException("Invalid browser identity");
             automationAdmission(request);
             WebView web=views.get(key);

@@ -8,11 +8,15 @@ def manifest(package: str) -> str:
         raise ValueError('Invalid private upload provider package')
     return (f'<provider android:name="org.xserver.android.MdoBrowserUploadProvider" '
             f'android:authorities="{package}.mdo.browseruse.upload" '
-            'android:exported="false" android:grantUriPermissions="false" />')
+            'android:exported="false" android:grantUriPermissions="false" />'
+            f'<provider android:name="org.xserver.android.MdoFileProvider" '
+            f'android:authorities="{package}.mdo.files" '
+            'android:exported="false" android:grantUriPermissions="true" />')
 
 
 def apply(directory: Path):
     source=directory/'org/xserver/android/XsActivity.java'
+    shutil.copy2(Path(__file__).with_name('MdoFileProvider.java'),source.with_name('MdoFileProvider.java'))
     for name in ('MdoBrowserCdpNative.java','MdoBrowserCdpJson.java','MdoBrowserCdpResponse.java','MdoBrowserCdpSession.java','MdoBrowserCdpMarker.java','MdoBrowserCdpView.java','MdoBrowserCdpBinding.java','MdoBrowserCdpNetworkRequests.java','MdoBrowserCdpNetworkFrames.java','MdoBrowserCdpRegistry.java','MdoBrowserCdpWorker.java','MdoBrowserCdpNetworks.java','MdoBrowserCdpPopupBroker.java','MdoBrowserCdpPopupWorker.java','MdoBrowserCdpPopupNative.java','MdoBrowserCdpPopupSource.java','MdoBrowserCdpPopupPreparation.java','MdoBrowserCdpFrames.java','MdoBrowserCdpWorlds.java','MdoBrowserCdpOwnerScripts.java','MdoBrowserCdpFrameRequest.java','MdoBrowserCdpFrameChain.java','MdoBrowserCdpInput.java','MdoBrowserCdpCapture.java','MdoBrowserCdpFileInput.java','MdoBrowserCdpChoosers.java','MdoBrowserCdpUploadScripts.java','MdoBrowserCdpUpload.java','MdoBrowserUploadCoordinator.java','MdoBrowserPrivatePicker.java','MdoBrowserPrivatePickerReply.java'):
         shutil.copy2(Path(__file__).with_name(name),source.with_name(name))
     text=source.read_text(encoding='utf-8')
