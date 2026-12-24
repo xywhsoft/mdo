@@ -38,6 +38,8 @@ class Service(BaseHTTPRequestHandler):
     removed = False
     catalog_status = 200
     model_calls = 0
+    token_number = 0
+    model_requests = []
 
     def log_message(self, *_):
         pass

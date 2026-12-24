@@ -79,7 +79,9 @@ test("closing a notice preserves its indicator; target/run changes dispose the w
 
 test("late update policy from the previous target cannot block the new target or revive its window",async t=>{
   const env=await fixture(t),url=new URL("../app/web/js/features/update/update-panel.js",import.meta.url);
-  let source=readFileSync(url,"utf8").replace('import { subscribeTarget, targetState } from "../../api/target.js";',"const {subscribeTarget,targetState}=globalThis.__noticeWindows;");
+  const original=readFileSync(url,"utf8");
+  let source=original.replace(/import (\{[^}]+\}) from "\.\.\/\.\.\/api\/target\.js";/, "const $1=globalThis.__noticeWindows;");
+  assert.notEqual(source, original, "The update panel must use the simulated target in this test");
   source=source.replace(/from "(\.[^"]+)"/g,(_,relative)=>`from ${JSON.stringify(new URL(relative,url).href)}`);
   const module=await import("data:text/javascript;base64,"+Buffer.from(source+`\n// ${++serial}`).toString("base64"));
   const root=new TestElement("section");for(const key of ["status","notes"]){const n=new TestElement("p");n.setAttribute(`data-update-${key}`,"");root.append(n);}env.doc.body.append(root);
