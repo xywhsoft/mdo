@@ -42,7 +42,7 @@
 }
 ```
 
-`dependencies` 元素只接受 `id`、布尔 `optional` 和不超过 600 UTF-8 字节的 `reason`；`optional` 默认 false。`conflicts` 接受 `id` 和 `reason`，任意一方声明都生效。每个数组最多 128 项，拒绝重复、自依赖、未知类型和知识库跨类型关系。首版不接受版本范围。
+`dependencies` 元素接受 `id`、布尔 `optional` 和不超过 600 UTF-8 字节的 `reason`；`optional` 默认 false。`conflicts` 接受 `id` 和 `reason`，任意一方声明都生效。每个数组最多 128 项，拒绝重复、自依赖、未知类型和知识库跨类型关系。依赖可以附加 `min_version`（含）、`max_version_exclusive`（不含）和 `abi`。版本按 1 到 4 段十进制数字比较，补零并忽略 + 构建标记。未知版本不能满足版本约束。提供方以 `runtime_abi` 声明 ABI，历史 mdo.python 包可从版本推导 cp 主次版本。平台和架构仍使用 `platforms`。必需依赖不兼容时阻止启用，可选依赖只提示。
 
 必需依赖传递解析、共享去重、禁止循环；可选引用不进入安装闭包，不决定加载顺序，目标缺失或未就绪只产生提示。需要可选能力时仍须通过目标自身的必需依赖和权限检查。文档中的相关资料链接不必都声明为必需依赖。
 

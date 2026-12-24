@@ -51,6 +51,68 @@ static cstr MdoExtensionRuntimePlatform(void)
     return "unsupported";
 #endif
 }
+#ifndef MDO_EXTENSION_VERSIONS_H
+#define MDO_EXTENSION_VERSIONS_H
+/* Compare decimal releases, ignoring build metadata such as +pip.26.3. */
+static size_t MdoVersionSpan(cstr S,cstr Chars){size_t N=0;while(S[N]&&strchr(Chars,S[N]))N++;return N;}
+static bool MdoReleaseParts(cstr S,unsigned Parts[4])
+{
+    memset(Parts,0,sizeof(unsigned)*4);
+    for(int I=0;I<4;I++){
+        if(!S||*S<'0'||*S>'9')return false;
+        while(*S>='0'&&*S<='9'){
+            if(Parts[I]>9999999u)return false;
+            Parts[I]=Parts[I]*10+(unsigned)(*S++-'0');
+        }
+        if(!*S)return true;
+        if(*S=='+'){
+            S++;
+            return *S&&MdoVersionSpan(S,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")==strlen(S);
+        }
+        if(*S++!='.')return false;
+    }
+    return false;
+}
+static int MdoReleaseCompare(const unsigned A[4],const unsigned B[4])
+{
+    for(int I=0;I<4;I++)if(A[I]!=B[I])return A[I]<B[I]?-1:1;
+    return 0;
+}
+static bool MdoRuntimeAbiValid(const xvalue* M,cstr Field)
+{
+    if(!xrtValueObjectHas(M,xrtStrView(Field)))return true;
+    cstr A=MdoExtensionText(M,Field,64);
+    return A&&*A&&MdoVersionSpan(A,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")==strlen(A);
+}
+static bool MdoReleaseBounds(const xvalue* R)
+{
+    unsigned A[4],B[4];
+    bool Lo=xrtValueObjectHas(R,XRT_STR_LITERAL("min_version")),Hi=xrtValueObjectHas(R,XRT_STR_LITERAL("max_version_exclusive"));
+    return (!Lo||MdoReleaseParts(MdoExtensionText(R,"min_version",128),A))&&
+           (!Hi||MdoReleaseParts(MdoExtensionText(R,"max_version_exclusive",128),B))&&
+           (!Lo||!Hi||MdoReleaseCompare(A,B)<0)&&MdoRuntimeAbiValid(R,"abi");
+}
+static cstr MdoDependencyCompatibility(const xvalue* D,const xvalue* Provider)
+{
+    cstr Lo=MdoExtensionText(D,"min_version",128),Hi=MdoExtensionText(D,"max_version_exclusive",128);
+    cstr Abi=MdoExtensionText(D,"abi",64),Provided=MdoExtensionText(Provider,"runtime_abi",64);
+    unsigned Parts[4],Bound[4];
+    if(Lo||Hi){
+        if(!MdoReleaseParts(MdoExtensionText(Provider,"version",128),Parts)||
+           (Lo&&(!MdoReleaseParts(Lo,Bound)||MdoReleaseCompare(Parts,Bound)<0))||
+           (Hi&&(!MdoReleaseParts(Hi,Bound)||MdoReleaseCompare(Parts,Bound)>=0)))return "dependency_version";
+    }
+    if(Abi){
+        char Tag[32];cstr Id=MdoExtensionText(Provider,"id",MDO_EXTENSION_REF_BYTES);
+        /* Existing official portable CPython packages predate runtime_abi. */
+        if(!Provided&&Id&&!strcmp(Id,"external-tool:mdo.python")&&MdoReleaseParts(MdoExtensionText(Provider,"version",128),Parts)){
+            snprintf(Tag,sizeof(Tag),"cp%u%u",Parts[0],Parts[1]);Provided=Tag;
+        }
+        if(!Provided||strcmp(Abi,Provided))return "dependency_abi";
+    }
+    return NULL;
+}
+#endif
 static bool MdoExtensionRelations(const xvalue* M,cstr Field,bool Optional,char* Error,size_t Capacity)
 {
     const xvalue* List=xrtValueObjectGet(M,xrtStrView(Field));if(!List)return true;
@@ -60,12 +122,13 @@ static bool MdoExtensionRelations(const xvalue* M,cstr Field,bool Optional,char*
         const xvalue* R=xrtValueArrayGet(List,I);cstr Id=MdoExtensionText(R,"id",MDO_EXTENSION_REF_BYTES),Target=MdoExtensionRefKind(Id);bool Flag=false;
         if(xrtValueType(R)!=XVALUE_OBJECT||!Target||(Self&&!strcmp(Id,Self))||(Kind&&!strcmp(Kind,"knowledge")&&strcmp(Target,"knowledge")))goto bad;
         const xvalue* V=xrtValueObjectGet(R,XRT_STR_LITERAL("optional"));if(V&&(!Optional||!xrtValueGetBool(V,&Flag)))goto bad;
+        if(Optional&&!MdoReleaseBounds(R))goto bad;
         if(xrtValueObjectHas(R,XRT_STR_LITERAL("reason"))&&!MdoExtensionText(R,"reason",600))goto bad;
-        for(size_t J=0;J<xrtValueCount(R);J++){xstrview K;xrtValueObjectAt(R,J,&K);if(!xrtStrEqual(K,XRT_STR_LITERAL("id"))&&!xrtStrEqual(K,XRT_STR_LITERAL("reason"))&&!(Optional&&xrtStrEqual(K,XRT_STR_LITERAL("optional"))))goto bad;}
+        for(size_t J=0;J<xrtValueCount(R);J++){xstrview K;xrtValueObjectAt(R,J,&K);if(!xrtStrEqual(K,XRT_STR_LITERAL("id"))&&!xrtStrEqual(K,XRT_STR_LITERAL("reason"))&&!(Optional&&(xrtStrEqual(K,XRT_STR_LITERAL("optional"))||xrtStrEqual(K,XRT_STR_LITERAL("min_version"))||xrtStrEqual(K,XRT_STR_LITERAL("max_version_exclusive"))||xrtStrEqual(K,XRT_STR_LITERAL("abi")))))goto bad;}
         for(size_t J=0;J<I;J++)if(!strcmp(Id,MdoExtensionText(xrtValueArrayGet(List,J),"id",MDO_EXTENSION_REF_BYTES)))goto bad;
     }
     return true;
-bad:if(Error&&Capacity)snprintf(Error,Capacity,"Invalid %s: use unique typed extension IDs, optional flags and reasons; knowledge can reference only knowledge",Field);return false;
+bad:if(Error&&Capacity)snprintf(Error,Capacity,"Invalid %s: use unique typed extension IDs, optional flags, valid version bounds, ABI and reasons; knowledge can reference only knowledge",Field);return false;
 }
 static bool MdoExtensionPresentation(const xvalue* M,char* Error,size_t Capacity)
 {
@@ -83,6 +146,7 @@ static bool MdoExtensionManifest(const xvalue* M,char* Error,size_t Capacity)
 {
     cstr Why="extension.json must describe a supported extension type";
     if(xrtValueType(M)!=XVALUE_OBJECT)goto bad;
+    if(!MdoRuntimeAbiValid(M,"runtime_abi")){Why="Invalid runtime_abi";goto bad;}
     if(!MdoExtensionPresentation(M,Error,Capacity))return false;
     const xvalue* Settings=xrtValueObjectGet(M,XRT_STR_LITERAL("settings"));bool Off=false;
     if(Settings&&!(xrtValueGetBool(Settings,&Off)&&!Off)){

@@ -77,6 +77,9 @@ static bool MdoGraphVisit(MdoExtensionGraph* G,size_t Root){
         else if(G->Nodes[Target].Duplicate){Code="duplicate_identity";Message="Resolve duplicate provider identities";}
         else if(!G->Nodes[Target].Wanted){Code="dependency_disabled";Message="The dependency is disabled in the current scope";}
         else if(MdoExtensionText(N->Row,"source",16)&&!strcmp(MdoExtensionText(N->Row,"source",16),"store")&&MdoExtensionText(G->Nodes[Target].Row,"source",16)&&!strcmp(MdoExtensionText(G->Nodes[Target].Row,"source",16),"manual")){Code="dependency_source_mismatch";Message="A local directory cannot impersonate a managed dependency";}
+        else if((Code=MdoDependencyCompatibility(D,G->Nodes[Target].Row))!=NULL){
+            Message=!strcmp(Code,"dependency_version")?"The dependency version is unknown or outside the required range":"The dependency runtime ABI is missing or incompatible";
+        }
         else if(Optional){if(!G->Nodes[Target].Valid){Code="invalid_extension";Message="The optional dependency is invalid";}}
         else if(!G->Nodes[Target].State){G->Stack[G->Depth++]=Target;continue;}
         else if(G->Nodes[Target].State==1){Code="dependency_cycle";Message="Required extension dependencies contain a cycle";}

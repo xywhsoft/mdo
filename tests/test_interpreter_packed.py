@@ -35,10 +35,16 @@ def run(packed):
     with tempfile.TemporaryDirectory(dir=ROOT/".build") as temp:
         base = Path(temp)
         home = base / "Home 中文"
-        python_tool(home)
+        runtime=python_tool(home)/"extension.json"
+        write(runtime,{**json.loads(runtime.read_text()),"runtime_abi":"cp313"})
+        constraint=dict(id="external-tool:qa.runtime",min_version="3.13.7",max_version_exclusive="3.14",abi="cp313")
         cfg = dict(command="qaread", aliases=["qaalias"], interpreter=dict(ref="external-tool:qa.runtime",export="qapython"),
                    script="nested/test file.py", python_paths=["private"])
-        for name,dep,mod in [("reader",["runtime"],{}),("bad",[],{}),("missing",["runtime"],{"python_paths":["absent"]}),
+        for name,dep,mod in [("reader",[constraint],{}),
+                             ("old",[{**constraint,"min_version":"3.13.8"}],{}),
+                             ("next",[{**constraint,"min_version":"3.12","max_version_exclusive":"3.13.7"}],{}),
+                             ("mismatch",[{**constraint,"abi":"cp312"}],{}),
+                             ("malformed",[{**constraint,"min_version":"1.a"}],{}),("bad",[],{}),("missing",["runtime"],{"python_paths":["absent"]}),
                              ("escape",["runtime"],{"python_paths":["../escape"]}),("wrong",["runtime"],{"interpreter":dict(ref="external-tool:qa.runtime",export="python")})]:
             root = tool(home,name,{**cfg,**mod,**({} if name=="reader" else dict(command=name,aliases=[]))},dep)
             write(root/"private/probe.py","answer=42\n")
@@ -51,7 +57,7 @@ def run(packed):
             state=json.loads((folder/"data/external-tools/state.json").read_text(encoding="utf-8"))
             commands=state["commands"]
             assert "qaread" in commands, [(i["alias"],i.get("error"),i.get("enabled")) for i in state["items"]]
-            assert not {"bad","missing","escape","wrong"}.intersection(commands)
+            assert not {"old","next","mismatch","malformed","bad","missing","escape","wrong"}.intersection(commands)
             assert commands["qaread"]["target"]=="external-tools/directory-runtime/python/python.exe"
             for name in ("qaread","qaalias"):
                 args=["", "x & y", "中文", "a'\"b"]
