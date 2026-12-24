@@ -13,7 +13,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(t) {
   const previous={document:globalThis.document,window:globalThis.window};
   const doc=Object.assign(new EventTarget(),testDocument());globalThis.document=doc;globalThis.window=new EventTarget();
-  const container=new TestElement("div"),opener=new TestElement("button");opener.setAttribute("data-sidebar-focus","add-group");container.append(opener);doc.body.append(container);opener.focus();
+  const container=new TestElement("div"),opener=new TestElement("button");opener.setAttribute("data-sidebar-focus","list-options");container.append(opener);doc.body.append(container);opener.focus();
   const model={value:emptySidebarLayout(),writable:true,writes:0,failure:null,gate:null,afterSave(){}};
   const store={get:()=>model.value,writable:()=>model.writable,update:async change=>{
     model.writes++;if(model.failure)throw model.failure;const next=change(structuredClone(model.value));
@@ -25,32 +25,28 @@ function fixture(t) {
   const submit=()=>dialog().querySelector("form").dispatchEvent(new Event("submit",{cancelable:true}));
   return {doc,container,opener,model,organizer,dialog,submit};
 }
-test("new group uses shared chrome and footer form association; save restores the replaced sidebar entry",async t=>{
-  const e=fixture(t);e.organizer.groupForm();const dialog=e.dialog(),form=dialog.querySelector("form"),input=form.querySelector("input");
-  assert(dialog.classList.contains("mdo-layer"));assert(dialog.classList.contains("sidebar-organizer-dialog"));assert.equal(dialog.style.width,"28rem");assert.equal(document.activeElement,input);
+test("layout reset uses shared chrome and restores the replaced sidebar entry",async t=>{
+  const e=fixture(t);Object.assign(e.model.value,{view:"timeline",project_sort:"recent",placements:[{key:"p:alpha",group:""}],collapsed:["project:beta"]});
+  e.organizer.reset();const dialog=e.dialog(),form=dialog.querySelector("form");
+  assert(dialog.classList.contains("mdo-layer"));assert(dialog.classList.contains("sidebar-organizer-dialog"));assert.equal(dialog.style.width,"28rem");
+  assert.equal(document.activeElement,dialog.querySelector(".mdo-layer-footer").firstChild);
   assert.equal(dialog.querySelector(".mdo-layer-footer").lastChild.getAttribute("form"),form.id);
   assert(!form.contains(dialog.querySelector(".mdo-layer-footer")));
-  input.value="  Work  ";let replacement;
-  e.model.afterSave=()=>{e.opener.remove();replacement=new TestElement("button");replacement.setAttribute("data-sidebar-focus","add-group");e.container.append(replacement);};
-  e.submit();await flush();assert.equal(e.model.writes,1);assert.equal(e.model.value.groups[0].name,"Work");assert.equal(e.model.value.view,"workspace");assert(!e.dialog());assert.equal(document.activeElement,replacement);
+  let replacement;
+  e.model.afterSave=()=>{e.opener.remove();replacement=new TestElement("button");replacement.setAttribute("data-sidebar-focus","list-options");e.container.append(replacement);};
+  e.submit();await flush();assert.equal(e.model.writes,1);assert.deepEqual(e.model.value,{...emptySidebarLayout(),revision:1});
+  assert(!e.dialog());assert.equal(document.activeElement,replacement);
 });
-test("cancel writes nothing; invalid names, failed writes and stale revisions preserve the form",async t=>{
-  const e=fixture(t);e.organizer.groupForm();e.dialog().querySelector(".mdo-layer-footer").firstChild.click();await flush();assert(!e.dialog());assert.equal(e.model.writes,0);
-  e.organizer.groupForm();const input=e.dialog().querySelector("input");input.value=" ";e.submit();await flush();assert(e.dialog());assert.equal(e.model.writes,0);assert.equal(e.dialog().querySelector("[role=alert]").textContent,text("sidebar.nameInvalid"));
-  input.value="Retained name";e.model.failure=Error("Fixture storage failure");e.submit();await flush();assert.equal(input.value,"Retained name");assert.equal(e.dialog().querySelector("[role=alert]").textContent,"Fixture storage failure");
+test("cancel writes nothing and failed or stale resets preserve the form",async t=>{
+  const e=fixture(t);e.organizer.reset();e.dialog().querySelector(".mdo-layer-footer").firstChild.click();await flush();assert(!e.dialog());assert.equal(e.model.writes,0);
+  e.organizer.reset();e.model.failure=Error("Fixture storage failure");e.submit();await flush();
+  assert.equal(e.dialog().querySelector("[role=alert]").textContent,"Fixture storage failure");
   e.model.failure=null;e.model.value.revision++;e.submit();await flush();assert.equal(e.model.writes,1);assert.equal(e.dialog().querySelector("[role=alert]").textContent,text("sidebar.changed"));
 });
 test("saving rejects duplicate submit and Escape; owner disposal prevents a late save from closing the next window",async t=>{
-  const e=fixture(t);let release;e.model.gate=new Promise(resolve=>{release=resolve;});e.organizer.groupForm();const old=e.dialog();old.querySelector("input").value="Saving";e.submit();e.submit();
+  const e=fixture(t);let release;e.model.gate=new Promise(resolve=>{release=resolve;});e.organizer.reset();const old=e.dialog();e.submit();e.submit();
   assert.equal(e.model.writes,1);assert(old.querySelector(".mdo-layer-controls").lastChild.disabled);
   old.dispatchEvent(new Event("cancel",{cancelable:true}));await flush();assert.equal(e.dialog(),old);
-  e.organizer.close();e.organizer.groupForm();const next=e.dialog();release();await flush();assert.equal(e.dialog(),next);
+  e.organizer.close();e.organizer.reset();const next=e.dialog();release();await flush();assert.equal(e.dialog(),next);
   old.querySelector("form").dispatchEvent(new Event("submit",{cancelable:true}));await flush();assert.equal(e.model.writes,1);
-});
-test("shared organizer retains rename, move, delete and reset behavior",async t=>{
-  const e=fixture(t),id="a".repeat(32);e.model.value.groups=[{id,name:"Work"}];
-  e.organizer.groupForm(e.model.value.groups[0]);e.dialog().querySelector("input").value="Renamed";e.submit();await flush();assert.equal(e.model.value.groups[0].name,"Renamed");
-  e.organizer.move("p:alpha");e.dialog().querySelector("select").value=id;e.submit();await flush();assert.equal(e.model.value.placements[0].group,id);
-  e.organizer.remove(e.model.value.groups[0]);e.submit();await flush();assert.equal(e.model.value.groups.length,0);assert.equal(e.model.value.placements[0].group,"");
-  e.organizer.reset();e.submit();await flush();assert.equal(e.model.value.placements.length,0);assert(!e.dialog());
 });

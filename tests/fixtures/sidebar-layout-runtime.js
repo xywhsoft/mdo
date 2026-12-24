@@ -27,23 +27,26 @@
       const menuItem = async label => (await wait(() => [...document.querySelectorAll("#sidebar-session-menu button")].find(node => node.textContent.trim() === label), label));
       const options = async action => { focus("list-options").click(); (await menuItem(t(action))).click(); };
       const submitDialog = () => document.querySelector(".sidebar-organizer-dialog form").requestSubmit();
-      async function create(name) {
-        await options("sidebar.newGroup");
-        const input = await wait(() => document.querySelector(".sidebar-organizer-dialog input"), "group dialog"); input.value = name;
-        submitDialog(); await wait(() => !document.querySelector(".sidebar-organizer-dialog"), "group created");
-        return (await layout()).groups.find(group => group.name === name).id;
-      }
-      const work = await create("Work"), later = await create("Later"); reports.createGroups = true;
-      async function move(key, group) {
-        if (key.startsWith("p:")) focus(`menu:project:${key.slice(2)}`).click();
-        else [...document.querySelectorAll(".session-more")].find(node => node.dataset.sessionKey === key.slice(2)).click();
-        (await menuItem(t("sidebar.moveToGroup"))).click();
-        const input = await wait(() => document.querySelector(".sidebar-organizer-dialog select"), "destination"); input.value = group;
-        submitDialog(); await wait(() => !document.querySelector(".sidebar-organizer-dialog"), "move saved");
-      }
-      await move("p:alpha", work); await move(`s:default/${free}`, work);
-      check(row("p:alpha").dataset.sidebarParent === `custom:${work}`, "project moved as a tree");
-      check(row(`s:default/${free}`).dataset.sidebarParent === `custom:${work}`, "session moved visually"); reports.moveAndOwnership = true;
+      const projectOrder = () => [...document.querySelectorAll(".session-project")].map(node => node.dataset.projectId).join();
+      const idle = () => !focus("view:workspace")?.disabled;
+      await wait(() => row(`s:alpha/${two}`) && row(`s:default/${free}`) && idle(), "legacy layout rendered");
+      check(projectOrder() === "beta,alpha", "legacy project order restored");
+      check(row("p:alpha").contains(row(`s:alpha/${one}`)) && row("p:alpha").contains(row(`s:alpha/${two}`)), "alpha owns both sessions");
+      check(document.querySelector(".sidebar-tasks").contains(row(`s:default/${free}`)), "default task restored");
+      check(!document.querySelector("[data-sidebar-group],.session-item-row .sidebar-drag-handle"), "no group targets or session dragging");
+      reports.legacyLayout = true;
+      const add = focus("add-project");
+      const toolbar = document.querySelector(".sidebar-organize-toolbar");
+      check(toolbar.children.length === 2 && toolbar.firstElementChild === focus("view:workspace") &&
+        toolbar.lastElementChild === focus("view:timeline"), "only two view buttons");
+      check(add && add.parentNode.matches(".project-list-heading") && add.title === t("nav.addProject"), "plus next to Projects");
+      check(document.querySelectorAll('#session-list [data-icon="plus"]').length === 1, "only one plus in the sidebar list");
+      check(focus("new:project:alpha").querySelector('[data-icon="compose"]') && focus("new:tasks").querySelector('[data-icon="compose"]'), "task icons distinct");
+      add.click();
+      await wait(() => document.querySelector("#project-dialog").open, "project dialog");
+      document.querySelector("#cancel-project").click();
+      await wait(() => !document.querySelector("#project-dialog").open, "project dialog closed");
+      reports.addProjectEntry = true;
       function drag(source, target, after = false) {
         const start = handle(source), destination = row(target); start.scrollIntoView({ block: "nearest" }); destination.scrollIntoView({ block: "nearest" });
         const sb = start.getBoundingClientRect(), tb = destination.querySelector(":scope > .session-group-heading")?.getBoundingClientRect() || destination.getBoundingClientRect();
@@ -53,38 +56,44 @@
           clientX: tb.left + 40, clientY: tb.top + (after ? tb.height - 2 : 2) }));
         list.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 71 }));
       }
-      drag(`s:alpha/${two}`, `s:alpha/${one}`);
-      await wait(async () => (await layout()).placements.filter(item => item.key.startsWith("s:alpha/")).at(0)?.key === `s:alpha/${two}`, "session drag order");
-      check([...document.querySelectorAll('[data-sidebar-parent="project:alpha"]')].map(node => node.dataset.sidebarKey).join() === `s:alpha/${two},s:alpha/${one}`, "manual order rendered");
-      drag(`s:default/${free}`, `g:${later}`);
-      await wait(async () => (await layout()).placements.find(item => item.key === `s:default/${free}`)?.group === later, "cross-group drag");
-      drag(`g:${later}`, `g:${work}`);
-      await wait(async () => (await layout()).groups[0].id === later, "group drag order"); reports.dragging = true;
-      handle(`g:${work}`).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
-      await wait(async () => (await layout()).groups[0].id === work, "keyboard group order"); reports.keyboardOrder = true;
-      focus(`section:custom-${work}`).click();
-      await wait(async () => (await layout()).collapsed.includes(`section:custom-${work}`), "collapse saved");
-      focus(`section:custom-${work}`).click();
-      await wait(async () => !(await layout()).collapsed.includes(`section:custom-${work}`), "expand saved"); reports.collapse = true;
-      await options("sidebar.view.timeline");
-      await wait(() => document.querySelector(".sidebar-time-heading") && !row(`g:${work}`), "timeline view");
+      await wait(() => {
+        const target = row("p:beta").querySelector(".session-project-heading").getBoundingClientRect();
+        return target.left >= 0 && row("p:beta").contains(document.elementFromPoint(target.left + 40, target.top + 2));
+      }, "drawer open and drop target reachable");
+      drag("p:alpha", "p:beta");
+      await wait(() => idle() && projectOrder() === "alpha,beta", "project drag saved");
+      check((await layout()).placements.map(p => p.key).join() === "p:alpha,p:beta", "project-only order");
+      reports.dragging = true;
+      handle("p:beta").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      await wait(() => idle() && projectOrder() === "beta,alpha", "keyboard project order"); reports.keyboardOrder = true;
+      focus("project:alpha").click();
+      await wait(() => idle() && focus("project:alpha").getAttribute("aria-expanded") === "false", "project collapse saved");
+      focus("project:alpha").click();
+      await wait(() => idle() && focus("project:alpha").getAttribute("aria-expanded") === "true", "project expanded"); reports.collapse = true;
+      focus("view:timeline").click();
+      await wait(() => idle() && document.querySelector(".sidebar-time-heading") && !row("p:alpha"), "timeline view");
       check(document.querySelectorAll(".session-item").length === 4, "timeline contains every conversation once");
-      await options("sidebar.view.workspace"); await wait(() => row(`g:${work}`), "workspace restored");
-      reports.views = true;
-      focus(`custom-menu:${later}`).click(); (await menuItem(t("sidebar.renameGroup"))).click();
-      document.querySelector(".sidebar-organizer-dialog input").value = "Later renamed"; submitDialog();
-      await wait(async () => (await layout()).groups.some(group => group.name === "Later renamed"), "renamed group");
-      await wait(() => !document.querySelector(".sidebar-organizer-dialog"), "rename closed");
-      focus(`custom-menu:${later}`).click(); (await menuItem(t("sidebar.deleteGroup"))).click(); submitDialog();
-      await wait(async () => !(await layout()).groups.some(group => group.id === later), "group removed");
-      check(document.querySelector(`.session-item[data-session-key="default/${free}"]`), "deleting group retains session");
-      reports.renameDelete = true;
-      const retainedCount = document.querySelectorAll(".session-item").length;
+      check(!focus("add-project") && document.querySelector(".sidebar-organize-toolbar").children.length === 2, "no timeline plus");
+      focus("view:workspace").click();
+      await wait(() => idle() && focus("add-project"), "workspace restored");
+      focus("section:projects").click();
+      await wait(() => idle() && focus("section:projects").getAttribute("aria-expanded") === "false", "projects collapsed");
+      focus("add-project").click();
+      await wait(() => document.querySelector("#project-dialog").open, "add project");
+      const workspace = document.querySelector("#project-workspace");
+      workspace.value = query.get("workspace"); workspace.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector("#project-form").requestSubmit();
+      await wait(() => idle() && row("p:gamma") && !document.querySelector("#project-dialog").open, "new project visible in workspace");
+      if (innerWidth < 760) document.querySelector("#open-sidebar").click();
+      check(focus("section:projects").getAttribute("aria-expanded") === "true" &&
+        !(await layout()).collapsed.includes("section:projects"), "creation reveals project");
+      reports.addFromCollapsedProjects = true;
       await options("sidebar.reset"); submitDialog();
-      await wait(async () => !(await layout()).groups.length && !(await layout()).placements.length, "reset organization");
-      check(document.querySelectorAll(".session-item").length === retainedCount, "reset keeps all conversations");
+      await wait(() => idle() && !document.querySelector(".sidebar-organizer-dialog") && projectOrder() === "alpha,beta,gamma", "reset ordering");
+      check(document.querySelectorAll(".session-item").length === 4, "reset keeps all conversations");
       reports.reset = true;
-      await create("Saved after restart");
+      focus("project:beta").click();
+      await wait(async () => idle() && (await layout()).collapsed.includes("project:beta"), "saved for restart");
       check(document.documentElement.scrollWidth <= innerWidth, "no horizontal overflow"); check(!errors.length, JSON.stringify(errors));
       output.textContent = JSON.stringify({ passed: true, reports });
     } catch (error) { output.textContent = JSON.stringify({ passed: false, reports, error: String(error.stack), errors, toasts }); }

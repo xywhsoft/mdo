@@ -67,7 +67,10 @@ try{
     dismiss();
   }
   filter.value='active';filter.dispatchEvent(new Event('change'));await paint();
-  for(const [name,key] of [['customGroup',`custom-menu:${groupId}`],['project','menu:project:alpha'],['listOptions','list-options']]){
+  checks.legacyGroupRemoved=!list.querySelector('[data-sidebar-focus^="custom-menu:"], [data-sidebar-focus="add-group"]');
+  checks.projectAddLocation=list.querySelectorAll('.project-list-heading [data-sidebar-focus="add-project"]').length===1 &&
+    list.querySelectorAll('.sidebar-organize-toolbar button').length===2;
+  for(const [name,key] of [['project','menu:project:alpha'],['listOptions','list-options']]){
     list.scrollTop=0;await paint();
     list.querySelector(`[data-sidebar-focus="${key}"]`).click();await paint();
     verify(name,list.querySelector(`[data-sidebar-focus="${key}"]`),document.querySelector('#sidebar-session-menu'));

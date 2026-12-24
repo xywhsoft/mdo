@@ -353,8 +353,8 @@ export async function boot() {
       empty: $("#project-folder-empty"), name: $("#project-folder-name"), path: $("#project-folder-path"),
       clear: $("#project-folder-clear"), browseLabel: $("#project-browse-label"), options: $("#project-options") },
     onCreated(project) {
-      showActiveSessions();
       navigation.newTask(project.id);
+      sessionList.revealProject(project.id);
       closeDrawers();
       prompt.focus();
     },

@@ -35,7 +35,14 @@ static bool MdoSidebarEqual(xstrview A, xstrview B)
 static bool MdoSidebarText(xstrview A, cstr B)
 { return MdoSidebarEqual(A, xrtStrView(B)); }
 
-static bool MdoSidebarValid(const xvalue* Root)
+static bool MdoSidebarLegacySection(xstrview Key)
+{
+    static const char Prefix[] = "section:custom-";
+    return Key.Size >= sizeof(Prefix)-1u && !memcmp(Key.Data, Prefix, sizeof(Prefix)-1u);
+}
+
+/* Only an existing schema-1 file may contain legacy organization metadata. */
+static bool MdoSidebarValid(const xvalue* Root, bool Stored)
 {
     uint64 Schema, Revision; xstrview View, Sort;
     const xvalue* Groups = xrtValueObjectGet(Root, XRT_STR_LITERAL("groups"));
@@ -48,7 +55,7 @@ static bool MdoSidebarValid(const xvalue* Root)
         !(MdoSidebarText(View, "workspace") || MdoSidebarText(View, "timeline")) ||
         !MdoSidebarString(Root, "project_sort", &Sort) ||
         !(MdoSidebarText(Sort, "name") || MdoSidebarText(Sort, "recent")) ||
-        xrtValueType(Groups) != XVALUE_ARRAY || xrtValueCount(Groups) > 32u ||
+        xrtValueType(Groups) != XVALUE_ARRAY || xrtValueCount(Groups) > (Stored ? 32u : 0u) ||
         xrtValueType(Items) != XVALUE_ARRAY || xrtValueCount(Items) > 2048u ||
         xrtValueType(Collapsed) != XVALUE_ARRAY || xrtValueCount(Collapsed) > 256u ) return false;
     for ( size_t i = 0u; i < xrtValueCount(Groups); ++i ) {
@@ -72,7 +79,7 @@ static bool MdoSidebarValid(const xvalue* Root)
         const xvalue* Item = xrtValueArrayGet(Items, i); xstrview Key, Group;
         if ( xrtValueType(Item) != XVALUE_OBJECT || xrtValueCount(Item) != 2u ||
             !MdoSidebarString(Item, "key", &Key) || !MdoSidebarKey(Key) ||
-            !MdoSidebarString(Item, "group", &Group) ) return false;
+            !MdoSidebarString(Item, "group", &Group) || (!Stored && Key.Data[0] != 'p') ) return false;
         bool Found = Group.Size == 0u;
         for ( size_t j = 0u; j < xrtValueCount(Groups); ++j ) {
             xstrview Id; MdoSidebarString(xrtValueArrayGet(Groups, j), "id", &Id);
@@ -88,12 +95,37 @@ static bool MdoSidebarValid(const xvalue* Root)
         const xvalue* V = xrtValueArrayGet(Collapsed, i);
         if ( xrtValueType(V) != XVALUE_STRING ) return false;
         xstrview S; if ( !xrtValueGetString(V, &S) ) return false;
-        if ( !S.Size || S.Size > 180u || memchr(S.Data, 0, S.Size) ) return false;
+        if ( !S.Size || S.Size > 180u || memchr(S.Data, 0, S.Size) ||
+            (!Stored && MdoSidebarLegacySection(S)) ) return false;
         for ( size_t j = 0u; j < S.Size; ++j ) if ( (unsigned char)S.Data[j] < 32u ) return false;
         for ( size_t j = 0u; j < i; ++j ) {
             xstrview Other; xrtValueGetString(xrtValueArrayGet(Collapsed, j), &Other);
             if ( MdoSidebarEqual(S, Other) ) return false;
         }
+    }
+    return true;
+}
+
+/* Project ownership lives outside the layout. Normalize the validated copy
+ * only. A GET must never rewrite the file or advance the CAS revision. */
+static bool MdoSidebarProjectLayout(xvalue* Root)
+{
+    xvalue* Groups = xrtValueObjectGet(Root, XRT_STR_LITERAL("groups"));
+    xvalue* Items = xrtValueObjectGet(Root, XRT_STR_LITERAL("placements"));
+    xvalue* Collapsed = xrtValueObjectGet(Root, XRT_STR_LITERAL("collapsed"));
+    if ( xrtValueCount(Groups) && !xrtValueArrayRemove(Groups, 0u, xrtValueCount(Groups)) ) return false;
+    for ( size_t i = xrtValueCount(Items); i > 0u; --i ) {
+        xvalue* Item = xrtValueArrayGet(Items, i - 1u);
+        xstrview Key, Group;
+        if ( !MdoSidebarString(Item, "key", &Key) || !MdoSidebarString(Item, "group", &Group) ) return false;
+        if ( Key.Data[0] == 's' ) {
+            if ( !xrtValueArrayRemove(Items, i - 1u, 1u) ) return false;
+        } else if ( Group.Size && !MdoApiValueSetString(Item, "group", "") ) return false;
+    }
+    for ( size_t i = xrtValueCount(Collapsed); i > 0u; --i ) {
+        xstrview Key;
+        if ( !xrtValueGetString(xrtValueArrayGet(Collapsed, i - 1u), &Key) ) return false;
+        if ( MdoSidebarLegacySection(Key) && !xrtValueArrayRemove(Collapsed, i - 1u, 1u) ) return false;
     }
     return true;
 }
@@ -115,7 +147,7 @@ static xvalue* MdoSidebarRead(void)
     Config.MaxValues = 16384u; Config.MaxContainerItems = 2048u;
     xvalue* Root = Ok ? xrtJsonRead(xrtStrViewN(Bytes, (size_t)Info.Size), &Config) : NULL;
     xrtFree(Bytes);
-    if ( !MdoSidebarValid(Root) ) { xrtValueRelease(Root); return NULL; }
+    if ( !MdoSidebarValid(Root, true) || !MdoSidebarProjectLayout(Root) ) { xrtValueRelease(Root); return NULL; }
     return Root;
 }
 
@@ -126,7 +158,7 @@ bool MdoApiSidebarLayoutRoute(MdoApiContext* Context)
     if ( Write ) {
         MdoApiBodyStatus Status = MdoApiJsonBodyRead(Context, &Body);
         if ( Status != MDO_API_BODY_OK ) return MdoApiReplyBodyError(Context, Status);
-        if ( Body.Size > MDO_SIDEBAR_BYTES || !MdoSidebarValid(Body.Value) ) {
+        if ( Body.Size > MDO_SIDEBAR_BYTES || !MdoSidebarValid(Body.Value, false) ) {
             MdoApiJsonBodyUnit(&Body);
             return MdoApiReplyError(Context, 422u, "sidebar_layout_invalid", "Invalid sidebar layout", NULL);
         }

@@ -3,10 +3,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlencode
 import subprocess
 import tempfile
 from test_api_runtime import ROOT, free_port, request, wait_ready, write_site
-from test_packed_home_lease import site as packed_site
+from test_packed_home_lease import configure_offline_model, site as packed_site
 
 
 def check(host, browser, width, packed=None):
@@ -37,31 +38,51 @@ def check(host, browser, width, packed=None):
             initial = call("GET", "/sidebar-layout"); assert initial["groups"] == [] and initial["revision"] == 0
             assert not (home / "data/sidebar-layout.json").exists()
             call("HEAD", "/sidebar-layout")
-            first = {**initial, "groups": [{"id": "a" * 32, "name": "工作 / Work"}]}
+            group = {"id": "a" * 32, "name": "工作 / Work"}
+            first = {**initial, "placements": [{"key": "p:alpha", "group": ""}]}
             saved = call("PUT", "/sidebar-layout", first); assert saved["revision"] == 1
             call("PUT", "/sidebar-layout", first, 409)
             for invalid in ({**saved, "placements": [{"key": "s:../escape", "group": "a" * 32}]},
-                {**saved, "groups": saved["groups"] * 2}, {**saved, "groups": [{"id": "a" * 32, "name": "\n"}]},
+                {**saved, "groups": [group]}, {**saved, "placements": saved["placements"] * 2},
+                {**saved, "collapsed": ["section:custom-" + group["id"]]},
+                {**saved, "placements": [{"key": "s:alpha/task", "group": ""}]}, {**saved, "groups": [{"id": "a" * 32, "name": "\n"}]},
                 {**saved, "placements": [{"key": "p:alpha", "group": "b" * 32}]}):
                 call("PUT", "/sidebar-layout", invalid, 422)
             assert call("GET", "/sidebar-layout") == saved
             saved = call("PUT", "/sidebar-layout", {**saved,
                 "placements": [{"key": "p:row" + str(index), "group": ""} for index in range(2048)]})
             assert call("GET", "/sidebar-layout") == saved
-            too_large = {**saved, "placements": [{"key": "s:" + "p" * 100 + "/" + str(index).zfill(80), "group": "a" * 32} for index in range(900)]}
+            too_large = {**saved, "placements": [{"key": "p:" + "p" * 100 + str(index).zfill(5), "group": ""} for index in range(1700)]}
             call("PUT", "/sidebar-layout", too_large, 422)
             stop(); start(); assert call("GET", "/sidebar-layout") == saved
-            call("PUT", "/sidebar-layout", {**initial, "revision": saved["revision"]})
-            for name in ("alpha", "beta"):
-                call("POST", "/projects", {"id": name, "name": name.title(), "workspace_root": str(workspace)}, 201)
+            saved = call("PUT", "/sidebar-layout", {**initial, "revision": saved["revision"]})
+            configure_offline_model(port)
+            for name in ("alpha", "beta", "gamma"):
+                (workspace / name).mkdir()
+                if name != "gamma":
+                    call("POST", "/projects", {"id": name, "name": name.title(), "workspace_root": str(workspace / name)}, 201)
             ids = []
             for project, title in (("alpha", "First alpha"), ("alpha", "Second alpha"), ("beta", "Beta task"), ("default", "Free task")):
                 session = call("POST", "/sessions", {"project_id": project, "title": title, "agent_id": "mdo.default",
-                    "model_id": "ornith-1.5-35b", "protocol": "openai-responses", "reasoning_effort": "none"}, 201)
+                    "model_id": "queue-fixture", "protocol": "openai-responses", "reasoning_effort": "none"}, 201)
                 ids.append(session["id"])
+            stop()
+            layout = home / "data/sidebar-layout.json"
+            legacy = {**saved, "groups": [group],
+                "placements": [{"key": key, "group": group["id"]} for key in
+                    ("p:beta", "s:alpha/" + ids[1], "s:default/" + ids[3])],
+                "collapsed": ["section:custom-" + group["id"], "section:pinned"]}
+            layout.write_text(json.dumps(legacy), encoding="utf-8")
+            start()
+            assert call("GET", "/sidebar-layout") == {**saved, "placements": [{"key": "p:beta", "group": ""}],
+                "collapsed": ["section:pinned"]}
+            assert json.loads(layout.read_text(encoding="utf-8")) == legacy
+            call("PUT", "/sidebar-layout", first, 409)
+            assert json.loads(layout.read_text(encoding="utf-8")) == legacy
             shot = ROOT / f".build/sidebar-ui/{'packed-' if packed else ''}{width}.png"; shot.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="sidebar-browser-") as profile:
-                url = f"http://127.0.0.1:{port}/?one={ids[0]}&two={ids[1]}&free={ids[3]}#/projects/alpha/new"
+                query = urlencode(dict(one=ids[0], two=ids[1], free=ids[3], workspace=str(workspace / "gamma")))
+                url = f"http://127.0.0.1:{port}/?{query}#/projects/alpha/new"
                 result = subprocess.run(["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser), profile, url,
                     str(width), str(shot), str(ROOT / "tests/fixtures/sidebar-layout-runtime.js")],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=55,
@@ -71,8 +92,11 @@ def check(host, browser, width, packed=None):
                 assert report["passed"], report
             assert call("GET", f"/projects/alpha/sessions/{ids[0]}")["project_id"] == "alpha"
             assert call("GET", f"/projects/default/sessions/{ids[3]}")["project_id"] == "default"
-            before = call("GET", "/sidebar-layout"); stop(); start(); assert call("GET", "/sidebar-layout") == before
-            stop(); layout = home / "data/sidebar-layout.json"; layout.write_text("{broken", encoding="utf-8"); start()
+            before = call("GET", "/sidebar-layout")
+            assert before["groups"] == [] and before["placements"] == [] and before["collapsed"] == ["project:beta"]
+            assert json.loads(layout.read_text(encoding="utf-8")) == before
+            stop(); start(); assert call("GET", "/sidebar-layout") == before
+            stop(); layout.write_text("{broken", encoding="utf-8"); start()
             call("GET", "/sidebar-layout", expected=503); call("PUT", "/sidebar-layout", before, 503)
             assert layout.read_text(encoding="utf-8") == "{broken"
         except BaseException:

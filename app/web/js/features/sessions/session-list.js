@@ -149,16 +149,10 @@ export function createSessionList({ container, count, filter, searchButton, stor
       render();
       const current = currentSession(sessionKey(session));
       if (!current) return;
-      try { if (action.name === "organize") organizer.move(`s:${sessionKey(current)}`); else await onAction(action.name, current); }
+      try { await onAction(action.name, current); }
       catch (error) { if (error?.name !== "AbortError") toast(errorMessage(error), "error"); }
     });
     return button;
-  }
-
-  function menuFor(session) {
-    const actions = sessionActionItems(session);
-    if (session.status !== "trash" && layoutStore.writable()) actions.push({ name: "organize", label: t("sidebar.moveToGroup") });
-    return actions.map((action) => menuAction(action, session));
   }
 
   function sidebarFocus(key) {
@@ -220,7 +214,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       return;
     }
 
-    const toolbar = element("div", { className: "sidebar-organize-toolbar", attrs: { role: "group", "aria-label": uiMessage("sidebar.groupHint") } });
+    const toolbar = element("div", { className: "sidebar-organize-toolbar", attrs: { role: "group", "aria-label": uiMessage("sidebar.views") } });
     for (const view of ["workspace", "timeline"]) {
       const button = element("button", { text: uiMessage(`sidebar.view.${view}`), attrs: { type: "button", title: uiMessage(`sidebar.view.${view}`),
         "data-sidebar-focus": `view:${view}`, "aria-pressed": String(layoutStore.get().view === view) } });
@@ -228,10 +222,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       button.addEventListener("click", () => { focusRequest = { sidebar: `view:${view}` }; void organizer.save(value => ({ ...value, view })); });
       toolbar.append(button);
     }
-    const addGroup = element("button", { text: "+", attrs: { type: "button", title: uiMessage("sidebar.newGroup"),
-      "aria-label": uiMessage("sidebar.newGroup"), "data-sidebar-focus": "add-group" } });
-    addGroup.disabled = !layoutStore.writable() || layoutStore.get().groups.length >= 32;
-    addGroup.addEventListener("click", () => organizer.groupForm()); toolbar.append(addGroup); container.append(toolbar);
+    container.append(toolbar);
 
     const icon = (name, className = "") => element("span", {
       className: `icon ${className}`, attrs: { "data-icon": name, "aria-hidden": "true" },
@@ -328,24 +319,14 @@ export function createSessionList({ container, count, filter, searchButton, stor
       return button;
     }
 
-    function section(key, label, controls = [], group = "") {
+    function section(key, label, controls = []) {
       const body = element("div", { className: "sidebar-section-body", attrs: { id: `sidebar-${key}` } });
-      body.dataset.sidebarDropZone = ""; body.dataset.sidebarKey = group ? `g:${group}` : `zone:${key}`;
-      body.dataset.sidebarGroup = group; body.dataset.sidebarParent = group ? `custom:${group}` : key;
       const toggle = toggleButton(`section:${key}`, label, body, "sidebar-section-toggle");
       const heading = element("div", { className: "session-group-heading sidebar-section-heading" +
         (key === "projects" ? " project-list-heading" : "") },
         [toggle, ...controls.map((control) => control.button ?? control)]);
       const wrapper = element("section", { className: `sidebar-section sidebar-${key}`,
         attrs: { "aria-label": label } }, [heading, body]);
-      if (group) {
-        wrapper.dataset.sidebarKey = `g:${group}`; wrapper.dataset.sidebarParent = "groups";
-        wrapper.dataset.sidebarGroup = group; wrapper.dataset.sidebarDropZone = "";
-        wrapper.dataset.sidebarSectionId = group;
-        heading.prepend(dragHandle(`g:${group}`, label));
-        // The body is a drop zone, but only the section header owns its ID.
-        delete body.dataset.sidebarKey;
-      }
       container.append(wrapper);
       for (const control of controls) control.mount?.();
       return body;
@@ -358,7 +339,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       button.disabled = !layoutStore.writable() || searching || !workspaceView;
       return button;
     }
-    function appendSession(target, session, pinned = false, parent = "") {
+    function appendSession(target, session, pinned = false) {
       const key = sessionKey(session);
       const project = projectsStore.get().data?.items?.find((item) => item.id === session.project_id);
       const label = session.title || t("nav.untitled", {}, "未命名任务");
@@ -382,13 +363,11 @@ export function createSessionList({ container, count, filter, searchButton, stor
         if (current) onSelect(current, event);
       });
       const menu = menuButton(key, t("nav.actionsFor", { title: label }, `${label} 的操作`),
-        `session-menu:${key}`, () => menuFor(session), "session-more");
-      const assignment = layoutStore.get().placements.find(item => item.key === `s:${key}`)?.group || "";
+        `session-menu:${key}`, () => sessionActionItems(session).map(action => menuAction(action, session)), "session-more");
       const row = element("li", { className: "session-item-row", attrs: {
         "data-status": session.status,
-        "data-sidebar-key": `s:${key}`, "data-sidebar-parent": pinned ? "pinned" : parent,
-        "data-sidebar-group": pinned ? assignment : parent.startsWith("custom:") ? parent.slice(7) : "",
-      } }, [dragHandle(`s:${key}`, label), button, menu.button]);
+        "data-sidebar-key": `s:${key}`,
+      } }, [button, menu.button]);
       target.append(row);
       menu.mount();
       const targetFocus = requestedFocus?.key === key ? requestedFocus : retainedFocus?.key === key ? retainedFocus : null;
@@ -401,7 +380,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       body.append(list);
       if (!sessions.length) list.append(element("li", { className: "session-group-empty",
         text: uiMessage("nav.emptyGroup", {}, "暂无任务") }));
-      for (const session of windowed.items) appendSession(list, session, pinned, key);
+      for (const session of windowed.items) appendSession(list, session, pinned);
       if (windowed.remaining > 0) {
         const more = element("button", { className: "session-show-more", text: uiMessage("nav.showMore", {}, "显示更多"), attrs: {
           type: "button", "data-sidebar-focus": `more:${key}`,
@@ -417,7 +396,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
     if (groups.pinned.length) appendSessions(section("pinned", t("nav.pinned", {}, "已置顶")),
       groups.pinned, "pinned", groups.pinned.length, true);
 
-    const manualProjects = layoutStore.get().placements.some(item => item.key.startsWith("p:") && !item.group);
+    const manualProjects = layoutStore.get().placements.length > 0;
     const listOptions = () => [
       ...["active", "archived", "trash", "all"].map((value) => option(
         t(`shell.status.${value}`), "list-options", () => {
@@ -426,11 +405,11 @@ export function createSessionList({ container, count, filter, searchButton, stor
         }, { checked: status === value })),
       option(t("nav.sortProjectsName", {}, "项目按名称排序"), "list-options", () => {
         if (!layoutStore.writable()) { projectSort = "name"; render(); return; }
-        return organizer.save(value => ({ ...value, project_sort: "name", placements: value.placements.filter(item => !item.key.startsWith("p:") || item.group) }));
+        return organizer.save(value => ({ ...value, project_sort: "name", placements: [] }));
       }, { checked: !manualProjects && projectSort === "name" }),
       option(t("nav.sortProjectsRecent", {}, "项目按最近活动排序"), "list-options", () => {
         if (!layoutStore.writable()) { projectSort = "recent"; render(); return; }
-        return organizer.save(value => ({ ...value, project_sort: "recent", placements: value.placements.filter(item => !item.key.startsWith("p:") || item.group) }));
+        return organizer.save(value => ({ ...value, project_sort: "recent", placements: [] }));
       }, { checked: !manualProjects && projectSort === "recent" }),
       option(t("nav.expandAll", {}, "展开所有项目"), "list-options", () => {
         collapsed.delete("section:projects");
@@ -448,28 +427,22 @@ export function createSessionList({ container, count, filter, searchButton, stor
       option(t("project.refresh", {}, "刷新"), "list-options", () => onRefreshProjects?.()),
       ...["workspace", "timeline"].map(view => option(t(`sidebar.view.${view}`), "list-options", () =>
         organizer.save(value => ({ ...value, view })), { checked: layoutStore.get().view === view, disabled: !layoutStore.writable() })),
-      option(t("sidebar.newGroup"), "list-options", () => organizer.groupForm(), { disabled: !layoutStore.writable() || layoutStore.get().groups.length >= 32 }),
       option(t("sidebar.reload"), "list-options", () => layoutStore.load()),
       option(t("sidebar.reset"), "list-options", () => organizer.reset(), { disabled: !layoutStore.writable() }),
     ];
     const options = menuButton("list:options", t("nav.listOptions", {}, "列表选项"), "list-options", listOptions);
-    const add = actionButton(t("nav.addProject", {}, "添加项目"), "plus", "add-project", (event) => {
-      collapsed.delete("section:projects");
-      void onAddProject?.(event.currentTarget);
-    }, "session-group-new");
     const projectLabel = status === "active" ? t("nav.projects", {}, "项目") :
       `${t("nav.projects", {}, "项目")} · ${t(`shell.status.${status}`)}`;
-    function appendProject(target, group, parent = "projects", assignment = "") {
+    function appendProject(target, group) {
       const key = `project:${group.id}`;
       const body = element("div", { className: "session-project-body", attrs: { id: `sidebar-project-${group.id}` } });
       const toggle = toggleButton(key, group.name, body, "session-group-main",
         searching || !collapsed.has(key) ? "folder-open" : "folder");
       const newLabel = t("nav.newInProject", { name: group.name }, `在 ${group.name} 项目新建任务`);
-      const create = actionButton(newLabel, "plus", `new:${key}`, () => onNewInProject(group.id), "session-group-new");
+      const create = actionButton(newLabel, "compose", `new:${key}`, () => onNewInProject(group.id), "session-group-new");
       const projectOptions = menuButton(`menu:${key}`, t("nav.manageProject", { name: group.name }, `管理 ${group.name} 项目`),
         `menu:${key}`, () => [
           option(t("project.newTask", {}, "新任务"), `menu:${key}`, () => onNewInProject(group.id)),
-          option(t("sidebar.moveToGroup"), `menu:${key}`, () => organizer.move(`p:${group.id}`), { disabled: !layoutStore.writable() }),
           ...(onProjectAction ? [option(t("project.openDirectory", {}, "在资源管理器中打开"), `menu:${key}`,
             () => onProjectAction("open_directory", group.id))] : []),
           ...(onProjectAction ? [option(t("transfer.sendProject", {}, "发送完整项目到设备"), `menu:${key}`,
@@ -488,34 +461,16 @@ export function createSessionList({ container, count, filter, searchButton, stor
       const heading = element("div", { className: "session-group-heading session-project-heading" },
         [dragHandle(`p:${group.id}`, group.name), toggle, create, projectOptions.button]);
       target.append(element("div", { className: "session-project", attrs: { "data-project-id": group.id,
-        "data-sidebar-key": `p:${group.id}`, "data-sidebar-parent": parent, "data-sidebar-group": assignment } }, [heading, body]));
+        "data-sidebar-key": `p:${group.id}` } }, [heading, body]));
       projectOptions.mount();
       appendSessions(body, group.sessions, key);
     }
-    if (workspaceView) for (const group of groups.custom) {
-      if (searching && !group.entries.length && !group.name.toLocaleLowerCase(currentLocale()).includes(query.trim().toLocaleLowerCase(currentLocale()))) continue;
-      const menu = menuButton(`custom:${group.id}`, t("sidebar.manageGroup"), `custom-menu:${group.id}`, () => [
-        option(t("sidebar.renameGroup"), `custom-menu:${group.id}`, () => organizer.groupForm(group), { disabled: !layoutStore.writable() }),
-        option(t("sidebar.deleteGroup"), `custom-menu:${group.id}`, () => organizer.remove(group), { disabled: !layoutStore.writable() }),
-      ]);
-      const body = section(`custom-${group.id}`, group.name, [menu], group.id);
-      if (!group.entries.length) body.append(element("p", { className: "session-group-empty", text: uiMessage("sidebar.dropHint") }));
-      const key = `custom:${group.id}`, limit = limits.get(key) ?? 20;
-      const entries = searching ? [...group.entries] : group.entries.slice(0, limit);
-      const current = group.entries.find(entry => entry.kind === "project" ? entry.item.id === selected.projectId :
-        sessionKey(entry.item) === selectedKey);
-      if (current && !entries.includes(current)) entries.push(current);
-      for (const entry of entries) {
-        if (entry.kind === "project") appendProject(body, entry.item, `custom:${group.id}`, group.id);
-        else { const list = element("ul", { className: "session-group-children" }); body.append(list); appendSession(list, entry.item, false, `custom:${group.id}`); }
-      }
-      if (entries.length < group.entries.length) {
-        const more = element("button", { className: "session-show-more", text: uiMessage("nav.showMore"), attrs: {
-          type: "button", "data-sidebar-focus": `more:${key}` } });
-        more.addEventListener("click", () => updateTree(`more:${key}`, () => limits.set(key, limit + 20))); body.append(more);
-      }
+    const controls = [options];
+    if (workspaceView && status === "active") {
+      controls.push(actionButton(t("nav.addProject", {}, "添加项目"), "plus", "add-project",
+        event => onAddProject?.(event.currentTarget), "session-group-new"));
     }
-    const projectBody = section("projects", workspaceView ? projectLabel : t("sidebar.view.timeline"), status === "active" ? [options, add] : [options]);
+    const projectBody = section("projects", workspaceView ? projectLabel : t("sidebar.view.timeline"), controls);
     if (workspaceView) for (const group of groups.projects) appendProject(projectBody, group);
     else {
       const sessions = matchingSessions({ sessions: state.data?.items, projects: projectsStore.get().data?.items,
@@ -533,14 +488,14 @@ export function createSessionList({ container, count, filter, searchButton, stor
     }
 
     if (workspaceView) {
-    const createDefault = actionButton(t("nav.newInDefaultProject", {}, "在默认项目新建任务"), "plus", "new:tasks",
-      () => onNewInProject("default"), "session-group-new");
-    const tasksBody = section("tasks", t("nav.tasks", {}, "任务"), status === "active" ? [createDefault] : []);
-    if (!groups.tasks.length) {
-      const key = searching ? "nav.noMatch" : status === "trash" ? "nav.trashEmpty" :
-        status === "archived" ? "nav.noArchivedSessions" : "nav.emptyGroup";
-      tasksBody.append(element("p", { className: "session-group-empty", text: uiMessage(key) }));
-    } else appendSessions(tasksBody, groups.tasks, "tasks", 20);
+      const createDefault = actionButton(t("nav.newInDefaultProject", {}, "在默认项目新建任务"), "compose", "new:tasks",
+        () => onNewInProject("default"), "session-group-new");
+      const tasksBody = section("tasks", t("nav.tasks", {}, "任务"), status === "active" ? [createDefault] : []);
+      if (!groups.tasks.length) {
+        const key = searching ? "nav.noMatch" : status === "trash" ? "nav.trashEmpty" :
+          status === "archived" ? "nav.noArchivedSessions" : "nav.emptyGroup";
+        tasksBody.append(element("p", { className: "session-group-empty", text: uiMessage(key) }));
+      } else appendSessions(tasksBody, groups.tasks, "tasks", 20);
     }
 
     if (openMenu && !openMenuNode) openMenu = "";
@@ -553,8 +508,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       // Once the final page is expanded, its More button disappears. Keep
       // keyboard focus at the newly revealed end of that group.
       const expandedKey = controlKey?.startsWith("more:") ? controlKey.slice(5) : "";
-      const expandedGroup = expandedKey ? (sidebarFocus(expandedKey) ?? sidebarFocus(`section:${expandedKey}`) ??
-        (expandedKey.startsWith("custom:") ? sidebarFocus(`section:custom-${expandedKey.slice(7)}`) : null)) : null;
+      const expandedGroup = expandedKey ? (sidebarFocus(expandedKey) ?? sidebarFocus(`section:${expandedKey}`)) : null;
       const expandedBody = expandedGroup ? document.getElementById(expandedGroup.getAttribute("aria-controls")) : null;
       const expandedTasks = [...(expandedBody?.querySelectorAll(".session-item") ?? [])];
       (expandedTasks.at(-1) ?? container.querySelector('.session-item[aria-current="page"]') ??
@@ -565,7 +519,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       (readNotice.isConnected ? readRetry :
         container.querySelector('.session-item[aria-current="page"]') ?? searchButton ?? filter)
         .focus({ preventScroll: true });
-    // Menus can be created while their project/group is still detached. Measure
+    // Menus can be created while their project is still detached. Measure
     // only after the complete tree, saved scroll and requested focus are settled.
     positionMenu();
     if (openMenuNode) openMenuNode.scrollTop = menuScroll;
@@ -595,9 +549,6 @@ export function createSessionList({ container, count, filter, searchButton, stor
       collapsed.delete(`section:${section}`);
       collapsed.delete(`project:${selected.projectId}`);
       if (selected.sessionId) collapsed.delete("section:pinned");
-      const placement = layoutStore.get().placements.find(item => item.key === `s:${key}`)?.group ||
-        layoutStore.get().placements.find(item => item.key === `p:${selected.projectId}`)?.group;
-      if (placement) collapsed.delete(`section:custom-${placement}`);
       previousSelection = key;
     }
     openMenu = "";
@@ -725,19 +676,29 @@ export function createSessionList({ container, count, filter, searchButton, stor
     items[next]?.focus();
   }
 
+  function showProject(projectId, focus) {
+    status = "active"; filter.value = status; query = ""; openMenu = "";
+    const isParent = key => key === "section:projects" || (projectId && key === `project:${projectId}`);
+    collapsed.delete("section:projects");
+    if (projectId) collapsed.delete(`project:${projectId}`);
+    render();
+    function scrollToProject() {
+      const control = sidebarFocus(projectId ? `menu:project:${projectId}` : "section:projects") ?? sidebarFocus("section:projects");
+      if (focus) control?.focus();
+      control?.scrollIntoView({ block: "nearest" });
+    }
+    const layout = layoutStore.get();
+    if (layoutStore.writable() && (layout.view !== "workspace" || layout.collapsed.some(isParent))) {
+      void organizer.save(value => ({ ...value, view: "workspace", collapsed: value.collapsed.filter(key => !isParent(key)) }))
+        .then(saved => { if (saved && !openMenu && status === "active" && !query) scrollToProject(); });
+    } else scrollToProject();
+  }
+
   return Object.freeze({
     setQuery(value) { query = value; container.scrollTop = 0; render(); },
     setUnread(keys) { unread = new Set(keys); syncIndicators(); },
-    focusProjects(projectId) {
-      status = "active"; filter.value = status; query = "";
-      openMenu = "";
-      collapsed.delete("section:projects");
-      if (projectId) collapsed.delete(`project:${projectId}`);
-      render();
-      const control = sidebarFocus(projectId ? `menu:project:${projectId}` : "section:projects") ?? sidebarFocus("section:projects");
-      control?.focus();
-      control?.scrollIntoView({ block: "nearest" });
-    },
+    focusProjects(projectId) { showProject(projectId, true); },
+    revealProject(projectId) { showProject(projectId, false); },
     showActive() { status = "active"; query = ""; filter.value = status; openMenu = ""; render(); },
     destroy() {
       layoutStore.destroy(); organizer.destroy();
