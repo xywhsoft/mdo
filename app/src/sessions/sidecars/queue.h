@@ -89,6 +89,7 @@ bool MdoQueueInsert(MdoQueue* Queue, const char* Id,
     size_t AttachmentCount, bool First, bool Priority,
     MdoQueueState State, const MdoComposerProfile* Profile);
 bool MdoQueueParse(xstrview Json, MdoQueue* Queue);
+bool MdoQueueCancellationParse(xstrview Json, xstrview ExpectedId, uint64* Anchor);
 bool MdoQueueReceiptParse(xstrview Json, const char* ExpectedId, MdoQueueReceipt* Receipt);
 bool MdoQueueReceiptApply(MdoQueueItem* Item, bool Exists, const char* RunId);
 

@@ -150,15 +150,13 @@ static bool MdoQueueCancellationAnchor(const char* Project, const char* Session,
     *Anchor = 0u;
     int n = snprintf(Path, sizeof(Path), "sessions/%s/%s/queue-cancellations/%s.json", Project, Session, Id);
     if (n <= 0 || (size_t)n >= sizeof(Path) || !MdoHomeExternalStat(Path, &Exists, &Info)) return false;
-    if (!Exists) return true;
-    if (Info.Type != XFILE_TYPE_FILE || !Info.Size || Info.Size > sizeof(Bytes)) return false;
+    if (!Exists || Info.Type != XFILE_TYPE_FILE) return false;
     xfile File = MdoHomeOpenRead(Path);
-    bool Ok = File && xrtReadFull(File, Bytes, (size_t)Info.Size, NULL);
+    bool Ok = File && xrtFileStat(File,&Info) && Info.Type == XFILE_TYPE_FILE &&
+        (Info.Available & XFILE_INFO_SIZE) && Info.Size && Info.Size <= sizeof(Bytes) &&
+        xrtReadFull(File, Bytes, (size_t)Info.Size, NULL);
     if (File && !xrtClose(File)) Ok = false;
-    xvalue* Root = Ok ? xrtJsonParse(xrtStrViewN(Bytes, (size_t)Info.Size)) : NULL;
-    const xvalue* Value = xrtValueObjectGet(Root, XRT_STR_LITERAL("after_event_id"));
-    if (Ok && Value) Ok = MdoQueueUInt(Root, "after_event_id", Anchor) && *Anchor <= UINT64_C(9007199254740991);
-    xrtValueRelease(Root); return Ok;
+    return Ok && MdoQueueCancellationParse(xrtStrViewN(Bytes, (size_t)Info.Size), xrtStrView(Id), Anchor);
 }
 
 bool MdoApiQueueInit(void)

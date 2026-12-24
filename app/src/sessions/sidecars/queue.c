@@ -171,6 +171,21 @@ bool MdoQueueUInt(const xvalue* Object, const char* Key, uint64* Number)
     return true;
 }
 
+bool MdoQueueCancellationParse(xstrview Json, xstrview ExpectedId, uint64* Anchor)
+{
+    xvalue* Value = xrtJsonParse(Json);
+    xstrview Id;
+    uint64 Schema = 0u;
+    *Anchor = 0u;
+    const xvalue* After = xrtValueObjectGet(Value, XRT_STR_LITERAL("after_event_id"));
+    bool Ok = xrtValueType(Value) == XVALUE_OBJECT && xrtValueCount(Value) == (After ? 3u : 2u) &&
+        (!After || (MdoQueueUInt(Value, "after_event_id", Anchor) && *Anchor <= UINT64_C(9007199254740991))) &&
+        MdoQueueUInt(Value, "schema_version", &Schema) && Schema == 1u &&
+        MdoQueueString(Value, "id", &Id) && Id.Size == 32u && xrtStrEqual(Id, ExpectedId);
+    xrtValueRelease(Value);
+    return Ok;
+}
+
 bool MdoQueueActionParse(const xvalue* Value, MdoQueueAction* Action)
 {
     xstrview Id, Kind, Item, Before;
