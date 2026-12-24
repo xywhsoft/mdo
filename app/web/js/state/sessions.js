@@ -64,15 +64,15 @@ function etag(session) {
   return `"mdo-session-${id}-${revision}"`;
 }
 
-function refreshAfter(response) {
+function refreshAfter(response, refresh = true) {
   // The write is already acknowledged. Sidebar recovery must not delay it,
   // and this fresh read supersedes any snapshot started before the write.
-  void loadSessions({ retry: true });
+  if (refresh) void loadSessions({ retry: true });
   return { ...response.data, etag: response.etag };
 }
 
-export async function patchSession(session, patch) {
-  return refreshAfter(await api.patch(endpoint(session), patch, { ifMatch: etag(session) }));
+export async function patchSession(session, patch, { refresh = true } = {}) {
+  return refreshAfter(await api.patch(endpoint(session), patch, { ifMatch: etag(session) }), refresh);
 }
 
 export async function updateSessionPermission(session, profile, options) {
@@ -84,8 +84,8 @@ export async function updateSessionProfile(session, profile, options) {
   finally { void loadSessions({ retry: true }); }
 }
 
-export async function trashSession(session) {
-  const updated = refreshAfter(await api.delete(endpoint(session), { ifMatch: etag(session) }));
+export async function trashSession(session, { refresh = true } = {}) {
+  const updated = refreshAfter(await api.delete(endpoint(session), { ifMatch: etag(session) }), refresh);
   const selected = sessionDetailStore.get().data;
   // The acknowledgement closes this session for sending immediately, even
   // if an older detail read is still in flight. Leave other selections alone.
@@ -94,7 +94,7 @@ export async function trashSession(session) {
   return updated;
 }
 
-export async function purgeSession(session) {
+export async function purgeSession(session, { refresh = true } = {}) {
   if (session.status !== "trash") throw new TypeError(uiErrorText("error.detail.onlyTrashedSessionsCanBePermanentlyDeleted", {}, "only trashed sessions can be permanently deleted"));
   let data;
   try {
@@ -113,14 +113,14 @@ export async function purgeSession(session) {
     if (!data) throw error;
   }
   const catalog = sessionsStore.get().data;
-  if (Array.isArray(catalog?.items)) sessionsStore.setData({ ...catalog,
+  if (refresh && Array.isArray(catalog?.items)) sessionsStore.setData({ ...catalog,
     items: catalog.items.filter(item => item.project_id !== session.project_id || item.id !== session.id) });
-  void loadSessions({ retry: true });
+  if (refresh) void loadSessions({ retry: true });
   return data;
 }
 
-export async function restoreSession(session) {
-  return refreshAfter(await api.post(`${endpoint(session)}/restore`, undefined, { ifMatch: etag(session) }));
+export async function restoreSession(session, { refresh = true } = {}) {
+  return refreshAfter(await api.post(`${endpoint(session)}/restore`, undefined, { ifMatch: etag(session) }), refresh);
 }
 
 export async function loadSessionHistory(session, { signal, fork = false,

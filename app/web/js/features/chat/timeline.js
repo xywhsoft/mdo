@@ -883,6 +883,9 @@ function timelineActionsNode(item, handlers, projectId, sessionId, writable) {
       actions.append(commandButton(t("timeline.fork", {}, "分叉"),
         t("timeline.forkTurn", {}, "从本轮对话结束处分叉会话"), "branch", `${item.key}/fork`,
         handlers, sessionKey, () => handlers.onFork(item.forkThroughSequence, owner)));
+    if (wholeTurn && handlers.onTruncate && Number.isSafeInteger(item.forkThroughSequence) && item.forkThroughSequence > 0)
+      actions.append(commandButton(t("action.truncate"), t("side.truncate"), "trash", `${item.key}/truncate`,
+        handlers, sessionKey, () => handlers.onTruncate(item.forkThroughSequence, owner)));
     const retryPrompt = item.retryPrompt;
     if (wholeTurn && Number.isSafeInteger(retryPrompt?.sequence) && retryPrompt.sequence > 0 &&
         (retryPrompt.text || retryPrompt.attachments?.length)) {
@@ -1126,7 +1129,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
 }
 
 export function createTimelineView({ container, welcome, toBottom, store, sessionStore = null,
-  onFork, onEdit, onRetry, onUseDraft, onSearchCount, onLoadOlder, onLoadIndex, onRevealTurn, onReload, onOpenChanges,
+  onFork, onTruncate, onEdit, onRetry, onUseDraft, onSearchCount, onLoadOlder, onLoadIndex, onRevealTurn, onReload, onOpenChanges,
   showReadError = true, getSubmissions = () => [], canEditMessages = () => true }) {
   const busySessions = new Set();
   const renderedRows = new Map();
@@ -1142,7 +1145,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
     } else if (retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
   }
   const handlers = {
-    onFork, onEdit, onRetry, onUseDraft, changes,
+    onFork, onTruncate, onEdit, onRetry, onUseDraft, changes,
     isBusy: (key) => busySessions.has(key),
     async runAction(key, action) {
       if (busySessions.has(key)) return;

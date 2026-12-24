@@ -10,13 +10,17 @@ import { createSidebarOrganizer } from "./sidebar-organizer.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 import { positionAnchoredMenu } from "../../utils/anchored-menu.js";
 
-import { activityText, activityKind, sessionRunActivities, sessionRunOutcomes } from "./run-activity.js";
+import { divider, menuIcon, menuPage, installSidebarGestures } from "./sidebar-menu.js";
+import { sessionTitleUtf8Bytes, SESSION_TITLE_UTF8_LIMIT } from "./session-title.js";
+import { activityFilters, activityText, activityKind, sessionRunActivities, sessionRunOutcomes } from "./run-activity.js";
 export { sessionRunActivities, sessionRunOutcomes };
 
 export function createSessionList({ container, count, filter, searchButton, store, projectsStore, runsStore,
   navigation, onSelect, onAction, onNewInProject, onAddProject,
-  onRefreshProjects, onProjectAction, onRetrySessions }) {
+  onRefreshProjects, onProjectAction, onRetrySessions, onBatch, writable = () => true }) {
   let query = "";
+  let quick = "", checkpoint = null, menuPoint = null, multi = false, anchor = "", rename = null, lastClick;
+  const picked = new Set();
   let status = filter.value;
   let openMenu = "";
   let focusRequest = null;
@@ -40,6 +44,72 @@ export function createSessionList({ container, count, filter, searchButton, stor
   const sessionKey = (session) => `${session.project_id}/${session.id}`;
   const currentSession = (key) => (state.data?.items ?? [])
     .find((session) => sessionKey(session) === key);
+  const buckets = () => activityFilters(state.data?.items ?? [], activities, unread);
+  const scopeItems = () => matchingSessions({ sessions: quick ? buckets()[quick] : state.data?.items,
+    projects: projectsStore.get().data?.items, status, query, locale: currentLocale(), defaultProjectName: t("nav.defaultProject") });
+  const liveRun = key => latestRuns.find(run => !run.terminal && `${run.project_id}/${run.session_id}` === key);
+  function leaveSelection() { picked.clear(); multi = false; anchor = ""; }
+  function changeScope(next, kind = "") {
+    leaveSelection(); rename = null; openMenu = "";
+    if (!checkpoint && (kind || next !== "active"))
+      checkpoint = { top: container.scrollTop, collapsed: new Set(collapsed), query };
+    const restore = next === "active" && !kind && checkpoint;
+    status = next; filter.value = next; quick = kind; query = restore?.query || "";
+    if (restore) {
+      collapsed.clear(); for (const key of restore.collapsed) collapsed.add(key);
+      checkpoint = null;
+    }
+    render();
+    container.scrollTop = restore?.top || 0;
+  }
+  function togglePick(key, range) {
+    const keys = sessionButtons().map(button => button.dataset.sessionKey);
+    const from = keys.indexOf(anchor), to = keys.indexOf(key);
+    if (range && from >= 0 && to >= 0) {
+      for (const id of keys.slice(Math.min(from, to), Math.max(from, to) + 1)) picked.add(id);
+    } else {
+      if (picked.has(key)) picked.delete(key); else picked.add(key);
+      anchor = key;
+    }
+    multi = true; focusRequest = { key, index: -2 }; render();
+  }
+  function startRename(key) {
+    const session = currentSession(key);
+    if (!writable() || multi || session?.status !== "active") return;
+    rename = { key, session, title: session.title || "", saving: false };
+    openMenu = ""; render();
+  }
+  function renameInput(owner) {
+    const input = element("input", { className: "sidebar-rename", attrs: {
+      type: "text", maxlength: "256", "aria-label": t("action.rename"), autocomplete: "off" } });
+    input.value = owner.title; input.disabled = owner.saving;
+    input.oninput = () => { owner.title = input.value; };
+    async function finish() {
+      if (owner !== rename || owner.saving || !input.isConnected) return;
+      const title = owner.title.trim(), bytes = sessionTitleUtf8Bytes(title);
+      if (!title || bytes > SESSION_TITLE_UTF8_LIMIT) {
+        if (bytes) toast(t("sessionAction.titleTooLong", { bytes, max: SESSION_TITLE_UTF8_LIMIT }), "error");
+        if (document.activeElement === input) return;
+      } else if (title !== owner.session.title) {
+        owner.saving = true; input.disabled = true;
+        try { await onAction("renameInline", owner.session, title); }
+        catch (error) {
+          if (owner !== rename) return;
+          toast(errorMessage(error), "error"); owner.saving = false; render(); return;
+        }
+      }
+      if (owner === rename) { rename = null; render(); }
+    }
+    input.onblur = () => queueMicrotask(finish);
+    input.onkeydown = event => {
+      event.stopPropagation();
+      if (isImeKey(event)) return;
+      if (event.key === "Escape") { event.preventDefault(); rename = null; focusRequest = { key: owner.key, index: -2 }; render(); }
+      if (event.key === "Enter") { event.preventDefault(); void finish(); }
+    };
+    queueMicrotask(() => { if (owner === rename && input.isConnected && !owner.saving) { input.focus(); input.select(); } });
+    return input;
+  }
   let readError = null;
   const readMessage = element("p");
   const readRetry = element("button", { className: "text-button session-read-retry",
@@ -107,6 +177,13 @@ export function createSessionList({ container, count, filter, searchButton, stor
   function syncIndicators() {
     // Polling changes only the status spans. Keep row/menu nodes, selection,
     // and scroll intact while another task finishes.
+    const counter = container.querySelector(".sidebar-live-count");
+    if (counter) {
+      const total = activities.size;
+      counter.hidden = !total; counter.textContent = String(total);
+      counter.title = `${t("side.running")} · ${total}`;
+      counter.setAttribute("aria-label", counter.title);
+    }
     const outcomes = sessionRunOutcomes(latestRuns, state.data?.items ?? []);
     const selected = navigation.get();
     const selectedKey = selected.view === "workspace" && selected.sessionId
@@ -124,6 +201,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       else row.removeAttribute("data-unread");
       const indicator = button.querySelector(".session-item-activity");
       const activityLabel = activityText(activity);
+      button.title = [button.dataset.summary, activityLabel].filter(Boolean).join("\n");
       const dot = button.querySelector(".session-run-indicator");
       dot.className = `session-run-indicator${activity ? ` is-${activityKind(activity)}` : ""}`;
       if (activityLabel) dot.setAttribute("title", activityLabel);
@@ -137,11 +215,17 @@ export function createSessionList({ container, count, filter, searchButton, stor
 
   function positionMenu() {
     if (!openMenuNode || !openMenuButton?.isConnected) return;
-    positionAnchoredMenu(openMenuNode, openMenuButton);
+    const point = menuPoint?.key === openMenu && menuPoint;
+    if (point) positionAnchoredMenu(openMenuNode, { getBoundingClientRect: () =>
+      ({ left: point.x, right: point.x, top: point.y, bottom: point.y }) }, { align: "start", gap: 1 });
+    else positionAnchoredMenu(openMenuNode, openMenuButton);
   }
 
   function menuAction(action, session) {
     const button = element("button", { text: action.label, attrs: { type: "button", role: "menuitem", "data-tone": action.tone ?? "neutral" } });
+    const run = liveRun(sessionKey(session));
+    button.dataset.sessionAction = action.name;
+    button.prepend(menuIcon(action.icon));
     button.addEventListener("click", async (event) => {
       event.stopPropagation();
       focusRequest = { key: sessionKey(session), index: -1 };
@@ -149,10 +233,29 @@ export function createSessionList({ container, count, filter, searchButton, stor
       render();
       const current = currentSession(sessionKey(session));
       if (!current) return;
-      try { await onAction(action.name, current); }
+      if (action.name === "multi") { togglePick(sessionKey(current)); return; }
+      if (action.name === "rename") { startRename(sessionKey(current)); return; }
+      if (action.name === "progress") { onSelect(current, event); return; }
+      try { await onAction(action.name, current, run); }
       catch (error) { if (error?.name !== "AbortError") toast(errorMessage(error), "error"); }
     });
     return button;
+  }
+
+  function sessionMenu(session) {
+    const key = sessionKey(session);
+    const actions = sessionActionItems(session, { sidebar: true, writable: writable(), run: liveRun(key) });
+    const result = [];
+    const exports = actions.filter(item => ["export", "export_json"].includes(item.name));
+    for (const item of actions) {
+      if (item.name === "export_json") continue;
+      if (item.section && result.length) result.push(divider());
+      if (item.name === "export") result.push(menuPage(t("side.export"), "download",
+        () => exports.map(action => menuAction(action, session))));
+      else if (item.name === "clear") result.push(menuPage(t("side.advanced"), "settings", () => [menuAction(item, session)]));
+      else result.push(menuAction(item, session));
+    }
+    return result;
   }
 
   function sidebarFocus(key) {
@@ -190,7 +293,8 @@ export function createSessionList({ container, count, filter, searchButton, stor
     let restoredFocus = false;
     const selected = navigation.get();
     const selectedKey = `${selected.projectId}/${selected.sessionId}`;
-    const baseGroups = sidebarGroups({ sessions: state.data?.items,
+    const scoped = Boolean(quick || status === "trash" || status === "archived");
+    const baseGroups = sidebarGroups({ sessions: quick ? buckets()[quick] : state.data?.items,
       projects: projectsStore.get().data?.items, status, query,
       locale: currentLocale(), projectSort, defaultProjectName: t("nav.defaultProject") });
     const groups = organizedSidebar(baseGroups, layoutStore.get());
@@ -278,6 +382,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
         } }, entries());
         [...menu.children].forEach((item, index) => { item.dataset.menuIndex = String(index); });
         button.setAttribute("aria-controls", menu.id);
+        menu.addEventListener("reposition", positionMenu);
         document.body.append(menu);
         openMenuNode = menu;
         openMenuButton = button;
@@ -292,6 +397,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
     function menuButton(key, label, focusKey, entries, className = "session-group-manage") {
       const button = actionButton(label, "more", focusKey, (event) => {
         event.stopPropagation();
+        menuPoint = null;
         openMenu = openMenu === key ? "" : key;
         focusRequest = { key, index: openMenu && event.detail === 0 ? 0 : -1 };
         render();
@@ -302,11 +408,11 @@ export function createSessionList({ container, count, filter, searchButton, stor
       return { button, mount: () => attachMenu(key, button, entries) };
     }
 
-    function option(label, focusKey, action, { tone = "neutral", checked, disabled = false } = {}) {
+    function option(label, focusKey, action, { tone = "neutral", checked, disabled = false, glyph = "more" } = {}) {
       const button = element("button", { attrs: { type: "button",
         role: checked === undefined ? "menuitem" : "menuitemradio",
         "aria-checked": checked === undefined ? null : String(checked), "data-tone": tone,
-      } }, [element("span", { text: label }), checked === true
+      } }, [menuIcon(glyph), element("span", { text: label }), checked === true
         ? element("span", { className: "session-menu-check", text: "✓", attrs: { "aria-hidden": "true" } }) : null]);
       button.disabled = disabled;
       button.addEventListener("click", async () => {
@@ -321,12 +427,21 @@ export function createSessionList({ container, count, filter, searchButton, stor
 
     function section(key, label, controls = []) {
       const body = element("div", { className: "sidebar-section-body", attrs: { id: `sidebar-${key}` } });
-      const toggle = toggleButton(`section:${key}`, label, body, "sidebar-section-toggle");
+      const toggle = scoped && key === "projects" ? element("button", { className: "sidebar-section-toggle",
+        attrs: { type: "button", title: t("side.return"), "data-sidebar-focus": "section:projects" } },
+        [icon("arrow-left"), element("span", { text: label })]) :
+        toggleButton(`section:${key}`, label, body, "sidebar-section-toggle");
+      if (scoped && key === "projects") toggle.onclick = () => changeScope("active");
       const heading = element("div", { className: "session-group-heading sidebar-section-heading" +
         (key === "projects" ? " project-list-heading" : "") },
         [toggle, ...controls.map((control) => control.button ?? control)]);
       const wrapper = element("section", { className: `sidebar-section sidebar-${key}`,
         attrs: { "aria-label": label } }, [heading, body]);
+      if (key === "projects" && !scoped) {
+        const live = element("button", { className: "sidebar-live-count", attrs: { type: "button" } });
+        live.onclick = () => changeScope("active", "running");
+        heading.insertBefore(live, toggle.nextSibling);
+      }
       container.append(wrapper);
       for (const control of controls) control.mount?.();
       return body;
@@ -358,16 +473,31 @@ export function createSessionList({ container, count, filter, searchButton, stor
         element("span", { className: "session-item-activity" }),
         element("span", { className: "session-item-unread" }),
       ])]);
+      button.dataset.summary = button.title;
+      if (multi) {
+        button.setAttribute("aria-pressed", String(picked.has(key)));
+        button.querySelector(".session-item-label").prepend(element("span", { className: "sidebar-check", text: picked.has(key) ? "✓" : "" }));
+      }
       button.addEventListener("click", (event) => {
+        if (multi || event.ctrlKey || event.metaKey || event.shiftKey) {
+          event.preventDefault(); togglePick(key, event.shiftKey); return;
+        }
+        if (event.detail && (event.detail > 1 || (lastClick?.key === key && Date.now() - lastClick.time < 360))) {
+          lastClick = null; startRename(key); return;
+        }
+        lastClick = event.detail ? { key, time: Date.now() } : null;
+        anchor = key;
         const current = currentSession(key);
         if (current) onSelect(current, event);
       });
       const menu = menuButton(key, t("nav.actionsFor", { title: label }, `${label} 的操作`),
-        `session-menu:${key}`, () => sessionActionItems(session).map(action => menuAction(action, session)), "session-more");
+        `session-menu:${key}`, () => sessionMenu(session), "session-more");
       const row = element("li", { className: "session-item-row", attrs: {
         "data-status": session.status,
         "data-sidebar-key": `s:${key}`,
       } }, [button, menu.button]);
+      if (rename?.key === key) { button.hidden = true; row.prepend(renameInput(rename)); }
+      if (multi) menu.button.hidden = true;
       target.append(row);
       menu.mount();
       const targetFocus = requestedFocus?.key === key ? requestedFocus : retainedFocus?.key === key ? retainedFocus : null;
@@ -393,43 +523,85 @@ export function createSessionList({ container, count, filter, searchButton, stor
       }
     }
 
-    if (groups.pinned.length) appendSessions(section("pinned", t("nav.pinned", {}, "已置顶")),
+    if (!scoped && groups.pinned.length) appendSessions(section("pinned", t("nav.pinned", {}, "已置顶")),
       groups.pinned, "pinned", groups.pinned.length, true);
 
     const manualProjects = layoutStore.get().placements.length > 0;
-    const listOptions = () => [
-      ...["active", "archived", "trash", "all"].map((value) => option(
-        t(`shell.status.${value}`), "list-options", () => {
-          filter.value = value;
-          onFilterChange();
-        }, { checked: status === value })),
-      option(t("nav.sortProjectsName", {}, "项目按名称排序"), "list-options", () => {
-        if (!layoutStore.writable()) { projectSort = "name"; render(); return; }
-        return organizer.save(value => ({ ...value, project_sort: "name", placements: [] }));
-      }, { checked: !manualProjects && projectSort === "name" }),
-      option(t("nav.sortProjectsRecent", {}, "项目按最近活动排序"), "list-options", () => {
-        if (!layoutStore.writable()) { projectSort = "recent"; render(); return; }
-        return organizer.save(value => ({ ...value, project_sort: "recent", placements: [] }));
-      }, { checked: !manualProjects && projectSort === "recent" }),
-      option(t("nav.expandAll", {}, "展开所有项目"), "list-options", () => {
-        collapsed.delete("section:projects");
-        for (const group of baseGroups.projects) collapsed.delete(`project:${group.id}`);
-        const next = [...collapsed];
-        if (layoutStore.writable()) return organizer.save(value => ({ ...value, collapsed: next }));
-        render();
-      }),
-      option(t("nav.collapseAll", {}, "折叠所有项目"), "list-options", () => {
-        for (const group of baseGroups.projects) collapsed.add(`project:${group.id}`);
-        const next = [...collapsed];
-        if (layoutStore.writable()) return organizer.save(value => ({ ...value, collapsed: next }));
-        render();
-      }),
-      option(t("project.refresh", {}, "刷新"), "list-options", () => onRefreshProjects?.()),
-      ...["workspace", "timeline"].map(view => option(t(`sidebar.view.${view}`), "list-options", () =>
-        organizer.save(value => ({ ...value, view })), { checked: layoutStore.get().view === view, disabled: !layoutStore.writable() })),
-      option(t("sidebar.reload"), "list-options", () => layoutStore.load()),
-      option(t("sidebar.reset"), "list-options", () => organizer.reset(), { disabled: !layoutStore.writable() }),
-    ];
+    function batch(action, items) {
+      if (!items.length || !writable()) return;
+      onBatch?.(action, items, () => { leaveSelection(); render(); });
+    }
+    function renderSelection() {
+      const items = scopeItems();
+      const selected = items.filter(item => picked.has(sessionKey(item)));
+      const all = items.length > 0 && items.length === selected.length;
+      const title = element("span", { className: "sidebar-pick-total", text: t("side.selected", { count: selected.length }) });
+      const heading = container.querySelector(".project-list-heading");
+      const button = (label, glyph, run) => actionButton(t(label), glyph, label, run, "session-group-manage");
+      heading.replaceChildren(button(all ? "side.selectNone" : "side.selectAll", "review", () => {
+        picked.clear(); if (!all) for (const session of items) picked.add(sessionKey(session)); render();
+      }), title);
+      const add = (action, label, glyph) => {
+        const control = button(label, glyph, () => batch(action, selected));
+        control.dataset.batchAction = action;
+        control.disabled = !selected.length || !writable();
+        if (selected.some(item => liveRun(sessionKey(item)))) {
+          control.disabled = true; control.title = t("side.activeBlock");
+        }
+        if (action === "purge" || action === "trash") control.dataset.tone = "danger";
+        heading.append(control);
+      };
+      if (status === "trash") { add("restore", "side.restore", "undo"); add("purge", "side.purge", "trash"); }
+      else if (status === "archived") add("unarchive", "side.restore", "undo");
+      else add("trash", "side.batchTrash", "trash");
+      heading.append(button("sidebar.cancel", "close", () => { leaveSelection(); render(); }));
+    }
+    const listOptions = () => {
+      const list = (label, glyph, action, opts) => option(t(label), "list-options", action, { glyph, ...opts });
+      const items = [];
+      const trash = (state.data?.items ?? []).filter(item => item.status === "trash");
+      const archived = (state.data?.items ?? []).some(item => item.status === "archived");
+      if (status === "active") {
+        items.push(menuPage(t("side.filter"), "filter", () => {
+          const sets = buckets();
+          return [list("side.all", "menu", () => changeScope("active"), { checked: quick === "" }),
+            ...["running", "waiting", "unread"].map((kind, i) => option(`${t(`side.${kind}`)} · ${sets[kind].length}`,
+              "list-options", () => changeScope("active", kind), { checked: quick === kind, glyph: ["activity", "hand", "info"][i] }))];
+        }));
+      } else items.push(list("side.return", "arrow-left", () => changeScope("active")),
+        list("side.search", "search", () => searchButton?.click()));
+      if (writable()) items.push(list("side.multi", "review", () => { multi = true; render(); }, { disabled: !groups.total }));
+      if (workspaceView && !scoped) {
+        const expand = expanded => {
+          const next = new Set(collapsed);
+          if (expanded) next.delete("section:projects");
+          for (const group of baseGroups.projects) {
+            const key = `project:${group.id}`;
+            if (expanded) next.delete(key); else next.add(key);
+          }
+          if (layoutStore.writable()) return organizer.save(value => ({ ...value, collapsed: [...next] }));
+          collapsed.clear(); for (const key of next) collapsed.add(key); render();
+        };
+        items.push(divider(), menuPage(t("side.sort"), "folder", () => ["name", "recent"].map((sort, i) =>
+          list(i ? "nav.sortProjectsRecent" : "nav.sortProjectsName", i ? "clock" : "folder", () =>
+            organizer.save(value => ({ ...value, project_sort: sort, placements: [] })),
+            { checked: !manualProjects && projectSort === sort, disabled: !layoutStore.writable() }))),
+          list("nav.expandAll", "folder-open", () => expand(true)),
+          list("nav.collapseAll", "folder", () => expand(false)));
+      }
+      items.push(divider());
+      if (status === "active") {
+        items.push(list("action.tasks", "terminal", () => onAction("tasks")));
+        if (writable()) items.push(list("action.importJson", "file", () => onAction("import_json")));
+      }
+      if (status !== "trash") items.push(list("side.bin", "trash", () => changeScope("trash")));
+      if (status === "trash") {
+        if (archived) items.push(list("side.old", "clock", () => changeScope("archived")));
+        if (writable()) items.push(list("side.emptyBin", "trash", () => batch("purge", trash),
+          { tone: "danger", disabled: !trash.length || state.status === "error" }));
+      }
+      return items;
+    };
     const options = menuButton("list:options", t("nav.listOptions", {}, "列表选项"), "list-options", listOptions);
     const projectLabel = status === "active" ? t("nav.projects", {}, "项目") :
       `${t("nav.projects", {}, "项目")} · ${t(`shell.status.${status}`)}`;
@@ -441,23 +613,20 @@ export function createSessionList({ container, count, filter, searchButton, stor
       const newLabel = t("nav.newInProject", { name: group.name }, `在 ${group.name} 项目新建任务`);
       const create = actionButton(newLabel, "compose", `new:${key}`, () => onNewInProject(group.id), "session-group-new");
       const projectOptions = menuButton(`menu:${key}`, t("nav.manageProject", { name: group.name }, `管理 ${group.name} 项目`),
-        `menu:${key}`, () => [
-          option(t("project.newTask", {}, "新任务"), `menu:${key}`, () => onNewInProject(group.id)),
-          ...(onProjectAction ? [option(t("project.openDirectory", {}, "在资源管理器中打开"), `menu:${key}`,
-            () => onProjectAction("open_directory", group.id))] : []),
-          ...(onProjectAction ? [option(t("transfer.sendProject", {}, "发送完整项目到设备"), `menu:${key}`,
-            (origin) => onProjectAction("send_device", group.id, origin))] : []),
-          ...(group.project?.managed && onProjectAction ? [
-            option(t("nav.projectSettings", {}, "项目设置"), `menu:${key}`,
-              (origin) => onProjectAction("edit", group.id, origin)),
-            option(t("project.unregister", {}, "取消注册"), `menu:${key}`,
-              (origin) => onProjectAction("unregister", group.id, origin), { tone: "danger" }),
-            option(t("project.preview", {}, "核对清除范围"), `menu:${key}`,
-              (origin) => onProjectAction("purge", group.id, origin)),
-          ] : []),
-          ...(onProjectAction ? [option(t("project.memory", {}, "项目记忆"), `menu:${key}`,
-            () => onProjectAction("memory", group.id))] : []),
-        ]);
+        `menu:${key}`, () => {
+          const projectItem = (label, glyph, action, disabled = false) => option(t(label), `menu:${key}`,
+            origin => onProjectAction(action, group.id, origin), { glyph, disabled });
+          const items = [option(t("project.newTask"), `menu:${key}`, () => onNewInProject(group.id), { glyph: "compose" })];
+          if (onProjectAction) {
+            items.push(projectItem("project.openDirectory", "folder-open", "open_directory"), divider(),
+              projectItem("project.memory", "brain", "memory"));
+            if (writable()) items.push(projectItem("handoff.title", "review", "handoff",
+              !(state.data?.items ?? []).some(item => item.project_id === group.id && item.status === "active")),
+              projectItem("transfer.sendProject", "monitor", "send_device"));
+            if (group.project?.managed && writable()) items.push(divider(), projectItem("nav.projectSettings", "settings", "edit"));
+          }
+          return items;
+        });
       const heading = element("div", { className: "session-group-heading session-project-heading" },
         [dragHandle(`p:${group.id}`, group.name), toggle, create, projectOptions.button]);
       target.append(element("div", { className: "session-project", attrs: { "data-project-id": group.id,
@@ -466,12 +635,19 @@ export function createSessionList({ container, count, filter, searchButton, stor
       appendSessions(body, group.sessions, key);
     }
     const controls = [options];
-    if (workspaceView && status === "active") {
+    if (workspaceView && !scoped && status === "active") {
       controls.push(actionButton(t("nav.addProject", {}, "添加项目"), "plus", "add-project",
         event => onAddProject?.(event.currentTarget), "session-group-new"));
     }
-    const projectBody = section("projects", workspaceView ? projectLabel : t("sidebar.view.timeline"), controls);
-    if (workspaceView) for (const group of groups.projects) appendProject(projectBody, group);
+    const scopeLabel = quick ? t(`side.${quick}`) : status === "trash" ? t("side.bin") : t("side.old");
+    const projectBody = section("projects", scoped ? `${scopeLabel} · ${groups.total}` :
+      workspaceView ? projectLabel : t("sidebar.view.timeline"), controls);
+    if (scoped) {
+      const matches = scopeItems();
+      if (matches.length) appendSessions(projectBody, matches, `filter:${quick || status}`, quick ? matches.length : 40);
+      else projectBody.append(element("p", { className: "session-projects-empty",
+        text: uiMessage(status === "trash" ? "nav.trashEmpty" : "side.empty") }));
+    } else if (workspaceView) for (const group of groups.projects) appendProject(projectBody, group);
     else {
       const sessions = matchingSessions({ sessions: state.data?.items, projects: projectsStore.get().data?.items,
         status, query, locale: currentLocale(), defaultProjectName: t("nav.defaultProject") })
@@ -481,13 +657,13 @@ export function createSessionList({ container, count, filter, searchButton, stor
         projectBody.append(label); appendSessions(projectBody, group.sessions, `date:${group.id}`, 20);
       }
     }
-    if (workspaceView && !groups.projects.length) {
+    if (workspaceView && !scoped && !groups.projects.length) {
       const key = searching ? "nav.noMatch" : status === "trash" ? "nav.trashEmpty" :
         status === "archived" ? "nav.noArchivedSessions" : "nav.noProjects";
       projectBody.append(element("p", { className: "session-projects-empty", text: uiMessage(key) }));
     }
 
-    if (workspaceView) {
+    if (!scoped && workspaceView) {
       const createDefault = actionButton(t("nav.newInDefaultProject", {}, "在默认项目新建任务"), "compose", "new:tasks",
         () => onNewInProject("default"), "session-group-new");
       const tasksBody = section("tasks", t("nav.tasks", {}, "任务"), status === "active" ? [createDefault] : []);
@@ -498,6 +674,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       } else appendSessions(tasksBody, groups.tasks, "tasks", 20);
     }
 
+    if (multi) renderSelection();
     if (openMenu && !openMenuNode) openMenu = "";
     mountIcons(container);
     container.scrollTop = scrollTop;
@@ -544,7 +721,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
     organizer.cancel(); organizer.close();
     const selected = navigation.get();
     const key = `${selected.projectId}/${selected.sessionId}`;
-    if (key !== previousSelection && selected.projectId) {
+    if (!checkpoint && key !== previousSelection && selected.projectId) {
       const section = selected.projectId === "default" ? "tasks" : "projects";
       collapsed.delete(`section:${section}`);
       collapsed.delete(`project:${selected.projectId}`);
@@ -559,14 +736,13 @@ export function createSessionList({ container, count, filter, searchButton, stor
     // An unreadable refresh is not evidence that a task has stopped.
     if (!["ready", "idle"].includes(snapshot.status)) return;
     latestRuns = snapshot.data?.items ?? [];
-    activities = sessionRunActivities(latestRuns);
-    syncIndicators();
+    const next = sessionRunActivities(latestRuns);
+    const changed = activities.size !== next.size || [...next].some(([id, value]) => activities.get(id) !== value);
+    activities = next;
+    if (changed && (quick || openMenu || multi)) render(); else syncIndicators();
   });
   function onFilterChange() {
-    status = filter.value;
-    openMenu = "";
-    container.scrollTop = 0;
-    render();
+    changeScope(filter.value);
   }
   filter.addEventListener("change", onFilterChange);
   function sessionButtons() {
@@ -577,6 +753,15 @@ export function createSessionList({ container, count, filter, searchButton, stor
     if (event.defaultPrevented || isImeKey(event) || event.altKey ||
         event.ctrlKey || event.metaKey ||
         !event.target?.classList?.contains("session-item")) return;
+    const key = event.target.dataset.sessionKey;
+    if (event.key === "F2") { event.preventDefault(); startRename(key); return; }
+    if (event.key === "Delete" && writable() && status === "active") {
+      event.preventDefault();
+      if (multi) { container.querySelector("[data-batch-action=trash]")?.click(); return; }
+      const item = currentSession(key), run = liveRun(key);
+      if (item) void Promise.resolve(onAction(run ? "stopTrash" : "trash", item, run)).catch(error => toast(errorMessage(error), "error"));
+      return;
+    }
     const buttons = sessionButtons();
     const index = buttons.indexOf(event.target);
     if (index < 0) return;
@@ -597,6 +782,14 @@ export function createSessionList({ container, count, filter, searchButton, stor
       else buttons[index - 1].focus();
     }
   }
+  const removeGestures = installSidebarGestures(container, (target, x, y) => {
+    if (multi || rename || target.closest("[data-sidebar-drag]")) return false;
+    const key = target.closest(".session-item-row")?.dataset.sidebarKey.slice(2) ||
+      target.closest(".session-project-heading")?.querySelector(".session-group-manage")?.dataset.sessionKey || "list:options";
+    if (!sidebarFocus("list-options")) return false;
+    menuPoint = { key, x, y }; openMenu = key; focusRequest = { key, index: 0 }; render();
+    return true;
+  });
   container.addEventListener("keydown", onSessionKeyDown);
   container.addEventListener("scroll", onListScroll);
   sidebar?.addEventListener("scroll", onSidebarScroll);
@@ -626,13 +819,13 @@ export function createSessionList({ container, count, filter, searchButton, stor
 
   function onOutsidePointerDown(event) {
     const menu = currentMenu();
-    if (menu && !menu.contains(event.target) && event.target !== openMenuButton)
+    if (menu && !menu.contains(event.target) && !openMenuButton?.contains(event.target))
       closeMenu();
   }
 
   function onFocusIn(event) {
     const menu = currentMenu();
-    if (menu && !menu.contains(event.target) && event.target !== openMenuButton)
+    if (menu && !menu.contains(event.target) && !openMenuButton?.contains(event.target))
       closeMenu();
   }
 
@@ -653,7 +846,19 @@ export function createSessionList({ container, count, filter, searchButton, stor
 
   function onDismissKeyDown(event) {
     const menu = currentMenu();
-    if (!menu) return;
+    if (!menu) {
+      if (event.key === "Escape" && !document.querySelector("dialog[open]") && (multi || quick || status !== "active")) {
+        event.preventDefault();
+        if (multi) { leaveSelection(); render(); } else changeScope("active");
+      }
+      return;
+    }
+    if (event.key === "ArrowLeft" && menu.querySelector("[data-back]")) {
+      event.preventDefault(); menu.querySelector("[data-back]").click(); return;
+    }
+    if (event.key === "ArrowRight" && document.activeElement?.getAttribute("aria-haspopup") === "menu") {
+      event.preventDefault(); document.activeElement.click(); return;
+    }
     if (event.key === "Escape") {
       if (isImeKey(event)) return;
       event.preventDefault();
@@ -661,9 +866,9 @@ export function createSessionList({ container, count, filter, searchButton, stor
       closeMenu(true);
       return;
     }
-    if (!menu.contains(event.target) && event.target !== openMenuButton)
+    if (!menu.contains(event.target) && !openMenuButton?.contains(event.target))
       return;
-    const items = [...menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')];
+    const items = [...menu.querySelectorAll('button[role]:enabled')];
     const index = items.indexOf(document.activeElement);
     let next = index;
     if (event.key === "ArrowDown") next = index < 0 ? 0 : (index + 1) % items.length;
@@ -677,6 +882,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
   }
 
   function showProject(projectId, focus) {
+    if (quick || status !== "active" || multi) changeScope("active");
     status = "active"; filter.value = status; query = ""; openMenu = "";
     const isParent = key => key === "section:projects" || (projectId && key === `project:${projectId}`);
     collapsed.delete("section:projects");
@@ -696,12 +902,18 @@ export function createSessionList({ container, count, filter, searchButton, stor
 
   return Object.freeze({
     setQuery(value) { query = value; container.scrollTop = 0; render(); },
-    setUnread(keys) { unread = new Set(keys); syncIndicators(); },
+    setUnread(keys) {
+      const next = new Set(keys);
+      const changed = next.size !== unread.size || [...next].some(key => !unread.has(key));
+      unread = next;
+      if (changed && (quick === "unread" || openMenu === "list:options")) render(); else syncIndicators();
+    },
+    resetLayout() { organizer.reset(); },
     focusProjects(projectId) { showProject(projectId, true); },
     revealProject(projectId) { showProject(projectId, false); },
-    showActive() { status = "active"; query = ""; filter.value = status; openMenu = ""; render(); },
+    showActive() { changeScope("active"); },
     destroy() {
-      layoutStore.destroy(); organizer.destroy();
+      removeGestures(); layoutStore.destroy(); organizer.destroy();
       unsubscribeStore();
       unsubscribeProjects();
       unsubscribeNavigation();

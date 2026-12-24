@@ -7,12 +7,14 @@ export function runActivity(run) {
   if (!run || run.terminal !== false) return "";
   if (run.cancel_requested || run.execution_state === "stopping") return "stopping";
   if (run.finishing || run.execution_state === "finishing") return "finishing";
+  if (run.attention === "approval" || run.attention === "question") return run.attention;
   const state = run.execution_state;
   if (state === "waiting_disk_full" || modelWaitKey(state)) return state;
   return state === "starting" ? "created" : run.state;
 }
 
 export function activityKind(activity) {
+  if (activity === "approval" || activity === "question") return "attention";
   return activity === "waiting_disk_full" || modelWaitKey(activity) ? "waiting" : activity;
 }
 
@@ -33,6 +35,8 @@ export function sessionRunActivities(runs = []) {
 }
 
 export function activityText(activity) {
+  if (activity === "approval") return t("side.approval");
+  if (activity === "question") return t("side.question");
   const wait = modelWaitKey(activity);
   if (wait) return t(wait);
   if (activity === "waiting_disk_full") return t("recovery.waiting.diskFull");
@@ -65,4 +69,19 @@ export function sessionRunOutcomes(runs = [], sessions = []) {
     outcomes.set(key, run.state === "timed_out" ? "failed" : run.state);
   }
   return outcomes;
+}
+
+export function activityFilters(sessions, activities, unread) {
+  const buckets = { running: [], waiting: [], unread: [] };
+  for (const session of sessions) {
+    if (session.status !== "active") continue;
+    const key = `${session.project_id}/${session.id}`;
+    const activity = activities.get(key);
+    if (activity) {
+      buckets.running.push(session);
+      if (activityKind(activity) === "attention") buckets.waiting.push(session);
+    }
+    if (unread.has(key)) buckets.unread.push(session);
+  }
+  return buckets;
 }

@@ -33,6 +33,7 @@ import { recoveryStore, selectRecovery, loadRecovery, readRecovery } from "./sta
 import { navigation } from "./state/navigation.js";
 import { createSessionList } from "./features/sessions/session-list.js";
 import { createSessionSearch } from "./features/sessions/session-search.js";
+import { createSidebarManagement, sidebarOwner, chooseHandoff } from "./features/sessions/sidebar-management.js";
 import { prepareHandoff } from "./features/sessions/handoff.js";
 import { createSessionActionMenu } from "./features/sessions/session-action-menu.js";
 import { createSessionHistoryRead } from "./features/sessions/session-history-read.js";
@@ -97,7 +98,6 @@ import { createComposerProfile } from "./features/chat/composer-profile.js";
 import { createComposerAgent, agentLabel } from "./features/chat/composer-agent.js";
 import { createComposerControls, needsModelSetup } from "./features/chat/composer-controls.js";
 import { createTokenMeter } from "./features/chat/token-meter.js";
-import { createTaskCenter } from "./features/tasks/task-center.js";
 import { createTaskDialog } from "./features/tasks/task-dialog.js";
 import { createRecoveryDock } from "./features/chat/recovery-dock.js";
 import { createGoals } from "./features/chat/goals.js";
@@ -269,10 +269,11 @@ export async function boot() {
   const missingRunReads = createRunPollRead({ read: readRun });
   let missingRunId = "";
   const readRunForMonitor = owner => runPollReads.read(owner);
-  const runStops = createRunStopController({ cancel: cancelRun, read: readRun,
-    canWrite: () => !purgeRecovery.isPaused() && !localServiceReconnecting &&
+  const canManageSessions = () => !purgeRecovery.isPaused() && !localServiceReconnecting &&
       (!isRemoteTarget() || (targetState().connected && !targetState().runtimeChanged &&
-        targetState().selected.mode === "control")),
+        targetState().selected.mode === "control"));
+  const runStops = createRunStopController({ cancel: cancelRun, read: readRun,
+    canWrite: canManageSessions,
     onChange: () => setRun(activeRun),
     onAccepted: onRunStopAccepted,
     onError(error, owner) {
@@ -352,6 +353,10 @@ export async function boot() {
     folderUI: { zone: $("#project-folder-zone"), summary: $("#project-folder-summary"),
       empty: $("#project-folder-empty"), name: $("#project-folder-name"), path: $("#project-folder-path"),
       clear: $("#project-folder-clear"), browseLabel: $("#project-browse-label"), options: $("#project-options") },
+    onManage(action, project, origin) {
+      if (action === "unregister") projectManagement.openUnregister(project, origin);
+      if (action === "purge") projectManagement.openPreview(project, origin);
+    },
     onCreated(project) {
       navigation.newTask(project.id);
       sessionList.revealProject(project.id);
@@ -363,7 +368,17 @@ export async function boot() {
   $("#cancel-project").addEventListener("click", () => $("#project-dialog").close());
 
   let cancelSessionComposerFocus = () => {};
+  const management = createSidebarManagement({ writable: canManageSessions,
+    afterChange(kind, session, result) {
+      if (kind === "purge") draftStore.forgetSession(`${session.project_id}/${session.id}`);
+      const selected = navigation.workspace();
+      if (selected.projectId !== session.project_id || selected.sessionId !== session.id) return;
+      if (kind === "trash" || kind === "purge") navigation.newTask(session.project_id, { replace: true });
+      else { sessionDetailStore.setData(result); void refreshSelectedQueue(); }
+    },
+  });
   const sessionList = createSessionList({
+    writable: canManageSessions, onBatch: management.batch,
     container: $("#session-list"),
     count: $("#session-count"),
     searchButton: $("#open-session-search"),
@@ -394,9 +409,7 @@ export async function boot() {
       if (action === "send_device") return deviceTransfers.openProject({ id: projectId,
         name: projectsStore.get().data?.items?.find(item => item.id === projectId)?.name }, origin);
       if (action === "edit") return projectDialog.open({ id: projectId }, origin);
-      if (action === "unregister") return projectManagement.openUnregister({ id: projectId }, origin);
-      if (action === "purge") return projectManagement.openPreview({ id: projectId,
-        name: projectsStore.get().data?.items?.find((item) => item.id === projectId)?.name }, origin);
+      if (action === "handoff") return chooseHandoff(projectId, row => handleSessionAction("handoff", row));
       if (action === "memory") {
         memoryManagement.selectScope(projectId);
         navigation.openSettings("memory");
@@ -404,6 +417,7 @@ export async function boot() {
     },
     onNewInProject: switchToProject,
   });
+  $("#reset-sidebar-layout").onclick = () => sessionList.resetLayout();
   const deviceTransfers = createDeviceTransferPanel({ beforeStart: async () =>
     await draftStore.flushAll() && !draftStore.hasUnsaved() && !hasPendingApiWrites() });
   document.querySelector("[data-device-transfer-tasks]")?.addEventListener("click", () => deviceTransfers.openTasks());
@@ -429,7 +443,7 @@ export async function boot() {
     ["#session-action-control-mobile", "#session-actions-mobile", "#session-header-menu-mobile"],
   ].map(([control, button, menu]) => createSessionActionMenu({
     control: $(control), button: $(button), menu: $(menu), navigation,
-    store: sessionDetailStore, onAction: handleSessionAction,
+    store: sessionDetailStore, onAction: handleSessionAction, runsStore, writable: canManageSessions,
   }));
   const backupExport = createSessionBackupExport({ dialog: $("#session-backup-dialog"),
     fallbackFocus: () => prompt });
@@ -764,6 +778,14 @@ export async function boot() {
     onRevealTurn: revealConversationTurn,
     onReload: reloadSelectedTimeline,
     onSearchCount: (count, historyLost) => conversationSearch?.setCount(count, historyLost),
+    onTruncate: async (throughSequence, owner) => {
+      if (!isCurrentMessageOwner(owner, routeVersion) || activeRun || !canManageSessions())
+        throw new Error(t("side.stale"));
+      const session = sessionDetailStore.get().data;
+      if (session?.status !== "active" || session.project_id !== owner.projectId || session.id !== owner.sessionId)
+        throw new Error(t("side.stale"));
+      await handleSessionAction("truncate", session, throughSequence);
+    },
     onFork: async (throughSequence, owner) => {
       const version = routeVersion;
       if (!isCurrentMessageOwner(owner, version))
@@ -881,13 +903,6 @@ export async function boot() {
     detailStore: taskDetailStore,
     previewStore: artifactPreviewStore,
     onChanged: () => void loadRuns(),
-  });
-  createTaskCenter({ runsStore, sessionsStore, projectsStore, tasksStore, runStops,
-    targetState, subscribeTarget, navigation, closeDrawers, openTasks: () => taskDialog.open(),
-    refresh: () => Promise.allSettled([loadRuns(), loadTasks()]),
-    writable: () => !purgeRecovery.isPaused() && !localServiceReconnecting &&
-      (!isRemoteTarget() || (targetState().connected && !targetState().runtimeChanged &&
-        targetState().selected.mode === "control")),
   });
   let promptQueue;
   function sessionContinuing(projectId, sessionId) {
@@ -3243,14 +3258,53 @@ export async function boot() {
     }
   }
 
-  async function applySessionAction(action, session, title = "") {
+  function stopSidebarRun(session, run) {
+    const current = runsStore.get().data?.items?.find(item => item.id === run?.id &&
+      item.project_id === session.project_id && item.session_id === session.id && item.terminal === false);
+    if (!canManageSessions() || !current || current.finishing || current.cancel_requested)
+      throw new Error(t("side.stale"));
+    queueBlocked.block(`${session.project_id}/${session.id}`);
+    if (!runStops.has(current.id)) runStops.request(current);
+  }
+
+  async function waitForStop(session, pending) {
+    const { run, owner } = pending;
+    stopSidebarRun(session, run);
+    const check = () => {
+      if (owner !== sidebarOwner() || !canManageSessions() || !actionDialog.open || pending !== pendingSessionAction)
+        throw new Error(t("side.stale"));
+    };
+    for (let i = 0; i < 40; i++) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      check();
+      const current = await readRun(run.id);
+      check();
+      if (current.id !== run.id || current.session_id !== session.id || current.project_id !== session.project_id)
+        throw new Error(t("side.stale"));
+      if (!current.terminal) continue;
+      const latest = await readSession(session.project_id, session.id);
+      check();
+      if (latest.status !== "active" || (runsStore.get().data?.items ?? []).some(item =>
+        item.project_id === session.project_id && item.session_id === session.id && !item.terminal && item.id !== run.id))
+        throw new Error(t("side.stale"));
+      return latest;
+    }
+    throw new Error(t("side.stopPending"));
+  }
+
+  async function applySessionAction(action, session, title = "", pending = null) {
+    if (!canManageSessions() || (pending && pending.owner !== sidebarOwner())) throw new Error(t("side.stale"));
+    if (action === "stopTrash") {
+      session = await waitForStop(session, pending);
+      action = "trash";
+    }
     let updated;
     if (action === "rename") updated = await patchSession(session, { title });
     else if (action === "pin") updated = await patchSession(session, { pinned: !session.pinned });
-    else if (action === "archive") updated = await patchSession(session, { archived: true });
     else if (action === "unarchive") updated = await patchSession(session, { archived: false });
     else if (action === "trash") {
       updated = await trashSession(session);
+      management.notifyUndo([updated]);
       const selected = navigation.workspace();
       if (selected.projectId === session.project_id && selected.sessionId === session.id)
         navigation.newTask(session.project_id, { replace: true });
@@ -3268,7 +3322,7 @@ export async function boot() {
     else if (action === "fork") {
       updated = await forkWithNavigation(session, { title, through_sequence: actionForm.elements.through_sequence.value });
       navigation.select(updated.project_id, updated.id);
-    } else if (action === "truncate") updated = await truncateSession(session, actionForm.elements.through_sequence.value);
+    } else if (action === "truncate") updated = await truncateSession(session, pending.boundary);
     else if (action === "clear") updated = await clearSession(session);
     else throw new TypeError(uiErrorText("error.detail.unknownSessionAction", {}, "unknown session action"));
     await refreshSelectedSession(updated);
@@ -3280,12 +3334,18 @@ export async function boot() {
         await Promise.all([reloadSelectedTimeline(),
           selectTodo(updated.project_id, updated.id)]);
     }
-    toast(sessionActionToast(action, updated));
+    if (action !== "trash") toast(sessionActionToast(action, updated));
     return updated;
   }
 
   let handoffRead;
-  async function handleSessionAction(action, session) {
+  async function handleSessionAction(action, session, detail) {
+    if (action === "stop") return stopSidebarRun(session, detail);
+    if (action === "renameInline") return applySessionAction("rename", session, detail);
+    if (action === "historyFork") {
+      navigation.select(session.project_id, session.id); closeDrawers();
+      toast(t("side.forkTip")); return;
+    }
     if (action === "handoff") {
       handoffRead?.abort();
       const reader = handoffRead = new AbortController();
@@ -3316,13 +3376,17 @@ export async function boot() {
       toast(t("sessionAction.markdownDownloading", {}, "Markdown 已开始下载"));
       return;
     }
-    if (!["rename", "trash", "purge", "fork", "truncate", "clear"].includes(action)) return applySessionAction(action, session);
+    if (!["rename", "trash", "stopTrash", "purge", "fork", "truncate", "clear"].includes(action)) return applySessionAction(action, session);
+    const owner = sidebarOwner();
     let history = null;
     if (action === "fork" || action === "truncate")
       history = await sessionHistoryRead.read(session, { fork: action === "fork" });
-    pendingSessionAction = { action, session: history ? { ...session, etag: history.etag, revision: history.revision } : session };
+    if (owner !== sidebarOwner()) return;
+    if (action === "truncate" && (!Number.isSafeInteger(detail) || detail <= 0 || detail >= history.last_sequence))
+      throw new Error(t("side.stale"));
+    pendingSessionAction = { action, owner, boundary: detail, run: action === "stopTrash" ? detail : null, session: history ? { ...session, etag: history.etag, revision: history.revision } : session };
     const hasTitle = action === "rename" || action === "fork";
-    const hasSequence = action === "fork" || action === "truncate";
+    const hasSequence = action === "fork";
     syncSessionActionCopy();
     actionFields.hidden = !hasTitle && !hasSequence;
     actionTitleField.hidden = !hasTitle;
@@ -3333,7 +3397,7 @@ export async function boot() {
     actionForm.elements.through_sequence.required = hasSequence;
     actionForm.elements.through_sequence.value = hasSequence ? String(history.last_sequence) : "";
     actionForm.elements.through_sequence.max = hasSequence ? String(history.last_sequence) : "";
-    actionConfirm.className = ["trash", "purge", "truncate", "clear"].includes(action) ? "danger-button" : "primary-button";
+    actionConfirm.className = ["trash", "stopTrash", "purge", "truncate", "clear"].includes(action) ? "danger-button" : "primary-button";
     actionError.hidden = true;
     if (!actionDialog.open) {
       restoreSessionActionFocus = rememberSessionActionFocus({
@@ -3350,7 +3414,7 @@ export async function boot() {
   actionForm.elements.title.addEventListener("input", () => { actionError.hidden = true; });
   actionForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!pendingSessionAction || !actionForm.reportValidity()) return;
+    if (!pendingSessionAction || actionConfirm.disabled || !actionForm.reportValidity()) return;
     if (actionTitleField.hidden === false &&
         !validateSessionTitle(actionForm.elements.title, actionError)) return;
     actionError.hidden = true;
@@ -3358,7 +3422,7 @@ export async function boot() {
     try {
       const action = pendingSessionAction.action;
       const updated = await applySessionAction(action, pendingSessionAction.session,
-        actionForm.elements.title.value.trim());
+        actionForm.elements.title.value.trim(), pendingSessionAction);
       // Forking deliberately moves to the new conversation's composer.
       if (action === "fork") restoreSessionActionFocus = null;
       actionDialog.close();

@@ -4,6 +4,8 @@
 #include "profile.h"
 #include "../application/run_control.h"
 #include "../../include/mdo/goals.h"
+#include "../../include/mdo/asks.h"
+#include "../../include/mdo/approvals.h"
 #include "../../include/mdo/runs.h"
 
 static cstr MdoApiRunStateName(xwork_run_state State)
@@ -34,6 +36,14 @@ static cstr MdoApiRunResultName(xwork_result Result)
 static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
     size_t FinalTextSize, bool IncludeResult, xvalue** Value)
 {
+    size_t Questions = 0u;
+    const char* Attention = NULL;
+    if ( !Info->Terminal && !Info->Finishing && !Info->CancelRequested && Info->SessionId[0] ) {
+        if ( MdoAskList(Info->ProjectId, Info->SessionId, NULL, 0u, &Questions) && Questions )
+            Attention = "question";
+        else if ( MdoApprovalWaiting(Info->ProjectId, Info->SessionId, Info->AgentRunId) )
+            Attention = "approval";
+    }
     xvalue* Item = xrtValueObject();
     bool Ok = Item != NULL &&
         MdoApiValueSetString(Item, "id", Info->Id) &&
@@ -48,6 +58,7 @@ static bool MdoApiRunValue(const MdoRunInfo* Info, const char* FinalText,
         MdoApiValueSetString(Item, "reasoning_effort",
             Info->ReasoningEffort) &&
         MdoApiValueSetString(Item, "state", MdoApiRunStateName(Info->State)) &&
+        (!Attention || MdoApiValueSetString(Item, "attention", Attention)) &&
         MdoApiValueSetString(Item, "execution_state", Info->Terminal ?
             MdoApiRunStateName(Info->State) : MdoRunActivity(Info)) &&
         MdoApiValueSetString(Item, "result",

@@ -79,6 +79,7 @@ void MdoApprovalManagerUnit(void);
 xwork_permission_decision MdoApprovalOnPermission(
     void* UserData, const xwork_permission_request* Request);
 
+bool MdoApprovalWaiting(const char* ProjectId, const char* SessionId, uint64 RunId);
 MdoApprovalSnapshot* MdoApprovalSnapshotCreate(xwork_error* Error);
 MdoApprovalSnapshot* MdoApprovalSnapshotRef(MdoApprovalSnapshot* Snapshot);
 void MdoApprovalSnapshotRelease(MdoApprovalSnapshot* Snapshot);

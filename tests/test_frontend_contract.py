@@ -200,7 +200,7 @@ class FrontendContractTests(unittest.TestCase):
             self.assertIn(marker, sessions)
         self.assertIn("ifMatch: etag(session)", sessions)
         self.assertIn('role: "menu"', listing)
-        self.assertIn('sessionActionItems(session)', listing)
+        self.assertIn('sessionActionItems(session, {', listing)
         self.assertIn('session.status === "trash"', actions)
         self.assertNotIn("innerHTML", listing)
         for marker in (
@@ -219,10 +219,12 @@ class FrontendContractTests(unittest.TestCase):
             "clearSession", "exportSession",
         ):
             self.assertIn(marker, sessions)
-        for action in ("fork", "truncate", "clear", "export"):
+        self.assertIn("onTruncate", self.scripts["js/features/chat/timeline.js"])
+        self.assertIn('run ? "historyFork" : "fork"', actions)
+        for action in ("clear", "export"):
             self.assertIn(f'item("{action}"', actions)
-        self.assertIn('sessionActionItems(session)', listing)
-        self.assertIn('sessionActionItems(session)',
+        self.assertIn('sessionActionItems(session, {', listing)
+        self.assertIn('sessionActionItems(session, {',
                       self.scripts["js/features/sessions/session-action-menu.js"])
         self.assertIn("Number.isSafeInteger", sessions)
         self.assertIn('credentials: "same-origin"', client)

@@ -1,5 +1,10 @@
 (() => {
   const errors = [], toasts = [];
+  const originalError = console.error;
+  console.error = (...args) => {
+    if (args[0] === "Workspace startup failed at stage") errors.push(String(args.at(-1)?.stack || args.at(-1)));
+    originalError(...args);
+  };
   window.addEventListener("error", event => errors.push(event.message));
   window.addEventListener("unhandledrejection", event => errors.push(String(event.reason?.stack || event.reason)));
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -88,7 +93,8 @@
       check(focus("section:projects").getAttribute("aria-expanded") === "true" &&
         !(await layout()).collapsed.includes("section:projects"), "creation reveals project");
       reports.addFromCollapsedProjects = true;
-      await options("sidebar.reset"); submitDialog();
+      document.querySelector("#reset-sidebar-layout").click();
+      submitDialog();
       await wait(() => idle() && !document.querySelector(".sidebar-organizer-dialog") && projectOrder() === "alpha,beta,gamma", "reset ordering");
       check(document.querySelectorAll(".session-item").length === 4, "reset keeps all conversations");
       reports.reset = true;

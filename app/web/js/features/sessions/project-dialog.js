@@ -9,7 +9,7 @@ import { droppedFolderPath } from "./folder-drop.js";
 import { api } from "../../api/client.js";
 
 export function createProjectDialog({ dialog, form, error, submit, modelsStore,
-  onCreated, onUpdated, directoryPicker, browse, status, folderUI = {},
+  onCreated, onUpdated, onManage, directoryPicker, browse, status, folderUI = {},
   resolveDrop = droppedFolderPath,
   readDirectory = (path, signal) => api.get(`/workspace/directories?path=${encodeURIComponent(path)}`, { signal }).then((reply) => reply.data),
   read = readProject, create = createProject, update = updateProject,
@@ -30,6 +30,14 @@ export function createProjectDialog({ dialog, form, error, submit, modelsStore,
   let dropController = null;
   let selecting = false;
   let browsing = false;
+  const management = dialog.querySelector("#project-management-actions");
+  management?.addEventListener("click", event => {
+    const action = event.target.closest("[data-project-manage]")?.dataset.projectManage;
+    if (!editing || !action || loading || loadFailed || saving || !onManage) return;
+    const owner = editing, origin = returnFocus;
+    dialog.close();
+    onManage(action, owner, origin);
+  });
   const title = dialog.querySelector("#project-dialog-title");
   const description = dialog.querySelector("#project-dialog-description");
 
@@ -222,6 +230,7 @@ export function createProjectDialog({ dialog, form, error, submit, modelsStore,
       if (folderUI.options) folderUI.options.open = Boolean(project);
       dialog.dataset && (dialog.dataset.mode = project ? "edit" : "create");
       editing = project && { ...project };
+      if (management) { management.open = false; management.hidden = !editing || !onManage; }
       loading = Boolean(project);
       loadFailed = false;
       error.hidden = true;

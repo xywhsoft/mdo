@@ -1,9 +1,12 @@
 import { clear, element, errorMessage, isImeKey, revealListOption, toast } from "../../utils/dom.js";
 import { subscribeLocale } from "../../i18n.js";
+import { divider, menuIcon, menuPage } from "./sidebar-menu.js";
+import { mountIcons } from "../../components/icons.js";
+import { t } from "../../i18n.js";
 import { sessionActionItems } from "./session-actions.js";
 
 export function createSessionActionMenu({ control, button, menu, navigation,
-  store, onAction }) {
+  store, onAction, runsStore, writable = () => true }) {
   let renderedKey = null;
 
   function currentSession() {
@@ -15,6 +18,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
 
   function close(restoreFocus = false) {
     if (menu.hidden) return;
+    if (menu.querySelector("[data-back]")) renderedKey = null;
     menu.hidden = true;
     button.setAttribute("aria-expanded", "false");
     if (restoreFocus && !button.disabled) button.focus({ preventScroll: true });
@@ -28,10 +32,13 @@ export function createSessionActionMenu({ control, button, menu, navigation,
     const session = currentSession();
     button.disabled = !session;
     if (!session) close();
-    const actions = session ? sessionActionItems(session) : [];
+    const run = session && runsStore?.get().data?.items?.find(row => row.terminal === false &&
+      row.project_id === session.project_id && row.session_id === session.id);
+    const actions = session ? sessionActionItems(session, { run, writable: writable() }) : [];
+    button.disabled = !actions.length;
     // Polling can change session metadata while the user reads this menu.
     // Only replace its DOM when the visible action set or session changes.
-    const contentKey = session ? JSON.stringify([session.project_id, session.id,
+    const contentKey = session ? JSON.stringify([session.project_id, session.id, run?.id,
       actions.map(({ name, label, tone }) => [name, label, tone])]) : "";
     if (contentKey === renderedKey) return;
     renderedKey = contentKey;
@@ -39,21 +46,28 @@ export function createSessionActionMenu({ control, button, menu, navigation,
       ? document.activeElement.dataset.sessionAction : "";
     clear(menu);
     if (!session) return;
-    for (const action of actions) {
+    function actionButton(action) {
       const item = element("button", { text: action.label, attrs: {
         type: "button", role: "menuitem", "data-session-action": action.name,
         "data-tone": action.tone ?? "neutral",
       } });
+      item.prepend(menuIcon(action.icon));
       item.addEventListener("click", async () => {
         const selected = currentSession();
         if (!selected) return;
         close();
         button.focus({ preventScroll: true });
-        try { await onAction(action.name, selected); }
+        try { await onAction(action.name, selected, run); }
         catch (error) { if (error?.name !== "AbortError") toast(errorMessage(error), "error"); }
       });
-      menu.append(item);
+      return item;
     }
+    for (const action of actions) {
+      if (action.section && menu.children.length) menu.append(divider());
+      if (action.name === "clear") menu.append(menuPage(t("side.advanced"), "settings", () => [actionButton(action)]));
+      else menu.append(actionButton(action));
+    }
+    mountIcons(menu);
     if (focusedAction) {
       const replacement = items().find((item) => item.dataset.sessionAction === focusedAction);
       (replacement ?? button).focus({ preventScroll: true });
@@ -88,7 +102,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
     const session = currentSession();
     if (!session) return;
     event.preventDefault();
-    const entries = sessionActionItems(session);
+    const entries = items();
     open(event.key === "ArrowDown" || event.key === "Home"
       ? 0 : entries.length - 1);
   }
@@ -128,6 +142,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
   document.addEventListener("keydown", onDocumentKeyDown, true);
   document.addEventListener("pointerdown", onDocumentPointerDown);
   document.addEventListener("focusin", onDocumentFocusIn);
+  const unsubscribeRuns = runsStore?.subscribe(render);
   const unsubscribeStore = store.subscribe(render);
   const unsubscribeNavigation = navigation.subscribe(render);
   const unsubscribeLocale = subscribeLocale(render);
@@ -135,7 +150,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
   return Object.freeze({
     close,
     destroy() {
-      unsubscribeStore();
+      unsubscribeRuns?.(); unsubscribeStore();
       unsubscribeNavigation();
       unsubscribeLocale();
       document.removeEventListener("keydown", onDocumentKeyDown, true);

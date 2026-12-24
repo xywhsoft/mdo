@@ -321,6 +321,25 @@ unlock:
     return Result;
 }
 
+/* A run list needs only the wait reason, never command text or resources. */
+bool MdoApprovalWaiting(const char* ProjectId, const char* SessionId, uint64 RunId)
+{
+    if ( !ProjectId || !SessionId || !g_MdoApprovals.Initialized ||
+         !xrtMutexLock(g_MdoApprovals.Lock) ) return false;
+    bool Waiting = false;
+    for ( size_t i = 0u; i < MDO_APPROVAL_PENDING_MAX; ++i ) {
+        const MdoApprovalEntry* Entry = &g_MdoApprovals.Entries[i];
+        if ( !Entry->Used || Entry->Decision != XWORK_PERMISSION_DEFAULT ) continue;
+        const MdoApprovalInfo* Info = &Entry->Info;
+        if ( Info->ProjectId[0] || Info->SessionId[0] )
+            Waiting = !strcmp(Info->ProjectId, ProjectId) && !strcmp(Info->SessionId, SessionId);
+        else Waiting = RunId && RunId == Info->RunId;
+        if ( Waiting ) break;
+    }
+    (void)xrtMutexUnlock(g_MdoApprovals.Lock);
+    return Waiting;
+}
+
 MdoApprovalSnapshot* MdoApprovalSnapshotCreate(xwork_error* Error)
 {
     MdoApprovalSnapshot* Snapshot = NULL;

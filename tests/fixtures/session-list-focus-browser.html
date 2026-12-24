@@ -8,6 +8,8 @@
 import { createSessionList } from "/app/web/js/features/sessions/session-list.js";
 import { createRunNotifications } from "/app/web/js/features/shell/run-notifications.js";
 
+import { loadLocale } from "/app/web/js/i18n.js";
+await loadLocale("zh-CN");
 const checks = {};
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 async function painted(predicate, message) {

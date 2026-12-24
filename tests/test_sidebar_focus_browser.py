@@ -23,6 +23,9 @@ def run(browser, baseline=False, width=1280):
         def log_message(self, *_): pass
 
         def do_GET(self):
+            if self.path in ("/lang/en-US.json", "/lang/zh-CN.json"):
+                self.path = "/app/web" + self.path
+                return super().do_GET()
             path = (ROOT / urlsplit(self.path).path.lstrip('/')).resolve()
             if path != FIXTURE and path != ROOT / 'app/web/css/app.css' and not (path.is_relative_to(ROOT / 'app/web/js') and path.suffix == '.js'):
                 self.send_error(404); return
