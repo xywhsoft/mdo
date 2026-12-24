@@ -13,6 +13,9 @@ typedef struct MdoServiceTransaction {
     const MdoServicePrincipal* Principal;
     xvalue* Sessions;
     xvalue* Intent;
+    xvalue* Pending;
+    uint64 PendingTotal;
+    bool PendingIndexed;
     char* Combined;
     bool Repeated, Execute;
     char SessionsPath[144];

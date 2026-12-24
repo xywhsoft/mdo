@@ -110,22 +110,23 @@ bool MdoServiceRunRead(MdoServiceTransaction* T, cstr Id, xvalue** Result,
 #include "index.inc.c"
 #include "control.inc.c"
 
-/* Bound how many outstanding jobs an application can publish. Never scan
- * completed history on submission. Terminal jobs are pruned at next use. */
-static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, xvalue* Intent, MdoOperationFailure* Failure)
+/* The application stripe protects this plan until publication. Do not
+ * persist an admission or advance the index until the job is staged. */
+bool MdoServicePreparePending(MdoServiceTransaction* T, cstr Id, MdoOperationFailure* Failure)
 {
+    const MdoServicePrincipal* P=T->Principal;
     char Path[128];
     snprintf(Path,sizeof(Path),"service/apps/%s/pending.json",P->Application);
-    xvalue* Old=NULL, *Next=xrtValueObject(), *Pending=xrtValueArray();
-    bool Ok=Next && Pending && MdoServiceRead(Path,MDO_SERVICE_PENDING_LIMIT,&Old);
-    uint64 Total=MdoServiceNumber(Old,"total");
-    bool Indexed=false;
+    xvalue* Old=NULL, *Pending=xrtValueArray();
+    bool Ok=Pending && MdoServiceRead(Path,MDO_SERVICE_PENDING_LIMIT,&Old);
+    T->Pending=Pending;
+    T->PendingTotal=MdoServiceNumber(Old,"total");
     const xvalue* Previous=SdkGet(Old,"items");
     if (Old && xrtValueType(Previous)!=XVALUE_ARRAY) Ok=false;
     for (size_t i=0; Ok && i<xrtValueCount(Previous); ++i) {
         cstr Other=SdkText(xrtValueArrayGet(Previous,i));
         if (!MdoServiceHexId(Other,32)) { Ok=false; break; }
-        if (!strcmp(Id,Other)) { Indexed=true; continue; }
+        if (!strcmp(Id,Other)) { T->PendingIndexed=true; continue; }
         xvalue* Final=NULL;
         Ok=MdoServiceJobRead(Other,true,&Final);
         if (Ok && !MdoServiceBool(Final,"terminal")) {
@@ -143,20 +144,28 @@ static bool MdoServicePending(const MdoServicePrincipal* P, cstr Id, xvalue* Int
         }
         xrtValueRelease(Final);
     }
-    if (Ok && xrtValueCount(Pending)>=P->QueueLimit)
-        Ok=MdoOperationFail(Failure,429,"application_busy","Application work limit reached");
+    xrtValueRelease(Old);
+    if (!Ok || (!T->PendingIndexed && T->PendingTotal==UINT64_MAX)) return MdoServiceUnavailable(Failure);
+    return xrtValueCount(Pending)<P->QueueLimit ||
+        MdoOperationFail(Failure,429,"application_busy","Application work limit reached");
+}
+
+static bool MdoServicePending(MdoServiceTransaction* T, cstr Id, MdoOperationFailure* Failure)
+{
+    const MdoServicePrincipal* P=T->Principal;
+    char Path[128];
+    snprintf(Path,sizeof(Path),"service/apps/%s/pending.json",P->Application);
+    xvalue* Next=xrtValueObject(), *Intent=T->Intent;
     /* Do not consume an application slot when callback storage is full.
      * A staged request without an index or a queue item can be retried by
      * its original intent. The outbox worker also checks the app stripe. */
-    Ok=Ok && MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) &&
+    bool Ok=Next && T->Pending && MdoServiceAllowed(P,MDO_SERVICE_SUBMIT) &&
         MdoServicePutBool(Intent,"staging",true) && MdoServiceJobWrite(Id,false,Intent) &&
-        MdoServiceHookRegister(Intent,Failure) && (Indexed || (Total<UINT64_MAX && MdoServiceIndexInsert(P,Total,Id))) &&
-        SdkPutUInt(Next,"total",Total+(Indexed?0u:1u)) &&
-        xrtValueArrayAppendNew(Pending,SdkString(Id)) &&
-        xrtValueObjectSet(Next,XRT_STR_LITERAL("items"),Pending) &&
+        MdoServiceHookRegister(Intent,Failure) && (T->PendingIndexed || MdoServiceIndexInsert(P,T->PendingTotal,Id)) &&
+        SdkPutUInt(Next,"total",T->PendingTotal+(T->PendingIndexed?0u:1u)) &&
+        xrtValueArrayAppendNew(T->Pending,SdkString(Id)) &&
+        xrtValueObjectSet(Next,XRT_STR_LITERAL("items"),T->Pending) &&
         MdoServiceWrite(Path,MDO_SERVICE_PENDING_LIMIT,Next);
-    xrtValueRelease(Old);
-    xrtValueRelease(Pending);
     xrtValueRelease(Next);
     return Ok;
 }
@@ -242,6 +251,9 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         if (MdoRunGetActive(P->Project,Info->Id,&Active)) return MdoOperationFail(Failure,409,"session_busy","Session is busy");
     }
     char Hash[65];
+    /* An interrupted publication still needs a slot. Previously published
+     * or terminal requests returned above, even if the application is full. */
+    if (T->Repeated && !MdoServicePreparePending(T,Id,Failure)) return false;
     if (!MdoServiceSharedInput(T,Info->Id,Id,&Prompt,Failure)) return false;
     if (Format && !strcmp(Format,"json_object")) {
         static const char Suffix[]="\n\n[Response format] Return only a single valid JSON object. Do not use Markdown fences.";
@@ -259,7 +271,7 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         !SdkPut(T->Intent,"agent_id",Info->AgentId) || !MdoServicePutBool(T->Intent,"execute",T->Execute) ||
         !SdkPut(T->Intent,"app_id",P->Application) || !SdkPut(T->Intent,"model_id",P->Model) ||
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
-        !MdoServicePending(P,Id,T->Intent,Failure)) return false;
+        !MdoServicePending(T,Id,Failure)) return false;
     Input.Text=xrtStrView(Prompt);
     memcpy(Input.Id,Id,33);
     MdoQueue Queue;

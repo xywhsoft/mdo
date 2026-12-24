@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include "sessions.h"
+#include "runs.h"
 #include "job.h"
 #include "../application/session_create.h"
 
@@ -160,6 +160,15 @@ bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
     return MdoServiceSessionAccess(T,Entry,Failure);
 }
 
+/* A busy application must not acquire an empty session or consume the
+ * first shared excerpt. Explicit POST /sessions has no run to admit. */
+static bool MdoServiceBindIntent(MdoServiceTransaction* T, cstr Id, MdoOperationFailure* Failure)
+{
+    cstr Run=SdkField(T->Intent,"run_id");
+    return (!Run || MdoServicePreparePending(T,Run,Failure)) &&
+        SdkPut(T->Intent,"session_id",Id) && MdoServiceSaveIntent(T,Failure);
+}
+
 /* Persist the selected ID before creating the native session. A deleted
  * published binding is never silently recreated, even with another key. */
 bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
@@ -197,7 +206,7 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
             return MdoOperationFail(Failure,409,"agent_conflict","Start a new session to change the Agent");
         if (!MdoServiceAgentAllowed(P,Info->AgentId))
             return MdoOperationFail(Failure,403,"agent_not_allowed","The session Agent is no longer authorized");
-        return T->Repeated || (SdkPut(T->Intent, "session_id", Info->Id) && MdoServiceSaveIntent(T, Failure));
+        return T->Repeated || MdoServiceBindIntent(T,Info->Id,Failure);
     }
     if (Entry && !Reserved)
         return MdoOperationFail(Failure,409,"session_pending","Retry the original request to finish session creation");
@@ -225,8 +234,8 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
         if (!MdoServiceRandom(NewId,16u)) return false;
         memcpy(NewId, MDO_SERVICE_SESSION_PREFIX, sizeof(MDO_SERVICE_SESSION_PREFIX)-1u);
         Id = NewId;
-        if (!SdkPut(T->Intent, "session_id", Id) || !MdoServicePutBool(T->Intent, "new_session", true) ||
-            !MdoServiceSaveIntent(T, Failure)) return false;
+        if (!MdoServicePutBool(T->Intent, "new_session", true) ||
+            !MdoServiceBindIntent(T,Id,Failure)) return false;
     }
     if (!Entry) {
         xvalue* Items = xrtValueObjectGet(T->Sessions, XRT_STR_LITERAL("items"));
