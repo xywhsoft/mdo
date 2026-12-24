@@ -16,7 +16,7 @@ static bool MdoConsentShare(MdoServiceTransaction* T, cstr Id, const xvalue* Inp
     if (MdoServiceReservedSession(Id) &&
         (Read || !MdoServiceBool(Source,"taken") || !MdoServiceSessionVisible(P,Source,&Origin)))
         return MdoServiceMissing(F);
-    if (!MdoConsentLoad(P,Id,&Origin)) return MdoServiceMissing(F);
+    if (!MdoConsentLoad(P,Id,&Origin,NULL)) return MdoServiceMissing(F);
     xvalue* Items=xrtValueObjectGet(T->Sessions,XRT_STR_LITERAL("items"));
     xvalue* Entry=Read ? MdoServiceBinding(T,"local_id",Id) : NULL;
     char Alias[33];

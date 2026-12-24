@@ -12,6 +12,8 @@ static bool MdoTurnStartFailure(MdoOperationFailure* Failure,
         return MdoOperationFail(Failure, 409u, "history_changed", "The session changed before dispatch");
     if (Error->eCode == XWORK_ERROR_POLICY && !strcmp(Error->sMessage,"service_dispatch_denied"))
         return MdoOperationFail(Failure, 403u, "service_dispatch_denied", "Service access must be reviewed");
+    if (Error->eCode == XWORK_ERROR_IO && !strcmp(Error->sMessage,"service_dispatch_storage"))
+        return MdoOperationFail(Failure, 503u, "session_read_failed", "The service job could not be verified");
     if (MdoOperationAgentError(Error, Failure)) return false;
     if (Cause == XERR_NOT_FOUND)
         return MdoOperationFail(Failure, 404u, "session_not_found",

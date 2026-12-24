@@ -719,22 +719,25 @@ static bool MdoTokenReserve(void* Data, xllm_request* Request, bool Retry, xllm_
     uint32 Output = Request->uMaxOutputTokens, Failures = 0u;
     for (;;) {
         MdoAgentOwner* Owner=Meter->Owner;
+        bool Storage=false;
         if (MdoServiceReservedSession(Owner->ProductSession)) {
             char Job[33]={0};
             xrtMutexLock(Owner->InstanceLock);
             if (MdoServiceReservedRun(Owner->Turn.Id)) memcpy(Job,Owner->Turn.Id,33);
             xrtMutexUnlock(Owner->InstanceLock);
-            if (Job[0] && !MdoServiceWorkActive(Job)) {
+            if (Job[0] && !MdoServiceWorkActive(Job,&Storage)) {
                 if (Error) {
                     xllmErrorInit(Error);
-                    Error->eCode=XLLM_ERROR_CANCELLED;
-                    snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"service_access_changed");
-                    snprintf(Error->sMessage,sizeof(Error->sMessage),"Service authorization no longer available.");
+                    Error->eCode=Storage ? XLLM_ERROR_HOOK : XLLM_ERROR_CANCELLED;
+                    snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"%s",
+                        Storage ? "mdo_retry_storage" : "service_access_changed");
+                    snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",Storage ?
+                        "Cannot read service authorization." : "Service authorization no longer available.");
                 }
-                return false;
+                if (!Storage) return false;
             }
         }
-        if (MdoTokenReserveOnce(Meter, Request, Retry, Error)) return true;
+        if (!Storage && MdoTokenReserveOnce(Meter, Request, Retry, Error)) return true;
         if (!Meter->TrackWait || Meter->Delegate || !Error ||
             strcmp(Error->sProviderCode, "mdo_retry_storage")) return false;
         /* No request has left the process. Wait without the shared budget
@@ -872,6 +875,8 @@ static xllm_result MdoAgentsComplete(void* UserData,
         if (Active->Thread == Thread) { RetainRecovery = true; break; }
     }
     bool Root = !Recovery.Progress.Identity.uAgentDepth && (!Instance || Instance->Agent == Owner->RootAgent);
+    bool ServiceRun = Root && Request->pCancel && MdoServiceReservedSession(Owner->ProductSession) &&
+        MdoServiceReservedRun(Owner->Turn.Id);
     bool Deferred = Root && Owner->DeferRejected;
     bool FromTimer = Deferred && Owner->RetryFromTimer;
     if (Root) {
@@ -885,7 +890,7 @@ static xllm_result MdoAgentsComplete(void* UserData,
         .BeginAttempt = MdoTokenReserve, .EndAttempt = MdoTokenSettle,
         .RejectedWithoutDelivery = Deferred ? &Rejected : NULL,
         .Delegate = !Root, .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
-    Recovery.TrackWait = Observer.WaitForRecovery;
+    Recovery.TrackWait = Observer.WaitForRecovery || ServiceRun;
     Recovery.Delegate = !Root;
     if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)
         Observer.ReplaceRequest = MdoAgentsReplaceRequest;
@@ -2388,7 +2393,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     AgentOptions.pEventUserData = Owner;
     AgentOptions.OnModelComplete = MdoAgentsComplete;
     AgentOptions.pModelUserData = Owner;
-    AgentOptions.OnExtension=Service ? NULL : MdoAgentsExtension;
+    AgentOptions.OnExtension=Service ? MdoAgentsServiceRecovery : MdoAgentsExtension;
     AgentOptions.pExtensionUserData=Owner;
     AgentOptions.pOwnerUserData = Owner;
     AgentOptions.OnOwnerRetain = MdoAgentsOwnerRetainCallback;

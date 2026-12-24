@@ -83,15 +83,21 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
     MdoTurnRecovery Turn;
     cstr Id=O->QueueItemId;
     if (O->Resume) {
-        if (!MdoTurnRead(O->ProjectId,O->SessionId,&Turn)) return false;
+        if (!MdoTurnRead(O->ProjectId,O->SessionId,&Turn)) {
+            Work->Storage=true;
+            return false;
+        }
         if (!MdoServiceReservedRun(Turn.Id)) return true; /* local UI turn */
         Id=Turn.Id;
     }
     char Images[4][33]={{0}};
     size_t Count=0;
     xvalue* Final=NULL;
-    bool Ok = MdoServiceJobRead(Id,false,&Record) && Record &&
-        MdoServiceJobRead(Id,true,&Final) && !Final &&
+    /* A failed read is not a policy decision. A successfully inspected
+     * but missing request or an existing result still prevents dispatch. */
+    bool Loaded=MdoServiceJobRead(Id,false,&Record) &&
+        (!Record || MdoServiceJobRead(Id,true,&Final));
+    bool Ok = Loaded && Record && !Final &&
         (O->Resume || MdoServiceDispatchOpen(Record)) &&
         MdoServiceReauthorize(SdkField(Record,"app_id"), SdkField(Record,"key_id"),
             MdoServiceNumber(Record,"policy"), &P) &&
@@ -113,8 +119,9 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
             MdoServiceHistoryCheck(&Info,SdkField(Record,"expected_revision"),NULL,&Failure))) &&
         Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && MdoServiceAgentAllowed(&P,Info.AgentId) &&
         !strcmp(Info.AgentId,SdkField(Record,"agent_id") ? SdkField(Record,"agent_id") : "mdo.default") &&
-        MdoServiceAgentAvailable(Info.AgentId) && T.Execute==MdoServiceBool(Record,"execute") &&
-        MdoServiceSealJob(Id,Record);
+        MdoServiceAgentAvailable(Info.AgentId) && T.Execute==MdoServiceBool(Record,"execute");
+    Work->Storage=!Loaded || (Ok && !MdoServiceSealJob(Id,Record));
+    if (Work->Storage) Ok=false;
     if (Ok) {
         memcpy(Work->Id,Id,sizeof(Work->Id));
         memcpy(Work->Application,P.Application,sizeof(Work->Application));

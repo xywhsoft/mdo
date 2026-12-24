@@ -19,6 +19,8 @@ static inline bool MdoServiceReservedRun(const char* Id)
         !memcmp(Id, MDO_SERVICE_RUN_PREFIX, sizeof(MDO_SERVICE_RUN_PREFIX)-1u);
 }
 
-bool MdoServiceWorkActive(const char* Id);
+/* Only the pre-send model guard can wait for storage. All other callers
+ * deny immediately if the grant cannot be confirmed. */
+bool MdoServiceWorkActive(const char* Id, bool* Storage);
 bool MdoServiceExecutionActive(const char* Id, const char* Project, const char* Session, const char* Agent);
 #endif

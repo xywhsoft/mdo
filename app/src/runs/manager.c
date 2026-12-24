@@ -943,7 +943,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     if ((MdoServiceReservedRun(Options->QueueItemId) ||
         (Options->Resume && MdoServiceReservedSession(Options->SessionId))) &&
         !MdoServiceWorkCheck(Options, &Service)) {
-        if (Service.Busy) MdoRunsError(Error,XWORK_ERROR_CONTEXT,"service_dispatch_busy");
+        if (Service.Storage) MdoRunsError(Error,XWORK_ERROR_IO,"service_dispatch_storage");
+        else if (Service.Busy) MdoRunsError(Error,XWORK_ERROR_CONTEXT,"service_dispatch_busy");
         else if (Service.HistoryChanged) MdoRunsError(Error,XWORK_ERROR_POLICY,"history_changed");
         else MdoRunsError(Error, XWORK_ERROR_POLICY, "service_dispatch_denied");
         return false;
@@ -1475,7 +1476,7 @@ void MdoServiceRecheckRuns(cstr App)
     xrtMutexUnlock(g_MdoRuns.Lock);
     for (size_t i=0; i<Count; ++i) {
         xwork_error Error={0};
-        if (!MdoServiceWorkActive(Items[i].Job))
+        if (!MdoServiceWorkActive(Items[i].Job,NULL))
             (void)MdoRunRequestCancellation(Items[i].Run,NULL,true,&Error);
     }
 }

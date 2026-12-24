@@ -86,11 +86,18 @@ static bool MdoServiceNativeSession(const MdoServicePrincipal* P, cstr Agent, cs
     return MdoResolveSession(&Options,Info,Matched,Failure);
 }
 
-static bool MdoConsentLoad(const MdoServicePrincipal* P, cstr Id, MdoSessionInfo* Info)
+static bool MdoConsentLoad(const MdoServicePrincipal* P, cstr Id, MdoSessionInfo* Info, bool* Storage)
 {
     xwork_error Error={0};
+    if (Storage) xrtClearError();
     MdoSession* Session=MdoSessionLoad(P->Project,Id,&Error);
-    if (!Session) return false;
+    if (!Session) {
+        if (Storage && Error.eCode==XWORK_ERROR_IO) {
+            xerrkind Kind=xrtErrorKind(xrtGetError());
+            *Storage=Kind==XERR_IO || Kind==XERR_AGAIN || Kind==XERR_TIMEOUT;
+        }
+        return false;
+    }
     Info->Size=sizeof(*Info);
     bool Ok=MdoSessionGetInfo(Session,Info) && Info->Status!=MDO_SESSION_TRASH &&
         !strcmp(Info->ProjectId,P->Project) && !strcmp(Info->Id,Id);
@@ -98,8 +105,8 @@ static bool MdoConsentLoad(const MdoServicePrincipal* P, cstr Id, MdoSessionInfo
     return Ok;
 }
 
-static bool MdoServiceSessionVisible(const MdoServicePrincipal* P, const xvalue* Entry,
-    MdoSessionInfo* Info)
+static bool MdoServiceInspectSession(const MdoServicePrincipal* P, const xvalue* Entry,
+    MdoSessionInfo* Info, bool* Storage)
 {
     cstr Id = SdkField(Entry, "session_id");
     cstr Mode=SdkField(Entry,"mode"), Source=SdkField(Entry,"source_id");
@@ -112,12 +119,17 @@ static bool MdoServiceSessionVisible(const MdoServicePrincipal* P, const xvalue*
     }
     if (Source) {
         MdoSessionInfo Origin;
-        if (!MdoConsentLoad(P,Source,&Origin) ||
+        if (!MdoConsentLoad(P,Source,&Origin,Storage) ||
             Origin.AccessEpoch!=MdoServiceNumber(Entry,"source_epoch") ||
             (uint64)Origin.CreatedAt!=MdoServiceNumber(Entry,"source_created")) return false;
     }
-    return MdoConsentLoad(P,Id,Info) && Info->AccessEpoch==MdoServiceNumber(Entry,"epoch") &&
+    return MdoConsentLoad(P,Id,Info,Storage) && Info->AccessEpoch==MdoServiceNumber(Entry,"epoch") &&
         (uint64)Info->CreatedAt==MdoServiceNumber(Entry,"created");
+}
+
+static bool MdoServiceSessionVisible(const MdoServicePrincipal* P, const xvalue* Entry, MdoSessionInfo* Info)
+{
+    return MdoServiceInspectSession(P,Entry,Info,NULL);
 }
 
 static bool MdoServiceSessionAccess(MdoServiceTransaction* T, const xvalue* Entry, MdoOperationFailure* F)
@@ -144,39 +156,41 @@ static bool MdoServiceSessionAccess(MdoServiceTransaction* T, const xvalue* Entr
  * original identity on each provider attempt, including automatic retries.
  * Read the atomic consent snapshot without the submission lock. A takeover
  * may elect to keep the current turn, whereas unsharing invalidates it. */
-static bool MdoServiceCheckWork(cstr Id,cstr Project,cstr Session,cstr Agent)
+static bool MdoServiceCheckWork(cstr Id,cstr Project,cstr Session,cstr Agent,bool* Storage)
 {
     MdoServicePrincipal P={0};
     MdoServiceTransaction T={.Principal=&P};
     MdoOperationFailure F={0};
     xvalue* Job=NULL;
     MdoSessionInfo Info;
-    bool Ok=MdoServiceJobRead(Id,false,&Job) && Job &&
+    bool MetaIO=false, Read=MdoServiceJobRead(Id,false,&Job);
+    bool Ok=Read && Job &&
         MdoServiceGrant(SdkField(Job,"app_id"),SdkField(Job,"key_id"),
             MdoServiceNumber(Job,"policy"),false,&P) &&
         MdoServiceHexId(SdkField(Job,"session_id"),32) && MdoServiceProject(&P,&F) &&
-        MdoServiceSessionsOpen(&T,&F) &&
-        MdoServiceSessionVisible(&P,MdoServiceBinding(&T,"session_id",SdkField(Job,"session_id")),&Info) &&
+        (Read=MdoServiceSessionsOpen(&T,&F)) &&
+        MdoServiceInspectSession(&P,MdoServiceBinding(&T,"session_id",SdkField(Job,"session_id")),&Info,&MetaIO) &&
         Info.Status==MDO_SESSION_ACTIVE && MdoServiceAgentAllowed(&P,Info.AgentId) &&
         (!Project || (MdoServiceBool(Job,"execute") && !strcmp(Project,P.Project) &&
             !strcmp(Session,Info.Id) && !strcmp(Agent,Info.AgentId))) &&
         (!MdoServiceBool(Job,"execute") || ((P.Scopes & MDO_SERVICE_EXECUTE) &&
             MdoServiceBool(MdoServiceBinding(&T,"session_id",Info.Id),"execute") &&
             SdkField(Job,"agent_id") && !strcmp(Info.AgentId,SdkField(Job,"agent_id"))));
+    if (Storage) *Storage=!Read || MetaIO || F.Status==503u;
     xrtValueRelease(T.Sessions);
     xrtValueRelease(Job);
     return Ok;
 }
 
-bool MdoServiceWorkActive(cstr Id)
+bool MdoServiceWorkActive(cstr Id,bool* Storage)
 {
-    return MdoServiceCheckWork(Id,NULL,NULL,NULL);
+    return MdoServiceCheckWork(Id,NULL,NULL,NULL,Storage);
 }
 
 bool MdoServiceExecutionActive(cstr Id,cstr Project,cstr Session,cstr Agent)
 {
     return Project && Session && Agent && MdoServiceReservedRun(Id) &&
-        MdoServiceCheckWork(Id,Project,Session,Agent);
+        MdoServiceCheckWork(Id,Project,Session,Agent,NULL);
 }
 
 bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
@@ -184,7 +198,9 @@ bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
 {
     if (!MdoServiceSessionsOpen(T, Failure)) return false;
     const xvalue* Entry=MdoServiceHexId(Id,32) ? MdoServiceBinding(T,"session_id",Id) : NULL;
-    if (!MdoServiceSessionVisible(T->Principal,Entry,Info)) return MdoServiceMissing(Failure);
+    bool Storage=false;
+    if (!MdoServiceInspectSession(T->Principal,Entry,Info,&Storage))
+        return Storage ? MdoServiceUnavailable(Failure) : MdoServiceMissing(Failure);
     cstr Bound=SdkField(Entry,"agent_id");
     if ((T->Required & MDO_SERVICE_SUBMIT) && Bound && strcmp(Bound,Info->AgentId))
         return MdoOperationFail(Failure,409,"agent_conflict","Local session Agent has changed");

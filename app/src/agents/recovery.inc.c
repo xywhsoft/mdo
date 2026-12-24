@@ -58,3 +58,14 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
     }
     return XWORK_RESULT_OK;
 }
+
+/* Service sessions have no module lifecycle. Only opt into the host's
+ * interruptible storage waits, without running personal extensions. */
+static xwork_result MdoAgentsServiceRecovery(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
+{
+    (void)Error;
+    if (Native->ePhase == XWORK_AGENT_EXTENSION_RECOVERY && Native->sRecoveryStage &&
+        (!strcmp(Native->sRecoveryStage,"storage") || !strcmp(Native->sRecoveryStage,"storage_full")))
+        return MdoAgentsRecoveryPolicy(Data,Native);
+    return XWORK_RESULT_OK;
+}
