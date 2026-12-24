@@ -36,7 +36,8 @@ static void QaPromptRoles(xvalue* R,MdoModuleCatalog* C,MdoModuleGeneration* G,c
  char* Base=MdoAgentsContextRenderBase(I.Plan,"system",&E);QaPromptCheck(R,"ledger_base_excludes_contributions",Base&&!Base[0]);xrtFree(Base);
  xllm_request Q;QaPromptRequest(&Q);N.pRequest=&Q;MdoAgentPluginMessage B={0};
  bool Prepared=MdoAgentsPluginRequest(&O,&I,&N,&B,false,&E);size_t Before=Q.iMessageCount;
- xvalue* Preview=Prepared?MdoAgentsRequestPreview(&Q):NULL;uint64 Tokens=0;if(Preview)SdkUInt(SdkGet(Preview,"estimated_input_tokens"),&Tokens);xrtValueRelease(Preview);
+ MdoModelInputEstimate Estimate;
+ xvalue* Preview=Prepared?MdoAgentsMeasuredPreview(&Q,&Estimate):NULL;uint64 Tokens=0;if(Preview)SdkUInt(SdkGet(Preview,"estimated_input_tokens"),&Tokens);xrtValueRelease(Preview);
  QaPromptCheck(R,"included_in_final_request_budget",Prepared&&Tokens>0&&Before==3&&strstr(Q.pMessages[1].sContent,"NATIVE-GUIDE"));
  Q.iToolCount=0;bool Final=MdoAgentsPluginRequest(&O,&I,&N,&B,true,&E);
  QaPromptCheck(R,"final_tool_removal_removes_guidance",Final&&Q.iMessageCount==2&&!strstr(Q.pMessages[0].sContent,"NATIVE-GUIDE"));xrtFree(B.Text);

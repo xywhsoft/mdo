@@ -493,11 +493,6 @@ static xvalue* MdoAgentsMeasuredPreview(const xllm_request* Request,MdoModelInpu
         xrtValueObjectSetNew(Data,XRT_STR_LITERAL("preview_truncated"),xrtValueBool(Truncated));
     xrtValueRelease(Messages);xrtValueRelease(Tools);if(!Ok){xrtValueRelease(Data);Data=NULL;}return Data;
 }
-static xvalue* MdoAgentsRequestPreview(const xllm_request* Request)
-{
-    MdoModelInputEstimate Estimate;
-    return MdoAgentsMeasuredPreview(Request,&Estimate);
-}
 /* Check the delivered request after the driver and role hooks, separately
  * from execution-time permissions. Compaction meta-requests have no tools. */
 static cstr MdoAgentsGoalContract(const MdoAgentOwner* Owner, const xllm_request* Request,

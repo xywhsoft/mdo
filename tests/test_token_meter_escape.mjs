@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createTokenMeter, contextCheckpoint, executionCheckpoint, estimateInputTokens, tokenBreakdown } from "../app/web/js/features/chat/token-meter.js";
+import { createTokenMeter, contextCheckpoint, executionCheckpoint, estimateDraft, tokenBreakdown } from "../app/web/js/features/chat/token-meter.js";
 import { createKeyboardShortcuts } from
   "../app/web/js/features/shell/keyboard-shortcuts.js";
 
@@ -214,10 +214,10 @@ test("context checkpoints exclude subagents and reset at history boundaries", ()
 });
 
 test("draft estimates match native ASCII rounding and Unicode scalar counting", () => {
-  assert.equal(estimateInputTokens(""), 0);
-  assert.equal(estimateInputTokens("a"), 1);
-  assert.equal(estimateInputTokens("aaaaa"), 2);
-  assert.equal(estimateInputTokens("abc世界🙂é"), 5);
+  assert.equal(estimateDraft("", []).input, 0);
+  assert.equal(estimateDraft("a", []).input, 1);
+  assert.equal(estimateDraft("aaaaa", []).input, 2);
+  assert.equal(estimateDraft("abc世界🙂é", []).input, 5);
 });
 
 test("the ring uses native context growth, draft and compaction state together", () => {

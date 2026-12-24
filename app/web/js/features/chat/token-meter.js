@@ -28,10 +28,6 @@ export function estimateDraft(text, sizes) {
   return { input: Math.ceil(ascii / 4) + other, bytes, unknown };
 }
 
-export function estimateInputTokens(text) {
-  return estimateDraft(text, []).input;
-}
-
 export function contextCheckpoint(events, target = null) {
   const boundary = events.findLastIndex(event => event.kind === "history_truncated");
   const retained = events.slice(boundary + 1).filter(event => !Number(event.agent_depth) && (target
