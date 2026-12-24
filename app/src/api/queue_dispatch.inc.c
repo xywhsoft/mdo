@@ -127,8 +127,8 @@ static bool MdoQueueAdoptSaved(const MdoSessionInfo* Session, const char* Path, 
     return Ready;
 }
 
-/* Retry only explicit pre-start failures after confirming that no durable
- * claim or run belongs to this input. Unknown execution requires review. */
+/* Record a local pre-start failure. A fresh queue read must still exclude
+ * durable claims and runs before the input can return to pending. */
 static bool MdoQueueDeferStart(MdoDispatchRetry* Retry, const MdoQueueItem* Item, xstrview Code)
 {
     if (Item->StartClaimed || Item->RunId[0]) return false;
@@ -136,6 +136,8 @@ static bool MdoQueueDeferStart(MdoDispatchRetry* Retry, const MdoQueueItem* Item
         xrtStrEqual(Code, XRT_STR_LITERAL("session_busy")) ||
         xrtStrEqual(Code, XRT_STR_LITERAL("session_runtime_busy"));
     if (!Busy && !xrtStrEqual(Code, XRT_STR_LITERAL("session_read_failed")) &&
+        !xrtStrEqual(Code, XRT_STR_LITERAL("queue_unavailable")) &&
+        !xrtStrEqual(Code, XRT_STR_LITERAL("attachment_unavailable")) &&
         !xrtStrEqual(Code, XRT_STR_LITERAL("model_profile_login_pending")) &&
         !xrtStrEqual(Code, XRT_STR_LITERAL("model_profile_login_unavailable"))) return false;
     if (strcmp(Retry->Item, Item->Id)) {
@@ -322,6 +324,11 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         xrtMutexUnlock(g_MdoQueueLock); MdoQueueRelease(&Queue); goto done;
     }
     uint64 Revision = Queue.Revision;
+    /* A second I/O failure may have left the sending flag on disk. Repair
+     * only this process's exact failed attempt, never a saved/claimed run. */
+    if (Retry->UnstartedRevision != Revision || strcmp(Retry->Item, Head->Id) ||
+        Head->State != MDO_QUEUE_SENDING || Head->StartClaimed || Head->RunId[0] ||
+        Active.Id[0] || ExplicitStop) Retry->UnstartedRevision = 0u;
     bool Start = false;
     MdoSessionOutcome Outcome = MDO_SESSION_OUTCOME_KEEP;
     char Cancel[MDO_RUN_ID_CAPACITY] = {0};
@@ -334,6 +341,12 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         } else if (!Active.Id[0] && !MdoQueueWaitForEvidence(Retry, Head)) {
             Queue.Paused = true; snprintf(Queue.Error, sizeof(Queue.Error), "queue_confirmation_pending");
             (void)MdoQueueWrite(Path, &Queue);
+        }
+    } else if ( Retry->UnstartedRevision ) {
+        if (MdoDeadlineExpired(Retry->After)) {
+            Head->State = MDO_QUEUE_PENDING;
+            if (MdoQueueWrite(Path, &Queue)) Retry->UnstartedRevision = 0u;
+            else Retry->InspectAfter = MdoDeadlineAfterUs(3000000u);
         }
     } else if ( Head->State == MDO_QUEUE_SENDING ) {
         bool Exists = false; char Run[MDO_RUN_ID_CAPACITY], Reserved[MDO_RUN_ID_CAPACITY];
@@ -417,6 +430,8 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         MdoOperationFailure Failure;
         bool Started = MdoStartAcceptedTurn(&Turn, &Info, &Failure);
         xstrview Code = xrtStrView(Failure.Code);
+        bool Defer = !Started && !Failure.MayHaveExecuted && MdoQueueDeferStart(Retry, Head, Code);
+        Retry->UnstartedRevision = Defer ? Queue.Revision : 0u;
         xrtMutexLock(g_MdoQueueLock);
         MdoQueue After;
         bool Blocked = false;
@@ -430,9 +445,10 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
                     uint64 Input = 0u;
                     if (MdoQueueInputAnchor(Session->ProjectId, Session->Id, Sent->Id, &Input) && Input)
                         MdoQueueRemove(&After, Index);
-                } else if ( !Failure.MayHaveExecuted && MdoQueueDeferStart(Retry, Sent, Code) )
+                } else if ( Defer && !Sent->StartClaimed && !Sent->RunId[0] )
                     Sent->State = MDO_QUEUE_PENDING;
                 else {
+                    Retry->UnstartedRevision = 0u;
                     After.Paused = true;
                     if ( !Sent->StartClaimed && !Sent->RunId[0] ) Sent->State = MDO_QUEUE_PENDING;
                     snprintf(After.Error, sizeof(After.Error), "%.*s", (int)(Code.Size ? Code.Size : 17u),

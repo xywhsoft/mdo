@@ -32,6 +32,7 @@ typedef struct MdoDispatchRetry {
     char Item[33];
     unsigned Failures;
     uint64 After;
+    uint64 UnstartedRevision;
     char Confirming[33];
     unsigned ConfirmationReads;
     uint64 ConfirmAfter;
