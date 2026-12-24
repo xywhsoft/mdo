@@ -51,6 +51,7 @@ typedef struct MdoAgentSessionOptions {
     void* ApprovalUserData;
     xwork_permission_fn OnPermission;
     void* PermissionUserData;
+    const char* ServiceExecutionId; /* Only from an admitted, executable service job. */
     bool UseRunPermissionScope; /* pass an owner-scoped grant state instead. */
     MdoApprovalScope* LivePermissionScope; /* optional borrowed managed scope */
     xwork_hook_fn OnHook;

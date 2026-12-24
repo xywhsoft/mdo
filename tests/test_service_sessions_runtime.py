@@ -28,7 +28,8 @@ def check(host):
         first = create(expected=201)
         sid = first["session_id"]
         assert first["title"] == "Support"
-        assert set(first) == {"request_id","session_id","project_id","external_id","title","status","revision","history_revision"}
+        assert first["agent_id"] == "mdo.default" and first["execute"] is False
+        assert set(first) == {"request_id","session_id","project_id","agent_id","execute","external_id","title","status","revision","history_revision"}
         assert create(body=dict(reversed(list(doc.items()))))["session_id"] == sid
         assert create(body={**doc, "title": "Other"}, expected=409)["error"]["code"] == "idempotency_conflict"
         with ThreadPoolExecutor(max_workers=10) as pool:

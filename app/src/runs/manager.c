@@ -1037,6 +1037,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     RuntimeOptions.PrepareNewTurn = !Options->Resume && !Options->GoalContinuation;
     RuntimeOptions.Cancel = StartCancel;
     RuntimeOptions.Deadline = Deadline;
+    RuntimeOptions.ServiceExecutionId = Service.Execute ? Service.Id : NULL;
     RuntimeOptions.OnApproval = g_MdoRuns.Options.OnApproval;
     RuntimeOptions.ApprovalUserData = g_MdoRuns.Options.ApprovalUserData;
     RuntimeOptions.OnPermission = g_MdoRuns.Options.OnPermission;

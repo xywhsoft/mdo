@@ -83,6 +83,7 @@ typedef struct MdoSessionRuntimeOptions {
     void* ApprovalUserData;
     xwork_permission_fn OnPermission;
     void* PermissionUserData;
+    const char* ServiceExecutionId; /* Only from an admitted, executable service job. */
     bool UseRunPermissionScope;
     xwork_hook_fn OnHook;
     void* HookUserData;

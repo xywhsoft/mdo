@@ -304,7 +304,7 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
     MdoSessionInfo Info;
     char Id[33];
     bool Ok=MdoServicePublishInput(&T,R,&Info,Id,Failure);
-    bool Repeated = T.Repeated;
+    bool Repeated = T.Repeated, Execute = T.Execute;
     MdoServiceEnd(&T);
     if (!Ok) return false;
     Failure->MayHaveExecuted=true;
@@ -312,6 +312,7 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
     if ((!Wait && !Repeated) || !(R->Caller.Scopes & MDO_SERVICE_READ)) {
         *Result=xrtValueObject();
         return *Result && SdkPut(*Result,"session_id",Info.Id) && SdkPut(*Result,"run_id",Id) &&
+            SdkPut(*Result,"agent_id",Info.AgentId) && MdoServicePutBool(*Result,"execute",Execute) &&
             SdkPut(*Result,"status","queued") && MdoServicePutBool(*Result,"terminal",false);
     }
     bool Held=Wait && xrtAtomic32FetchAdd(&g_MdoServiceWaiting,1u,XMEMORY_RELAXED)<2u;

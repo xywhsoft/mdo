@@ -113,7 +113,7 @@ static bool MdoServiceSessionAccess(MdoServiceTransaction* T, const xvalue* Entr
  * original identity on each provider attempt, including automatic retries.
  * Read the atomic consent snapshot without the submission lock. A takeover
  * may elect to keep the current turn, whereas unsharing invalidates it. */
-bool MdoServiceWorkActive(cstr Id)
+static bool MdoServiceCheckWork(cstr Id,cstr Project,cstr Session,cstr Agent)
 {
     MdoServicePrincipal P={0};
     MdoServiceTransaction T={.Principal=&P};
@@ -127,6 +127,8 @@ bool MdoServiceWorkActive(cstr Id)
         MdoServiceSessionsOpen(&T,&F) &&
         MdoServiceSessionVisible(&P,MdoServiceBinding(&T,"session_id",SdkField(Job,"session_id")),&Info) &&
         Info.Status==MDO_SESSION_ACTIVE && MdoServiceAgentAllowed(&P,Info.AgentId) &&
+        (!Project || (MdoServiceBool(Job,"execute") && !strcmp(Project,P.Project) &&
+            !strcmp(Session,Info.Id) && !strcmp(Agent,Info.AgentId))) &&
         (!MdoServiceBool(Job,"execute") || ((P.Scopes & MDO_SERVICE_EXECUTE) &&
             MdoServiceBool(MdoServiceBinding(&T,"session_id",Info.Id),"execute") &&
             SdkField(Job,"agent_id") && !strcmp(Info.AgentId,SdkField(Job,"agent_id"))));
@@ -135,13 +137,27 @@ bool MdoServiceWorkActive(cstr Id)
     return Ok;
 }
 
+bool MdoServiceWorkActive(cstr Id)
+{
+    return MdoServiceCheckWork(Id,NULL,NULL,NULL);
+}
+
+bool MdoServiceExecutionActive(cstr Id,cstr Project,cstr Session,cstr Agent)
+{
+    return Project && Session && Agent && MdoServiceReservedRun(Id) &&
+        MdoServiceCheckWork(Id,Project,Session,Agent);
+}
+
 bool MdoServiceFindSession(MdoServiceTransaction* T, cstr Id,
     MdoSessionInfo* Info, MdoOperationFailure* Failure)
 {
     if (!MdoServiceSessionsOpen(T, Failure)) return false;
     const xvalue* Entry=MdoServiceHexId(Id,32) ? MdoServiceBinding(T,"session_id",Id) : NULL;
-    return MdoServiceSessionVisible(T->Principal,Entry,Info) ?
-        MdoServiceSessionAccess(T,Entry,Failure) : MdoServiceMissing(Failure);
+    if (!MdoServiceSessionVisible(T->Principal,Entry,Info)) return MdoServiceMissing(Failure);
+    cstr Bound=SdkField(Entry,"agent_id");
+    if ((T->Required & MDO_SERVICE_SUBMIT) && Bound && strcmp(Bound,Info->AgentId))
+        return MdoOperationFail(Failure,409,"agent_conflict","Local session Agent has changed");
+    return MdoServiceSessionAccess(T,Entry,Failure);
 }
 
 /* Persist the selected ID before creating the native session. A deleted
@@ -176,7 +192,8 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
     if (Entry && MdoServiceNumber(Entry, "created")) {
         if (!MdoServiceSessionVisible(P, Entry, Info)) return MdoServiceMissing(Failure);
         if (!MdoServiceSessionAccess(T,Entry,Failure)) return false;
-        if (Agent && strcmp(Agent,Info->AgentId))
+        cstr Bound=SdkField(Entry,"agent_id");
+        if ((Bound && strcmp(Bound,Info->AgentId)) || (Agent && strcmp(Agent,Info->AgentId)))
             return MdoOperationFail(Failure,409,"agent_conflict","Start a new session to change the Agent");
         if (!MdoServiceAgentAllowed(P,Info->AgentId))
             return MdoOperationFail(Failure,403,"agent_not_allowed","The session Agent is no longer authorized");
@@ -224,7 +241,7 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
     if (!MdoServiceNativeSession(P,Agent,Id,Title,Info,&Matched,Failure)) return false;
     if (strcmp(Agent,Info->AgentId) || (Matched && (!Reserved || Info->AccessEpoch || Info->Status != MDO_SESSION_ACTIVE)))
         return MdoServiceMissing(Failure);
-    if (!MdoServicePutBool(Entry,"execute",T->Execute) ||
+    if (!SdkPut(Entry,"agent_id",Agent) || !MdoServicePutBool(Entry,"execute",T->Execute) ||
         !SdkPutUInt(Entry, "created", (uint64)Info->CreatedAt) || !SdkPutUInt(Entry, "epoch", Info->AccessEpoch) ||
         !MdoServiceWrite(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, T->Sessions))
         return MdoServiceUnavailable(Failure);

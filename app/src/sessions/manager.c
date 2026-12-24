@@ -1030,6 +1030,7 @@ static void MdoSessionsRuntimeApply(MdoAgentSessionOptions* Agent,
     Agent->ApprovalUserData = Runtime->ApprovalUserData;
     Agent->OnPermission = Runtime->OnPermission;
     Agent->PermissionUserData = Runtime->PermissionUserData;
+    Agent->ServiceExecutionId = Runtime->ServiceExecutionId;
     Agent->UseRunPermissionScope = Runtime->UseRunPermissionScope;
     Agent->OnHook = Runtime->OnHook;
     Agent->HookUserData = Runtime->HookUserData;

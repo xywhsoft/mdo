@@ -20,4 +20,5 @@ static inline bool MdoServiceReservedRun(const char* Id)
 }
 
 bool MdoServiceWorkActive(const char* Id);
+bool MdoServiceExecutionActive(const char* Id, const char* Project, const char* Session, const char* Agent);
 #endif
