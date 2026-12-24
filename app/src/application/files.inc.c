@@ -12,14 +12,21 @@ static bool SdkFileContains(cstr Text,cstr Query){
         }if(!Query[j])return true;
     }return !Query[0];
 }
-static bool SdkFileSearch(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E){
-    cstr Query=SdkField(P,"query");uint64 Limit=100;bool Hidden=false;
-    if(!Query||!Query[0]||strlen(Query)>256||(SdkGet(P,"limit")&&(!SdkUInt(SdkGet(P,"limit"),&Limit)||!Limit||Limit>200)))
-        return MdoApplicationError(E,"sdk_arguments_invalid","Search needs 1-256 query bytes and a limit between 1 and 200","filesystem",400,false);
-    char* Root=SdkNativePath(C,P,false,E);if(!Root)return false;
+static bool SdkFileSuffix(cstr Path,cstr Query){
+    size_t N=strlen(Path),Q=strlen(Query);
+    if(N<Q || (N>Q && Path[N-Q-1]!='/'))return false;
+#if defined(_WIN32) || defined(_WIN64)
+    return SdkFileContains(Path+N-Q,Query);
+#else
+    return !strcmp(Path+N-Q,Query);
+#endif
+}
+/* Own Root. A reference lookup matches whole path components, never substrings. */
+static bool SdkFileWalk(const mdo_sdk_context_v1* C,char* Root,cstr Query,uint64 Limit,
+    bool Hidden,bool Suffix,xvalue** R,mdo_error_v1* E){
+    if(!Root)return false;
     xfileinfo Info={0};if(!xrtPathStat(Root,false,&Info)){xrtFree(Root);return SdkNativeFailure(E,"filesystem");}
     if(Info.Type!=XFILE_TYPE_DIRECTORY){xrtFree(Root);return MdoApplicationError(E,"sdk_arguments_invalid","Search root must be a directory","filesystem",400,false);}
-    xrtValueGetBool(SdkGet(P,"hidden"),&Hidden);
     xvalue* Queue=xrtValueArray(),*Items=xrtValueArray();xrtValueArrayAppendNew(Queue,SdkString(""));
     uint64 Deadline=MdoDeadlineAfterUs(750000),Scanned=0,Skipped=0;bool Incomplete=false,Ok=true;
     for(size_t At=0;At<xrtValueCount(Queue);At++){
@@ -38,7 +45,7 @@ static bool SdkFileSearch(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R
             char* Child=Relative[0]?xrtFormat("%s/%s",Relative,Name):xrtStrDup(Name);xrtFree(Name);
             if(!Child){Ok=false;break;}
             if(strlen(Child)>8192){xrtFree(Child);Incomplete=true;continue;}
-            if(SdkFileContains(Child,Query)){
+            if(Suffix ? (Entry.Info.Type==XFILE_TYPE_FILE && SdkFileSuffix(Child,Query)) : SdkFileContains(Child,Query)){
                 xvalue* Value=SdkFileInfo(&Entry.Info);SdkPut(Value,"path",Child);xrtValueArrayAppendNew(Items,Value);
             }
             if(Entry.Info.Type==XFILE_TYPE_DIRECTORY){
@@ -49,7 +56,8 @@ static bool SdkFileSearch(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R
         if(Next==XDIR_NEXT_ERROR)Skipped++;
         if(!xrtDirClose(Dir))Skipped++;
         xrtFree(Relative);
-        if(!Ok||Scanned>10000||MdoDeadlineExpired(Deadline)||xrtValueCount(Items)>=Limit)break;
+        if(MdoDeadlineExpired(Deadline)){Incomplete=true;break;}
+        if(!Ok||Scanned>10000||xrtValueCount(Items)>=Limit)break;
     }
     if(Ok){
         *R=xrtValueObject();SdkPut(*R,"root",Root);SdkPutUInt(*R,"scanned",Scanned);SdkPutUInt(*R,"skipped",Skipped);
@@ -57,6 +65,13 @@ static bool SdkFileSearch(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R
         xrtValueObjectSet(*R,XRT_STR_LITERAL("items"),Items);
     }
     xrtFree(Root);xrtValueRelease(Queue);xrtValueRelease(Items);return Ok;
+}
+static bool SdkFileSearch(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E){
+    cstr Query=SdkField(P,"query");uint64 Limit=100;bool Hidden=false;
+    if(!Query||!Query[0]||strlen(Query)>256||(SdkGet(P,"limit")&&(!SdkUInt(SdkGet(P,"limit"),&Limit)||!Limit||Limit>200)))
+        return MdoApplicationError(E,"sdk_arguments_invalid","Search needs 1-256 query bytes and a limit between 1 and 200","filesystem",400,false);
+    xrtValueGetBool(SdkGet(P,"hidden"),&Hidden);
+    return SdkFileWalk(C,SdkNativePath(C,P,false,E),Query,Limit,Hidden,false,R,E);
 }
 static bool SdkFilesCall(const mdo_sdk_context_v1* C,cstr Method,const xvalue* P,xvalue** R,mdo_error_v1* E){
     if(!strcmp(Method,"files.inspect")){

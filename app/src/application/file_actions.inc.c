@@ -32,17 +32,88 @@ static bool SdkFileNeedsConfirmation(cstr Path,const xfileinfo* Info)
         "py|pyw|pl|rb|sh|bash|zsh|fish|run|desktop|command|appimage|apk|",Ext)!=NULL;
 }
 
-static char* SdkConversationFile(const mdo_sdk_context_v1* C,cstr Path,bool External)
+static bool SdkFileSession(const mdo_sdk_context_v1* C,MdoSessionInfo* Info)
 {
-    if (!SdkIdValid(C->ProjectId) || !SdkIdValid(C->SessionId)) return NULL;
-    xwork_error Error={0}; MdoSessionInfo Info={0}; Info.Size=sizeof(Info);
+    if (!SdkIdValid(C->ProjectId) || !SdkIdValid(C->SessionId)) return false;
+    xwork_error Error={0}; Info->Size=sizeof(*Info);
     MdoSession* Session=MdoSessionLoad(C->ProjectId,C->SessionId,&Error);
-    if (!Session) return NULL;
-    bool Loaded=MdoSessionGetInfo(Session,&Info);
+    if (!Session) return false;
+    bool Loaded=MdoSessionGetInfo(Session,Info);
     MdoSessionRelease(Session);
-    if (!Loaded) return NULL;
+    return Loaded;
+}
+
+/* Suggestions never inherit full-access fallback, even for absolute paths in
+ * model output. Reopen the chosen relative path under the same session root
+ * for inspect and for each action. No lookup writes to the session. */
+static char* SdkWorkspaceReference(cstr Root,cstr Path)
+{
+    char* Native=NULL;
+    xfile File=MdoMarkdownOpen(Root,Path,&Native);
+    xfileinfo Info={0};
+    bool Regular=File && xrtFileStat(File,&Info) && Info.Type==XFILE_TYPE_FILE;
+    if (File) xrtClose(File);
+    if (!Regular) { xrtFree(Native); xrtClearError(); return NULL; }
+    return Native;
+}
+
+static bool SdkFileCandidates(const mdo_sdk_context_v1* C,const xvalue* P,cstr Path,xvalue** R,mdo_error_v1* E)
+{
+    const xvalue* Hints=SdkGet(P,"candidates");
+    if (!SdkPortablePath(Path) || Path[0]=='@' || xrtValueType(Hints)!=XVALUE_ARRAY || xrtValueCount(Hints)>64)
+        return MdoApplicationError(E,"sdk_arguments_invalid","Use a relative file name and up to 64 candidates","file",400,false);
+    MdoSessionInfo Info={0};
+    char* Root=SdkFileSession(C,&Info) ? MdoPathResolve(Info.WorkspaceRoot) : NULL;
+    if (!Root) return MdoApplicationError(E,"file_reference_unavailable","Session workspace unavailable","file",404,false);
+    xvalue* Items=xrtValueArray();
+    bool Ok=Items!=NULL;
+    for (size_t I=0;Ok && I<xrtValueCount(Hints);++I) {
+        cstr Hint=SdkText(xrtValueArrayGet(Hints,I));
+        if (!SdkFileReferenceValid(Hint) || Hint[0]=='@' || !SdkFileSuffix(Hint,Path)) continue;
+        char* Native=SdkWorkspaceReference(Root,Hint);
+        if (!Native) continue;
+        char* Relative=xrtPathRel(Root,Native);
+        xrtFree(Native);
+#if defined(_WIN32) || defined(_WIN64)
+        if (Relative) for (char* At=Relative;*At;At++) if (*At=='\\') *At='/';
+#endif
+        if (SdkPortablePath(Relative) && SdkFileSuffix(Relative,Path)) {
+            xvalue* Row=xrtValueObject();
+            Ok=Row && SdkPut(Row,"path",Relative) && SdkPutUInt(Row,"index",I);
+            if (Ok) Ok=xrtValueArrayAppendNew(Items,Row);
+            else xrtValueRelease(Row);
+        }
+        xrtFree(Relative);
+    }
+    if (Ok && !xrtValueCount(Items)) {
+        xrtValueRelease(Items);
+        return SdkFileWalk(C,Root,Path,32,true,true,R,E);
+    }
+    xrtFree(Root);
+    xvalue* Result=Ok ? xrtValueObject() : NULL;
+    Ok=Result && xrtValueObjectSet(Result,XRT_STR_LITERAL("items"),Items);
+    xrtValueRelease(Items);
+    if (!Ok) {
+        xrtValueRelease(Result);
+        return MdoApplicationError(E,"allocation_failed","Cannot collect file references","file",500,false);
+    }
+    *R=Result;
+    return true;
+}
+
+static char* SdkConversationFile(const mdo_sdk_context_v1* C,cstr Path,cstr Space)
+{
+    MdoSessionInfo Info={0};
+    if (!SdkFileSession(C,&Info)) return NULL;
+    if (!strcmp(Space,"workspace")) {
+        if (!SdkPortablePath(Path) || Path[0]=='@') return NULL;
+        char* Root=MdoPathResolve(Info.WorkspaceRoot);
+        char* Native=Root ? SdkWorkspaceReference(Root,Path) : NULL;
+        xrtFree(Root);
+        return Native;
+    }
     bool Full=!strcmp(Info.PermissionProfile,"full-access");
-    if (External) return Full ? TurnReadLocation(C,Path) : NULL;
+    if (!strcmp(Space,"external")) return Full ? TurnReadLocation(C,Path) : NULL;
     if (!strncmp(Path,"@external/",10)) return NULL;
     char* Native=NULL;
     xfile File=MdoConversationFileOpen(&Info,Path,&Native);
@@ -61,12 +132,14 @@ static char* SdkConversationFile(const mdo_sdk_context_v1* C,cstr Path,bool Exte
 static bool SdkFileAction(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E)
 {
     cstr Action=SdkField(P,"action"),Space=SdkField(P,"space"),Path=SdkField(P,"path");
+    if (Action && !strcmp(Action,"resolve") && Space && !strcmp(Space,"conversation") && SdkFileReferenceValid(Path))
+        return SdkFileCandidates(C,P,Path,R,E);
     if (!Action || !Space || !SdkFileReferenceValid(Path) ||
         (strcmp(Action,"inspect") && strcmp(Action,"open") && strcmp(Action,"edit") && strcmp(Action,"reveal")) ||
-        (strcmp(Space,"native") && strcmp(Space,"conversation") && strcmp(Space,"external")))
+        (strcmp(Space,"native") && strcmp(Space,"conversation") && strcmp(Space,"external") && strcmp(Space,"workspace")))
         return MdoApplicationError(E,"sdk_arguments_invalid","Invalid file action or path","file",400,false);
     char* Source=!strcmp(Space,"native") ? (xrtPathIsAbs(Path)?xrtStrDup(Path):NULL) :
-        SdkConversationFile(C,Path,!strcmp(Space,"external"));
+        SdkConversationFile(C,Path,Space);
     char* Native=SdkFileReferenceValid(Source) && xrtPathIsAbs(Source)?xrtPathAbs(Source):NULL;
     xrtFree(Source);
     if (!Native) return MdoApplicationError(E,"file_reference_unavailable","File reference unavailable in this session","file",404,false);

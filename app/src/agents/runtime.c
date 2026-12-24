@@ -65,6 +65,9 @@ static void MdoHistoryDigestRelease(MdoHistoryDigestCache* Cache);
 #define MDO_OBSERVATIONS 128u
 #define MDO_REPEAT_LIMIT 8u
 #define MDO_INLINE_TOOL_BYTES (12u * 1024u)
+#define MDO_REPLY_PATH_GUIDANCE \
+    " In replies, use complete workspace-relative file paths or absolute paths for external files. " \
+    "For short labels, link to the full path, e.g. [page.md](docs/page.md). Avoid ambiguous file names."
 #define MDO_RESULT_READ_GUIDANCE \
     " If a tool shows a preview, use read on its @results/ path with the supplied byte offset " \
     "or grep the file for details. For a paged source, continue from its cursor. " \
@@ -2238,7 +2241,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
             "ordinary OS permissions still apply. In ask or read-only mode, file tools are confined "
             "to the workspace and explicit host-mounted @alias/ directories. Tool policy is authoritative. "
             "Read pages include continuation offsets."
-            MDO_RESULT_READ_GUIDANCE "\n</file_access>\n";
+            MDO_RESULT_READ_GUIDANCE MDO_REPLY_PATH_GUIDANCE "\n</file_access>\n";
         if ( !MdoAgentsAppendPrompt(&Prompt, FileAccess, strlen(FileAccess), Error) ) goto fail;
         if ( Options->Recover && !xllmSessionSetSystemPrompt(Owner->LlmSession, Prompt, &ModelError) ) {
             MdoAgentsModelError(Error, &ModelError, "cannot refresh file access and memory context");

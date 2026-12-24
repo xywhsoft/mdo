@@ -220,6 +220,7 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
     }
   }
   return {
+    snapshot(context) { return entries.get(keyFor(context, context))?.data; },
     node(item, context) {
       const key = keyFor(item, context); let entry = entries.get(key);
       if (!entry) {
