@@ -1659,7 +1659,7 @@ export async function boot() {
       const entries = [...(queue.items ?? []), ...draftStore.submissions(route.sessionId ? `${projectId}/${sessionId}` : "")
         .filter(item => !ids.has(item.id))];
       const history = timelineStore.get().data;
-      return { projectId, sessionId, entries, active: Boolean(activeRun), paused: queue.paused, error: queue.error,
+      return { projectId, sessionId, entries, active: activeRun, paused: queue.paused, error: queue.error,
         awaitingPredecessor: Boolean(queue.managed && queue.last_run_id),
         storageWaitKey: activeRun?.project_id === projectId && activeRun?.session_id === sessionId
           ? runStorageWaitKey(activeRun) : "",

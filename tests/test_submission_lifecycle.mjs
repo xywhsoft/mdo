@@ -39,7 +39,7 @@ test("a speculative queue preview yields to a pause, reorder, or a different run
   state.entries.reverse(); assert.deepEqual(visible(), ["b"]);
   state.paused = true; assert.deepEqual(visible(), []);
   state.paused = false; assert.deepEqual(visible(), ["b"]);
-  state.active = true; assert.deepEqual(visible(), []);
+  state.active = { resume: true }; assert.deepEqual(visible(), []);
   state.entries[0].state = "cancelled";
   assert.deepEqual(visible(), []);
 });

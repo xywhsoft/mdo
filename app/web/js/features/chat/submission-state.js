@@ -58,25 +58,30 @@ export function createSubmissionState(scope) {
       current.find(row => row.state !== "cancelled" && !terminal.has(row.phase))?.id;
     // Queue snapshots can arrive before the running attempt. Being first is
     // only a preview, never proof that this input belongs to that attempt.
-    const canPrepare = !state.active && !state.awaitingPredecessor &&
-      (!state.paused || state.error && state.error !== "queue_stopped");
+    const blocked = state.awaitingPredecessor || state.active?.resume ||
+      (state.paused && (!state.error || state.error === "queue_stopped"));
+    const canPrepare = !state.active && !blocked;
     for (const row of current) {
-      if (row.preview && (row.id !== head || !canPrepare || row.state === "cancelled" || row.hold_for_edit)) {
+      // An ordinary start can acknowledge the preview before the next queue
+      // snapshot. Keep its anchor through a missing row until status confirms.
+      if (row.preview && !row.missing && (row.id !== head || blocked || row.state === "cancelled" || row.hold_for_edit)) {
         row.entered = row.preview = row.anchoredBeforeCancellation = false;
       }
     }
     for (const row of current) {
       // A cancelled queue item may only be a retained, unsent draft. Wait
       // for its receipt before restoring a stopped message after a reload.
+      // Legacy receipts do not distinguish retained drafts from stopped inputs.
+      const legacyStop = row.state === "cancelled" && row.receipt?.terminal && row.receipt.retained_input === undefined;
       const admitted = row.edit || row.error || row.state === "sending" || row.start_claimed || row.run_id ||
         row.receipt?.run_id || row.receipt?.executed ||
-        (row.state === "cancelled" && row.receipt?.terminal && row.receipt.executed === undefined);
+        legacyStop;
       const preparing = row.id === head && canPrepare && !row.hold_for_edit && row.state !== "cancelled" &&
         !current.some(other => other !== row && other.entered && !terminal.has(other.phase));
       if (admitted) row.preview = false;
       if (!row.entered && (admitted || preparing)) {
         row.entered = true;
-        row.preview = !admitted && row.durable && row.state === "pending";
+        row.preview = !admitted && row.durable && row.state === "pending" && !row.priority;
         row.anchoredBeforeCancellation = row.state !== "cancelled" && !row.cancelRequested;
         row.afterEventId = row.receipt?.after_event_id ??
           (state.events ?? []).reduce((id, event) => Math.max(id, Number(event.event_id) || 0), 0);
