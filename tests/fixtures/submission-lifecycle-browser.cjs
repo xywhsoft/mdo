@@ -14,16 +14,17 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#new-session').click();
   let blocked,queuePath,messageId;
   const entered=new Promise(resolve=>blocked=resolve),gate=new Promise(resolve=>release=resolve);
-  await page.route(/\/queue\/[a-f0-9]{32}$/,async route=>{
+  const admission=/\/queue$/;
+  await page.route(admission,async route=>{
    const req=route.request();
-   if(req.method()==='PUT'&&req.postDataJSON()?.state==='pending'&&!messageId){
-    const url=new URL(req.url());messageId=url.pathname.split('/').at(-1);queuePath=url.pathname.slice(0,-33);
+   if(req.method()==='POST'&&!req.postDataJSON()?.stage&&!messageId){
+    messageId=req.postDataJSON().id;queuePath=new URL(req.url()).pathname;
     blocked();await gate;
    }
    await route.continue();
   });
   await page.locator('#prompt').fill('cancel during initial preparation');await page.locator('#send').click();
-  await entered;
+  await Promise.race([entered,page.waitForTimeout(10000).then(()=>{throw new Error("No queue admission POST");})]);
   const old=page.locator('.submission-user').filter({hasText:'cancel during initial preparation'});
   await old.waitFor();
   assert.equal(await old.getByRole('button',{name:'编辑此消息并重新发送',exact:true}).isVisible(),false);
@@ -34,7 +35,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#send[data-action="stop"]').click();
   await page.locator('#prompt').fill('newer prompt');
   await page.waitForFunction(()=>document.querySelector('.submission-reply[data-state="cancelled"]'));
-  release();await page.unroute(/\/queue\/[a-f0-9]{32}$/);
+  release();await page.unroute(admission);
   await page.waitForTimeout(300);
   assert.equal(await page.locator('#prompt').inputValue(),'newer prompt','a cancelled input cannot overwrite later typing');
   assert.equal(fs.readFileSync(dir+'/runtime.log','utf8').match(/EDIT_MODEL_CALL=/g)?.length||0,0);

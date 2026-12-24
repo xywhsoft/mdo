@@ -5,6 +5,45 @@ import { createSubmissionCoordinator } from "../app/web/js/features/chat/submiss
 
 const input = (id = "a") => ({ id, projectId: "p", sessionId: "s", text: "same text", attachments: [] });
 const snapshot = () => ({ projectId: "p", sessionId: "s", events: [], entries: [], active: false });
+test("resuming an existing turn cannot consume a waiting input or replay retained cancellations", () => {
+  const model = createSubmissionState(() => "local"), state = snapshot();
+  const waiting = Array.from({ length: 35 }, (_, index) => ({ ...input(String(index)), state: "pending" }));
+  state.entries = [...waiting, ...Array.from({ length: 4 }, (_, i) => ({ ...input("old" + i), state: "cancelled" }))];
+  state.paused = true; state.error = "queue_stopped";
+  assert.deepEqual(model.reconcile(state).visible, []);
+  state.paused = false; state.error = ""; state.awaitingPredecessor = true;
+  assert.deepEqual(model.reconcile(state).visible, [], "queue may arrive before the run list");
+  state.events.push({ kind: "agent_start", event_id: 44, user_message_sequence: 0, schema_version: 3 });
+  state.active = true;
+  for (let i = 0; i < 4; i++) model.status("old" + i, {
+    state: "cancelled", phase: "cancelled", terminal: true, cancel_requested: true,
+    after_event_id: 40 + i, executed: false, retained_input: true, ...(i === 1 ? { run_id: "previous" } : {}),
+  });
+  const result = model.reconcile(state);
+  assert.deepEqual(result.visible.map(row => [row.id, row.afterEventId]), [["old1", 41]]);
+  assert.deepEqual(result.rows.filter(row => !row.entered && row.state === "pending").map(row => row.id),
+    waiting.map(row => row.id));
+  state.active = state.awaitingPredecessor = false;
+  assert.equal(model.reconcile(state).visible[0].id, "0");
+  state.entries[0].start_claimed = true; state.active = true;
+  assert.equal(model.reconcile(state).visible[0].id, "0", "a real claim promotes the queued message");
+  state.events.push({ kind: "agent_start", queue_item_id: "0", event_id: 45 });
+  assert.deepEqual(model.reconcile(state).visible.map(row => row.id), ["old1"]);
+});
+
+test("a speculative queue preview yields to a pause, reorder, or a different running attempt", () => {
+  const model = createSubmissionState(() => "local"), state = snapshot();
+  state.entries = ["a", "b"].map(id => ({ ...input(id), state: "pending" }));
+  const visible = () => model.reconcile(state).visible.map(row => row.id);
+  assert.deepEqual(visible(), ["a"]);
+  state.entries.reverse(); assert.deepEqual(visible(), ["b"]);
+  state.paused = true; assert.deepEqual(visible(), []);
+  state.paused = false; assert.deepEqual(visible(), ["b"]);
+  state.active = true; assert.deepEqual(visible(), []);
+  state.entries[0].state = "cancelled";
+  assert.deepEqual(visible(), []);
+});
+
 test("only deliberate rapid sends can repeat identical pending text", () => {
   const model = createSubmissionState(() => "device");
   model.begin({ ...input(), rapid: true });

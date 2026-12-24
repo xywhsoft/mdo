@@ -154,6 +154,11 @@ export function createSubmissionTimeline({ container, host, snapshot, scope,
       render();
     },
     pending() { checkScope(); const state = snapshot(); return lifecycle.reconcile(state).visible; },
+    receiptRows() {
+      checkScope();
+      return lifecycle.reconcile(snapshot()).rows.filter(row =>
+        row.entered || row.state === "cancelled" && !row.receipt?.terminal);
+    },
     projection() { return projection; },
     busy() { return lifecycle.reconcile(snapshot()).visible.some(row => !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error); },
     bindProject(projectId, sessionId) {

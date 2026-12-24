@@ -1660,13 +1660,14 @@ export async function boot() {
         .filter(item => !ids.has(item.id))];
       const history = timelineStore.get().data;
       return { projectId, sessionId, entries, active: Boolean(activeRun), paused: queue.paused, error: queue.error,
+        awaitingPredecessor: Boolean(queue.managed && queue.last_run_id),
         storageWaitKey: activeRun?.project_id === projectId && activeRun?.session_id === sessionId
           ? runStorageWaitKey(activeRun) : "",
         events: history?.projectId === projectId && history?.sessionId === sessionId ? history.events : [] };
     },
   });
   submissionCoordinator = createSubmissionCoordinator({
-    scope: () => promptQueue.stamp(), rows: () => submissionTimeline.pending(),
+    scope: () => promptQueue.stamp(), rows: () => submissionTimeline.receiptRows(),
     status: (id, value) => { submissionTimeline.status(id, value); syncSendDisabled(); },
     read: row => promptQueue.status(row.projectId, row.sessionId, row.id),
     cancel: row => promptQueue.cancel(row.projectId, row.sessionId, row.id),

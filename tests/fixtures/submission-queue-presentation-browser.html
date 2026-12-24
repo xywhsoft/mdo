@@ -29,6 +29,7 @@ const queue=createPromptQueue({container,navigation:{get:()=>route,subscribe(){}
   onRetry:()=>{retries++},onRemoved:(_key,item)=>view.forget(item.id)});
 view=createSubmissionTimeline({container:conversation,host:document.querySelector(".conversation"),scope:()=>"local",
   onPresentationChange:()=>queue.render(),snapshot:()=>({...route,active,events,paused:data.paused,error:data.error,
+    awaitingPredecessor:Boolean(data.managed&&data.last_run_id),
     entries:[...(queue.snapshot(route.projectId,route.sessionId).items??[]),...drafts]})});
 const select=()=>queue.select(route.projectId,route.sessionId),frame=()=>new Promise(r=>setTimeout(r,25));
 const pending=()=>[...container.querySelectorAll("li")].map(node=>node.dataset.queueItemId);
@@ -58,6 +59,18 @@ try {
   const bounds=remove.getBoundingClientRect();results.mobileControlsFit=bounds.left>=0&&bounds.right<=innerWidth;
   remove.click();await frame();
   results.removeRetained=writes===1&&container.hidden&&conversation.hidden&&queue.snapshot("default","created").items.length===0;
+  view.reset();events=[];data.paused=false;data.error="";
+  const waiting=Array.from({length:35},(_,i)=>({...item(0,"继续下一批"),id:String(i+1).padStart(32,"0")}));
+  data.items=[...waiting,{...second,state:"cancelled",text:"继续下一批"}];data.last_run_id="resuming";data.revision++;
+  await select();
+  results.noPrematureInput=users().length===0&&view.pending().length===0&&view.receiptRows().length===1;
+  active=true;events=[{kind:"agent_start",schema_version:3,user_message_sequence:0,event_id:42}];
+  view.status(second.id,{state:"cancelled",phase:"cancelled",after_event_id:41,terminal:true,
+    executed:false,cancel_requested:true,retained_input:true});
+  results.resumedQueueIntact=users().length===0&&view.projection().length===0&&view.receiptRows().length===0&&
+    pending().join()===[...waiting.map(row=>row.id),second.id].join()&&
+    container.querySelector(".prompt-queue-toggle")?.textContent===t("queue.count",{count:35})&&writes===1;
+  data.last_run_id="";
   results.passed=Object.values(results).every(value=>value===true);
   // Leave a representative normal state for the desktop/mobile screenshots.
   if(results.passed) {

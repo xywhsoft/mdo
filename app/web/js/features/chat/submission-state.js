@@ -54,17 +54,35 @@ export function createSubmissionState(scope) {
     }
     const current = [...rows.values()].filter(row => row.projectId === state.projectId &&
       (row.sessionId === state.sessionId || !row.sessionId && !state.sessionId)).sort((a, b) => a.order - b.order);
-    const head = (state.entries ?? []).find(item => !seen.has(item.id) && item.state !== "cancelled")?.id ?? current[0]?.id;
+    const head = (state.entries ?? []).find(item => !seen.has(item.id) && item.state !== "cancelled")?.id ??
+      current.find(row => row.state !== "cancelled" && !terminal.has(row.phase))?.id;
+    // Queue snapshots can arrive before the running attempt. Being first is
+    // only a preview, never proof that this input belongs to that attempt.
+    const canPrepare = !state.active && !state.awaitingPredecessor &&
+      (!state.paused || state.error && state.error !== "queue_stopped");
     for (const row of current) {
-      const entering = row.edit || row.error || row.state === "cancelled" || row.state === "sending" || row.start_claimed || row.run_id ||
-        row.id === head && !state.active && !current.some(other => other !== row && other.entered);
-      if (!row.entered && entering) {
+      if (row.preview && (row.id !== head || !canPrepare || row.state === "cancelled" || row.hold_for_edit)) {
+        row.entered = row.preview = row.anchoredBeforeCancellation = false;
+      }
+    }
+    for (const row of current) {
+      // A cancelled queue item may only be a retained, unsent draft. Wait
+      // for its receipt before restoring a stopped message after a reload.
+      const admitted = row.edit || row.error || row.state === "sending" || row.start_claimed || row.run_id ||
+        row.receipt?.run_id || row.receipt?.executed ||
+        (row.state === "cancelled" && row.receipt?.terminal && row.receipt.executed === undefined);
+      const preparing = row.id === head && canPrepare && !row.hold_for_edit && row.state !== "cancelled" &&
+        !current.some(other => other !== row && other.entered && !terminal.has(other.phase));
+      if (admitted) row.preview = false;
+      if (!row.entered && (admitted || preparing)) {
         row.entered = true;
+        row.preview = !admitted && row.durable && row.state === "pending";
         row.anchoredBeforeCancellation = row.state !== "cancelled" && !row.cancelRequested;
-        row.afterEventId = (state.events ?? []).reduce((id, event) => Math.max(id, Number(event.event_id) || 0), 0);
+        row.afterEventId = row.receipt?.after_event_id ??
+          (state.events ?? []).reduce((id, event) => Math.max(id, Number(event.event_id) || 0), 0);
       }
       row.displayPhase = row.phase || (row.hold_for_edit ? "edit_saved" : row.error ? "failed" : !row.durable ? "saving" :
-        row.missing ? "unconfirmed" : row.state === "sending" || row.id === head && !state.active ? "preparing" : "queued");
+        row.missing ? "unconfirmed" : row.state === "sending" || preparing ? "preparing" : "queued");
     }
     return { rows: current, visible: current.filter(row => row.entered), seen, head, owner };
   }
@@ -93,6 +111,7 @@ export function createSubmissionState(scope) {
       if (terminal.has(row.phase) && !terminal.has(value.phase)) return;
       if (row.cancelRequested && ["preparing", "running", "accepted"].includes(value.phase) && !value.terminal) return;
       row.receipt = value; row.phase = value.phase || value.state;
+      if (value.cancel_requested || value.run_id || value.executed) row.preview = false;
       if (!row.anchoredBeforeCancellation && Number.isSafeInteger(value.after_event_id) && value.after_event_id >= 0)
         row.afterEventId = value.after_event_id;
       if (value.cancel_requested) row.cancelRequested = true;

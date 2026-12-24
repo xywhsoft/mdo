@@ -17,7 +17,7 @@ test("Stop follows the recovered attempt even when the queue head appeared first
   assert.equal(composerStopTarget(null, preparing).submission.id, "next");
   const resumed = { ...active, resume: true };
   const waiting = model.reconcile({ ...state, active: resumed }).visible;
-  assert.equal(waiting[0].displayPhase, "queued");
+  assert.deepEqual(waiting, [], "the unclaimed head belongs only in the waiting list");
   assert.deepEqual(composerStopTarget(resumed, waiting), { run: resumed });
   for (const displayPhase of ["preparing", "stopping", "unconfirmed"])
     assert.deepEqual(composerStopTarget(resumed, [{ displayPhase }]), { run: resumed });
