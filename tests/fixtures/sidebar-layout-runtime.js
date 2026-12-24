@@ -117,7 +117,9 @@
       const initial = location.hash;
       right(session(one));
       check(document.querySelector("#sidebar-session-menu [role=separator]"), "separated contextual menu");
-      (await menuItem(t("side.export"))).click();
+      const exportButton = await menuItem(t("side.export"));
+      exportButton.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
+      check(exportButton.isConnected && exportButton.getAttribute("aria-expanded") === "true", "export opens on hover");
       check(document.querySelector("[data-session-action=export_json]") && location.hash === initial, "background session export submenu");
       let backup;
       document.addEventListener("click", event => {

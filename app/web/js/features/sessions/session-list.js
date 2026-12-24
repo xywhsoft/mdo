@@ -11,7 +11,7 @@ import { createSidebarOrganizer } from "./sidebar-organizer.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 import { positionAnchoredMenu } from "../../utils/anchored-menu.js";
 
-import { divider, menuPage, installSidebarGestures } from "./sidebar-menu.js";
+import { closeSubmenu, divider, handleSubmenuKey, installSidebarGestures, submenu } from "./sidebar-menu.js";
 import { sessionTitleUtf8Bytes, SESSION_TITLE_UTF8_LIMIT } from "./session-title.js";
 import { activityFilters, activityText, activityKind, sessionRunActivities, sessionRunOutcomes } from "./run-activity.js";
 export { sessionRunActivities, sessionRunOutcomes };
@@ -257,9 +257,9 @@ export function createSessionList({ container, count, filter, searchButton, stor
     for (const item of actions) {
       if (item.name === "export_json") continue;
       if (item.section && result.length) result.push(divider());
-      if (item.name === "export" && exports.length > 1) result.push(menuPage(t("side.export"), "download",
+      if (item.name === "export" && exports.length > 1) result.push(submenu(t("side.export"), "download",
         () => exports.map(action => menuAction(action, session))));
-      else if (item.name === "clear") result.push(menuPage(t("side.advanced"), "settings", () => [menuAction(item, session)]));
+      else if (item.name === "clear") result.push(submenu(t("side.advanced"), "settings", () => [menuAction(item, session)]));
       else result.push(menuAction(item, session));
     }
     return result;
@@ -294,6 +294,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
         : focused?.classList?.contains("session-item")
           ? { key: focused.dataset.sessionKey, index: -2 } : null;
     const menuScroll = openMenuNode?.scrollTop || 0;
+    closeSubmenu(openMenuNode);
     openMenuNode?.remove();
     openMenuNode = null;
     openMenuButton = null;
@@ -389,7 +390,6 @@ export function createSessionList({ container, count, filter, searchButton, stor
         } }, entries());
         [...menu.children].forEach((item, index) => { item.dataset.menuIndex = String(index); });
         button.setAttribute("aria-controls", menu.id);
-        menu.addEventListener("reposition", positionMenu);
         document.body.append(menu);
         openMenuNode = menu;
         openMenuButton = button;
@@ -574,7 +574,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       const trash = (state.data?.items ?? []).filter(item => item.status === "trash");
       const archived = (state.data?.items ?? []).some(item => item.status === "archived");
       if (status === "active") {
-        items.push(menuPage(t("side.filter"), "filter", () => {
+        items.push(submenu(t("side.filter"), "filter", () => {
           const sets = buckets();
           return [list("side.all", "menu", () => changeScope("active"), { checked: quick === "" }),
             ...["running", "waiting", "unread"].map((kind, i) => option(`${t(`side.${kind}`)} · ${sets[kind].length}`,
@@ -594,7 +594,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
           if (layoutStore.writable()) return organizer.save(value => ({ ...value, collapsed: [...next] }));
           collapsed.clear(); for (const key of next) collapsed.add(key); render();
         };
-        items.push(divider(), menuPage(t("side.sort"), "sort", () => ["name", "recent"].map((sort, i) =>
+        items.push(divider(), submenu(t("side.sort"), "sort", () => ["name", "recent"].map((sort, i) =>
           list(i ? "nav.sortProjectsRecent" : "nav.sortProjectsName", i ? "clock" : "folder", () =>
             organizer.save(value => ({ ...value, project_sort: sort, placements: [] })),
             { checked: !manualProjects && projectSort === sort, disabled: !layoutStore.writable() }))),
@@ -834,6 +834,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
     const menu = currentMenu();
     const more = openMenuButton;
     openMenu = "";
+    closeSubmenu(menu);
     menu?.remove();
     openMenuNode = null;
     openMenuButton = null;
@@ -881,12 +882,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       }
       return;
     }
-    if (event.key === "ArrowLeft" && menu.querySelector("[data-back]")) {
-      event.preventDefault(); menu.querySelector("[data-back]").click(); return;
-    }
-    if (event.key === "ArrowRight" && document.activeElement?.getAttribute("aria-haspopup") === "menu") {
-      event.preventDefault(); document.activeElement.click(); return;
-    }
+    if (handleSubmenuKey(menu, event)) return;
     if (event.key === "Escape") {
       if (isImeKey(event)) return;
       event.preventDefault();
@@ -896,7 +892,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
     }
     if (!menu.contains(event.target) && !openMenuButton?.contains(event.target))
       return;
-    const items = [...menu.querySelectorAll('button[role]:enabled')];
+    const items = [...menu.querySelectorAll(':scope > button[role]:enabled')];
     const index = items.indexOf(document.activeElement);
     let next = index;
     if (event.key === "ArrowDown") next = index < 0 ? 0 : (index + 1) % items.length;
@@ -949,6 +945,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       unsubscribeLocale();
       unsubscribeRuns?.();
       filter.removeEventListener("change", onFilterChange);
+      closeSubmenu(openMenuNode);
       openMenuNode?.remove();
       container.removeEventListener("keydown", onSessionKeyDown);
       container.removeEventListener("scroll", onListScroll);

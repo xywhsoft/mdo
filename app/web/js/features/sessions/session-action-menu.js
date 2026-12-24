@@ -1,13 +1,14 @@
 import { clear, element, errorMessage, isImeKey, revealListOption, toast } from "../../utils/dom.js";
-import { subscribeLocale } from "../../i18n.js";
-import { divider, menuPage } from "./sidebar-menu.js";
+import { subscribeLocale, t } from "../../i18n.js";
+import { positionAnchoredMenu, trackAnchoredMenu } from "../../utils/anchored-menu.js";
+import { closeSubmenu, divider, handleSubmenuKey, submenu } from "./sidebar-menu.js";
 import { menuIcon } from "../../components/icons.js";
-import { t } from "../../i18n.js";
 import { sessionActionItems } from "./session-actions.js";
 
 export function createSessionActionMenu({ control, button, menu, navigation,
   store, onAction, runsStore, writable = () => true }) {
-  let renderedKey = null;
+  let renderedKey = null, stopPositioning;
+  const placement = { gap: 6 };
 
   function currentSession() {
     const route = navigation.get();
@@ -18,14 +19,16 @@ export function createSessionActionMenu({ control, button, menu, navigation,
 
   function close(restoreFocus = false) {
     if (menu.hidden) return;
-    if (menu.querySelector("[data-back]")) renderedKey = null;
+    closeSubmenu(menu);
+    stopPositioning?.();
+    stopPositioning = null;
     menu.hidden = true;
     button.setAttribute("aria-expanded", "false");
     if (restoreFocus && !button.disabled) button.focus({ preventScroll: true });
   }
 
   function items() {
-    return [...menu.querySelectorAll('[role="menuitem"]')];
+    return [...menu.querySelectorAll(':scope > [role="menuitem"]')];
   }
 
   function render() {
@@ -45,6 +48,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
     renderedKey = contentKey;
     const focusedAction = menu.contains(document.activeElement)
       ? document.activeElement.dataset.sessionAction : "";
+    closeSubmenu(menu);
     clear(menu);
     if (!session) return;
     function actionButton(action) {
@@ -65,9 +69,10 @@ export function createSessionActionMenu({ control, button, menu, navigation,
     }
     for (const action of actions) {
       if (action.section && menu.children.length) menu.append(divider());
-      if (action.name === "clear") menu.append(menuPage(t("side.advanced"), "settings", () => [actionButton(action)]));
+      if (action.name === "clear") menu.append(submenu(t("side.advanced"), "settings", () => [actionButton(action)]));
       else menu.append(actionButton(action));
     }
+    if (!menu.hidden) positionAnchoredMenu(menu, button, placement);
     if (focusedAction) {
       const replacement = items().find((item) => item.dataset.sessionAction === focusedAction);
       (replacement ?? button).focus({ preventScroll: true });
@@ -81,7 +86,10 @@ export function createSessionActionMenu({ control, button, menu, navigation,
     if (button.disabled) return;
     menu.hidden = false;
     button.setAttribute("aria-expanded", "true");
-    if (wasHidden) menu.scrollTop = 0;
+    if (wasHidden) {
+      menu.scrollTop = 0;
+      stopPositioning = trackAnchoredMenu(menu, button, placement);
+    }
     if (index >= 0) focusItem(items()[index]);
   }
 
@@ -109,7 +117,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
   }
 
   function onMenuKeyDown(event) {
-    if (isImeKey(event)) return;
+    if (isImeKey(event) || handleSubmenuKey(menu, event)) return;
     const entries = items();
     const index = entries.indexOf(document.activeElement);
     let next = index;
@@ -123,7 +131,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
   }
 
   function onDocumentKeyDown(event) {
-    if (menu.hidden || event.key !== "Escape" || isImeKey(event)) return;
+    if (menu.hidden || event.key !== "Escape" || isImeKey(event) || handleSubmenuKey(menu, event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     close(true);
@@ -151,6 +159,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
   return Object.freeze({
     close,
     destroy() {
+      close();
       unsubscribeRuns?.(); unsubscribeStore();
       unsubscribeNavigation();
       unsubscribeLocale();

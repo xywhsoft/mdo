@@ -12,6 +12,24 @@ export function positionAnchoredMenu(menu, anchor, { side = "below", align = "en
     top: `${top + margin}px`, maxWidth: `${availableWidth}px`, maxHeight: `${cap}px`, overflowY: "auto" });
   if (width !== undefined) menu.style.width = `${Math.min(width, availableWidth)}px`;
   const rect = anchor.getBoundingClientRect(), natural = menu.getBoundingClientRect();
+  const clamp = (value, start, end) => Math.max(start, Math.min(value, Math.max(start, end)));
+  if (side === "submenu") {
+    const parent = menu.parentElement.getBoundingClientRect();
+    const rightRoom = left + viewWidth - margin - parent.right;
+    const leftRoom = parent.left - left - margin;
+    const flip = rightRoom < natural.width + gap && leftRoom > rightRoom;
+    const x = flip ? parent.left - natural.width - gap : parent.right + gap;
+    let y = rect.top - (menu.firstElementChild?.offsetTop ?? 0) - menu.clientTop;
+    // When neither side fits, keep the triggering row visible and tappable.
+    if (Math.max(leftRoom, rightRoom) < natural.width + gap) {
+      if (rect.bottom + gap + natural.height <= top + viewHeight - margin) y = rect.bottom + gap;
+      else if (rect.top - gap - natural.height >= top + margin) y = rect.top - gap - natural.height;
+    }
+    menu.style.left = `${clamp(x, left + margin, left + viewWidth - margin - natural.width)}px`;
+    menu.style.top = `${clamp(y, top + margin, top + viewHeight - margin - natural.height)}px`;
+    menu.scrollTop = scrollTop;
+    return;
+  }
   const above = Math.max(0, rect.top - top - margin - gap);
   const below = Math.max(0, top + viewHeight - margin - rect.bottom - gap);
   const preferredAbove = side === "above";
@@ -20,7 +38,6 @@ export function positionAnchoredMenu(menu, anchor, { side = "below", align = "en
     : below < natural.height && above > below;
   menu.style.maxHeight = `${Math.min(cap, placeAbove ? above : below)}px`;
   const box = menu.getBoundingClientRect();
-  const clamp = (value, start, end) => Math.max(start, Math.min(value, Math.max(start, end)));
   menu.style.left = `${clamp(align === "start" ? rect.left : rect.right - box.width,
     left + margin, left + viewWidth - margin - box.width)}px`;
   menu.style.top = `${clamp(placeAbove ? rect.top - gap - box.height : rect.bottom + gap,

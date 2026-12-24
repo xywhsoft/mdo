@@ -42,8 +42,29 @@ function verifyIcons(name,menu){
     g.left>=0 && g.left<=14 && g.gap>=4 && g.gap<=14);
   if (!checks[`${name}Icons`]) metrics[`${name}Icons`]=leading.slice(0,8);
 }
+function singleLine(menu){
+  return menu.scrollWidth<=menu.clientWidth+1 && [...menu.querySelectorAll(':scope > button')].every(item=>{
+    const text=[...item.childNodes].find(node=>node.textContent.trim());
+    const range=document.createRange();range.selectNodeContents(text);
+    return range.getBoundingClientRect().height<28;
+  });
+}
+const enter=(target,pointerType="mouse")=>target.dispatchEvent(new PointerEvent("pointerenter",{pointerType}));
+const press=(target,key)=>target.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true}));
+function verifyChild(name,root,trigger,side){
+  const child=root.querySelector(':scope > .session-submenu');
+  const a=root.getBoundingClientRect(),b=child.getBoundingClientRect(),row=trigger.getBoundingClientRect();
+  checks[`${name}Cascade`]=trigger.getAttribute("aria-expanded")==="true" && root.contains(trigger) &&
+    !root.querySelector("[data-back]") && b.left>=7 && b.right<=innerWidth-7 && b.top>=7 && b.bottom<=innerHeight-7 &&
+    ((side==="left"?b.right<=a.left:b.left>=a.right) || (innerWidth<500 && (b.bottom<=row.top || b.top>=row.bottom))) &&
+    singleLine(child);
+  verifyIcons(name,child);
+  metrics[name]={parent:a.toJSON(),child:b.toJSON()};
+  return child;
+}
 function verify(name,anchor,menu){
   verifyIcons(name,menu);
+  if(menu.matches('.session-list-menu,.session-header-menu')) checks[`${name}SingleLine`]=singleLine(menu);
   const a=anchor.getBoundingClientRect(),m=menu.getBoundingClientRect();
   checks[name]=m.height>0&&m.top>=7&&m.left>=7&&m.bottom<=innerHeight-7&&m.right<=innerWidth-7&&
     (near(m.top,a.bottom)||near(m.bottom,a.top));
@@ -96,12 +117,39 @@ try{
     verify(name,list.querySelector(`[data-sidebar-focus="${key}"]`),document.querySelector('#sidebar-session-menu'));
     if (name==="listOptions") {
       const surface=document.querySelector('#sidebar-session-menu');
-      surface.querySelector('[aria-haspopup="menu"]').click();await paint();
-      verifyIcons("filterSubmenu",surface);
-      const checked=surface.querySelector('[aria-checked="true"]');
+      const [filterBy,sortBy]=surface.querySelectorAll('[aria-haspopup="menu"]');
+      enter(filterBy);await paint();
+      const filters=verifyChild("filterSubmenu",surface,filterBy,"right");
+      const checked=filters.querySelector('[aria-checked="true"]');
       const tick=checked?.querySelector('[data-icon="check"] svg');
       checks.filterTick=!!tick && checked.getBoundingClientRect().right-tick.getBoundingClientRect().right<=14;
-      surface.querySelector("[data-back]").click();await paint();
+      filterBy.dispatchEvent(new PointerEvent("pointerleave",{pointerType:"mouse"}));
+      enter(filters);
+      await new Promise(resolve=>setTimeout(resolve,280));
+      checks.crossGap=filters.isConnected;
+      filters.dispatchEvent(new PointerEvent("pointerleave",{pointerType:"mouse"}));
+      enter(sortBy);await paint();
+      const sorts=verifyChild("sortSubmenu",surface,sortBy,"right");
+      checks.switchOnHover=!filters.isConnected && filterBy.getAttribute("aria-expanded")==="false" &&
+        sorts.querySelectorAll('button').length===2;
+      sorts.dispatchEvent(new PointerEvent("pointerleave",{pointerType:"mouse"}));
+      await new Promise(resolve=>setTimeout(resolve,280));
+      checks.leaveChild=surface.isConnected && !sorts.isConnected && sortBy.getAttribute("aria-expanded")==="false";
+      enter(sortBy);dismiss();
+      checks.escapeOneLevel=surface.isConnected&&!surface.querySelector(".session-submenu")&&document.activeElement===sortBy;
+      filterBy.focus();press(filterBy,"ArrowRight");
+      const child=surface.querySelector('.session-submenu');
+      const first=child.firstElementChild;
+      checks.keyboardOpen=document.activeElement===first;
+      press(first,"End");
+      checks.keyboardEnd=document.activeElement===child.lastElementChild;
+      press(document.activeElement,"ArrowLeft");
+      checks.keyboardReturn=document.activeElement===filterBy&&!child.isConnected;
+      enter(filterBy,"touch");
+      checks.touchDoesNotHover=!surface.querySelector(".session-submenu");
+      filterBy.dispatchEvent(new MouseEvent("click",{detail:1,bubbles:true}));
+      checks.touchTap=!!surface.querySelector(".session-submenu");
+      dismiss();
       verifyIcons("afterSubmenu",surface);
     }
     dismiss();
@@ -116,6 +164,7 @@ try{
     near(opening.right,innerWidth-8) && near(opening.bottom,innerHeight-11);
   await paint();
   verifyIcons("runningContext",liveMenu);
+  checks.runningSingleLine=singleLine(liveMenu);
   const rect=liveMenu.getBoundingClientRect();
   checks.liveActions=context.defaultPrevented && !!liveMenu.querySelector('[data-session-action="stopTrash"]');
   checks.liveBounds=rect.left>=7 && rect.top>=7 && rect.right<=innerWidth-7 && rect.bottom<=innerHeight-7;
@@ -157,13 +206,26 @@ try{
   stage.style.top=`${innerHeight-125}px`;await paint();add.click();await paint();
   verify('composerNearBottom',add,document.querySelector('.composer-add-menu'));composer.close();stage.replaceChildren();
   const control=document.createElement('div');control.className='session-action-control';
-  const header=button('Header'),menu=document.createElement('div');menu.className='session-menu session-header-menu';menu.hidden=true;
+  const header=button('Header'),menu=document.createElement('div');menu.id='header-menu';menu.className='session-menu session-header-menu';menu.hidden=true;
   control.append(header,menu);stage.style.top='20px';stage.append(control);
+  let headerRuns=[];
   const headerView=createSessionActionMenu({control,button:header,menu,
+    runsStore:{get:()=>({data:{items:headerRuns}}),subscribe:()=>()=>{}},
     navigation:{get:()=>({view:'workspace',projectId:'default',sessionId:'s0'}),subscribe:()=>()=>{}},
     store:{get:()=>({data:sessions[0]}),subscribe(fn){fn();return()=>{};}},onAction(){}});
-  header.click();await paint();verify('header',header,menu);
-  header.click();sessions[0].status="trash";header.click();await paint();
+  await paint();header.click();await paint();verify('header',header,menu);
+  const advanced=menu.querySelector('[aria-haspopup="menu"]');
+  enter(advanced);await paint();
+  const advancedChild=verifyChild("advanced",menu,advanced,"left");
+  dismiss();
+  checks.advancedReturn=!menu.hidden && !advancedChild.isConnected && document.activeElement===advanced;
+  dismiss();
+  checks.headerDismiss=menu.hidden && document.activeElement===header;
+  headerRuns=[{id:"r",project_id:"default",session_id:"s0",terminal:false,state:"running"}];
+  header.click();await paint();verify('runningHeader',header,menu);
+  checks.historyFork=!!menu.querySelector('[data-session-action="historyFork"]');
+  dismiss();headerRuns=[];
+  sessions[0].status="trash";header.click();await paint();
   verify('trashHeader',header,menu);
   checks.trashActions=[...menu.querySelectorAll('button')].map(b=>b.firstElementChild?.dataset.icon).join(',')==='undo,monitor,trash';
   headerView.destroy();

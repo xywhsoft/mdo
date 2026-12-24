@@ -479,7 +479,21 @@ select:focus-visible,
   background: var(--surface-raised);
   box-shadow: 0 12px 32px rgb(0 0 0 / 16%);
 }
-.session-list-menu { position: fixed; z-index: 50; right: auto; }
+.session-list-menu, .session-header-menu, .session-submenu {
+  position: fixed;
+  right: auto;
+  width: max-content;
+  min-width: min(216px, calc(100vw - 16px));
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.session-list-menu { z-index: 50; }
+.session-submenu { min-width: min(172px, calc(100vw - 16px)); }
+@media (max-width: 480px) {
+  .session-list-menu, .session-header-menu { min-width: min(188px, calc(100vw - 16px)); }
+  .session-submenu { min-width: min(150px, calc(100vw - 16px)); }
+}
+.session-menu button[aria-expanded="true"] { background: var(--surface-hover); }
 .menu-icon { width: 16px; height: 16px; flex: none; pointer-events: none; }
 .session-menu button { display: flex; align-items: center; justify-content: flex-start; gap: 9px; min-height: 32px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; text-align: start; cursor: pointer; }
 .session-menu button > .menu-icon:first-child { opacity: .8; }
@@ -500,7 +514,6 @@ select:focus-visible,
 .session-menu button:hover { background: var(--surface-hover); }
 .session-menu button[data-tone="danger"] { color: var(--danger); }
 .session-action-control { position: relative; display: inline-flex; flex: 0 0 auto; }
-.session-header-menu { top: calc(100% + 6px); right: 0; min-width: 180px; }
 .session-pin { flex: 0 0 14px; width: 14px; height: 14px; color: var(--muted); }
 
 .session-item:hover { background: var(--surface-hover); }
