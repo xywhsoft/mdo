@@ -993,10 +993,20 @@ MdoSessionEventBridge* MdoSessionEventBridgeCreate(
     }
     Bridge->RuntimeLock = MdoHomeOpenWrite(RuntimeLockPath,
         XFILE_READ | XFILE_CREATE | XFILE_SYNC);
-    if ( Bridge->RuntimeLock == NULL ||
-         !xrtFileLock(Bridge->RuntimeLock, XFILE_LOCK_EXCLUSIVE, false) ) {
-        MdoEventsError(Error, XWORK_ERROR_CONTEXT,
-            "session runtime is locked by another process");
+    if ( Bridge->RuntimeLock == NULL ) {
+        MdoEventsXrtError(Error, "cannot open the session runtime lock");
+        goto fail;
+    }
+    if ( !xrtFileLock(Bridge->RuntimeLock, XFILE_LOCK_EXCLUSIVE, false) ) {
+        /* Two local readers can pass the active-session check together.
+         * Contention here has the same retry/409 contract as an already
+         * registered runtime. Do not consume a saved Continue. */
+        if (xrtErrorKind(xrtGetError()) == XERR_AGAIN)
+            MdoEventsError(Error, XWORK_ERROR_CONTEXT, MDO_SESSION_RUNTIME_BUSY_ERROR);
+        else
+            MdoEventsXrtError(Error, "cannot lock the session runtime");
+        (void)xrtClose(Bridge->RuntimeLock);
+        Bridge->RuntimeLock = NULL;
         goto fail;
     }
     if ( !MdoHomeExternalStat(Bridge->Path, &Exists, &Info) ) goto io;
@@ -1619,12 +1629,12 @@ void MdoSessionEventBridgeRelease(void* Value)
     MdoEventsStreamDiscard(Bridge);
     if (Bridge->WatermarkAttached)
         MdoSessionsInternalEventDetach(Bridge->ProjectId,Bridge->SessionId);
-    if ( Bridge->Registered )
-        MdoSessionsInternalActiveRelease(Bridge->ProjectId, Bridge->SessionId);
     if ( Bridge->RuntimeLock != NULL ) {
         (void)xrtFileUnlock(Bridge->RuntimeLock);
         (void)xrtClose(Bridge->RuntimeLock);
     }
+    if ( Bridge->Registered )
+        MdoSessionsInternalActiveRelease(Bridge->ProjectId, Bridge->SessionId);
     if ( Bridge->UserOwnerRetained && Bridge->UserOwnerRelease != NULL )
         Bridge->UserOwnerRelease(Bridge->UserOwnerData);
     if ( Bridge->Lock != NULL ) xrtMutexDestroy(Bridge->Lock);

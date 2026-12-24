@@ -261,8 +261,25 @@ def check(packed: Path, browser: Path | None = None):
             wait(lambda: calls("scheduled continue") == 1, "The scheduled continuation fixture did not start")
             enqueue(scheduled, "1", "after scheduled continue")
             call("DELETE", "/runs/" + interrupted["id"])
-            accepted = call("POST", "/runs/" + interrupted["id"] + "/continue", expected=202)
-            assert accepted["continue_pending"] and accepted["user_stopped"], accepted
+            run_path = "/runs/" + interrupted["id"]
+            wait(lambda: call("GET", run_path)["terminal"], "Stopped run did not release its runtime")
+            # Reproduce a competing recovery inspection between the active
+            # runtime check and the exclusive lock. No new prompt may pass it.
+            with (directory(scheduled) / ".runtime.lock").open("r+b") as lock_file:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.lockf(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                accepted = call("POST", run_path + "/continue", expected=202)
+                assert accepted["continue_pending"] and accepted["user_stopped"], accepted
+                time.sleep(.55)
+                pending = call("GET", run_path)
+                assert pending["continue_pending"] and not pending["continue_blocked"], "Contention lost Continue"
+                status, reply = request(port, "GET", "/api/v1" + scheduled + "/recovery")
+                assert status == 409 and reply["error"]["code"] == "session_runtime_busy", reply
+                assert calls("scheduled continue") == 1 and not calls("after scheduled continue")
             wait(lambda: calls("after scheduled continue") == 1, "The queue did not follow the stopped run's continuation")
             assert calls("scheduled continue") == 2
 
