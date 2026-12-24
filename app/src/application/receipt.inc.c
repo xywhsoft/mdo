@@ -48,6 +48,17 @@ bool MdoReadSubmissionReceipt(cstr Project, cstr Session, cstr Id,
     return true;
 }
 
+/* A negative probe can only keep a slot occupied. A positive one still
+ * requires the normal locked reconciliation before capacity is released. */
+bool MdoSubmissionCancellationConfirmed(cstr Project, cstr Session, cstr Id)
+{
+    bool Fenced = false;
+    MdoSubmissionReceipt Receipt;
+    MdoOperationFailure Failure = {0};
+    return MdoQueueCancelled(Project, Session, Id, &Fenced) && Fenced &&
+        MdoReadSubmissionReceipt(Project, Session, Id, &Receipt, &Failure) && Receipt.Cancelled;
+}
+
 bool MdoCancelSubmission(const MdoSubmissionTarget* Target, cstr Id,
     bool PauseQueue, MdoOperationFailure* Failure)
 {

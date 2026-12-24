@@ -120,25 +120,33 @@ bool MdoServicePreparePending(MdoServiceTransaction* T, cstr Id, MdoOperationFai
     xvalue* Old=NULL, *Pending=xrtValueArray();
     bool Ok=Pending && MdoServiceRead(Path,MDO_SERVICE_PENDING_LIMIT,&Old);
     T->Pending=Pending;
-    T->PendingTotal=MdoServiceNumber(Old,"total");
     const xvalue* Previous=SdkGet(Old,"items");
-    if (Old && xrtValueType(Previous)!=XVALUE_ARRAY) Ok=false;
-    for (size_t i=0; Ok && i<xrtValueCount(Previous); ++i) {
-        cstr Other=SdkText(xrtValueArrayGet(Previous,i));
-        if (!MdoServiceHexId(Other,32)) { Ok=false; break; }
+    size_t Count=xrtValueCount(Previous);
+    if (Old && (xrtValueType(Previous)!=XVALUE_ARRAY || Count>1000u ||
+        !SdkUInt(SdkGet(Old,"total"),&T->PendingTotal) || T->PendingTotal<Count)) Ok=false;
+    /* The persisted list overestimates outstanding work. Defer expensive
+     * reconciliation until the next batch or any capacity decision, including
+     * a reduced limit. Never use a stale entry as evidence of a free slot. */
+    bool Sweep=Count>=P->QueueLimit || T->PendingTotal%32u==0u;
+    for (size_t i=0; Ok && i<Count; ++i) {
+        xvalue* Item=xrtValueArrayGet(Previous,i);
+        cstr Other=SdkText(Item);
+        if (!MdoServiceHexId(Other,32) || !MdoServiceReservedRun(Other)) { Ok=false; break; }
         if (!strcmp(Id,Other)) { T->PendingIndexed=true; continue; }
+        if (!Sweep) {
+            Ok=xrtValueArrayAppend(Pending,Item);
+            continue;
+        }
         xvalue* Final=NULL;
         Ok=MdoServiceJobRead(Other,true,&Final);
         if (Ok && !MdoServiceBool(Final,"terminal")) {
             xvalue* Job=NULL;
-            Ok=MdoServiceJobRead(Other,false,&Job);
-            if (Ok && MdoServiceJobOwned(P,Job)) {
-                MdoSubmissionReceipt Receipt;
-                MdoOperationFailure Check={0};
+            Ok=MdoServiceJobRead(Other,false,&Job) && MdoServiceJobOwned(P,Job);
+            if (Ok) {
                 cstr Session=SdkField(Job,"session_id");
                 if (!MdoServiceHexId(Session,32)) Ok=false;
-                else if (!MdoReadSubmissionReceipt(P->Project,Session,Other,&Receipt,&Check) ||
-                    !Receipt.Cancelled) Ok=xrtValueArrayAppendNew(Pending,SdkString(Other));
+                else if (Final || !MdoSubmissionCancellationConfirmed(P->Project,Session,Other))
+                    Ok=xrtValueArrayAppend(Pending,Item);
             }
             xrtValueRelease(Job);
         }

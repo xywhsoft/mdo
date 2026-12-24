@@ -39,6 +39,7 @@ typedef struct MdoSubmissionReceipt {
 
 bool MdoReadSubmissionReceipt(cstr Project, cstr Session, cstr Id,
     MdoSubmissionReceipt* Receipt, MdoOperationFailure* Failure);
+bool MdoSubmissionCancellationConfirmed(cstr Project, cstr Session, cstr Id);
 bool MdoCancelSubmission(const MdoSubmissionTarget* Target, cstr Id,
     bool PauseQueue, MdoOperationFailure* Failure);
 
