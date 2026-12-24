@@ -44,6 +44,8 @@ def check(host):
         for i in range(2):
             run = f.ui("POST", path + "/runs", {"prompt": f"ask once {i}"}, 202)["id"]
             question = until(lambda: f.ui("GET", path + "/asks")["items"])[0]
+            listing = f.ui("GET", "/runs")["items"]
+            assert [r["id"] for r in listing if r.get("attention") == "question"] == [run]
             qid = str(question["id"])
             assert 0 < question["id"] < 2**53
             assert 0 < question["expires_at"] - question["created_at"] <= 4 * 3600 * 10**6
@@ -71,6 +73,7 @@ def check(host):
             assert sorted(results) == [(200, None), (409, "decision_conflict")], results
             assert f.finished(run)["state"] == "succeeded"
             assert not f.ui("GET", path + "/asks")["items"]
+            assert all(not r.get("attention") for r in f.ui("GET", "/runs")["items"])
             old = qid
             if not i:
                 f.stop()

@@ -29,14 +29,15 @@ static bool Pending(MdoApprovalInfo* Info){
 void ServiceInit(XS_HostInfo* H){
  (void)H;bool Ok=MdoHomeInit()&&MdoConfigInit()&&MdoApprovalManagerInit();
  Ok=Ok&&MDO_ASK_TIMEOUT_US==UINT64_C(14400000000);
- memset(&Request,0,sizeof(Request));Request.uRequestId=71;Request.sToolName="write";
+ memset(&Request,0,sizeof(Request));Request.uRequestId=71;Request.uRunId=73;Request.sToolName="write";
  Request.sToolCallId="wait";Request.sArgumentsJson="{}";Request.sWorkspaceRoot=".";
  Request.uEffects=XWORK_TOOL_EFFECT_WORKSPACE_WRITE;
  xcancel* Cancel=xrtCancelCreate();Request.pCancel=Cancel;
  xthread* T=xrtThreadCreate(Await,NULL,0);MdoApprovalInfo Info={0};Info.Size=sizeof(Info);
  Ok=Ok&&T&&Pending(&Info)&&Info.ExpiresAt==MDO_DEADLINE_NEVER;
+ Ok=Ok&&MdoApprovalWaiting("default","one",73)&&!MdoApprovalWaiting("default","two",74);
  xrtCancelRequest(Cancel);if(T){xrtThreadWait(T);xrtThreadDestroy(T);}xrtCancelDestroy(Cancel);
- Ok=Ok&&Decision==XWORK_PERMISSION_DENY;
+ Ok=Ok&&Decision==XWORK_PERMISSION_DENY&&!MdoApprovalWaiting("default","one",73);
  Request.pCancel=NULL;Request.uRequestId=72;Request.uDeadline=MdoDeadlineAfterUs(80000);
  uint64 Start=MdoMonotonicUs();T=xrtThreadCreate(Await,NULL,0);
  memset(&Info,0,sizeof(Info));Info.Size=sizeof(Info);
