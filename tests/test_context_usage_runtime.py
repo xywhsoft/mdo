@@ -20,7 +20,8 @@ void ServiceInit(XS_HostInfo* host) {
     xllm_model_profile profile; xllmModelProfileInit(&profile);
     xllm_session_config config;
     xllm_error error; xllmErrorInit(&error);
-    xllm_session *session=NULL,*loaded=NULL,*recovered=NULL,*restored=NULL,*tools=NULL,*fork=NULL;
+    xllm_session *session=NULL,*loaded=NULL,*recovered=NULL,*restored=NULL,*tools=NULL,*fork=NULL,*history=NULL;
+    xllm_compaction *plan=NULL;
     xllm_session_stats stats;
     xllm_response response={0};
     char *text=NULL,*snapshot=NULL,*journal=NULL;
@@ -120,8 +121,32 @@ void ServiceInit(XS_HostInfo* host) {
     CHECK(xllmEstimateMessageTokens(&message)==4111);
     CHECK(!xllmSessionPrepareCompactionWithBudget(NULL,true,1024u,&error) &&
         error.eCode==XLLM_ERROR_INVALID_ARGUMENT);
+    /* Many candidate cuts, two overlapping calls per turn, IDs reused
+     * across turns. Reducing the summary budget must never split the batch. */
+    CHECK(xllmSessionConfigInitFromProfile(&config,&profile,&error));
+    config.uKeepRecentTokens=2000;
+    history=xllmSessionCreateForProfile(&config,&profile,&error);CHECK(history);
+    xllm_tool_call batch[2]={{0},{0}};
+    batch[0].sId="left";batch[1].sId="right";
+    batch[0].sName=batch[1].sName="read";
+    batch[0].sArgumentsJson=batch[1].sArgumentsJson="{}";
+    xllm_response invoke={0};invoke.sContent="";invoke.pToolCalls=batch;invoke.iToolCallCount=2;
+    xllm_response reply={0};reply.sContent="done";
+    for(unsigned i=0;i<1024;i++){
+        turn=xllmSessionBeginTurn(history);
+        CHECK(xllmSessionAddText(history,turn,XLLM_ROLE_USER,"read",0));
+        CHECK(xllmSessionAddAssistantResponse(history,turn,&invoke));
+        CHECK(xllmSessionAddToolResult(history,turn,"right","right output"));
+        CHECK(xllmSessionAddToolResult(history,turn,"left","left output"));
+        CHECK(xllmSessionAddAssistantResponse(history,turn,&reply));
+    }
+    plan=xllmSessionPrepareCompactionWithBudget(history,true,8192,&error);CHECK(plan);
+    uint64_t cut=xllmCompactionThroughSequence(plan);
+    CHECK(cut>0 && cut<5000 && (cut%5==4 || cut%5==0));
+    CHECK(xllmCompactionEstimatedTokens(plan)<=8192);
     printf("PASS usage anchor, actual user/tool growth, output reserve, checkpoint/journal/byte recovery, profile switch, fork, clear and structured input\n");
 done:
+    xllmCompactionDestroy(plan);xllmSessionDestroy(history);
     xrtFree(text);xrtFree(snapshot);xrtFree(journal);
     xllmSessionDestroy(fork);xllmSessionDestroy(tools);xllmSessionDestroy(restored);
     xllmSessionDestroy(recovered);xllmSessionDestroy(loaded);xllmSessionDestroy(session);

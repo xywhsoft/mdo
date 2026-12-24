@@ -1,5 +1,15 @@
 # Locked xs host source
 
+## 长会话压缩，2026-12-24
+
+`xwork-mcp.patch` 中的 xllm-session 在一次候选位置扫描中按轮次和工具调用 ID 建立配对索引。
+调用与结果之间的区间不能切分，尚未返回结果的调用必须保留在尾部。索引只在本次扫描内有效，
+避免跨会话变更复用旧指针。缩小摘要预算时，同一轮候选检查不再逐条重新遍历全部历史。
+快照版本保持不变。更新此补丁需要重新编译宿主。
+
+用 `python tests/test_context_usage_runtime.py --host .build/host/xs.exe` 验证长历史压缩。
+用例包含 1,024 轮跨轮复用 ID 的并行工具调用，结果倒序返回，摘要预算要求再次缩小前缀。
+
 ## 当前紧凑宿主，2026-12-20
 
 `deps.lock` 的 `xserver.upstream_commit` 指向 XS 主线
