@@ -769,11 +769,11 @@ export async function boot() {
       if (!isCurrentMessageOwner(owner, version))
         throw new Error(t("messageAction.ownerChanged", {}, "会话已切换，请重新选择消息"));
       const session = sessionDetailStore.get().data;
-      if (!session || `${session.project_id}/${session.id}` !== selectedKey || activeRun)
-        throw new Error(t("sessionAction.forkWaitForRun", {}, "请在当前运行结束后分叉会话"));
+      if (!session || `${session.project_id}/${session.id}` !== selectedKey)
+        throw new Error(t("messageAction.ownerChanged", {}, "会话已切换，请重新选择消息"));
       if (session.status !== "active")
         throw new Error(t("composer.readOnly", {}, "该会话不可运行；请先恢复到进行中"));
-      const history = await sessionHistoryRead.read(session, {
+      const history = await sessionHistoryRead.read(session, { fork: true,
         isCurrent: () => isCurrentMessageOwner(owner, version) });
       if (!isCurrentMessageOwner(owner, version))
         throw new Error(t("messageAction.ownerChanged", {}, "会话已切换，请重新选择消息"));
@@ -3318,7 +3318,8 @@ export async function boot() {
     }
     if (!["rename", "trash", "purge", "fork", "truncate", "clear"].includes(action)) return applySessionAction(action, session);
     let history = null;
-    if (action === "fork" || action === "truncate") history = await sessionHistoryRead.read(session);
+    if (action === "fork" || action === "truncate")
+      history = await sessionHistoryRead.read(session, { fork: action === "fork" });
     pendingSessionAction = { action, session: history ? { ...session, etag: history.etag, revision: history.revision } : session };
     const hasTitle = action === "rename" || action === "fork";
     const hasSequence = action === "fork" || action === "truncate";

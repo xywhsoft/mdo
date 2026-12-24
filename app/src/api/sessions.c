@@ -5,6 +5,7 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/projects.h"
 #include "../../include/mdo/sessions.h"
+#include "../../include/mdo/runs.h"
 #include "../../include/mdo/session_external.h"
 #include "../../include/mdo/models.h"
 #include "../sessions/internal.h"
@@ -367,9 +368,9 @@ static bool MdoApiSessionExternalCaptureFailure(MdoApiContext* Context,bool* Rep
     return false;
 }
 
-static MdoSession* MdoApiSessionOpenActive(MdoApiContext* Context,
+static MdoSession* MdoApiSessionOpenSource(MdoApiContext* Context,
     bool RequireRevision, MdoSessionInfo* Info, uint64* ExpectedRevision,
-    bool* ReplyResult)
+    bool* ReplyResult, uint64* ForkLimit)
 {
     char Project[MDO_PROJECT_ID_CAPACITY];
     char SessionId[MDO_SESSION_ID_CAPACITY];
@@ -404,13 +405,23 @@ static MdoSession* MdoApiSessionOpenActive(MdoApiContext* Context,
     }
     memset(&Error, 0, sizeof(Error));
     xrtClearError();
+    if ( ForkLimit ) *ForkLimit = UINT64_MAX;
     Session = MdoSessionOpen(Project, SessionId, NULL, &Error);
+    if ( !Session && ForkLimit && Error.eCode == XWORK_ERROR_CONTEXT &&
+         !strcmp(Error.sMessage, MDO_SESSION_RUNTIME_BUSY_ERROR) )
+        Session = MdoRunForkSource(Project, SessionId, ForkLimit);
     if ( Session == NULL ) {
         *ReplyResult = MdoApiSessionActiveFailure(Context, &Error);
         return NULL;
     }
     memset(Info, 0, sizeof(*Info)); Info->Size = sizeof(*Info);
-    if ( !MdoSessionGetInfo(Session, Info) ) {
+    /* The running handle may predate background naming. Use the same durable
+     * revision as the session details endpoint for the fork precondition. */
+    bool Live = ForkLimit && *ForkLimit != UINT64_MAX;
+    MdoSession* Metadata = Live ? MdoSessionLoad(Project, SessionId, &Error) : Session;
+    bool Inspected = Metadata && MdoSessionGetInfo(Metadata, Info);
+    if ( Live ) MdoSessionRelease(Metadata);
+    if ( !Inspected ) {
         MdoSessionRelease(Session);
         *ReplyResult = MdoApiReplyError(Context, 500u,
             "session_result_unavailable",
@@ -426,6 +437,14 @@ static MdoSession* MdoApiSessionOpenActive(MdoApiContext* Context,
         return NULL;
     }
     return Session;
+}
+
+static MdoSession* MdoApiSessionOpenActive(MdoApiContext* Context,
+    bool RequireRevision, MdoSessionInfo* Info, uint64* ExpectedRevision,
+    bool* ReplyResult)
+{
+    return MdoApiSessionOpenSource(Context, RequireRevision, Info,
+        ExpectedRevision, ReplyResult, NULL);
 }
 
 static bool MdoApiSessionReplyData(MdoApiContext* Context, xvalue* Data,
@@ -909,11 +928,15 @@ bool MdoApiSessionHistoryRoute(MdoApiContext* Context)
     char HistoryToken[65];
     bool ReplyResult;
 
-    Session = MdoApiSessionOpenActive(Context, false, &Info,
-        &ExpectedRevision, &ReplyResult);
+    xstrview Query = Context->Target.Query;
+    bool ForFork = Query.Size == 6u && !memcmp(Query.Data, "fork=1", 6u);
+    uint64 ForkLimit = UINT64_MAX;
+    Session = MdoApiSessionOpenSource(Context, false, &Info,
+        &ExpectedRevision, &ReplyResult, ForFork ? &ForkLimit : NULL);
     if ( Session == NULL ) return ReplyResult;
     memset(&Error, 0, sizeof(Error));
-    if ( !MdoApiSessionHistoryToken(Session,&Info,HistoryToken,&LastSequence,&Error) ) {
+    if ( ForkLimit != UINT64_MAX ) LastSequence = ForkLimit;
+    else if ( !MdoApiSessionHistoryToken(Session,&Info,HistoryToken,&LastSequence,&Error) ) {
         MdoSessionRelease(Session);
         return MdoApiSessionActiveFailure(Context, &Error);
     }
@@ -923,7 +946,8 @@ bool MdoApiSessionHistoryRoute(MdoApiContext* Context)
          !MdoApiValueSetString(Data, "session_id", Info.Id) ||
          !MdoApiValueSetUInt(Data, "revision", Info.Revision) ||
          !MdoApiValueSetUInt(Data, "last_sequence", LastSequence) ||
-         !MdoApiValueSetString(Data,"history_token",HistoryToken) ) {
+         (ForkLimit == UINT64_MAX ? !MdoApiValueSetString(Data,"history_token",HistoryToken)
+                                  : !MdoApiValueSetBool(Data,"fork_only",true)) ) {
         xrtValueRelease(Data);
         MdoSessionRelease(Session);
         return MdoApiReplyError(Context, 500u,
@@ -1237,13 +1261,14 @@ bool MdoApiSessionForkRoute(MdoApiContext* Context)
                 "The requested ID belongs to another fork", NULL);
         return MdoApiSessionReply(Context, 200u, &ForkInfo);
     }
-    Source = MdoApiSessionOpenActive(Context, true, &SourceInfo,
-        &ExpectedRevision, &ReplyResult);
+    uint64 ForkLimit = UINT64_MAX;
+    Source = MdoApiSessionOpenSource(Context, true, &SourceInfo,
+        &ExpectedRevision, &ReplyResult, &ForkLimit);
     if ( Source == NULL ) {
         if ( Locked ) xrtMutexUnlock(g_MdoApiSessionCreateLock);
         return ReplyResult;
     }
-    Fork = MdoSessionFork(Source, &Options, &Error);
+    Fork = MdoSessionForkAtLimit(Source, &Options, ForkLimit, &Error);
     MdoSessionRelease(Source);
     if ( Locked ) xrtMutexUnlock(g_MdoApiSessionCreateLock);
     if ( Fork == NULL )

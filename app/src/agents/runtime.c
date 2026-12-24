@@ -2980,9 +2980,10 @@ static void MdoHistoryFork(MdoAgentOwner* Owner,xllm_session* Fork,cstr ForkId)
 
 static bool MdoAgentSessionSaveForkInternal(MdoAgentSession* Session,
     uint64 ThroughSequence, const char* SnapshotPath, const char* ForkId, uint64* SavedThrough,
-    xwork_error* Error)
+    bool FromCheckpoint, xwork_error* Error)
 {
     xllm_session* Fork = NULL;
+    xllm_session* Ledger = NULL;
     xllm_error ModelError;
     bool Ok = false;
     xworkErrorInit(Error);
@@ -2992,16 +2993,31 @@ static bool MdoAgentSessionSaveForkInternal(MdoAgentSession* Session,
             "fork snapshot path is required");
         return false;
     }
-    if ( !MdoAgentLedgerBegin(Session, Error) ) return false;
+    /* A running Agent owns its mutable ledger exclusively. Load a detached
+     * atomic checkpoint, never recover or attach the writer's journal. */
+    if ( FromCheckpoint ) {
+        if ( !Session || !Session->SnapshotPath || ThroughSequence == UINT64_MAX ) {
+            MdoAgentsError(Error, XWORK_ERROR_CONTEXT, "a historical fork requires a fixed checkpoint boundary");
+            return false;
+        }
+        Ledger = xllmSessionLoad(Session->SnapshotPath, &ModelError);
+        if ( !Ledger ) {
+            MdoAgentsModelError(Error, &ModelError, "cannot read the active session checkpoint");
+            return false;
+        }
+    } else {
+        if ( !MdoAgentLedgerBegin(Session, Error) ) return false;
+        Ledger = Session->Owner->LlmSession;
+    }
     if ( ThroughSequence == UINT64_MAX )
-        ThroughSequence = xllmSessionLastSequence(Session->Owner->LlmSession);
-    Fork = xllmSessionForkAt(Session->Owner->LlmSession,
-        ThroughSequence, &ModelError);
+        ThroughSequence = xllmSessionLastSequence(Ledger);
+    Fork = xllmSessionForkAt(Ledger, ThroughSequence, &ModelError);
+    if ( FromCheckpoint ) xllmSessionDestroy(Ledger);
     if ( Fork != NULL ) Ok = xllmSessionSave(Fork, SnapshotPath, &ModelError);
     if ( Ok && ForkId ) MdoHistoryFork(Session->Owner,Fork,ForkId);
     if ( Ok && SavedThrough != NULL ) *SavedThrough = ThroughSequence;
     xllmSessionDestroy(Fork);
-    xworkAgentRunEnd(Session->Agent);
+    if ( !FromCheckpoint ) xworkAgentRunEnd(Session->Agent);
     if ( !Ok ) MdoAgentsModelError(Error, &ModelError,
         "cannot save the Agent session fork");
     return Ok;
@@ -3010,7 +3026,7 @@ static bool MdoAgentSessionSaveForkInternal(MdoAgentSession* Session,
 bool MdoAgentSessionSaveFork(MdoAgentSession* Session,uint64 ThroughSequence,
     const char* SnapshotPath,uint64* SavedThrough,xwork_error* Error)
 {
-    return MdoAgentSessionSaveForkInternal(Session,ThroughSequence,SnapshotPath,NULL,SavedThrough,Error);
+    return MdoAgentSessionSaveForkInternal(Session,ThroughSequence,SnapshotPath,NULL,SavedThrough,false,Error);
 }
 
 void MdoAgentRunOptionsInit(MdoAgentRunOptions* Options)

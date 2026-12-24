@@ -805,7 +805,6 @@
   "sessionAction.truncated": "Session history truncated",
   "sessionAction.cleared": "Session history cleared",
   "sessionAction.backgroundFork": "A fork of the original session was created in the background",
-  "sessionAction.forkWaitForRun": "Wait for the current run to finish before forking this session",
   "sessionAction.forkHistoryChanged": "This reply is no longer in the session history; refresh the session",
   "sessionAction.preparingMarkdown": "Preparing the Markdown session record…",
   "sessionAction.jsonDownloading": "JSON backup download started",

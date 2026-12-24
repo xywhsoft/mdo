@@ -15,7 +15,7 @@ export function createSessionHistoryRead({ navigation, readHistory,
   }
   return Object.freeze({
     cancel,
-    async read(session, { isCurrent = () => true } = {}) {
+    async read(session, { isCurrent = () => true, fork = false } = {}) {
       cancel();
       const original = route(), recovery = createRecovery();
       pending = recovery;
@@ -28,7 +28,7 @@ export function createSessionHistoryRead({ navigation, readHistory,
       });
       try {
         const history = await recovery.request(signal => {
-          assertOwner(); return readHistory(session, { signal });
+          assertOwner(); return readHistory(session, { signal, fork });
         });
         assertOwner(); return history;
       } catch (error) {

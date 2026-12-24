@@ -1498,6 +1498,12 @@ done:
 MdoSession* MdoSessionFork(MdoSession* Source,
     const MdoSessionForkOptions* Options, xwork_error* Error)
 {
+    return MdoSessionForkAtLimit(Source, Options, UINT64_MAX, Error);
+}
+
+MdoSession* MdoSessionForkAtLimit(MdoSession* Source,
+    const MdoSessionForkOptions* Options, uint64 LiveLimit, xwork_error* Error)
+{
     MdoSessionForkOptions Defaults;
     MdoAgentSessionOptions AgentOptions;
     MdoAgentSessionInfo AgentInfo;
@@ -1542,6 +1548,12 @@ MdoSession* MdoSessionFork(MdoSession* Source,
             "invalid managed session fork request");
         return NULL;
     }
+    bool Live = LiveLimit != UINT64_MAX;
+    if ( Live && Options->ThroughSequence > LiveLimit ) {
+        MdoSessionsError(Error, XWORK_ERROR_INVALID_ARGUMENT,
+            "the current turn cannot be included in a historical fork");
+        return NULL;
+    }
     /* The source already owns the project's shared lease. Pin it before
      * touching either manager lock; fork and rollback retain this pin. */
     ProjectLease = MdoProjectLeaseRef(Source->ProjectLease);
@@ -1558,7 +1570,10 @@ MdoSession* MdoSessionFork(MdoSession* Source,
         goto done;
     }
     snprintf(ProjectId, sizeof(ProjectId), "%s", Source->Info.ProjectId);
-    if (Options->ThroughSequence != 0u && !MdoSessionEventBridgeSingleLedger(Source->Bridge, Error)) goto done;
+    /* Live copies check ledger ownership against the captured event bytes,
+     * without holding the writer's event lock during a history scan. */
+    if (!Live && Options->ThroughSequence != 0u &&
+        !MdoSessionEventBridgeSingleLedger(Source->Bridge, Error)) goto done;
     snprintf(Title, sizeof(Title), "%s", Options->Title != NULL ?
         Options->Title : Source->Info.Title);
     SessionId = Options->RequestedId != NULL ?
@@ -1604,9 +1619,9 @@ MdoSession* MdoSessionFork(MdoSession* Source,
     xrtMutexUnlock(g_MdoSessions.Lock);
     ManagerLocked = false;
     if ( !MdoAgentSessionSaveForkInternal(Source->Agent, Options->ThroughSequence,
-            SnapshotPath, SessionId, &SavedThrough, Error) ) goto done;
+            SnapshotPath, SessionId, &SavedThrough, Live, Error) ) goto done;
     if ( !MdoSessionEventBridgeClonePrefix(Bridge, ProjectId,
-            SourceInfo.Id, SavedThrough, Error) ) goto done;
+            SourceInfo.Id, SavedThrough, Live, Error) ) goto done;
     if(!MdoSessionUploadsClone(ProjectId,SourceInfo.Id,SessionId)){
         MdoSessionsError(Error,XWORK_ERROR_IO,"cannot copy uploaded session files");goto done;
     }

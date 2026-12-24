@@ -182,8 +182,8 @@ ASCII 字母忽略大小写，其他 UTF-8 字节精确匹配。默认最多返�
 1000 条。底层 catalog 最多载入 10000 个有效会话和 1024 条诊断，达到上限时
 保留明确诊断，避免损坏或超大目录形成无界内存增长。
 
-清空、截断、检查点、读取末尾 sequence 和分叉都会占用与 Agent run 相同的
-排他运行窗口，运行中调用会失败。`MdoSessionTruncateAfter()` 只接受
+清空、截断、检查点和读取实时账本末尾 sequence 都会占用与 Agent run 相同的
+排他运行窗口，运行中调用会失败。已完成回合的分叉另有只读路径。`MdoSessionTruncateAfter()` 只接受
 xllm-session 判定合法的 message sequence，不能切开 tool call/result 对；成功
 后立即 checkpoint。`MdoSessionClear()` 清理旧上下文后重新写入当前组合系统
 提示词，再 checkpoint，因此下一轮不会丢失 Agent 身份和 Skill 指令。
@@ -202,6 +202,14 @@ xllm-session 判定合法的 message sequence，不能切开 tool call/result �
 journal、UI event、artifact 根和 runtime lease；模型历史是深拷贝的合法前缀，
 后续写入与父会话相互独立。子 meta 记录直接父会话和实际分叉序号。非法边界、
 Agent 恢复或元数据发布失败都会关闭 lease，并删除已知半成品目录。
+
+运行中从历史回复分叉时，`MdoRunForkSource()` 持有源会话引用，通过
+`Turn.EventFloor` 定位本轮最初的顶层 `agent_start`，以上一条账本序号为上限。
+停止后恢复仍沿用本轮原始起点，所有尝试都留在父会话。创建时
+`MdoSessionForkAtLimit()` 从已原子写入的快照加载独立账本，不接管运行中的
+journal。非空分支还要求 UI 日志中下一轮顶层用户消息的序号恰好等于分叉
+序号加一。缺少边界证据、账本已丢弃该前缀或涉及多个成员账本时拒绝复制。
+分支与父会话各自运行，仍共享同一项目工作目录。
 
 `MdoSessionExportJson()` 通过 `MdoAgentSessionWithCheckpoint()` 占用排他窗口、
 写入 checkpoint，并在同一窗口内完成有界文件读取，避免下一次运行在读取前

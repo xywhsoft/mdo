@@ -62,7 +62,7 @@ class Proxy(BaseHTTPRequestHandler):
 
     def handle_request(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
-        is_history = self.command == 'GET' and self.path == self.session_path + '/history'
+        is_history = self.command == 'GET' and self.path.partition('?')[0] == self.session_path + '/history'
         is_fork = self.command == 'POST' and self.path == self.session_path + '/fork'
         is_profile = self.command == 'PUT' and self.path == self.session_path + '/profile'
         if is_profile and self.mode == 'profile_reject':

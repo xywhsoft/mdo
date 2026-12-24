@@ -123,10 +123,10 @@ export async function restoreSession(session) {
   return refreshAfter(await api.post(`${endpoint(session)}/restore`, undefined, { ifMatch: etag(session) }));
 }
 
-export async function loadSessionHistory(session, { signal,
+export async function loadSessionHistory(session, { signal, fork = false,
   createRecovery = createRequestRecovery } = {}) {
   const project = resourceId(session.project_id, "project"), id = resourceId(session.id, "session");
-  const path = `${endpoint({ project_id: project, id })}/history`;
+  const path = `${endpoint({ project_id: project, id })}/history${fork ? "?fork=1" : ""}`;
   const read = async signal => {
     const response = await withSessionRuntime(project, id, () => api.get(path, { signal }), { signal });
     const data = response.data;

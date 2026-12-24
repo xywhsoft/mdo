@@ -1349,6 +1349,40 @@ bool MdoRunGetActive(cstr Project, cstr Session, MdoRunInfo* Info)
     return Found;
 }
 
+MdoSession* MdoRunForkSource(cstr Project, cstr Session, uint64* Through)
+{
+    MdoSession* Source = NULL;
+    uint64 First = 0u;
+    if (!Through || !g_MdoRuns.Lock || !xrtMutexLock(g_MdoRuns.Lock)) return NULL;
+    for (size_t i = g_MdoRuns.Count; i > 0; --i) {
+        MdoRunEntry* Entry = &g_MdoRuns.Entries[i - 1];
+        if (Entry->Info.Terminal || strcmp(Entry->Info.ProjectId, Project) ||
+            strcmp(Entry->Info.SessionId, Session)) continue;
+        if (!Entry->Starting && !Entry->Finishing && Entry->Info.Turn.EventFloor &&
+            !MdoApplicationRunRouteMember(Entry->Route)) {
+            Source = MdoSessionRef(Entry->Session);
+            First = Entry->Info.Turn.EventFloor;
+        }
+        break;
+    }
+    xrtMutexUnlock(g_MdoRuns.Lock);
+    if (!Source) return NULL;
+
+    /* The start event is published after the model checkpoint. Do not infer
+     * the boundary from streamed tokens, a tool result or a resume event. */
+    xwork_error Error;
+    MdoSessionEventInfo Start = {.Size = sizeof(Start)};
+    MdoSessionEventSnapshot* Events = MdoSessionEventReplay(Project, Session, First - 1u, 1u, &Error);
+    bool Found = Events && MdoSessionEventSnapshotAt(Events, 0u, &Start) &&
+        Start.EventId == First && Start.Kind == XWORK_EVENT_AGENT_START &&
+        !Start.AgentDepth && !Start.Source.Member[0] && Start.UserMessageSequence;
+    if (Found) *Through = Start.UserMessageSequence - 1u;
+    MdoSessionEventSnapshotRelease(Events);
+    if (Found) return Source;
+    MdoSessionRelease(Source);
+    return NULL;
+}
+
 bool MdoRunSetNextModel(cstr RunId, cstr ModelId, cstr Reasoning, xwork_error* Error)
 {
     MdoSession* Session = NULL;

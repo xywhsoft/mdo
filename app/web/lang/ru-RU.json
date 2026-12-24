@@ -823,7 +823,6 @@
   "sessionAction.truncated": "История сеанса обрезана",
   "sessionAction.cleared": "История сеанса очищена",
   "sessionAction.backgroundFork": "Ветка исходного сеанса создана в фоне",
-  "sessionAction.forkWaitForRun": "Дождитесь завершения текущего запуска, прежде чем создавать ветку",
   "sessionAction.forkHistoryChanged": "Этого ответа больше нет в истории сеанса; обновите сеанс",
   "sessionAction.preparingMarkdown": "Подготовка записи сеанса в Markdown…",
   "sessionAction.jsonDownloading": "Начата загрузка резервной копии JSON",

@@ -805,7 +805,6 @@
   "sessionAction.truncated": "会话历史已截断",
   "sessionAction.cleared": "会话历史已清空",
   "sessionAction.backgroundFork": "原会话的分支已在后台创建",
-  "sessionAction.forkWaitForRun": "请在当前运行结束后分叉会话",
   "sessionAction.forkHistoryChanged": "此回复已不在当前会话历史中，请刷新会话",
   "sessionAction.preparingMarkdown": "正在整理 Markdown 会话记录…",
   "sessionAction.jsonDownloading": "JSON 备份已开始下载",

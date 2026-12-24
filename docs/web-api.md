@@ -271,6 +271,23 @@ automatically executes on reload, and keeps all local writes paused through
 committed acknowledgement until an actual page reload. Ordinary writes must
 carry the fixed page token described in [HTTP write admission](http-write-admission.md).
 
+## Forking a completed turn during a run
+
+Use `GET /projects/{project}/sessions/{session}/history?fork=1` to select a
+fork point. An idle session returns the usual history response. During a
+main Agent run, the response includes `fork_only: true` and the session ETag
+without a mutation `history_token`. The `last_sequence` ceiling precedes the
+current turn's original user message, including when the run has resumed.
+Ordinary history maintenance still requires exclusive access.
+
+Send the ETag in `If-Match` to `POST /projects/{project}/sessions/{session}/fork`
+with an explicit `through_sequence`. The server checks the live ceiling again.
+A nonempty live fork must end immediately before a retained top-level user
+message. Requests for a partial turn, the running turn or an unbounded tail
+fail. A successful fork returns 201. Retrying with a matching
+`client_session_id`, parent, boundary and requested title returns 200 for
+the existing child. The parent continues running independently.
+
 ## Message edit and retry ownership
 
 `POST /projects/{project}/sessions/{session}/truncate` requires a session

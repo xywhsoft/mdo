@@ -48,6 +48,22 @@ test("standalone history reads quietly recover and validate the exact source", a
   assert.equal(calls, 3); assert.deepEqual(env.waits, [500, 1000]);
 });
 
+test("only forks ask for the completed prefix of a running session, including on retry", async context => {
+  const env = environment(), paths = [];
+  context.mock.method(globalThis, "fetch", async path => {
+    paths.push(path);
+    if (paths.length === 1) return failure();
+    return reply(path.endsWith("?fork=1") ? { ...history, fork_only: true } : history);
+  });
+  const reader = createSessionHistoryRead({ ...env, readHistory: loadSessionHistory });
+  const live = await env.settle(reader.read(session, { fork: true }));
+  assert.equal(live.fork_only, true);
+  assert.equal(live.last_sequence, 3);
+  await env.settle(reader.read(session));
+  const ordinary = "/api/v1/projects/default/sessions/one/history";
+  assert.deepEqual(paths, [ordinary + "?fork=1", ordinary + "?fork=1", ordinary]);
+});
+
 test("an abort-ignoring history body has a shared one-minute limit and an accurate final error", async context => {
   const env = environment(), signals = [];
   context.mock.method(globalThis, "fetch", async (_path, options) => {

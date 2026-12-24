@@ -102,6 +102,8 @@ void MdoSessionEventBridgeRelease(void* Value);
 bool MdoSessionEventBridgeOnEvent(void* Value, const xwork_event* Event);
 bool MdoSessionEventBridgeSetSource(MdoSessionEventBridge*,const MdoSessionEventSource*);
 bool MdoSessionEventBridgeSingleLedger(MdoSessionEventBridge*,xwork_error*);
+MdoSession* MdoSessionForkAtLimit(MdoSession* Source,
+    const MdoSessionForkOptions* Options, uint64 LiveLimit, xwork_error* Error);
 bool MdoSessionEventBridgePendingSet(MdoSessionEventBridge* Bridge,
     uint64 RunId, const char Ids[4][33], size_t Count,
     bool EmptyPrompt, const char* QueueItemId);
@@ -124,7 +126,7 @@ bool MdoSessionEventBridgeSetProfile(MdoSessionEventBridge* Bridge,
     const char* ModelId, uint64 ContextWindowTokens);
 bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
     const char* SourceProjectId, const char* SourceSessionId,
-    uint64 ThroughSequence, xwork_error* Error);
+    uint64 ThroughSequence, bool RequireTurnEnd, xwork_error* Error);
 
 /* Implemented by manager.c. Called only when the final Agent callback owner
  * releases its bridge. */

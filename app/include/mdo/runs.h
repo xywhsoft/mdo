@@ -185,6 +185,9 @@ bool MdoRunCancel(const char* RunId, MdoRunInfo* Info,
 bool MdoRunStop(const char* RunId, MdoRunInfo* Info, xwork_error* Error);
 bool MdoRunGetInfo(const char* RunId,MdoRunInfo* Info);
 bool MdoRunGetActive(cstr Project, cstr Session, MdoRunInfo* Info);
+/* Pins only an admitted root run. The returned sequence excludes its entire
+ * logical turn, including earlier attempts of a resumed turn. */
+MdoSession* MdoRunForkSource(cstr Project, cstr Session, uint64* Through);
 bool MdoRunSetNextModel(cstr RunId, cstr ModelId, cstr Reasoning, xwork_error* Error);
 
 MdoRunSnapshot* MdoRunSnapshotCreate(xwork_error* Error);

@@ -1089,7 +1089,7 @@ bool MdoSessionEventBridgeSingleLedger(MdoSessionEventBridge* Bridge, xwork_erro
  * atomic write, without discarding an older prefix to meet a byte quota. */
 bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
     const char* SourceProjectId, const char* SourceSessionId,
-    uint64 ThroughSequence, xwork_error* Error)
+    uint64 ThroughSequence, bool RequireTurnEnd, xwork_error* Error)
 {
     char SourcePath[MDO_SESSION_PATH_CAPACITY];
     char* Source = NULL;
@@ -1099,6 +1099,7 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
     size_t Capacity = 0u;
     size_t Start = 0u;
     uint64 LastSourceEventId = 0u;
+    bool FoundTurnEnd = false;
     xfileinfo Info;
     bool Exists = false;
     bool Ok = false;
@@ -1113,10 +1114,15 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
     }
     if ( ThroughSequence == 0u ) return true;
     if ( !MdoHomeExternalStat(SourcePath, &Exists, &Info) ) goto io;
-    if ( !Exists ) return true;
+    if ( !Exists ) {
+        if ( RequireTurnEnd ) goto boundary;
+        return true;
+    }
     if ( Info.Type != XFILE_TYPE_FILE ||
          (Info.Available & XFILE_INFO_SIZE) == 0u ||
          !MdoEventsRead(SourcePath, &Source, &SourceSize) ) goto io;
+    if ( RequireTurnEnd && !MdoEventsSingleLedger(SourceProjectId,
+            SourceSessionId, Source, SourceSize, Error) ) goto done;
     while ( Start < SourceSize ) {
         const char* End = (const char*)memchr(Source + Start, '\n',
             SourceSize - Start);
@@ -1144,6 +1150,7 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         if ( Entry.Info.Kind == XWORK_EVENT_AGENT_START &&
              Entry.Info.AgentDepth == 0u &&
              Entry.Info.UserMessageSequence > ThroughSequence ) {
+            FoundTurnEnd = Entry.Info.UserMessageSequence == ThroughSequence + 1u;
             MdoEventsOwnedUnit(&Entry);
             break;
         }
@@ -1251,6 +1258,7 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         ++Bridge->NextEventId;
         xrtFree(Json);
     }
+    if ( RequireTurnEnd && (!FoundTurnEnd || !OutputSize) ) goto boundary;
     if ( OutputSize != 0u &&
          !MdoHomeAtomicWrite(Bridge->Path, Output, OutputSize, false) )
         goto io;
@@ -1265,6 +1273,10 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
             goto done;
     }
     Ok = true;
+    goto done;
+boundary:
+    MdoEventsError(Error, XWORK_ERROR_INVALID_ARGUMENT,
+        "a historical fork must end at a completed turn");
     goto done;
 io:
     MdoEventsXrtError(Error, "cannot clone the session event journal");
