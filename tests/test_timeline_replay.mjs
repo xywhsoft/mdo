@@ -148,6 +148,15 @@ test("completion replacement preserves other members, reasoning and completed ch
   assert.deepEqual(result.map(e => e.event_id), [4, 5, 9, 10]);
 });
 
+test("same-ID durable replacement leaves the preview index before replay or a new run", () => {
+  const preview = { kind: "model_text_delta", event_id: 1, run_id: 7, stream_volatile: true };
+  const done = { ...preview, text: "final", stream_volatile: false };
+  const root = { kind: "agent_start", event_id: 2, run_id: 8 };
+  assert.deepEqual(mergeTimelineEvents([preview], [done, root]).events, [done, root]);
+  assert.deepEqual(mergeTimelineEvents([preview, done], [root]).events, [done, root]);
+  assert.deepEqual(mergeTimelineEvents([done], [preview, root]).events, [root]);
+});
+
 test("a new root run discards orphaned previews and retains completed history", () => {
   const base = { kind: "model_text_delta", agent_id: 1, run_id: 7, agent_depth: 0 };
   const completed = { ...base, event_id: 1, text: "saved", stream_volatile: false };

@@ -129,22 +129,32 @@ export function historyRemovalRange(event) {
 }
 
 export function mergeTimelineEvents(retained, additions) {
-  const unique = new Map(retained.map(event => [event.event_id, event]));
+  const unique = new Map(), previews = new Map();
+  const put = event => {
+    unique.set(event.event_id, event);
+    if (event.stream_volatile) previews.set(event.event_id, event);
+    else if (previews.size) previews.delete(event.event_id);
+  };
+  for (const event of retained) put(event);
   for (const event of additions) {
-    if (event.kind === "agent_start" && !event.agent_depth)
-      for (const [id, prior] of unique) if (prior.stream_volatile) unique.delete(id);
+    if (previews.size && event.kind === "agent_start" && !event.agent_depth) {
+      for (const id of previews.keys()) unique.delete(id);
+      previews.clear();
+    }
     const first = event.stream_first_id, through = event.stream_through_id;
-    if (Number.isSafeInteger(first) && first > 0 && Number.isSafeInteger(through) && through < event.event_id) {
-      for (const [id, prior] of unique) {
-        if (prior.stream_volatile && id >= first && id <= through && prior.kind === event.kind &&
+    if (previews.size && Number.isSafeInteger(first) && first > 0 && Number.isSafeInteger(through) && through < event.event_id) {
+      for (const [id, prior] of previews) {
+        if (id >= first && id <= through && prior.kind === event.kind &&
             prior.agent_id === event.agent_id && prior.run_id === event.run_id &&
             prior.agent_turn === event.agent_turn && prior.agent_depth === event.agent_depth &&
             prior.source?.member === event.source?.member && prior.source?.namespace === event.source?.namespace &&
-            prior.source?.agent === event.source?.agent)
+            prior.source?.agent === event.source?.agent) {
           unique.delete(id);
+          previews.delete(id);
+        }
       }
     }
-    unique.set(event.event_id, event);
+    put(event);
   }
   const events = [...unique.values()].sort((a, b) => a.event_id - b.event_id);
   const ranges = events.map(historyRemovalRange).filter(Boolean);
