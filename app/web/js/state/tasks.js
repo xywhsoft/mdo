@@ -8,6 +8,7 @@ import { isTransientReadError } from "../api/read-recovery.js";
 import { runDecisionAction } from "./decision-action.js";
 
 const OUTPUT_PAGE_BYTES = 32 * 1024;
+const OUTPUT_PAGES_PER_REFRESH = 4;
 const OUTPUT_RETAINED_BYTES = 256 * 1024;
 const ARTIFACT_PREVIEW_BYTES = 64 * 1024;
 const STREAM_NAMES = Object.freeze(["stdout", "stderr", "result"]);
@@ -59,10 +60,27 @@ function appendBytes(previous, chunk) {
   };
 }
 
-function mergeOutput(previous, page) {
-  const streams = {};
-  for (const name of STREAM_NAMES) streams[name] = appendBytes(previous?.streams?.[name], page[name]);
-  return { complete: Boolean(page.complete), streams };
+async function readOutput(id, previous, signal) {
+  let streams = previous?.streams ?? {};
+  for (let page = 1; ; page++) {
+    const offsets = STREAM_NAMES.map(name => `${name}=${streams[name]?.next ?? 0}`).join("&");
+    const { data } = await api.get(`/tasks/${id}/output?${offsets}&limit=${OUTPUT_PAGE_BYTES}`, { signal });
+    if (signal.aborted) throw new DOMException("Task read cancelled", "AbortError");
+    const next = {};
+    let received = 0, advanced = false;
+    for (const name of STREAM_NAMES) {
+      const chunk = data[name];
+      next[name] = appendBytes(streams[name], chunk);
+      received += next[name].next - Number(chunk.start);
+      if (next[name].next > (streams[name]?.next ?? 0)) advanced = true;
+    }
+    // The server shares one page budget across all streams. "complete"
+    // describes the process, so even a terminal full page needs a lookahead.
+    const more = advanced && received >= OUTPUT_PAGE_BYTES;
+    if (!more || page >= OUTPUT_PAGES_PER_REFRESH)
+      return { complete: Boolean(data.complete) && !more, more, streams: next };
+    streams = next;
+  }
 }
 
 export function loadTasks({ retry = false } = {}) {
@@ -101,13 +119,10 @@ export function refreshSelectedTask({ retry = false } = {}) {
   if (taskDetailStore.isPending()) return Promise.resolve(state);
   const id = selectedTaskId;
   const previous = taskDetailStore.get().data?.id === id ? taskDetailStore.get().data : null;
-  const stdout = previous?.output?.streams?.stdout?.next ?? 0;
-  const stderr = previous?.output?.streams?.stderr?.next ?? 0;
-  const result = previous?.output?.streams?.result?.next ?? 0;
   return taskDetailStore.load(async signal => {
     const [detail, output, artifacts, asks] = await Promise.all([
       api.get(`/tasks/${id}`, { signal }),
-      api.get(`/tasks/${id}/output?stdout=${stdout}&stderr=${stderr}&result=${result}&limit=${OUTPUT_PAGE_BYTES}`, { signal }),
+      readOutput(id, previous?.output, signal),
       api.get("/artifacts", { signal }),
       api.get(`/tasks/${id}/asks`, { signal }),
     ]);
@@ -117,7 +132,7 @@ export function refreshSelectedTask({ retry = false } = {}) {
       id,
       detail: detail.data,
       asks: asks.data,
-      output: mergeOutput(previous?.output, output.data),
+      output,
       artifacts: (artifacts.data?.items ?? []).filter((item) => String(item.task_id) === id).reverse(),
     };
     taskReadTokens.set(data, detail.writeToken);

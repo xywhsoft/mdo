@@ -36,6 +36,60 @@ test("task list retains its snapshot and recovers transient reads without a visi
   } finally { unsubscribe(); tasksStore.reset(); globalThis.fetch = original; }
 });
 
+test("terminal multi-stream output catches up in bounded batches with separate cursors", async () => {
+  const original = globalThis.fetch, originalWindow = globalThis.window;
+  globalThis.window = { atob: globalThis.atob };
+  const offsets = [];
+  const chunk = (start, text) => ({ start, next: start + text.length, data: btoa(text) });
+  globalThis.fetch = async path => {
+    if (!path.includes("/output?"))
+      return Response.json({ok:true, data: { items: [], terminal: true }});
+    const params = new URL(path, "http://localhost").searchParams;
+    const [out, err, result] = ["stdout", "stderr", "result"].map(key => Number(params.get(key)));
+    offsets.push([out, err, result]);
+    const full = offsets.length <= 4;
+    return Response.json({ ok: true, data: { complete: true,
+      stdout: chunk(out, full ? "A".repeat(32000) : ""),
+      stderr: chunk(err, full ? "B".repeat(768) : ""),
+      result: chunk(result, full ? "" : "finished") } });
+  };
+  try {
+    let output = (await selectTask(9)).data.output;
+    assert.equal(offsets.length, 4);
+    assert.equal(output.more, true); assert.equal(output.complete, false);
+    output = (await refreshSelectedTask()).data.output;
+    assert.deepEqual(offsets, [0,1,2,3,4].map(i => [32000*i, 768*i, 0]));
+    assert.equal(output.more, false); assert.equal(output.complete, true);
+    assert.equal(output.streams.stdout.text.length, 128000);
+    assert.equal(output.streams.stderr.text.length, 3072);
+    assert.equal(output.streams.result.text, "finished");
+  } finally { clearSelectedTask(); globalThis.fetch = original; globalThis.window = originalWindow; }
+});
+
+test("changing tasks cancels the remaining output pages even if the transport ignores abort", async () => {
+  const original = globalThis.fetch, originalWindow = globalThis.window;
+  globalThis.window = { atob: globalThis.atob };
+  let reads = 0, release;
+  globalThis.fetch = async path => {
+    if (!path.includes("/output?")) return Response.json({ok:true, data: { items: [] }});
+    if (path.includes("/9/")) {
+      reads++;
+      if (reads === 2) await new Promise(resolve => { release = resolve; });
+      return Response.json({ ok: true, data: { complete: false, result: empty, stderr: empty,
+        stdout: { start: (reads - 1)*32768, next: reads*32768, data: btoa("a".repeat(32768)) } } });
+    }
+    return Response.json({ok:true, data: { complete:true, stdout:empty, stderr:empty, result:empty }});
+  };
+  try {
+    const old = selectTask(9); await tick();
+    assert.equal(reads, 2);
+    await selectTask(10); release(); await old; await tick();
+    assert.equal(reads, 2);
+    assert.equal(taskDetailStore.get().data.id, "10");
+    assert.equal(taskDetailStore.get().data.output.streams.stdout.text, "");
+  } finally { clearSelectedTask(); globalThis.fetch = original; globalThis.window = originalWindow; }
+});
+
 test("failed task detail batches abort sibling reads and append recovered output only once", async () => {
   const original = globalThis.fetch, originalWindow = globalThis.window;
   globalThis.window = { atob: globalThis.atob };

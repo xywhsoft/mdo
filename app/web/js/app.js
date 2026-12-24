@@ -293,6 +293,7 @@ export async function boot() {
   let migratedDraftTarget = "";
   let skipLegacyDraftCapture = false;
   let tasksTimer = 0;
+  let tasksDelay = 0;
   let runsTimer = 0;
   let resourceRefresh = null;
   let sessionTimer = 0;
@@ -3523,17 +3524,27 @@ export async function boot() {
   $("#toggle-theme").addEventListener("click", () => void toggleTheme());
 
   function scheduleTaskRefresh() {
+    if (document.hidden) {
+      window.clearTimeout(tasksTimer); tasksTimer = 0; return;
+    }
+    const detail = taskDetailStore.get().data;
+    const active = (tasksStore.get().data?.items ?? []).some((item) => !item.terminal) ||
+      detail?.detail?.terminal === false || detail?.output?.complete === false;
+    const delay = active ? 2500 : liveConnection.isConnected() ? 30_000 : 8000;
+    if (tasksTimer && tasksDelay <= delay) return;
     window.clearTimeout(tasksTimer);
-    if (document.hidden) return;
-    if (["loading", "refreshing"].includes(tasksStore.get().status)) return;
-    const active = (tasksStore.get().data?.items ?? []).some((item) => !item.terminal);
-    tasksTimer = window.setTimeout(async () => {
-      await loadTasks();
-      await refreshSelectedTask();
+    tasksDelay = delay;
+    tasksTimer = window.setTimeout(() => {
+      tasksTimer = 0;
+      resourceRefresh.request(["tasks", "task"]);
       scheduleTaskRefresh();
-    }, liveConnection.isConnected() ? 30_000 : active ? 2500 : 8000);
+    }, delay);
   }
   tasksStore.subscribe(scheduleTaskRefresh);
+  taskDetailStore.subscribe(state => {
+    if (state.status === "ready" && state.data?.output?.more) resourceRefresh?.request(["task"]);
+    scheduleTaskRefresh();
+  });
   function scheduleRunsRefresh() {
     const snapshot = runsStore.get();
     const selected = navigation.get();
@@ -3695,7 +3706,7 @@ export async function boot() {
       runPollReads.cancel();
       window.clearTimeout(runMonitor); runMonitor = 0;
       resourceRefresh.pause();
-      window.clearTimeout(tasksTimer);
+      window.clearTimeout(tasksTimer); tasksTimer = 0;
       window.clearTimeout(runsTimer); runsTimer = 0;
       window.clearTimeout(sessionTimer);
       window.clearTimeout(approvalsTimer); approvalsTimer = 0;
