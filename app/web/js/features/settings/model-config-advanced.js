@@ -23,7 +23,7 @@ const capabilities = [
   ["tool-call-output", "工具调用"], ["reasoning-output", "思考输出"],
   ["streaming", "流式输出"], ["reasoning-control", "思考强度"],
   ["parallel-tool-calls", "并行工具"], ["max-completion-tokens", "max_completion_tokens"],
-  ["developer-role", "Developer 角色"],
+  ["developer-role", "Developer 角色"], ["reasoning-replay", "回传 reasoning_content（Chat）"],
 ];
 const efforts = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const clone = (value) => structuredClone(value);
@@ -63,6 +63,7 @@ const optionKeys = Object.freeze({
   "parallel-tool-calls": "modelConfig.parallelTools",
   "max-completion-tokens": "modelConfig.maxCompletionTokens",
   "developer-role": "modelConfig.developerRole",
+  "reasoning-replay": "modelConfig.reasoningReplay",
   "media-input": "modelConfig.mediaInput",
   recommended:"modelParameters.followRecommended",custom:"modelParameters.customBudget",legacy:"modelParameters.legacyBudgetMode",
   image: "modelConfig.imageUnderstanding", audio: "modelConfig.audio",

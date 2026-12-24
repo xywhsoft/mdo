@@ -1406,6 +1406,7 @@
   "modelConfig.jsonOutput": "JSON 输出",
   "modelConfig.toolCallOutput": "工具调用",
   "modelConfig.reasoningOutput": "思考输出",
+  "modelConfig.reasoningReplay": "回传 reasoning_content（Chat）",
   "modelConfig.reasoningControl": "思考强度",
   "modelConfig.streaming": "流式输出",
   "modelConfig.parallelTools": "并行工具",

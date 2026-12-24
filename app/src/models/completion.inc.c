@@ -360,9 +360,8 @@ static xllm_result MdoModelsClientCompleteInner(xllm_client* Client, const xllm_
     const xllm_request* Prepared = MdoModelsClientRequest(Client, Request, &View);
     if (!Client || !Request || Prepared != &View)
         return MdoProgressComplete(Client, Prepared, Callbacks, Response, Error, StreamWaitMs);
-    xllm_model_profile Profile;bool Replay=xllmClientGetModelProfile(Client,&Profile)&&Profile.eProvider==XLLM_PROVIDER_OPENAI_COMPAT&&Profile.sModel&&!strncmp(Profile.sModel,"deepseek-",9u);
     MdoModelsRequestHooks(&View, &Context, &Hooks,
-        Request->sReasoningEffort && !strcmp(Request->sReasoningEffort, "default"), Replay, RequestBodyLimit);
+        Request->sReasoningEffort && !strcmp(Request->sReasoningEffort, "default"), RequestBodyLimit);
     xllm_result Result = MdoProgressComplete(Client, &View, Callbacks, Response, Error, StreamWaitMs);
     if ( Context.RequestBodyTooLarge && Error ) {
         xllmErrorInit(Error);

@@ -1424,6 +1424,7 @@
   "modelConfig.jsonOutput": "Вывод JSON",
   "modelConfig.toolCallOutput": "Вызовы инструментов",
   "modelConfig.reasoningOutput": "Вывод рассуждений",
+  "modelConfig.reasoningReplay": "Возвращать reasoning_content (Chat)",
   "modelConfig.reasoningControl": "Управление уровнем рассуждения",
   "modelConfig.streaming": "Потоковый вывод",
   "modelConfig.parallelTools": "Параллельные инструменты",

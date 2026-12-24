@@ -53,10 +53,17 @@ static mdo_context_strategy MdoContextBuiltin(cstr Id)
 }
 
 static bool MdoContextLegacy(MdoAgentInstance*,const xllm_tool_call*);
+/* Provider continuations store references to the live calls. Their results
+ * remain eligible for the same reductions as an ordinary tool batch. */
+static bool MdoHistoryOpaqueBatch(const xllm_message* Batch)
+{
+    return Batch->sNative && !xllmMessageHasReplay(Batch);
+}
+
 static bool MdoHistoryReducible(MdoAgentInstance* Instance,const xllm_message* Batch,const xllm_message* M)
 {
     if(M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || !M->sContent || M->sNative ||
-       !Batch || Batch->sNative || Batch->iPartCount)return false;
+       !Batch || MdoHistoryOpaqueBatch(Batch) || Batch->iPartCount)return false;
     const xllm_tool_call* C=MdoHistoryCall(Batch,M);
     return C && MdoHistoryPayload(M->sContent,C->sName) && MdoContextBuiltin(C->sName)!=MDO_CONTEXT_DEFAULT &&
         MdoContextLegacy(Instance,C);
@@ -312,7 +319,7 @@ static void MdoHistoryReadVersions(MdoAgentInstance* Instance,xllm_request* Requ
             continue;
         }
         const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
-        if(!Call || strcmp(Call->sName,"read") || !Call->sArgumentsJson || Batch->sNative || Batch->iPartCount ||
+        if(!Call || strcmp(Call->sName,"read") || !Call->sArgumentsJson || MdoHistoryOpaqueBatch(Batch) || Batch->iPartCount ||
            !MdoContextLegacy(Instance,Call) ||
            M->iPartCount || M->sNative || !MdoHistoryReadBody(M->sContent))continue;
         const char* Args=Call->sArgumentsJson;

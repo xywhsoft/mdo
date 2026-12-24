@@ -123,6 +123,7 @@ static const MdoCapabilityName g_MdoCapabilities[] = {
     { "reasoning-output", XLLM_CAP_REASONING_OUT },
     { "streaming", XLLM_CAP_STREAM },
     { "reasoning-control", XLLM_CAP_REASONING_CONTROL },
+    { "reasoning-replay", XLLM_CAP_REASONING_REPLAY },
     { "parallel-tool-calls", XLLM_CAP_PARALLEL_TOOL_CALL },
     { "max-completion-tokens", XLLM_CAP_MAX_COMPLETION_TOKENS },
     { "developer-role", XLLM_CAP_DEVELOPER_ROLE },
@@ -1320,6 +1321,20 @@ static xllm_client* MdoModelClientCreateAuth(const MdoModelCatalog* pCatalog,
         Config.sProxyBypass = Transport.ProxyBypass;
     }
     Config.eProvider = Profile.eProvider;
+    /* The public catalog remains a list of declared capabilities. Apply
+     * protocol-specific history policy only to the actual wire client. */
+    Profile.uCapabilities |= XLLM_CAP_SCOPED_HISTORY;
+    if (Protocol == MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS) {
+        cstr Leaf=strrchr(Config.sModel,'/');
+        Leaf=Leaf?Leaf+1:Config.sModel;
+        char Family[17]={0};
+        for(size_t i=0;i<sizeof(Family)-1u && Leaf[i];++i)
+            Family[i]=Leaf[i]>='A'&&Leaf[i]<='Z'?(char)(Leaf[i]+('a'-'A')):Leaf[i];
+        if(Profile.eProvider==XLLM_PROVIDER_GLM || !strncmp(Family,"deepseek-",9) ||
+           !strncmp(Family,"kimi-k2",7) || !strncmp(Family,"kimi-k3",7) ||
+           !strncmp(Family,"glm-5",5) || !strncmp(Family,"glm-4.7",7))
+            Profile.uCapabilities |= XLLM_CAP_REASONING_REPLAY;
+    } else Profile.uCapabilities &= ~XLLM_CAP_REASONING_REPLAY;
     Config.pModelProfile = &Profile;
     pClient = xllmClientCreate(&Config, pError);
     MdoModelsInstallWireHooks(pClient);

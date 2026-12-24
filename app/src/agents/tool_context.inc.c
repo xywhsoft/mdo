@@ -541,7 +541,7 @@ static void MdoContextPrepare(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xl
         xllm_message* Batch=&Q->pMessages[Start-1];
         if(Batch->eRole==XLLM_ROLE_ASSISTANT){
             ++Age;
-            if(!Batch->sNative && !Batch->iPartCount && Batch->iToolCallCount==End-Start &&
+            if(!MdoHistoryOpaqueBatch(Batch) && !Batch->iPartCount && Batch->iToolCallCount==End-Start &&
                 !(Q->pbMessageBorrowed && Q->pbMessageBorrowed[Start-1])){
                 for(size_t J=Start;J<End && Count<MDO_CONTEXT_CACHE_SIZE;J++){
                     xllm_message* M=&Q->pMessages[J];
@@ -554,7 +554,8 @@ static void MdoContextPrepare(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xl
                     if(!MdoProjectionInit(P,Owner,Instance,Call,M,Age)){
                         xrtValueRelease(P->Json);xrtValueRelease(P->Fields);memset(P,0,sizeof(*P));continue;
                     }
-                    if(Batch->sReasoningContent)P->Arguments=false;
+                    /* A provider signature may cover the original function arguments. */
+                    if(Batch->sReasoningContent || Batch->sNative)P->Arguments=false;
                     Count++;
                     if(Age>P->Keep)Pressure+=xllmEstimateMessageTokens(M)+xllmEstimateTextTokens(Call->sArgumentsJson);
                 }

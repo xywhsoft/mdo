@@ -111,6 +111,10 @@ static xllm_result MdoModelsOnlineAttempt(void* Data,xllm_client** Client,
     *Client=Call->Client;
     if(Call->Client){
         xllm_request Borrowed=Defaulted;Borrowed.pCancel=Access.Cancel;
+        /* A refreshed bearer belongs to the same pinned member. Keep the
+         * raw bearer out of the replay identity and change scope on logout. */
+        if(Access.MemberId)snprintf(Borrowed.sReplayIdentity,sizeof(Borrowed.sReplayIdentity),
+            "mdo-online/member/%llu",(unsigned long long)Access.MemberId);
         /* Match the mdo gateway's request body limit after wire serialization. */
         Result=MdoModelsClientCompleteInner(Call->Client,&Borrowed,Callbacks,Response,Error,
             32u * 1024u * 1024u,StreamWaitMs);

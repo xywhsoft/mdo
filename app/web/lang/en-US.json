@@ -1406,6 +1406,7 @@
   "modelConfig.jsonOutput": "JSON output",
   "modelConfig.toolCallOutput": "Tool calls",
   "modelConfig.reasoningOutput": "Reasoning output",
+  "modelConfig.reasoningReplay": "Replay reasoning_content (Chat)",
   "modelConfig.reasoningControl": "Reasoning effort control",
   "modelConfig.streaming": "Streaming",
   "modelConfig.parallelTools": "Parallel tool calls",

@@ -57,17 +57,22 @@ class Service(BaseHTTPRequestHandler):
             if self.path == "/api/v1/token/refresh":
                 self.refresh_started.set()
             assert self.login.wait(15), "fixture login was not released"
-            self.reply({"id": 1, "access_token": "startup-fixture-token", "refresh_token": "a" * 64,
+            type(self).token_number += 1
+            self.reply({"id": 1, "access_token": f"startup-fixture-token-{self.token_number}", "refresh_token": "a" * 64,
                         "token_type": "Bearer", "expires_in": 900})
         elif self.path == "/api/v1/ai/chat/completions":
             type(self).model_calls += 1
+            self.model_requests.append((self.headers.get("Authorization"), body["messages"]))
+            assistant = {"role": "assistant", "content": "Ready.",
+                         "reasoning_details": [{"type": "reasoning.encrypted", "index": 0,
+                                                 "data": "startup-fixture-state"}]}
             response = {"id": "startup-reply", "object": "chat.completion", "model": "startup-fixture",
-                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "Ready."},
+                        "choices": [{"index": 0, "message": assistant,
                                      "finish_reason": "stop"}],
                         "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}}
             if body.get("stream"):
                 delta = {"id": "startup-reply", "model": "startup-fixture", "choices": [
-                    {"index": 0, "delta": {"role": "assistant", "content": "Ready."}, "finish_reason": "stop"}]}
+                    {"index": 0, "delta": assistant, "finish_reason": "stop"}]}
                 payload = ("data: " + json.dumps(delta) + "\n\ndata: [DONE]\n\n").encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -128,6 +133,8 @@ def check(host: Path, base: Path, unconfigured=False):
     Service.refresh_started.clear()
     Service.search_allowed.clear()
     Service.removed=False; Service.catalog_status=200; Service.model_calls=0
+    Service.token_number = 0
+    Service.model_requests = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
     server.daemon_threads = True
     worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -262,6 +269,17 @@ def check(host: Path, base: Path, unconfigured=False):
         finished = until(lambda: (r if (r := call("GET", "/runs/" + run["id"]))["terminal"] else None))
         assert finished["state"] == "succeeded", finished
         assert Service.model_calls == 1
+        Service.refresh_started.clear()
+        call("POST", "/account/refresh", {})
+        assert Service.refresh_started.wait(3)
+        until(lambda: call("GET", "/account")["state"] == "signed_in" and ready())
+        run = call("POST", path + "/runs", {"prompt": "Continue after token renewal"}, 202)
+        finished = until(lambda: (r if (r := call("GET", "/runs/" + run["id"]))["terminal"] else None))
+        assert finished["state"] == "succeeded", finished
+        (first, _), (second, messages) = Service.model_requests
+        assert first and second and first != second, "bearer did not rotate"
+        assert any(d.get("data") == "startup-fixture-state" for m in messages
+                   for d in m.get("reasoning_details", [])), "lost state on same-member refresh"
         stop()
 
         Service.catalog_status = 503

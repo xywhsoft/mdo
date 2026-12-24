@@ -205,6 +205,34 @@ bool MdoModelDiscoveryHeaders(xhttprequest* Request,const xvalue* Provider,cstr 
     return Ok;
 }
 
+/* The SDK cannot see credentials resolved after client creation. Bind
+ * continuations to the effective header values, using the stable rule for
+ * per-request tracing headers. Never put raw credentials in session data. */
+static bool MdoHeadersReplayIdentity(const MdoModelHeaderSet* Set,const MdoProviderEntry* Provider,
+    const MdoModelEntry* Model,const MdoHeaderContext* C,char Out[65])
+{
+    const xvalue* Rules=xrtValueObjectGet(Provider->Http,XRT_STR_LITERAL("headers"));
+    xsha256 Hash;
+    uint8 Digest[32];
+    xrtSha256Init(&Hash);
+    if(!xrtSha256Update(&Hash,Provider->Id,strlen(Provider->Id)+1u))return false;
+    if(C->Key&&!xrtSha256Update(&Hash,C->Key,strlen(C->Key)+1u))return false;
+    for(size_t i=0;i<Set->Count;++i){
+        cstr Name=Set->Fields[i].sName,Value=Set->Fields[i].sValue;
+        const xvalue* Row=MdoHeadersFind(Model->Headers,Name,C);
+        if(!Row)Row=MdoHeadersFind(Rules,Name,C);
+        cstr Template=Row?MdoHeaderText(Row,"value"):NULL;
+        if(Template && (strstr(Template,"${request.id}") || strstr(Template,"${session.id}")))
+            Value=Template;
+        if(!Name||!Value||!xrtSha256Update(&Hash,Name,strlen(Name)+1u)||
+            !xrtSha256Update(&Hash,Value,strlen(Value)+1u))return false;
+    }
+    if(!xrtSha256Final(&Hash,Digest))return false;
+    for(size_t i=0;i<sizeof(Digest);i++)snprintf(Out+2*i,3,"%02x",Digest[i]);
+    xrtSecureZero(Digest,sizeof(Digest));
+    return true;
+}
+
 static bool MdoHeadersPrepare(const MdoModelCatalog* Catalog, const MdoModelClientOptions* Options,
     char RequestId[33], xllm_request* Request, MdoModelHeaderSet* Set, xllm_error* Error)
 {
@@ -229,7 +257,8 @@ static bool MdoHeadersPrepare(const MdoModelCatalog* Catalog, const MdoModelClie
         if (!Secret) return false;
         C.Key=Secret;
     }
-    bool Ok=MdoHeadersBuild(Set,Provider->Http,Model->Headers,&C);
+    bool Ok=MdoHeadersBuild(Set,Provider->Http,Model->Headers,&C) &&
+        MdoHeadersReplayIdentity(Set,Provider,Model,&C,Request->sReplayIdentity);
     MdoSecretRelease(&Secret);
     if (!Ok) goto invalid;
     Request->pExtraHeaders=Set->Fields;

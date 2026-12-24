@@ -813,7 +813,7 @@ static bool MdoConfigModelItemValidate(const xvalue* pItem,
         "text-input", "tool-result-input", "text-output", "json-output",
         "tool-call-output", "reasoning-output", "streaming",
         "reasoning-control", "parallel-tool-calls",
-        "max-completion-tokens", "developer-role", "media-input"
+        "max-completion-tokens", "developer-role", "media-input", "reasoning-replay"
     };
     static const char* const Efforts[] = {
         "default", "none", "minimal", "low", "medium", "high", "xhigh", "max"
