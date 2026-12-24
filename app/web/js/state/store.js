@@ -19,6 +19,7 @@ export function createResourceStore(initialData = null, {
   let retryTimer = 0;
   let requestController = null;
   let readPending = false;
+  let deferredRefresh = null;
   let recheckAt = 0;
   let readStopped = false;
   let readLoader = null;
@@ -27,6 +28,7 @@ export function createResourceStore(initialData = null, {
   const listeners = new Set();
 
   function cancelRead() {
+    deferredRefresh = null;
     clearTimer(retryTimer); retryTimer = 0;
     requestController?.abort(); requestController = null;
     readPending = false;
@@ -127,13 +129,25 @@ export function createResourceStore(initialData = null, {
       // attempt's controller so those pure reads cannot outlive its retry.
       controller?.abort();
       if (requestController === controller) requestController = null;
-      if (generation === requestGeneration && !retryTimer) readPending = false;
+      if (generation === requestGeneration && !retryTimer) {
+        readPending = false;
+        const refresh = deferredRefresh;
+        deferredRefresh = null;
+        if (state.status === "ready") refresh?.();
+      }
     }
   }
 
   return Object.freeze({
     get: () => state,
     isPending: () => readPending,
+    // A live invalidation can race a selection read started outside the
+    // scheduler. Keep one wake-up for that generation, including its retries.
+    deferRefresh(refresh) {
+      if (!readPending) return false;
+      deferredRefresh = refresh;
+      return true;
+    },
     subscribe(listener) {
       listeners.add(listener);
       listener(state);

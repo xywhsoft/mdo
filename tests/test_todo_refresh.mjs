@@ -208,6 +208,20 @@ test("a restored history boundary cancels old reads and allows a zero-event plan
   assert.equal(todoStore.get().data.eventId, 0); assert.equal(timers.size, 0);
 });
 
+test("rollback and new todo in one catch-up cannot accept a stale empty projection", async context => {
+  let calls = 0;
+  context.mock.method(globalThis, "fetch", async () => ++calls === 1 ? plan(2) : calls === 2 ? empty() : plan(11));
+  await selectTodo("qa", "a");
+  timelineStore.setData({ projectId: "qa", sessionId: "a", events: [
+    { event_id: 9, kind: "history_truncated", source_event_id: 1 },
+    { event_id: 11, kind: "tool_done", tool_name: "todo", success: true, agent_depth: 0 },
+    { event_id: 12, kind: "tool_done", tool_name: "todo", success: true, agent_depth: 1 }] });
+  await flush();
+  assert.equal(tick(), 500); await flush();
+  assert.equal(todoStore.get().data.eventId, 11);
+  assert.equal(calls, 3);
+});
+
 test("a hanging read times out quietly and clearing aborts pending recovery", async context => {
   let calls = 0, firstSignal;
   context.mock.method(globalThis, "fetch", async (_url, options) => {

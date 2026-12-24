@@ -71,16 +71,14 @@ function observeTimeline(state) {
     observedBoundaryRange = historyRemovalRange(boundary);
     observedEventId = 0;
     todoStore.reset({ ...EMPTY, ...selected });
-    void refreshSelectedTodo({ retry: true });
-    return;
   }
+  // A catch-up page may include the rollback and a newer plan. Install
+  // the new floor before requesting the projection, ignoring removed work.
   const latest = [...(data.events ?? [])].reverse().find(event =>
     event.kind === "tool_done" && ["todo", "mdo.todo"].includes(event.tool_name) && event.success &&
-    event.agent_depth === 0 && Number(event.event_id) > observedEventId);
-  if (latest) {
-    observedEventId = Number(latest.event_id);
-    void refreshSelectedTodo({ retry: true });
-  }
+    event.agent_depth === 0 && Number(event.event_id) > Math.max(observedEventId, observedBoundaryId));
+  if (latest) observedEventId = Number(latest.event_id);
+  if (boundary || latest) void refreshSelectedTodo({ retry: true });
 }
 
 timelineStore.subscribe(observeTimeline);

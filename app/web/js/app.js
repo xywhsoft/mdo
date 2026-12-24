@@ -1063,7 +1063,10 @@ export async function boot() {
     canWrite: () => !purgeRecovery.isPaused() && !localServiceReconnecting &&
       (!isRemoteTarget() || (targetState().connected && targetState().selected.mode === "control")),
     onChanged: () => void loadRuns(),
-    onStateChange: () => { if (recoveryDock) syncRecoveryAction(); },
+    onStateChange: () => {
+      if (recoveryDock) syncRecoveryAction();
+      if (resourceRefresh) scheduleRunsRefresh();
+    },
   });
   const executeApplicationActions = async (receipt, scope) => {
       const version = routeVersion;
@@ -1810,6 +1813,11 @@ export async function boot() {
     const wasActive = Boolean(previousRun);
     const previousStorageWait = runStorageWaitKey(activeRun);
     activeRun = run && !terminalState(run) ? run : null;
+    if (resourceRefresh && wasActive !== Boolean(activeRun)) {
+      scheduleRunsRefresh();
+      scheduleApprovalRefresh();
+      if (!activeRun) resourceRefresh.request(["asks", "approvals"]);
+    }
     watchTimelineRun(activeRun);
     const released = previousRun && (run?.id === previousRun.id && terminalState(run) ||
       !run && observeRun.isRetired(previousRun));
@@ -3530,6 +3538,7 @@ export async function boot() {
     const snapshot = runsStore.get();
     const selected = navigation.get();
     const outstanding = Number(snapshot.data?.active_runs ?? 0) > 0 || Boolean(activeRun) ||
+      (resourceRefresh && goals.active()) ||
       promptQueue.hasUnsettled(selected.projectId, selected.sessionId) || submissionController?.hasCapacityWaits() ||
       (selected.view === "workspace" && selected.sessionId &&
         draftStore?.submission(`${selected.projectId}/${selected.sessionId}`)?.state === "prepared");
@@ -3543,6 +3552,7 @@ export async function boot() {
       // peripheral reads. Each lane still permits only one in-flight GET.
       const names = ["runs", "queue", "queueCapacity"];
       if (goals.active()) names.push("goals");
+      if (activeRun && liveConnection.isConnected()) names.push("asks", "approvals");
       resourceRefresh?.request(names);
       scheduleRunsRefresh();
     }, outstanding ? 2500 : 8000);
@@ -3561,17 +3571,24 @@ export async function boot() {
     }, 8000);
   }
   function scheduleApprovalRefresh() {
-    window.clearTimeout(approvalsTimer);
-    if (document.hidden || liveConnection.isConnected()) return;
     const pending = Number(approvalsStore.get().data?.total ?? 0);
-    approvalsTimer = window.setTimeout(async () => {
-      await Promise.all([loadApprovals(), loadRecovery(), refreshSelectedAsks()]);
+    const interactive = pending || asksStore.get().data?.items?.length;
+    const connected = liveConnection.isConnected();
+    if (document.hidden || (connected && (!interactive || activeRun))) {
+      window.clearTimeout(approvalsTimer); approvalsTimer = 0; return;
+    }
+    if (approvalsTimer) return;
+    approvalsTimer = window.setTimeout(() => {
+      approvalsTimer = 0;
+      resourceRefresh.request(connected ? ["approvals", "asks"] : ["approvals", "asks", "recovery"]);
       scheduleApprovalRefresh();
-    }, pending || asksStore.get().data?.items?.length ||
+    }, activeRun || interactive ||
       recoveryStore.get().data?.resume_required ? 2500 : 8000);
   }
   resourceRefresh = createResourceRefresh({
     enabled: () => !document.hidden,
+    stores: { runs: runsStore, tasks: tasksStore, task: taskDetailStore, sessions: sessionsStore,
+      approvals: approvalsStore, asks: asksStore, recovery: recoveryStore },
     operations: {
       async runs() {
         const focusStop = document.activeElement === send;
@@ -3639,8 +3656,19 @@ export async function boot() {
   liveConnection.pause(document.hidden);
   liveConnection.start(currentPageWriteToken());
   window.addEventListener("pagehide", () => { runPollReads.cancel(); runStops.dispose(); resourceRefresh.pause(); liveConnection.pause(true); });
-  window.addEventListener("pageshow", () => {
-    if (!document.hidden) resourceRefresh.resume();
+  function resumeWorkspaceReads() {
+    resourceRefresh.resume();
+    resourceRefresh.request();
+    void refreshSelectedTodo();
+    void refreshSelectedTimeline();
+    scheduleTaskRefresh();
+    scheduleRunsRefresh();
+    scheduleSessionRefresh();
+    scheduleApprovalRefresh();
+  }
+  window.addEventListener("pageshow", event => {
+    if (!document.hidden && event.persisted) resumeWorkspaceReads();
+    else if (!document.hidden) resourceRefresh.resume();
     liveConnection.pause(document.hidden);
   });
   approvalsStore.subscribe(scheduleApprovalRefresh);
@@ -3659,7 +3687,7 @@ export async function boot() {
     const reads = { runs: runsStore, approvals: approvalsStore, asks: asksStore };
     const names = Object.keys(reads).filter(name => failed(reads[name]));
     if (names.length) resourceRefresh.request(names);
-    if (failed(todoStore)) void refreshSelectedTodo();
+    if (failed(todoStore) || todoStore.get().error?.code === "todo_not_synced") void refreshSelectedTodo();
   }, 30_000);
   document.addEventListener("visibilitychange", () => {
     liveConnection.pause(document.hidden);
@@ -3670,19 +3698,13 @@ export async function boot() {
       window.clearTimeout(tasksTimer);
       window.clearTimeout(runsTimer); runsTimer = 0;
       window.clearTimeout(sessionTimer);
-      window.clearTimeout(approvalsTimer);
+      window.clearTimeout(approvalsTimer); approvalsTimer = 0;
     }
     else {
-      resourceRefresh.resume();
+      resumeWorkspaceReads();
       refreshRelativeTimes();
       void recoverCatalogs();
       void recoverSettings();
-      scheduleTaskRefresh();
-      void loadRuns().then(refreshSelectedQueue);
-      void loadSessions();
-      void sessionMetadataSync.refresh().catch(() => {});
-      scheduleSessionRefresh();
-      scheduleApprovalRefresh();
       if (activeRun) scheduleRunPoll(100);
     }
   });

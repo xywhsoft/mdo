@@ -1,10 +1,10 @@
 // Coalesce each resource separately: a slow task/recovery read must never
 // hold back a later run or queue state. Callers own request deadlines and
 // error presentation; this scheduler only repeats idempotent reads.
-export function createResourceRefresh({ operations, enabled = () => true,
+export function createResourceRefresh({ operations, stores = {}, enabled = () => true,
   setTimer = setTimeout, clearTimer = clearTimeout, delay = 120 }) {
   const lanes = new Map(Object.entries(operations).map(([name, read]) =>
-    [name, { read, timer: 0, running: false, pending: false }]));
+    [name, { read, store: stores[name], timer: 0, running: false, pending: false }]));
   let stopped = false, paused = false;
   function arm(lane) {
     if (stopped || paused || !enabled() || lane.timer || lane.running || !lane.pending) return;
@@ -12,6 +12,7 @@ export function createResourceRefresh({ operations, enabled = () => true,
       lane.timer = 0;
       if (stopped || paused || !enabled()) return;
       lane.pending = false;
+      if (lane.store?.deferRefresh(() => { lane.pending = true; arm(lane); })) return;
       lane.running = true;
       try { await lane.read(); }
       catch { /* Resource owners retain and present their own read errors. */ }

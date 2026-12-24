@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { createResourceRefresh } from "../app/web/js/features/shell/resource-refresh.js";
+import { createResourceStore } from "../app/web/js/state/store.js";
 import { isTransientReadError } from "../app/web/js/api/read-recovery.js";
 import { runAwaitingRelease } from "../app/web/js/features/chat/run-finishing.js";
 import { goalStateKey } from "../app/web/js/features/chat/goals.js";
@@ -41,6 +42,24 @@ test("a busy lane coalesces bursts into one trailing read without overlapping", 
   assert.equal(c.timers.size,0); assert.equal(calls,1);
   release(); await flush(); assert.equal(c.timers.size,1);
   await c.tick(); assert.equal(calls,2); assert.equal(c.timers.size,0);
+});
+
+test("a live change during a foreground GET gets one fresh snapshot even with no further changes", async () => {
+  const c = clock(), store = createResourceStore();
+  let finish, calls = 0;
+  const scheduler = createResourceRefresh({ ...c, stores: { asks: store },
+    operations: { asks: () => store.load(() => ++calls) } });
+  const selection = store.load(() => new Promise(resolve => { finish = resolve; }));
+  scheduler.request(); await c.tick(); scheduler.request(); await c.tick();
+  assert.equal(calls, 0);
+  finish(0); await selection; await c.tick();
+  assert.equal(store.get().data, 1);
+  assert.equal(c.timers.size, 0);
+  const old = store.load(() => new Promise(resolve => { finish = resolve; }));
+  scheduler.request(); await c.tick();
+  store.reset("new session"); finish(123); await old; await c.tick();
+  assert.equal(calls, 1);
+  assert.equal(store.get().data, "new session");
 });
 
 test("one rejected read releases its own lane and cannot reject the scheduler", async () => {
@@ -102,6 +121,8 @@ test("actual live-change wiring refreshes runs and queue while a task request ha
   const end=app.indexOf("  function syncLocalConnection",begin);
   assert(begin>0 && end>begin);
   const context=vm.createContext({resourceRefresh:null,
+    runsStore:null,tasksStore:null,taskDetailStore:null,sessionsStore:null,
+    approvalsStore:null,asksStore:null,recoveryStore:null,
     createResourceRefresh:options=>createResourceRefresh({...options,...c}),
     document:{hidden:false,activeElement:null},send:{},routeVersion:1,
     liveConnection:{isConnected:()=>true},
@@ -135,8 +156,32 @@ test("actual application reconciles outstanding work even with healthy live conn
     ["runs","queue","queueCapacity"],["runs","queue","queueCapacity"]]);
   f.context.document.hidden=true;f.context.scheduleRunsRefresh();assert.equal(f.c.timers.size,0);
 });
+test("the selected run also checks for missed input requests, then goes idle", async () => {
+  const f = fallbackFixture();
+  f.context.runsStore.get = () => ({ data: { active_runs: 0 } });
+  f.context.activeRun = { id: 1 };
+  f.context.scheduleRunsRefresh();
+  await f.c.tick();
+  assert.deepEqual(f.requests, [["runs", "queue", "queueCapacity", "asks", "approvals"]]);
+  f.context.activeRun = null;
+  f.context.scheduleRunsRefresh();
+  assert.equal(f.c.timers.size, 0);
+});
+
+test("returning to the foreground reconciles the timeline, plan and all independent lanes", () => {
+  const begin = app.indexOf("  function resumeWorkspaceReads()");
+  const end = app.indexOf('  window.addEventListener("pageshow"', begin);
+  const reads = [];
+  vm.runInNewContext(app.slice(begin, end) + "\nresumeWorkspaceReads()", {
+    resourceRefresh: { resume() { reads.push("resume"); }, request() { reads.push("all"); } },
+    refreshSelectedTimeline() { reads.push("timeline"); }, refreshSelectedTodo() { reads.push("todo"); },
+    scheduleTaskRefresh() {}, scheduleRunsRefresh() {}, scheduleSessionRefresh() {}, scheduleApprovalRefresh() {},
+  });
+  assert.deepEqual(reads, ["resume", "all", "todo", "timeline"]);
+});
 test("an active goal follows the run wait even if the live update was missed", async () => {
   const f = fallbackFixture();
+  f.context.runsStore.get = () => ({data:{active_runs:0}});
   f.context.goals.active = () => true;
   f.context.scheduleRunsRefresh();
   await f.c.tick();
