@@ -1,0 +1,65 @@
+<!doctype html><html lang="zh-CN" data-theme="dark"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/app/web/css/app.css">
+<style>.conversation{height:75vh;max-width:900px;overflow:auto}#result{display:block;overflow-wrap:anywhere}</style>
+<div class="conversation"><p id="welcome"></p><ol id="timeline"></ol></div>
+<button id="bottom" hidden>↓</button><textarea id="prompt"></textarea><output id="result"></output>
+<div id="toast-region"></div>
+<script type="module">
+import { createTimelineView } from "/app/web/js/features/chat/timeline.js";
+import { createResourceStore } from "/app/web/js/state/store.js";
+import { loadLocale } from "/app/web/js/i18n.js";
+import { api } from "/app/web/js/api/client.js";
+const errors = [], report = document.querySelector("#result"), box = document.querySelector("#timeline");
+window.addEventListener("error", e => errors.push(e.message));
+window.addEventListener("unhandledrejection", e => errors.push(String(e.reason)));
+const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+try {
+  await loadLocale("zh-CN");
+  await api.get("/project-purge-intent");
+  const { projectId, sessionId } = await (await fetch("/__qa/info")).json();
+  const store = createResourceStore(), events = [], turns = [], samples = [];
+  const view = createTimelineView({ container: box, welcome: document.querySelector("#welcome"),
+    toBottom: document.querySelector("#bottom"), store, onFork() {}, onRetry() {}, onEdit() {} });
+  const add = (run_id, kind, fields = {}) => events.push({ kind, run_id, event_id: events.length + 1,
+    time: events.length * 1e6, schema_version: 3, agent_depth: 0, agent_turn: 1, ...fields });
+  const count = 250;
+  for (let i = 1; i <= count; i++) {
+    turns.push({ first_event_id: events.length + 1 });
+    add(i, "agent_start", { user_message_sequence: i, text: "Question " + i });
+    add(i, "model_start");
+    if (i < count) {
+      add(i, "model_text_delta", { text: "**Complete** " + i });
+      add(i, "model_done", { success: true });
+      add(i, "agent_done", { success: true });
+    }
+  }
+  const publish = () => store.setData({ projectId, sessionId, events: events.slice(), turns });
+  const start = performance.now();
+  publish(); await paint();
+  const firstMs = Math.round(performance.now() - start);
+  const first = box.querySelector('[data-kind="user"]'), prompt = document.querySelector("#prompt");
+  prompt.focus();
+  for (let batch = 0; batch < 24; batch++) {
+    const before = performance.now();
+    for (let j = 0; j < 10; j++) { add(count, "model_text_delta", { text: "x" }); publish(); }
+    prompt.value += "a";
+    await paint();
+    samples.push(Math.round(performance.now() - before));
+  }
+  add(count, "model_done", { success: true });
+  add(count, "agent_done", { success: true });
+  publish(); await paint();
+  samples.sort((a, b) => a - b);
+  const answers = box.querySelectorAll('[data-kind="assistant"]');
+  const checks = { identity: first && first === box.querySelector('[data-kind="user"]'),
+    focus: document.activeElement === prompt && prompt.value.length === 24,
+    complete: answers.length === count && answers[count - 1].textContent.includes("x".repeat(240)),
+    rows: box.querySelectorAll('[data-kind="user"]').length === count,
+    viewport: box.parentElement.scrollWidth <= box.parentElement.clientWidth + 1 };
+  view.destroy();
+  await paint();
+  report.textContent = JSON.stringify({ passed: Object.values(checks).every(Boolean) && !errors.length,
+    firstMs, batchMedianMs: samples[12], batchP95Ms: samples[22], checks, errors: errors.slice(0, 3) });
+} catch (error) { report.textContent = JSON.stringify({ passed: false, error: String(error) }); }
+</script>

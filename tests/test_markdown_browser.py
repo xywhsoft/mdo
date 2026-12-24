@@ -7,8 +7,10 @@ from urllib.parse import urlsplit
 from markdown_runtime_support import ROOT,markdown_host,markdown_session
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--packed',type=Path,required=True);args=parser.parse_args()
-    proof=ROOT/'.build/markdown-browser';proof.mkdir(exist_ok=True);reports=[]
+    parser=argparse.ArgumentParser();parser.add_argument('--packed',type=Path,required=True)
+    parser.add_argument('--pressure',action='store_true');args=parser.parse_args()
+    fixture='timeline-pressure' if args.pressure else 'markdown-md4c'
+    proof=ROOT/'.build'/('timeline-pressure' if args.pressure else 'markdown-browser');proof.mkdir(exist_ok=True);reports=[]
     with markdown_host(args.packed) as (port,call,home):
         owner=markdown_session(port,home);retry={}
         for name in ('xrt/api-http-compress.md', '.work/before/xrt/api-http-compress.md',
@@ -28,7 +30,12 @@ def main():
                     self.send_response(response.status)
                     for key,value in response.getheaders():
                         if key.lower() in ('content-type','x-mdo-write-token','etag'):self.send_header(key,value)
-                    self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+                    self.send_header('Content-Length',str(len(data)))
+                    try:
+                        self.end_headers();self.wfile.write(data)
+                    except ConnectionError:
+                        # Closing the test view cancels pending Markdown and diff reads.
+                        if not args.pressure:raise
                 finally:connection.close()
             def do_POST(self):self.proxy()
             def do_GET(self):
@@ -44,22 +51,23 @@ def main():
                     if path.startswith('/lang/'):self.path='/app/web'+self.path;path=urlsplit(self.path).path
                     if path.startswith('/app/web/'):
                         self.path=self.path[len('/app/web'):];return self.proxy()
-                    if path!='/tests/fixtures/markdown-md4c-browser.html':return self.proxy()
+                    if path!=f'/tests/fixtures/{fixture}-browser.html':return self.proxy()
                     return super().do_GET()
                 self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
         with ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=str(ROOT))) as server:
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             try:
-                for locale in ('zh-CN','en-US','ru-RU'):
+                for locale in (('zh-CN',) if args.pressure else ('zh-CN','en-US','ru-RU')):
                     for width in (1400,390):
                         with tempfile.TemporaryDirectory(dir=ROOT/'.build',prefix='md4c-browser-') as profile:
                             process=subprocess.run(['node',str(ROOT/'tests/queue_browser_driver.mjs'),'C:/Program Files/Google/Chrome/Application/chrome.exe',profile,
-                                f'http://127.0.0.1:{server.server_port}/tests/fixtures/markdown-md4c-browser.html?locale={locale}',str(width),str(proof/f'{locale}-{width}.png'),'','desktop','18000'],capture_output=True,timeout=35,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                                f'http://127.0.0.1:{server.server_port}/tests/fixtures/{fixture}-browser.html?locale={locale}',str(width),str(proof/f'{locale}-{width}.png'),'','desktop','18000'],capture_output=True,timeout=35,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                             assert process.returncode==0,process.stderr.decode(errors='replace')[-3000:]
                             report=json.loads(process.stdout.decode('utf-8'));reports.append({'locale':locale,'width':width,**report})
                             (proof/'report.json').write_text(json.dumps(reports,ensure_ascii=False,indent=2),encoding='utf-8')
                             assert report['passed'],reports[-1]
-                            print('PASS Markdown',locale,width,flush=True)
+                            print('PASS',fixture,locale,width,report if args.pressure else '',flush=True)
+                if args.pressure:return
                 with tempfile.TemporaryDirectory(dir=ROOT/'.build',prefix='md4c-workbench-') as profile:
                     process=subprocess.run(['node',str(ROOT/'tests/queue_browser_driver.mjs'),'C:/Program Files/Google/Chrome/Application/chrome.exe',profile,
                         f'http://127.0.0.1:{server.server_port}/','1400',str(proof/'workbench.png'),str(ROOT/'tests/fixtures/markdown-workbench-browser.js'),'desktop'],
