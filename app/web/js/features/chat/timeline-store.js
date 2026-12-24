@@ -104,12 +104,26 @@ async function readTimeline(path, signal = selectionAbort?.signal) {
 }
 
 function updateTurns(data, events, additions = []) {
-  const ranges = events.map(historyRemovalRange).filter(Boolean);
-  const retained = (data.turns ?? []).filter(turn => ranges.every(({ first, end }) =>
-    turn.first_event_id < first || turn.first_event_id >= end));
+  const ranges = [];
+  for (const event of events) if (event.kind === "history_truncated") {
+    const range = historyRemovalRange(event);
+    if (range) ranges.push(range);
+  }
+  const visible = turn => ranges.every(({ first, end }) =>
+    turn.first_event_id < first || turn.first_event_id >= end);
+  const previousTurns = data.turns ?? [];
+  const retained = ranges.length ? previousTurns.filter(visible) : previousTurns;
+  const summary = summarizeConversationEvents(events);
+  // A text delta usually updates an existing turn in a fully loaded window.
+  // Preserve any richer index fields without rebuilding two ID maps.
+  if (!ranges.length && !additions.length && retained.length === summary.length && summary.every((turn, i) =>
+    turn.first_event_id === retained[i].first_event_id && Number.isSafeInteger(turn.first_event_id) &&
+    turn.first_event_id > 0 && (i === 0 || turn.first_event_id > summary[i - 1].end_event_id)))
+    return summary.map((turn, i) => retained[i].indexed_through >= turn.end_event_id
+      ? retained[i] : { ...retained[i], ...turn });
   const indexed = mergeConversationTurns(retained, additions);
   const positions = new Map(indexed.map((turn, index) => [turn.first_event_id, index]));
-  const derived = summarizeConversationEvents(events).map(turn => {
+  const derived = summary.map(turn => {
     const position = positions.get(turn.first_event_id);
     const previous = indexed[position];
     const following = position === undefined ? null : indexed[position + 1];
@@ -118,8 +132,8 @@ function updateTurns(data, events, additions = []) {
     // a complete indexed summary. Later live events can still extend it.
     return previous?.indexed_through >= end ? previous : turn;
   });
-  return mergeConversationTurns(indexed, derived).filter(turn => ranges.every(({ first, end }) =>
-    turn.first_event_id < first || turn.first_event_id >= end));
+  const turns = mergeConversationTurns(indexed, derived);
+  return ranges.length ? turns.filter(visible) : turns;
 }
 
 export function historyRemovalRange(event) {
@@ -130,7 +144,36 @@ export function historyRemovalRange(event) {
     Number.isSafeInteger(end) && first <= end ? { first, end } : null;
 }
 
+// Ordered pushes cannot change a committed prefix. Keep the general merge
+// for overlaps, out-of-order pages, truncation and competing live previews.
 export function mergeTimelineEvents(retained, additions) {
+  let last = 0, prefix = retained.length;
+  for (let i = 0; i < retained.length; ++i) {
+    const event = retained[i];
+    if (!Number.isSafeInteger(event.event_id) || event.event_id <= last || event.kind === "history_truncated")
+      return mergeReplay(retained, additions);
+    if (event.stream_volatile && i < prefix) prefix = i;
+    last = event.event_id;
+  }
+  let preview = false;
+  for (let i = 0; i < additions.length; ++i) {
+    const event = additions[i];
+    if (!Number.isSafeInteger(event.event_id) || event.event_id < last || event.kind === "history_truncated")
+      return mergeReplay(retained, additions);
+    if (event.event_id === last) {
+      if (!retained.length || i !== 0) return mergeReplay(retained, additions);
+      prefix = Math.min(prefix, retained.length - 1);
+    }
+    if (event.stream_volatile && i + 1 < additions.length) preview = true;
+    last = event.event_id;
+  }
+  if (prefix === retained.length && !preview)
+    return { events: retained.concat(additions), cleared: false };
+  const tail = mergeReplay(retained.slice(prefix), additions);
+  return { events: retained.slice(0, prefix).concat(tail.events), cleared: false };
+}
+
+function mergeReplay(retained, additions) {
   const unique = new Map(), previews = new Map();
   const put = event => {
     unique.set(event.event_id, event);

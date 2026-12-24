@@ -137,6 +137,18 @@ test("completed stream replaces its volatile preview exactly once", () => {
   assert.deepEqual(mergeTimelineEvents(result, [completed]).events, result);
 });
 
+test("the ordered prefix never hides a later truncation, overlap or replacement", () => {
+  const retained = [event(1), event(2), event(3)];
+  const preview = event(4, { kind: "model_text_delta", stream_volatile: true });
+  const added = [preview, event(5), marker(6, 1), event(7)];
+  assert.deepEqual(mergeTimelineEvents(retained, added), { events: added.slice(-2), cleared: true });
+  const replaced = event(3, { text: "corrected" });
+  assert.deepEqual(mergeTimelineEvents(retained, [replaced, preview]).events, [event(1), event(2), replaced, preview]);
+  assert.deepEqual(mergeTimelineEvents([event(2), event(1)], [event(3), event(1)]).events, retained);
+  assert.deepEqual(mergeTimelineEvents(retained, [preview, event(1)]).events, retained);
+  assert.deepEqual(retained, [event(1), event(2), event(3)]);
+});
+
 test("completion replacement preserves other members, reasoning and completed chunks", () => {
   const base = { kind: "model_text_delta", agent_id: 1, run_id: 7, agent_turn: 2, agent_depth: 0,
     stream_first_id: 2, stream_through_id: 8, stream_volatile: true };
