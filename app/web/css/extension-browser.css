@@ -28,7 +28,7 @@
 .eb-menu summary::-webkit-details-marker { display:none; }
 .eb-menu-items { position:fixed; z-index:55; min-width:170px; max-width:260px; border:1px solid var(--border); border-radius:9px; background:var(--surface-raised); box-shadow:0 8px 24px #0002; padding:5px; display:flex; flex-direction:column; gap:2px; }
 .eb-menu:not([open])>.eb-menu-items { display:none; }
-.eb-menu-items > button,.eb-menu-items > a { border:0; background:none; font:inherit; font-size:12px; text-align:start; padding:9px 12px; color:inherit; white-space:normal; }
+.eb-menu-items > button,.eb-menu-items > a { display:flex; align-items:center; justify-content:flex-start; gap:9px; border:0; background:none; font:inherit; font-size:12px; text-align:start; padding:9px 12px; color:inherit; white-space:normal; }
 .eb-menu-items > :hover { background:var(--surface-hover); }
 .eb-detail { min-width:0; }
 .eb-detail[hidden],.eb-browser [hidden] { display:none!important; }

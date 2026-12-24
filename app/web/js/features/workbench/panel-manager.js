@@ -331,10 +331,10 @@ export function createPanelManager({ shell, api, layoutApi = api, navigation, cl
     for (const [id] of hidden.slice(0, Math.max(0, mounts.size - 8))) disposeMount(id);
   }
   const more = iconButton("more", uiMessage("ui.panelManager.moreWorkspaceActions", {}, "工作区更多操作"), () => {}), menu = popupMenu(more, () => [
-    { label: entries.get(layout.active)?.pinned ? uiText("ui.panelManager.unpin", {}, "取消固定") : uiText("ui.panelManager.pin", {}, "固定"), icon: "pin", checked: Boolean(entries.get(layout.active)?.pinned), disabled: !entries.has(layout.active), execute: () => { const row = entries.get(layout.active); return row && update(row.id, { pinned: !row.pinned }); } },
+    { label: entries.get(layout.active)?.pinned ? uiText("ui.panelManager.unpin", {}, "取消固定") : uiText("ui.panelManager.pin", {}, "固定"), icon: entries.get(layout.active)?.pinned ? "unpin" : "pin", checked: Boolean(entries.get(layout.active)?.pinned), disabled: !entries.has(layout.active), execute: () => { const row = entries.get(layout.active); return row && update(row.id, { pinned: !row.pinned }); } },
     { label: layout.secondary ? uiText("ui.panelManager.exitSideBySideView", {}, "退出并排") : uiText("ui.panelManager.sideBySideView", {}, "并排"), icon: "split", checked: Boolean(layout.secondary), disabled: layout.order.length < 2, execute: () => { layout.secondary = layout.secondary ? "" : layout.order.find(id => id !== layout.active) || ""; remember(); render(); } },
     { label: layout.maximized ? uiText("ui.panelManager.restoreWidth", {}, "恢复宽度") : uiText("ui.panelManager.expand", {}, "展开"), icon: "expand", checked: layout.maximized, execute: () => { layout.maximized = !layout.maximized; remember(); render(); } },
-    { label: uiText("dock.collapseDecision", {}, "收起"), execute: () => { layout.open = false; remember(); render(); } },
+    { icon: "panel-right", label: uiText("dock.collapseDecision", {}, "收起"), execute: () => { layout.open = false; remember(); render(); } },
   ], { onError: error => toast(error.message, "error") });
   top.append(tabs, iconButton("plus", uiMessage("ui.panelManager.newTab", {}, "新建标签页"), () => newTab(), error => toast(error.message, "error")), more);
   dock.append(resize, top, content); shell.append(dock);

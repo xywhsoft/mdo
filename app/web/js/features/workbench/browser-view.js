@@ -126,19 +126,19 @@ export async function mountBrowserView(root, { row, sdk, signal, mount, bridge, 
   region.append(surface, message); root.append(toolbar, dialogs.element, choosers.element, downloads.element, viewport, status, region); root.classList.add("wb-browser-view");
   const openSystem = () => { check(); return openExternal(safeBrowserUrl(state.url === "about:blank" ? browserLocation(address.value) : state.url)); };
   const menu = popupMenu(more, () => [
-    { label: uiText("ui.browserView.forward", {}, "前进"), execute: () => uiExecute("forward"), disabled: !state.can_go_forward },
-    { label: state.manual ? uiText("ui.browserView.returnControlToAgent", {}, "交还给 Agent") : uiText("ui.browserView.takeOverBrowser", {}, "接管浏览器"), checked: Boolean(state.manual), disabled: Boolean(controlPending), execute: takeControl },
-    { label: uiText("ui.browserView.devicePreview", {}, "设备预览"), checked: !viewport.hidden, execute: () => preview.click() },
-    { label: uiText("ui.browserView.openInSystemBrowser", {}, "在系统浏览器打开"), execute: openSystem, disabled: !state.url || state.url === "about:blank" },
-    { label: uiText("ui.browserView.copyUrl", {}, "复制网址"), execute: () => { check(); return navigator.clipboard.writeText(state.url); }, disabled: !state.url || state.url === "about:blank" },
-    { label: uiText("ui.browserView.quotePageTextInConversation", {}, "引用页面文字到对话"), execute: async () => {
+    { icon: "arrow-right", label: uiText("ui.browserView.forward", {}, "前进"), execute: () => uiExecute("forward"), disabled: !state.can_go_forward },
+    { icon: state.manual ? "spark" : "hand", label: state.manual ? uiText("ui.browserView.returnControlToAgent", {}, "交还给 Agent") : uiText("ui.browserView.takeOverBrowser", {}, "接管浏览器"), checked: Boolean(state.manual), disabled: Boolean(controlPending), execute: takeControl },
+    { icon: "phone", label: uiText("ui.browserView.devicePreview", {}, "设备预览"), checked: !viewport.hidden, execute: () => preview.click() },
+    { icon: "arrow-up-right", label: uiText("ui.browserView.openInSystemBrowser", {}, "在系统浏览器打开"), execute: openSystem, disabled: !state.url || state.url === "about:blank" },
+    { icon: "link", label: uiText("ui.browserView.copyUrl", {}, "复制网址"), execute: () => { check(); return navigator.clipboard.writeText(state.url); }, disabled: !state.url || state.url === "about:blank" },
+    { icon: "quote", label: uiText("ui.browserView.quotePageTextInConversation", {}, "引用页面文字到对话"), execute: async () => {
       const result = await uiExecute("snapshot");
       if (!result.ok) throw new Error(result.error || uiText("ui.browserView.couldNotReadPage", {}, "读取页面失败"));
       addContext({ title: state.title || state.url, content: result.value.text, source: state.url, context: row.context });
     }, disabled: browserPhase(state) !== "ready" },
-    { label: uiText("ui.browserView.copyDiagnosticInformation", {}, "复制诊断信息"), execute: () => { check(); return navigator.clipboard.writeText(JSON.stringify({ platform: state.platform, phase: browserPhase(state), loading: state.loading, visible: state.visible, bounds: state.bounds, viewport_attached: state.viewport_attached, viewport_topmost: state.viewport_topmost, controller_bounds: state.controller_bounds, error: state.error, error_code: state.error_code,
+    { icon: "clipboard", label: uiText("ui.browserView.copyDiagnosticInformation", {}, "复制诊断信息"), execute: () => { check(); return navigator.clipboard.writeText(JSON.stringify({ platform: state.platform, phase: browserPhase(state), loading: state.loading, visible: state.visible, bounds: state.bounds, viewport_attached: state.viewport_attached, viewport_topmost: state.viewport_topmost, controller_bounds: state.controller_bounds, error: state.error, error_code: state.error_code,
       control: controlNotice ? { command: controlNotice.command, code: controlNotice.code, network_cleanup_confirmed: controlNotice.network_cleanup_confirmed } : undefined }, null, 2)); } },
-    { label: uiText("ui.browserView.endBrowsing", {}, "结束浏览"), execute: async () => {
+    { icon: "close", label: uiText("ui.browserView.endBrowsing", {}, "结束浏览"), execute: async () => {
       ready();
       await call("browser.close", { id });
       await uiExecute("close"); await onEnd(id);

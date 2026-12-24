@@ -6,7 +6,7 @@ import { createApplicationClient } from "../../api/application.js";
 import { targetState, subscribeTarget } from "../../api/target.js";
 import { element, errorMessage, toast } from "../../utils/dom.js";
 import { openLayer } from "../../components/layers.js";
-import { createExtensionBrowser, extensionToggle, actionMenu, detailFacts, detailTabs } from "../../components/extension-browser.js";
+import { menuButtons, createExtensionBrowser, extensionToggle, actionMenu, detailFacts, detailTabs } from "../../components/extension-browser.js";
 import { createSingleResourceStore } from "./single-resource-store.js";
 import { createDirectoryEditor } from "./directory-editor.js";
 import { extensionSettingsButton, extensionSettingsDescriptor } from "./extension-settings.js";
@@ -21,6 +21,8 @@ const statusText = { get enabled() { return uiText("schedule.enabled", {}, "已�
 const slotName = key => ({ "mdo.agent.default-orchestrator": uiText("ui.pluginWorkbench.defaultAgentOrchestration", {}, "默认 Agent 编排"), "mdo.ui.chat-layout": uiText("ui.pluginWorkbench.conversationLayoutOverride", {}, "对话布局接管") })[key] || key;
 const defaultScript = "export function activate(sdk) {\n  // 使用 sdk.ui 注册面板、菜单和快捷键；可以返回清理函数。\n  return () => {};\n}\n";
 const nativeScript = id => `#include "mdo/sdk.h"\n#ifndef MDO_PLUGIN_ID\n#define MDO_PLUGIN_ID "plugin.${id}"\n#define MDO_PLUGIN_VERSION "1.0.0"\n#endif\nstatic mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1* R,void** D,char* E,size_t N) {\n (void)H;(void)R;(void)D;(void)E;(void)N;\n return MDO_RESULT_OK;\n}\nstatic const mdo_module_v1 M={MDO_V1_HEADER(mdo_module_v1),MDO_PLUGIN_ID,"My plugin","Plugin entry",MDO_PLUGIN_VERSION,MDO_CAPABILITY_APPLICATION,NULL,0,Register,NULL};\nconst mdo_module_v1* mdoModuleEntry(void){return &M;}\n`;
+
+const menuButton = menuButtons(button);
 
 export function createPluginWorkbench(root) {
   root.classList.add("plugin-workbench");
@@ -145,7 +147,7 @@ export function createPluginWorkbench(root) {
     const select = element("select", { attrs: { "aria-label": uiMessage("ui.pluginWorkbench.pluginState", {}, "插件状态") } }); for (const [value, text] of [["all", uiText("extensionBrowser.all", {}, "全部状态")], ["enabled", uiText("schedule.enabled", {}, "已启用")], ["disabled", uiText("ecosystem.disabled", {}, "已停用")], ["pending", uiText("ui.pluginWorkbench.pendingActivation", {}, "等待生效")], ["failed", uiText("ui.pluginWorkbench.loadFailed", {}, "加载失败")],["recovery",uiText("ui.pluginWorkbench.recoveryMode", {}, "恢复模式")]]) select.append(element("option", { text, attrs: { value } })); select.value = filter; select.addEventListener("change", () => { filter = select.value; render(); });
     const picker = element("input", { attrs: { type: "file", accept: ".zip" } }); picker.hidden = true;
     picker.addEventListener("change", () => { if (picker.files[0]) void importFile(picker.files[0]); });
-    search.append(input, select, button(uiMessage("store.searchButton", {}, "搜索"), () => { query = input.value.trim(); render(); }), button(uiMessage("resource.refresh", {}, "刷新"), load), button(uiMessage("ui.pluginWorkbench.combinations", {}, "组合方案"), combinations), actionMenu([button(uiMessage("ui.pluginWorkbench.newPlugin", {}, "新建插件"), () => edit()), button(uiMessage("ui.pluginWorkbench.newCPlugin", {}, "新建 C 插件"),()=>edit(null,true)), button(uiMessage("ui.pluginWorkbench.importInstallationFile", {}, "导入安装文件"), () => picker.click())], uiText("extensionBrowser.createImport", {}, "创建 / 导入")));
+    search.append(input, select, button(uiMessage("store.searchButton", {}, "搜索"), () => { query = input.value.trim(); render(); }), button(uiMessage("resource.refresh", {}, "刷新"), load), button(uiMessage("ui.pluginWorkbench.combinations", {}, "组合方案"), combinations), actionMenu([menuButton("plus", uiMessage("ui.pluginWorkbench.newPlugin", {}, "新建插件"), () => edit()), menuButton("code", uiMessage("ui.pluginWorkbench.newCPlugin", {}, "新建 C 插件"),()=>edit(null,true)), menuButton("upload", uiMessage("ui.pluginWorkbench.importInstallationFile", {}, "导入安装文件"), () => picker.click())], uiText("extensionBrowser.createImport", {}, "创建 / 导入")));
     search.addEventListener("submit", e => { e.preventDefault(); query = input.value.trim(); render(); });
     root.append(search, picker);
     if (error) root.append(node("p", error, "extension-error"));
@@ -155,10 +157,10 @@ export function createPluginWorkbench(root) {
     if (data.pending) root.append(node("p", data.restart_required ? uiMessage("ui.pluginWorkbench.pluginSelectionSavedWithCodeOrResourceChangesRestart", {}, "插件选择已保存，包含代码或资源目录变更，请重启 mdo 生效。") : uiMessage("ui.pluginWorkbench.pluginSelectionSavedWaitingForOtherWindowsToClean", {}, "插件选择已保存，正在等待其他窗口清理旧插件；必要时刷新相关窗口。"), "extension-help"));
     const rows = data.items.filter(p => (filter === "all" || p.state === filter) && `${p.id} ${p.name || ""} ${p.description || ""} ${p.author || ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(item => {
       const record = receipt(item), credits = resourceCredits({ ...item, external: true, store_managed: item.source === "store" || item.source !== "builtin" && record && record.source !== "local" }, record), actions = [];
-      if (editable(item)) actions.push(button(uiMessage("timeline.edit", {}, "编辑"), () => edit(item)), button(uiMessage("ui.pluginWorkbench.shareToCreatorCenter", {}, "分享到创作中心"), () => store.publish(item,record)));
+      if (editable(item)) actions.push(menuButton("compose", uiMessage("timeline.edit", {}, "编辑"), () => edit(item)), menuButton("share", uiMessage("ui.pluginWorkbench.shareToCreatorCenter", {}, "分享到创作中心"), () => store.publish(item,record)));
       const builtin = item.source === "builtin";
       if (!builtin) actions.push(...store.localActions(item));
-      if (!builtin) actions.push(button(uiMessage("store.uninstall", {}, "卸载"),async()=>{if(!confirm(uiMessage("ui.pluginWorkbench.uninstallTheEntireDirectoryForValue1", { value1: item.name||item.id }, "卸载 {value1} 的整个目录？")))return;const result=await changeDirectory("plugins",item,"remove");if(!result)return;changed();toast(result.pending_remove?uiMessage("ui.pluginWorkbench.disabledTheEntireDirectoryWillBeDeletedAfterRestarting", {}, "已停用，重启 mdo 后删除整个目录"):uiMessage("ui.pluginWorkbench.pluginDirectoryUninstalled", {}, "插件目录已卸载"));}));
+      if (!builtin) actions.push(menuButton("trash", uiMessage("store.uninstall", {}, "卸载"),async()=>{if(!confirm(uiMessage("ui.pluginWorkbench.uninstallTheEntireDirectoryForValue1", { value1: item.name||item.id }, "卸载 {value1} 的整个目录？")))return;const result=await changeDirectory("plugins",item,"remove");if(!result)return;changed();toast(result.pending_remove?uiMessage("ui.pluginWorkbench.disabledTheEntireDirectoryWillBeDeletedAfterRestarting", {}, "已停用，重启 mdo 后删除整个目录"):uiMessage("ui.pluginWorkbench.pluginDirectoryUninstalled", {}, "插件目录已卸载"));}));
   return { key: item.id, configure:extensionSettingsButton(extensionSettingsDescriptor(item,"plugins"),root), update:builtin ? null : createExtensionUpdateButton({...record,...item,kind:"plugins"}),title: item.name || item.id, byline: credits.submitter, description: item.description || uiText("extensionBrowser.noDescription", {}, "暂无说明"), meta: [...new Set([item.version, ...credits.meta].filter(Boolean))], badge: { text: statusText[item.state] || item.state, tone: item.state === "failed" ? "error" : "" }, primary: extensionToggle(button(item.enabled ? uiMessage("resource.disable", {}, "停用") : uiMessage("resource.enable", {}, "启用"), () => toggle(item)), item.enabled, item.name || item.id), actions, onSelect: () => details(item) };
     });
     browser.setItems(rows, { pageKey: JSON.stringify([query, filter]), empty: uiText("ui.pluginWorkbench.noLocalPluginsCreateOneOrVisitThePlugin", {}, "暂无本机插件，可以创建插件或前往插件商店。") }); root.append(browser.root);

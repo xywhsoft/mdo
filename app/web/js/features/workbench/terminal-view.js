@@ -40,16 +40,16 @@ export async function mountTerminalView(root, { sdk, context, params = {}, viewS
   const paste = async () => { if (!input || blocked) throw new Error(uiText("ui.terminalView.connectTerminalInputFirst", {}, "请先连接终端输入。")); terminal.paste(await navigator.clipboard.readText()); terminal.focus(); };
   const changeFont = value => { fontSize = Math.max(11, Math.min(22, value)); if (terminal) terminal.options.fontSize = fontSize; measure(); remember(); };
   const menu = popupMenu(more, () => [
-    { label: uiText("ui.terminalView.copySelection", {}, "复制选择内容"), disabled: !terminal?.hasSelection(), execute: copy },
-    { label: uiText("ui.terminalView.paste", {}, "粘贴"), disabled: !input || blocked, execute: paste },
-    { label: uiText("ui.terminalView.quoteSelection", {}, "引用选择内容"), disabled: !terminal?.hasSelection(), execute: quote },
-    { label: uiText("ui.terminalView.find", {}, "查找…"), disabled: !terminal, execute: showFind },
-    { label: uiText("ui.terminalView.refreshTerminals", {}, "刷新终端列表"), execute: async () => { const rows = await refresh(); if (selected && !rows.some(row => row.id === selected.id)) await select(""); } },
-    { label: uiText("ui.terminalView.clearDisplay", {}, "清空显示"), disabled: !terminal, execute: () => terminal.clear() },
-    { label: uiText("ui.terminalView.increaseFontSize", {}, "增大字体"), disabled: !terminal || fontSize >= 22, execute: () => changeFont(fontSize + 1) },
-    { label: uiText("ui.terminalView.decreaseFontSize", {}, "减小字体"), disabled: !terminal || fontSize <= 11, execute: () => changeFont(fontSize - 1) },
-    { label: uiText("ui.terminalView.releaseEndedTerminal", {}, "释放已结束的终端"), disabled: !selected?.drained, execute: async () => { const id = selected.id; if (!confirm(uiMessage("ui.terminalView.removeThisEndedTerminalSRecordAndInMemory", {}, "移除这个已结束终端的记录和内存输出？"))) return; await sdk.call("terminal.release", { id }, { signal }); await select(""); await refresh(); } },
-    { label: uiText("ui.terminalView.cleanUpUnavailableProjectTerminals", {}, "清理失效项目的终端记录…"), disabled: reviewRequired, execute: async () => {
+    { icon: "copy", label: uiText("ui.terminalView.copySelection", {}, "复制选择内容"), disabled: !terminal?.hasSelection(), execute: copy },
+    { icon: "clipboard", label: uiText("ui.terminalView.paste", {}, "粘贴"), disabled: !input || blocked, execute: paste },
+    { icon: "quote", label: uiText("ui.terminalView.quoteSelection", {}, "引用选择内容"), disabled: !terminal?.hasSelection(), execute: quote },
+    { icon: "search", label: uiText("ui.terminalView.find", {}, "查找…"), disabled: !terminal, execute: showFind },
+    { icon: "refresh", label: uiText("ui.terminalView.refreshTerminals", {}, "刷新终端列表"), execute: async () => { const rows = await refresh(); if (selected && !rows.some(row => row.id === selected.id)) await select(""); } },
+    { icon: "erase", label: uiText("ui.terminalView.clearDisplay", {}, "清空显示"), disabled: !terminal, execute: () => terminal.clear() },
+    { icon: "font-up", label: uiText("ui.terminalView.increaseFontSize", {}, "增大字体"), disabled: !terminal || fontSize >= 22, execute: () => changeFont(fontSize + 1) },
+    { icon: "font-down", label: uiText("ui.terminalView.decreaseFontSize", {}, "减小字体"), disabled: !terminal || fontSize <= 11, execute: () => changeFont(fontSize - 1) },
+    { icon: "close", label: uiText("ui.terminalView.releaseEndedTerminal", {}, "释放已结束的终端"), disabled: !selected?.drained, execute: async () => { const id = selected.id; if (!confirm(uiMessage("ui.terminalView.removeThisEndedTerminalSRecordAndInMemory", {}, "移除这个已结束终端的记录和内存输出？"))) return; await sdk.call("terminal.release", { id }, { signal }); await select(""); await refresh(); } },
+    { icon: "trash", label: uiText("ui.terminalView.cleanUpUnavailableProjectTerminals", {}, "清理失效项目的终端记录…"), disabled: reviewRequired, execute: async () => {
       if (!confirm(uiMessage("ui.terminalView.cleanUpEndedTerminalsOwnedByThisExtensionFor", {}, "清理本扩展在已注销或已更换目录项目中的已结束终端记录？运行中的终端和其他扩展不受影响。"))) return;
       const result = await sdk.bind({ project: "default", session: "", run: "" }).call("terminal.prune", {}, { signal });
       toast(uiMessage("ui.terminalView.cleanedUpValue1TerminalRecordsForUnavailableProjects", { value1: result.released }, "已清理 {value1} 条失效项目的终端记录。"));

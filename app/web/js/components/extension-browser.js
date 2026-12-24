@@ -1,5 +1,5 @@
 import { element } from "../utils/dom.js";
-import { mountIcons } from "./icons.js";
+import { mountIcons, menuIcon } from "./icons.js";
 import { openLayer } from "./layers.js";
 import { t } from "../i18n.js";
 import { compareExtensions, extensionTags } from "./extension-presentation.js";
@@ -14,12 +14,24 @@ export function extensionIcon(kind) {
   const wrap = el("span", "eb-icon"); wrap.append(icon); mountIcons(wrap); return wrap;
 }
 
+// Keep the icon with its operation even when a control moves between a toolbar and a menu.
+export function menuButtons(create) {
+  return (glyph, ...args) => {
+    const control = create(...args);
+    control.dataset.menuIcon = glyph;
+    return control;
+  };
+}
+
 // Keep the existing operation buttons and their guards. A menu changes their
 // presentation, never their permissions, confirmation or native transaction.
 export function actionMenu(actions, label = browserText("more", "更多操作")) {
   const menu = el("details", "eb-menu"), summary = el("summary", "secondary-button", label);
   summary.setAttribute("aria-label", label);
   const body = el("div", "eb-menu-items"); body.setAttribute("role", "group"); body.setAttribute("aria-label", label);
+  for (const control of actions) {
+    if (!control.querySelector(".menu-icon")) control.prepend(menuIcon(control.dataset.menuIcon || "more"));
+  }
   body.append(...actions); menu.append(summary, body);
   let stopPositioning = null;
   menu.addEventListener("toggle", () => {

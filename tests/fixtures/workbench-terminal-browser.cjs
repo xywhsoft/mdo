@@ -29,8 +29,14 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await file('ui-unicode.txt','界面🌙');
   await page.waitForFunction(()=>[...document.querySelectorAll('.wb-terminal-surface .xterm-rows > div')].some(row=>row.textContent.trim()==='终端界面正确'));
   const output=view.locator('.xterm-rows > div').filter({hasText:/^终端界面正确\s*$/}),box=await output.boundingBox();await page.mouse.click(box.x+12,box.y+box.height/2,{clickCount:3});
-  await bar.getByRole('button',{name:'终端更多操作',exact:true}).click();await page.getByRole('menuitem',{name:'引用选择内容',exact:true}).click();
-  const quoted=await page.locator('.prompt-context-open').getAttribute('title');assert.ok(quoted.includes('终端界面正确')&&quoted.includes('会话：'+terminal.id)&&quoted.includes('工作目录：'),quoted);
+  await bar.getByRole('button',{name:'终端更多操作',exact:true}).click();
+  const quote=page.getByRole('menuitem',{name:'引用选择内容',exact:true});
+  await quote.locator(':scope > [data-icon="quote"]:first-child svg').waitFor({state:'visible'});
+  await quote.click();
+  await page.locator('.prompt-context-open').click();
+  const quoted=await page.locator('.prompt-context-preview-content').textContent();
+  await page.keyboard.press('Escape');
+  assert.ok(quoted.includes('终端界面正确')&&quoted.includes('会话：'+terminal.id)&&quoted.includes('工作目录：'),quoted);
   // Exercise the browser paste path with isolated data. Never replace/read the
   // user's OS clipboard or risk executing concurrently copied user content.
   await typing.focus();await typing.evaluate((node,text)=>{const data=new DataTransfer();data.setData('text/plain',text);node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true}));},"[IO.File]::WriteAllText('clipboard.txt','粘贴成功')");

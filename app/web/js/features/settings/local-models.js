@@ -6,6 +6,12 @@ import { t, currentLocale, subscribeLocale } from "../../i18n.js";
 import { element, errorMessage } from "../../utils/dom.js";
 import { openLayer } from "../../components/layers.js";
 import { actionMenu, browserText, createExtensionBrowser, detailFacts } from "../../components/extension-browser.js";
+const menuIcons = {
+  import: "upload", hardware: "chip", storage: "folder", cache: "storage",
+  createDeployment: "plus", checkUpdate: "refresh", cancel: "close", uninstall: "trash",
+  forceStop: "stop", duplicate: "copy", switchVersion: "branch", rollback: "undo",
+  deleteDeployment: "trash", chat: "review", verify: "shield-check", logs: "file-text",
+};
 const tr = key => t(`localModels.${key}`, {}, key);
 export const localModelLabel = (value, locale = currentLocale()) => typeof value === "string" ? value : value?.[locale] ?? value?.[locale.split("-")[0]] ?? value?.["en-US"] ?? Object.values(value || {})[0] ?? "";
 const bytes = value => { if (!value) return "0 B"; const unit = Math.min(4, Math.floor(Math.log(value) / Math.log(1024))); return `${(value / 1024 ** unit).toFixed(unit ? 1 : 0)} ${["B","KiB","MiB","GiB","TiB"][unit]}`; };
@@ -18,7 +24,12 @@ export function createLocalModelPanel(root) {
   const localBrowser = createExtensionBrowser({ kind: "local-models" });
   const storeBrowser = createExtensionBrowser({ kind: "local-models" });
   const note = element("p", { className: "extension-help", attrs: { role: "status", hidden: "" } });
-  const button = (key, run) => { const b = element("button", { className: "secondary-button", text: tr(key), attrs: { type: "button" } }); b.addEventListener("click", () => void run()); return b; };
+  const button = (key, run) => {
+    const b = element("button", { className: "secondary-button", text: tr(key), attrs: { type: "button" } });
+    if (menuIcons[key]) b.dataset.menuIcon = menuIcons[key];
+    b.addEventListener("click", () => void run());
+    return b;
+  };
   const deployments = createLocalModelDeployments({ tr, bytes, button, layer, field, toggle, call, load: lifecycleSnapshot, snapshot: () => snapshot, current: () => { const epoch = generation; return () => epoch === generation; } });
   const tabs = element("div", { className: "store-tabs", attrs: { role: "tablist" } });
   const local = button("local", () => select("local")), store = button("store", () => select("store"));

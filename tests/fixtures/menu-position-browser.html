@@ -16,7 +16,7 @@ body{margin:0}.sidebar{position:fixed;top:90px;left:0;width:280px;height:650px;t
 <script type="module">
 import {createSessionList} from '/app/web/js/features/sessions/session-list.js';
 import {createSessionActionMenu} from '/app/web/js/features/sessions/session-action-menu.js';
-import {actionMenu} from '/app/web/js/components/extension-browser.js';
+import {actionMenu,menuButtons} from '/app/web/js/components/extension-browser.js';
 import {popupMenu} from '/app/web/js/features/workbench/controls.js';
 import {createComposerAddMenu} from '/app/web/js/features/chat/composer-add-menu.js';
 import {createProjectSwitcher} from '/app/web/js/features/shell/project-switcher.js';
@@ -26,7 +26,24 @@ window.addEventListener('error',event=>(metrics.errors??=[]).push(String(event.e
 const paint=async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);};
 const list=document.querySelector('#list'),filter=document.querySelector('#filter'),stage=document.querySelector('#stage');
 const near=(a,b)=>Math.abs(a-b)<=8;
+function verifyIcons(name,menu){
+  const items = [...menu.querySelectorAll(":scope > button, :scope > a")];
+  const leading = items.map(item => {
+    const svg = item.firstElementChild?.querySelector("svg");
+    if (!svg?.childElementCount) return null;
+    const box = svg.getBoundingClientRect();
+    const text = [...item.childNodes].find(child => child !== item.firstElementChild && child.textContent.trim());
+    const range = document.createRange();
+    if (text) range.selectNodeContents(text);
+    return { icon: svg.parentElement.dataset.icon, width: box.width, height: box.height,
+      left: box.left-item.getBoundingClientRect().left, gap: range.getBoundingClientRect().left-box.right };
+  });
+  checks[`${name}Icons`]=items.length>0 && leading.every(g=>g && g.width>=12 && g.height>=12 &&
+    g.left>=0 && g.left<=14 && g.gap>=4 && g.gap<=14);
+  if (!checks[`${name}Icons`]) metrics[`${name}Icons`]=leading.slice(0,8);
+}
 function verify(name,anchor,menu){
+  verifyIcons(name,menu);
   const a=anchor.getBoundingClientRect(),m=menu.getBoundingClientRect();
   checks[name]=m.height>0&&m.top>=7&&m.left>=7&&m.bottom<=innerHeight-7&&m.right<=innerWidth-7&&
     (near(m.top,a.bottom)||near(m.bottom,a.top));
@@ -44,7 +61,9 @@ try{
   const sessions=Array.from({length:45},(_,i)=>({id:`s${i}`,project_id:'default',agent_id:'mdo.default',
     title:`Session ${i}`,status:'active',revision:1,updated_at:now-i*1000}));
   let state={status:'ready',data:{items:sessions}},publish;
-  const view=createSessionList({container:list,count:document.querySelector('#count'),filter,
+  let changeRuns;
+  const runsStore={get:()=>({data:{items:[]}}),subscribe(fn){changeRuns=fn;return()=>{};}};
+  const view=createSessionList({runsStore,container:list,count:document.querySelector('#count'),filter,
     store:{get:()=>state,subscribe(fn){publish=fn;fn(state);return()=>{};}},
     projectsStore:{get:()=>({data:{items:[{id:'alpha',name:'Alpha',managed:true}]}}),subscribe:()=>()=>{}},
     navigation:{get:()=>({projectId:'default',sessionId:'s0'}),subscribe:()=>()=>{}},
@@ -66,6 +85,7 @@ try{
     verify(`${status}Refresh`,list.querySelectorAll('.session-more')[11],document.querySelector('#sidebar-session-menu'));
     dismiss();
   }
+  state={...state,data:{items:sessions}};publish(state);
   filter.value='active';filter.dispatchEvent(new Event('change'));await paint();
   checks.legacyGroupRemoved=!list.querySelector('[data-sidebar-focus^="custom-menu:"], [data-sidebar-focus="add-group"]');
   checks.projectAddLocation=list.querySelectorAll('.project-list-heading [data-sidebar-focus="add-project"]').length===1 &&
@@ -74,12 +94,32 @@ try{
     list.scrollTop=0;await paint();
     list.querySelector(`[data-sidebar-focus="${key}"]`).click();await paint();
     verify(name,list.querySelector(`[data-sidebar-focus="${key}"]`),document.querySelector('#sidebar-session-menu'));
+    if (name==="listOptions") {
+      const surface=document.querySelector('#sidebar-session-menu');
+      surface.querySelector('[aria-haspopup="menu"]').click();await paint();
+      verifyIcons("filterSubmenu",surface);
+      const checked=surface.querySelector('[aria-checked="true"]');
+      const tick=checked?.querySelector('[data-icon="check"] svg');
+      checks.filterTick=!!tick && checked.getBoundingClientRect().right-tick.getBoundingClientRect().right<=14;
+      surface.querySelector("[data-back]").click();await paint();
+      verifyIcons("afterSubmenu",surface);
+    }
     dismiss();
     checks[`${name}Escape`]=document.activeElement===list.querySelector(`[data-sidebar-focus="${key}"]`);
   }
+  changeRuns({status:"ready",data:{items:[{id:"r",session_id:"s0",project_id:"default",state:"running",terminal:false}]}});
+  const context=new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:innerWidth-10,clientY:innerHeight-10});
+  list.querySelector(".session-item").dispatchEvent(context);await paint();
+  const liveMenu=document.querySelector("#sidebar-session-menu");
+  verifyIcons("runningContext",liveMenu);
+  const rect=liveMenu.getBoundingClientRect();
+  checks.liveActions=context.defaultPrevented && !!liveMenu.querySelector('[data-session-action="stopTrash"]') &&
+    rect.right<=innerWidth-7 && rect.bottom<=innerHeight-7;
+  dismiss();
   view.destroy();document.querySelector('.sidebar').hidden=true;
   for(const count of [2,40]){
-    const menu=actionMenu(Array.from({length:count},(_,i)=>button(`Action ${i}`)));
+    const createItem=menuButtons(button);
+    const menu=actionMenu(Array.from({length:count},(_,i)=>createItem(i%2?"upload":"folder-open",`Action ${i}`)));
     stage.append(menu);stage.style.top=`${innerHeight-125}px`;
     await paint();
     menu.querySelector('summary').click();await paint();
@@ -93,7 +133,7 @@ try{
     menu.remove();await paint();window.dispatchEvent(new Event('resize'));
   }
   const trigger=button('Workbench');stage.append(trigger);stage.style.top=`${innerHeight-125}px`;
-  const popup=popupMenu(trigger,Array.from({length:40},(_,i)=>({label:`Action ${i}`,execute(){}})));
+  const popup=popupMenu(trigger,Array.from({length:40},(_,i)=>({icon:i%2?"file-plus":"clipboard",label:`Action ${i}`,execute(){}})));
   await paint();trigger.click();await paint();
   const workbenchMenu=document.querySelector('.wb-menu');verify('workbenchLong',trigger,workbenchMenu);
   workbenchMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}));await paint();
@@ -117,7 +157,11 @@ try{
   const headerView=createSessionActionMenu({control,button:header,menu,
     navigation:{get:()=>({view:'workspace',projectId:'default',sessionId:'s0'}),subscribe:()=>()=>{}},
     store:{get:()=>({data:sessions[0]}),subscribe(fn){fn();return()=>{};}},onAction(){}});
-  header.click();await paint();verify('header',header,menu);headerView.destroy();
+  header.click();await paint();verify('header',header,menu);
+  header.click();sessions[0].status="trash";header.click();await paint();
+  verify('trashHeader',header,menu);
+  checks.trashActions=[...menu.querySelectorAll('button')].map(b=>b.firstElementChild?.dataset.icon).join(',')==='undo,monitor,trash';
+  headerView.destroy();
   stage.replaceChildren();stage.style.right='auto';stage.style.left='12px';
   const projectControl=document.createElement('div');projectControl.className=innerWidth>760?'header-project-control':'mobile-project-control';
   const projectButton=button('Project'),projectName=document.createElement('span'),projectMenu=document.createElement('div');

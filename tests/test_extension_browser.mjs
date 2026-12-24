@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TestElement, testDocument } from "./helpers/extension-dom.mjs";
-import { createExtensionBrowser, detailTabs, actionMenu, extensionToggle } from "../app/web/js/components/extension-browser.js";
+import { createExtensionBrowser, detailTabs, actionMenu, menuButtons, extensionToggle } from "../app/web/js/components/extension-browser.js";
 
 test("numbered pages and jump controls reach distant rows, validate input and preserve keyboard focus", () => {
   const previous = globalThis.document; globalThis.document = testDocument();
@@ -124,7 +124,12 @@ test("menus preserve actual actions and skip disabled entries; builtin rows expo
   try {
     let calls = 0; const edit = new TestElement("button"), blocked = new TestElement("button"); blocked.disabled = true;
     edit.addEventListener("click", () => calls++);
-    const menu = actionMenu([blocked, edit]);
+    edit.textContent = "Edit";
+    const action = menuButtons(node => node);
+    const controls = [action("trash", blocked), action("compose", edit)];
+    const menu = actionMenu(controls);
+    assert.deepEqual(controls.map(node => node.querySelector(".menu-icon").dataset.icon), ["trash", "compose"]);
+    assert.equal(edit.textContent, "Edit");
     const event = new Event("keydown", { cancelable: true }); Object.defineProperty(event, "key", { value: "ArrowDown" }); menu.dispatchEvent(event);
     assert.equal(document.activeElement, edit); edit.click(); assert.equal(calls, 1);
     const escape = new Event("keydown"); Object.defineProperty(escape, "key", { value: "Escape" }); menu.dispatchEvent(escape); assert.equal(menu.open, false);

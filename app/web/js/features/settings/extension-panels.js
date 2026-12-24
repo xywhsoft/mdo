@@ -3,7 +3,7 @@ import { extensionSettingsButton, extensionSettingsDescriptor } from "./extensio
 import { setUiText as writeUiText, uiMessage, t as uiText, subscribeLocale, t } from "../../i18n.js";
 
 import { localDependencyPanel } from "./extension-dependencies.js";
-import { createExtensionBrowser, actionMenu, extensionToggle, detailTabs, browserText } from "../../components/extension-browser.js";
+import { menuButtons, createExtensionBrowser, actionMenu, extensionToggle, detailTabs, browserText } from "../../components/extension-browser.js";
 import { createSingleResourceStore } from "./single-resource-store.js";
 import { createExtensionUpdateButton } from "./extension-updates.js";
 import { customizableResource, resourceCredits, storeReadOnlyMessage } from "./resource-credits.js";
@@ -63,6 +63,8 @@ function inputField(form, name, text, value = "", { area = false, type = "text",
     element("span", { text: required ? `${text} · ${label("required", "必填")}` : text }), control, hint ? element("small", { text: hint }) : null]);
   form.append(row); return control;
 }
+
+const menuButton = menuButtons(button);
 
 export function createExtensionPanels() {
   const states = new Map(EXTENSION_KINDS.map(kind => [kind, { loaded: false, serial: 0, items: [], view: "all", stateFilter: "all", error: "", busy: false, reading: false, filter: "", area: "local" }]));
@@ -172,25 +174,25 @@ export function createExtensionPanels() {
       root.append(tabs, store.statusRoot);
       if (state.area === "store") { root.append(store.root); return; }
     }
-    const add = button(kind === "mcp" ? uiMessage("mcpQuick.createTemplate", {}, "创建服务模板") : label("create", "新建"), () => openEditor(kind));
+    const add = menuButton("plus", kind === "mcp" ? uiMessage("mcpQuick.createTemplate", {}, "创建服务模板") : label("create", "新建"), () => openEditor(kind));
     const file = element("input", { attrs: { type: "file", accept: ".zip", "aria-label": label("import", "导入") } });
     file.hidden = true; file.addEventListener("change", () => { void importFile(kind, file.files?.[0]); });
-    const pick = button(kind === "mcp" ? uiMessage("mcpQuick.importZip", {}, "导入服务 ZIP") : label("import", "导入"), () => file.click());
+    const pick = menuButton("upload", kind === "mcp" ? uiMessage("mcpQuick.importZip", {}, "导入服务 ZIP") : label("import", "导入"), () => file.click());
     const actions = [add, pick, button(label("refresh", "刷新"), () => act(kind, async scope => {
       const catalog = ({ agents: "modules", tools: "modules", subagents: "modules", skills: "skills", mcp: "mcp" })[kind];
       if (catalog && !(kind === "tools" && state.view === "builtin")) await reloadCatalog(catalog, scope);
     })), file];
     if (state.operation) {
       const operation = state.operation;
-      actions.splice(3, 0, button(uiMessage("resource.recheckOperation", {}, "重新读取状态"), () => act(kind, scope => awaitResourceOperation(operation, scope))));
+      actions.splice(3, 0, menuButton("refresh", uiMessage("resource.recheckOperation", {}, "重新读取状态"), () => act(kind, scope => awaitResourceOperation(operation, scope))));
     }
     if (kind === "skills") {
-      actions.push(button(label("skillBuilder", "Skill 构建器"), () => skillWorkbench.open({ builder: true })));
-      actions.push(button(label("skillSources", "来源、项目与 AI 创建"), () => skillWorkbench.open()));
+      actions.push(menuButton("spark", label("skillBuilder", "Skill 构建器"), () => skillWorkbench.open({ builder: true })));
+      actions.push(menuButton("folder-open", label("skillSources", "来源、项目与 AI 创建"), () => skillWorkbench.open()));
     }
     const builtinView = kind === "tools" && state.view === "builtin";
-    if (kind === "mcp") actions.push(button(uiMessage("ui.extensionPanels.manageConnections", {}, "管理连接"), () => mcpConnections.open()));
-    if (kind === "commands") actions.push(button(uiMessage("ui.extensionPanels.projectCommands", {}, "项目命令"), () => commandWorkbench.open()));
+    if (kind === "mcp") actions.push(menuButton("link", uiMessage("ui.extensionPanels.manageConnections", {}, "管理连接"), () => mcpConnections.open()));
+    if (kind === "commands") actions.push(menuButton("terminal", uiMessage("ui.extensionPanels.projectCommands", {}, "项目命令"), () => commandWorkbench.open()));
     const toolbar = element("div", { className: "extension-toolbar eb-toolbar" });
     const refresh = actions.find(control => control.tagName === "BUTTON" && control.textContent === label("refresh", "刷新"));
     const creation = actions.filter(control => control.tagName === "BUTTON" && control !== refresh);
@@ -234,7 +236,7 @@ export function createExtensionPanels() {
         ]);
         const owner=null, protectedKind=["agents","subagents","tools","skills","commands","mcp","knowledge"].includes(kind);
         const editable=!protectedKind||customizableResource(item,owner), credits=protectedKind?resourceCredits(item,owner):null;
-        const edit = button(label("edit", "编辑"), async () => {
+        const edit = menuButton("compose", label("edit", "编辑"), async () => {
           const target = targetKey(), isCurrent = () => current(kind, target);
           try { const data = await readDirectoryEntry(kind,item.id||item.directory_id); if (isCurrent()) openEditor(kind,data); }
           catch (error) { if (isCurrent() && error?.name !== "AbortError") toast(errorMessage(error), "error"); }
@@ -242,24 +244,24 @@ export function createExtensionPanels() {
         const toggle = button(item.enabled ? label("disable", "停用") : label("enable", "启用"), () => act(kind, async () => {
           await changeDirectory(kind,item,"enable",{enabled:!item.enabled});
         }));
-        const controls = editable ? [edit, button(label("export", "导出"), () => exportItem(kind, item))] : [];
-        if (item.builtin_restorable) controls.push(button(uiMessage("ui.extensionPanels.restoreBuiltinRole", {}, "恢复默认"),()=>restoreRole(kind,item)));
-        if (["agents","subagents"].includes(kind)) controls.push(button(uiMessage("ui.extensionPanels.contextPreview", {}, "上下文预览"),()=>openRolePlan({kind,id:item.id,owner:roots.get(kind)})));
-        if (store && item.valid && item.shareable!==false && editable && !(kind==="agents"&&(item.directory_id==="default"||item.id==="agent:default"))) controls.push(button(uiMessage("ui.pluginWorkbench.shareToCreatorCenter", {}, "分享到创作中心"), () => store.publish(item, owner)));
+        const controls = editable ? [edit, menuButton("download", label("export", "导出"), () => exportItem(kind, item))] : [];
+        if (item.builtin_restorable) controls.push(menuButton("undo", uiMessage("ui.extensionPanels.restoreBuiltinRole", {}, "恢复默认"),()=>restoreRole(kind,item)));
+        if (["agents","subagents"].includes(kind)) controls.push(menuButton("eye", uiMessage("ui.extensionPanels.contextPreview", {}, "上下文预览"),()=>openRolePlan({kind,id:item.id,owner:roots.get(kind)})));
+        if (store && item.valid && item.shareable!==false && editable && !(kind==="agents"&&(item.directory_id==="default"||item.id==="agent:default"))) controls.push(menuButton("share", uiMessage("ui.pluginWorkbench.shareToCreatorCenter", {}, "分享到创作中心"), () => store.publish(item, owner)));
         if (store) controls.push(...store.localActions(item));
-        controls.push(button(uiMessage("ui.extensionPanels.directoryAndFiles", {}, "目录与文件"),()=>directoryEditor.open({kind,item})));
-        if (kind === "skills" && editable) controls.push(button(label("improveSkill", "用 AI 改进"), () =>
+        controls.push(menuButton("folder-open", uiMessage("ui.extensionPanels.directoryAndFiles", {}, "目录与文件"),()=>directoryEditor.open({kind,item})));
+        if (kind === "skills" && editable) controls.push(menuButton("spark", label("improveSkill", "用 AI 改进"), () =>
           skillWorkbench.open({ builder: true, mode: "improve", id: item.id, scope: "user" })));
         let primary=null;
         if(kind==="mcp"){
           const action=mcpActivationAction(item),id=item.default_connection_id;
           if(action==="authorize"&&id)primary=button(uiMessage("mcpActivation.authorize",{},"登录授权"),()=>mcpAuthorization.open(id));
           if(action==="retry"&&id)primary=button(uiMessage("mcpActivation.retry",{},"重新连接"),()=>act(kind,async()=>{await refreshMcp(id);}));
-          const configure=button(uiMessage("mcpActivation.configure",{},"服务配置"),()=>mcpConnections.open({templateId:item.id}));
+          const configure=menuButton("settings", uiMessage("mcpActivation.configure",{},"服务配置"),()=>mcpConnections.open({templateId:item.id}));
           if(action==="configure")primary=configure;else controls.push(configure);
           if(primary)primary.disabled=state.busy;
         }
-        controls.push(button(uiMessage("store.uninstall", {}, "卸载"),()=>act(kind,async()=>{
+        controls.push(menuButton("trash", uiMessage("store.uninstall", {}, "卸载"),()=>act(kind,async()=>{
           if(!confirm(uiMessage("ui.pluginWorkbench.uninstallTheEntireDirectoryForValue1", { value1: item.name||item.id }, "卸载 {value1} 的整个目录？")))return;
           await changeDirectory(kind,item,"remove");
         })));

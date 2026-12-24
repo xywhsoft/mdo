@@ -1,6 +1,6 @@
 import { setUiText as writeUiText, setUiAttribute as writeUiAttribute, uiMessage } from "../../i18n.js";
 
-import { mountIcons } from "../../components/icons.js";
+import { mountIcons, menuIcon } from "../../components/icons.js";
 import { positionAnchoredMenu } from "../../utils/anchored-menu.js";
 
 export function element(tag, className, text) {
@@ -62,7 +62,7 @@ export function popupMenu(trigger, items, { signal, onError = console.error, man
     if (heading) menu.append(element("div", "wb-menu-heading", heading));
     if (parent) {
       const back = element("button", "wb-menu-item", parent.label);
-      back.type = "button"; back.setAttribute("role", "menuitem"); back.prepend(icon("arrow-left"));
+      back.type = "button"; back.setAttribute("role", "menuitem"); back.prepend(menuIcon("arrow-left"));
       back.onclick = () => paint(null, parent); menu.append(back);
     }
     let selected;
@@ -72,7 +72,7 @@ export function popupMenu(trigger, items, { signal, onError = console.error, man
       writeUiAttribute(node, "aria-label", item.label);
       node.setAttribute("role", item.checked === undefined ? "menuitem" : "menuitemcheckbox");
       if (item.checked !== undefined) node.setAttribute("aria-checked", String(item.checked));
-      if (item.icon) node.prepend(icon(item.icon));
+      node.prepend(menuIcon(item.icon || (item.candidate ? "file" : "more")));
       if (item.hint) node.append(element("span", "wb-menu-hint", item.hint));
       if (item.candidate) { node.classList.add("wb-file-candidate"); node.title = item.label; }
       if (item.children) {
