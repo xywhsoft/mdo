@@ -3,10 +3,58 @@
 
 bool MdoServiceRead(cstr Path, size_t Limit, xvalue** Document)
 {
-    return MdoServiceReadSized(Path, Limit, Document, NULL);
+    return MdoServiceReadSized(Path, Limit, Document, NULL, NULL);
 }
 
-bool MdoServiceReadSized(cstr Path, size_t Limit, xvalue** Document, size_t* Size)
+void MdoBindingCacheClear(MdoBindingCache* Cache)
+{
+    xrtValueRelease(Cache->Parsed);
+    if (Cache->Raw) xrtSecureZero(Cache->Raw,Cache->Length);
+    xrtFree(Cache->Raw);
+    Cache->Raw=NULL;
+    Cache->Parsed=NULL;
+    Cache->Length=0;
+}
+
+static xvalue* MdoBindingDecode(MdoBindingCache* Cache, cstr Path, xstrview Bytes,
+    const xjsonreadconfig* Config)
+{
+    /* Never serve a hit from a timestamp, identity or length alone. */
+    if (Cache->Parsed && Cache->Length==Bytes.Size && !strcmp(Cache->Path,Path) &&
+        !memcmp(Cache->Raw,Bytes.Data,Bytes.Size)) return xrtValueRetain(Cache->Parsed);
+    MdoBindingCacheClear(Cache);
+    xallocationscope Scope={0};
+    if (!Cache->Budget || Bytes.Size<16384u || strlen(Path)>=sizeof(Cache->Path))
+        return xrtJsonRead(Bytes,Config);
+    xallocationbudgetinfo Info={.Size=sizeof(Info)};
+    if (!xrtAllocationBudgetInfo(Cache->Budget,&Info) || Info.Limit-Info.LiveBytes<=Bytes.Size ||
+        !xrtAllocationBudgetEnter(Cache->Budget,&Scope)) {
+        xrtClearError();
+        return xrtJsonRead(Bytes,Config);
+    }
+    /* Do not override an enclosing caller's allocation limit. */
+    xvalue* Parsed=Scope.Previous ? NULL : xrtJsonRead(Bytes,Config);
+    char* Raw=xrtValueType(Parsed)==XVALUE_OBJECT ? xrtMalloc(Bytes.Size) : NULL;
+    bool Bypass=Scope.Previous || Scope.Rejections;
+    if (!xrtAllocationBudgetLeave(&Scope)) {
+        xrtFree(Raw);
+        xrtValueRelease(Parsed);
+        return NULL;
+    }
+    if (Raw && (Cache->Parsed=xrtValueRetain(Parsed))) {
+        memcpy(Raw,Bytes.Data,Bytes.Size);
+        memcpy(Cache->Path,Path,strlen(Path)+1u);
+        Cache->Raw=Raw;
+        Cache->Length=Bytes.Size;
+    } else if (Parsed || Bypass) {
+        xrtFree(Raw);
+        xrtClearError();
+        if (!Parsed) return xrtJsonRead(Bytes,Config);
+    }
+    return Parsed;
+}
+
+bool MdoServiceReadSized(cstr Path, size_t Limit, xvalue** Document, size_t* Size, MdoBindingCache* Cache)
 {
     *Document = NULL;
     if (Size) *Size = 0u;
@@ -28,7 +76,10 @@ bool MdoServiceReadSized(cstr Path, size_t Limit, xvalue** Document, size_t* Siz
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = Limit;
     Config.MaxStringBytes = Limit;
-    if (Ok) *Document = xrtJsonRead(xrtStrViewN(Bytes, (size_t)Stat.Size), &Config);
+    if (Ok) {
+        xstrview Input=xrtStrViewN(Bytes,(size_t)Stat.Size);
+        *Document=Cache ? MdoBindingDecode(Cache,Path,Input,&Config) : xrtJsonRead(Input,&Config);
+    }
     if (Bytes) xrtSecureZero(Bytes, (size_t)Stat.Size);
     xrtFree(Bytes);
     if (xrtValueType(*Document) == XVALUE_OBJECT) {

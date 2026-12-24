@@ -19,16 +19,20 @@ static bool MdoServiceSessionsOpen(MdoServiceTransaction* T, MdoOperationFailure
 {
     if (T->Sessions) return true;
     snprintf(T->SessionsPath, sizeof(T->SessionsPath), "service/apps/%s/sessions.json", T->Principal->Application);
-    if (!MdoServiceReadSized(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, &T->Sessions,
-            &T->SessionsBytes)) return MdoServiceUnavailable(Failure);
+    bool Ok=MdoServiceReadSized(T->SessionsPath,MDO_SERVICE_SESSIONS_LIMIT,&T->Sessions,
+        &T->SessionsBytes,T->ReadCache);
+    if (!T->Sessions && T->ReadCache) MdoBindingCacheClear(T->ReadCache);
+    if (!Ok) return MdoServiceUnavailable(Failure);
     if (!T->Sessions) {
         T->Sessions = xrtValueObject();
         if (!T->Sessions || !SdkPut(T->Sessions, "app_id", T->Principal->Application) ||
             !xrtValueObjectSetNew(T->Sessions, XRT_STR_LITERAL("items"), xrtValueArray())) return MdoServiceUnavailable(Failure);
     }
     cstr App = SdkField(T->Sessions, "app_id");
-    return (App && !strcmp(App, T->Principal->Application) && xrtValueType(SdkGet(T->Sessions, "items")) == XVALUE_ARRAY)
-        || MdoServiceUnavailable(Failure);
+    if (App && !strcmp(App,T->Principal->Application) && xrtValueType(SdkGet(T->Sessions,"items"))==XVALUE_ARRAY)
+        return true;
+    if (T->ReadCache) MdoBindingCacheClear(T->ReadCache);
+    return MdoServiceUnavailable(Failure);
 }
 
 /* Check both quotas before saving an intent or creating a native session.

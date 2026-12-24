@@ -11,6 +11,7 @@ typedef struct MdoServiceTransaction {
     xmutex* Stripe;
     uint32 Required;
     const MdoServicePrincipal* Principal;
+    MdoBindingCache* ReadCache;
     xvalue* Sessions;
     size_t SessionsBytes;
     xvalue* Intent;

@@ -5,22 +5,34 @@
 #define MDO_SERVICE_STRIPES 16u
 #define MDO_SERVICE_INTENT_LIMIT 8192u
 static xmutex* g_MdoServiceStripes[MDO_SERVICE_STRIPES];
+/* One slot per existing mutex. The quota covers raw and decoded data across
+ * all slots, including allocations retained by readers on other threads. */
+#define MDO_BINDING_CACHE_BYTES (24u * 1024u * 1024u)
+static xallocationbudget* g_MdoBindingBudget;
+static MdoBindingCache g_MdoBindings[MDO_SERVICE_STRIPES];
 
 void MdoServiceLedgerUnit(void)
 {
     for (size_t i=0; i<MDO_SERVICE_STRIPES; ++i) {
+        MdoBindingCacheClear(&g_MdoBindings[i]);
+        g_MdoBindings[i].Budget=NULL;
         if (g_MdoServiceStripes[i]) xrtMutexDestroy(g_MdoServiceStripes[i]);
         g_MdoServiceStripes[i] = NULL;
     }
+    if (g_MdoBindingBudget) xrtAllocationBudgetFree(g_MdoBindingBudget);
+    g_MdoBindingBudget=NULL;
 }
 
 bool MdoServiceLedgerInit(void)
 {
-    for (size_t i=0; i<MDO_SERVICE_STRIPES; ++i)
+    if (!xrtAllocationBudgetCreate(MDO_BINDING_CACHE_BYTES,&g_MdoBindingBudget)) xrtClearError();
+    for (size_t i=0; i<MDO_SERVICE_STRIPES; ++i) {
+        g_MdoBindings[i].Budget=g_MdoBindingBudget;
         if (!(g_MdoServiceStripes[i] = xrtMutexCreate())) {
             MdoServiceLedgerUnit();
             return false;
         }
+    }
     return true;
 }
 
@@ -50,7 +62,8 @@ bool MdoServiceBeginEx(bool Try, MdoServiceTransaction* T, const MdoServicePrinc
         if (!MdoMutationEnter(&T->Guard, NULL, P->Project, Stop, Failure)) return false;
     } else if (!(T->Guard.Project = MdoOperationProjectLease(P->Project, Failure))) return false;
     unsigned char C = P->Application[0];
-    xmutex* Lock = g_MdoServiceStripes[(C >= 'a' ? C-'a'+10 : C-'0') % MDO_SERVICE_STRIPES];
+    size_t Stripe=(C >= 'a' ? C-'a'+10 : C-'0') % MDO_SERVICE_STRIPES;
+    xmutex* Lock = g_MdoServiceStripes[Stripe];
     if (!Lock || !(Try ? xrtMutexTryLock(Lock) : xrtMutexLock(Lock))) {
         MdoServiceEnd(T);
         return MdoServiceUnavailable(Failure);
@@ -66,6 +79,7 @@ bool MdoServiceBeginEx(bool Try, MdoServiceTransaction* T, const MdoServicePrinc
         MdoServiceEnd(T);
         return Failure->Status ? false : MdoServiceMissing(Failure);
     }
+    if (!Write && Required==MDO_SERVICE_READ) T->ReadCache=&g_MdoBindings[Stripe];
     return true;
 }
 
