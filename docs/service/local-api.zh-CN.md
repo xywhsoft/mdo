@@ -96,6 +96,8 @@ if run["status"] == "succeeded":
 - `waiting_input` 时，可在本机回答，或 GET `/runs/{run_id}/questions` 后向 `/runs/{run_id}/questions/{id}/answer` POST `{"answer":"A"}`。只接受仍在等待的业务问题。工具授权保留给本人。
 - POST `/runs/{run_id}/cancel` 只停止指定任务。所有 POST 均需独立的 `Idempotency-Key`，包括回答和取消。已完成的副作用不会被撤回。
 - `paused` 或 `reconciling` 表示存在待核对状态，请保留编号核实。不要换新键重复提交。错误体提供 `request_id`、`error.code`、`retryable` 和 `may_have_executed`。
+- `retrying` 表示当前模型请求正在等待重试。可恢复的断连可能在短重试次数耗尽后转入低频重试。请继续查询原任务，需要终止时调用取消接口。上游是否已收到断连前的请求可能无法确认。
+- `waiting_service` 且 `reason=storage` 表示运行中正在等待本机存储恢复。发送前读不到授权信息时不会发送模型请求，恢复后会重新核验。派发前遇到读错的任务仍可能显示为 `queued`。如果状态查询也返回 503，请等待存储恢复后查询原编号。
 - `waiting_service` 且 `reason=result_storage` 表示已执行完毕，宿主正在补写结果。检查存储空间和目录权限，尽量让宿主保持运行。内存最多保留 64 份待写结果和累计 8 MiB 待写长文本。超限或写盘前进程退出时，无法确认的结果进入核对流程。
 - `GET /sessions/{session_id}` 在本应用的任务运行时提供 `active_run_id`，本机用户自行发起的轮次没有此字段。在设置页展开对应应用的共享会话列表，点击「打开会话」可直接进入本机聊天界面。
 - GET `/sessions/{session_id}/messages` 每页 1 至 4 轮。用 `before` 向前翻页，`after` 查询增量，两者均传给 `cursor`。按 `message_id` 合并。历史换代返回 409 时重新获取基页。发件人来源区分本机、接入应用和助手。
