@@ -1,3 +1,4 @@
+import { bindFileMenu, changeReference, openReference } from "./file-references.js";
 import { currentLocale, setUiAttribute as writeUiAttribute, uiMessage } from "../../i18n.js";
 
 import { element as make, iconButton } from "./controls.js";
@@ -6,7 +7,7 @@ import { changeStats, changePath, changeDetails, canOpenChange, emptyDiffMessage
 
 // Five complete sections at a time, each with one <=300-line/512-KiB page.
 // Replacing the batch/page bounds DOM and cached text even in huge repositories.
-export function mountContinuousChanges(root, { state, scope, range, selected, split, read, openFile, addContext, context, onSelect, onError, signal }) {
+export function mountContinuousChanges(root, { state, scope, range, selected, split, read, sdk, addContext, context, onSelect, onError, signal }) {
   let generation = 0, controller, current = 0, stopped = false, reads = Promise.resolve();
   const pager = make("nav", "wb-continuous-pager"), sections = make("div", "wb-continuous-sections");
   root.dataset.split = String(split); root.replaceChildren(pager, sections);
@@ -31,9 +32,11 @@ export function mountContinuousChanges(root, { state, scope, range, selected, sp
         const text = document.getSelection(), content = text?.toString() && body.contains(text.anchorNode) && body.contains(text.focusNode) ? text.toString() : rows.map(row => row.text ?? `[Base64: ${row.base64}]`).join("\n");
         addContext({ title: `${file.path} · ${range}`, content: `${diffProvenance(state, file.path, page, rows, range)}\n\n${content}`, source: changeSource(state, file.path), context });
       }); quote.onpointerdown = event => event.preventDefault(); quote.disabled = true;
+      const ref = changeReference(state, file, sdk, abort);
+      title.tabIndex = 0; bindFileMenu(title, ref);
       const open = action("file", uiMessage("ui.continuousChanges.openWorkspaceFileValue1", { value1: file.path }, "打开工作区文件：{value1}"), () => {
-        choose(file.path); const row = page?.rows.find(row => row.new_line && (!selection || row.offset >= selection[0]));
-        return openFile(`${state.repository.replace(/[\\/]$/, "")}/${file.path}`, row?.new_line || 1);
+        choose(file.path);
+        return openReference(ref);
       }); open.disabled = !canOpenChange(file);
       header.append(title, make("span", "wb-change-stats", changeStats(file)), open, quote); section.append(header, body, footer); sections.append(section);
       const select = (row, extend) => {

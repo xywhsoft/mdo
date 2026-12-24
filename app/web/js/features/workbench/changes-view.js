@@ -1,3 +1,4 @@
+import { bindFileMenu, changeReference, openReference } from "./file-references.js";
 import { currentLocale, setUiAttribute as writeUiAttribute, setUiText as writeUiText, uiMessage, t as uiText } from "../../i18n.js";
 
 import { element as make, icon, iconButton, popupMenu } from "./controls.js";
@@ -7,7 +8,7 @@ import { mountContinuousChanges } from "./continuous-changes.js";
 import { readOperation } from "./read-operation.js";
 import { toast } from "../../utils/dom.js";
 
-export async function mountChangesView(root, { sdk, context, params = {}, viewState = {}, signal, update, addContext, openFile }) {
+export async function mountChangesView(root, { sdk, context, params = {}, viewState = {}, signal, update, addContext }) {
   root.classList.add("wb-changes-view");
   const saved = viewState.changes || {}, collapsed = new Set(saved.collapsed || []);
   const treeId = `changes-${crypto.randomUUID()}`;
@@ -32,12 +33,13 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
   treeList.setAttribute("role", "tree"); writeUiAttribute(treeList, "aria-label", uiMessage("ui.changesView.changedFiles", {}, "变更文件")); treeList.tabIndex = 0; treeList.append(treeCanvas);
   const open = action("file", uiMessage("ui.changesView.openWorkspaceFile", {}, "打开工作区文件"), () => {
     const file = state?.files.find(file => file.path === selected); if (!canOpenChange(file)) return;
-    const chosen = page?.rows.find(row => row.new_line && (!selectedRows || row.offset >= selectedRows[0]));
-    return openFile(`${state.repository.replace(/[\\/]$/, "")}/${file.path}`, chosen?.new_line || 1);
+    return openReference(changeReference(state, file, sdk, signal));
   });
   const quote = action("review", uiMessage("ui.changesView.quoteSelectedDiff", {}, "引用所选差异"), () => quoteChanges()); quote.onpointerdown = event => event.preventDefault();
   const previous = action("arrow-left", uiMessage("ui.changesView.previousDiffPage", {}, "上一页差异"), () => { if (previousPages.length) return loadDiff(previousPages.pop(), false); });
   const next = action("arrow-right", uiMessage("ui.changesView.nextDiffPage", {}, "下一页差异"), () => { if (page?.more) { previousPages.push(page.offset); return loadDiff(page.next, false); } });
+  fileName.tabIndex = 0;
+  bindFileMenu(fileName, () => changeReference(state, state?.files.find(file => file.path === selected), sdk, signal));
   fileBar.append(fileName, fileStats, open, quote); main.append(fileBar, diff, info);
   treeTitle.append(make("span", "", uiMessage("ui.changesView.changedFiles", {}, "变更文件"))); tree.append(search, treeTitle, treeList); tree.style.width = `${treeWidth}px`; tree.hidden = Boolean(saved.treeHidden);
   const notes = make("div", "wb-changes-notes");
@@ -107,7 +109,7 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
     cancel(); page = null; info.replaceChildren(); controls(); if (!state?.files.length) return;
     const snapshot = state, parameters = comparison();
     multi = mountContinuousChanges(diff, { state: snapshot, scope: scope.value, range: scope.options[scope.selectedIndex].text,
-      selected, split, context, signal, openFile, addContext,
+      selected, split, context, signal, sdk, addContext,
       read: (path, offset, signal) => readOperation(sdk, "changes.diff", { ...parameters, path, revision: snapshot.revision, offset, limit: 300 }, signal),
       onSelect(path) { selected = path; renderTreeRows(); remember(); }, onError: error => fail(error, refreshChanges),
     });
@@ -136,7 +138,11 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
       if (item.file) { const stats = make("span", "wb-change-tree-stats", changeStats(item.file)); button.append(stats); writeUiAttribute(button, "title", item.file.source ? changeDetails(item.file) : `${item.path}\n${item.file.status} · ${stats.textContent}${item.file.old_path ? uiMessage("ui.changesView.originalPathValue1", { value1: item.file.old_path }, "\n原路径：{value1}") : ""}`); }
       else writeUiAttribute(button, "title", item.path);
       button.onclick = () => { focused = at; treeList.focus(); activate(item); };
-      button.ondblclick = () => { if (canOpenChange(item.file)) void openFile(`${state.repository}/${item.path}`, 1).catch(errorToast); };
+      if (item.file) {
+        const ref = changeReference(state, item.file, sdk, signal);
+        bindFileMenu(button, ref);
+        button.ondblclick = () => { if (canOpenChange(item.file)) void openReference(ref); };
+      }
       treeCanvas.append(button); if (at === focused) treeList.setAttribute("aria-activedescendant", button.id);
     }
   };
@@ -147,6 +153,13 @@ export async function mountChangesView(root, { sdk, context, params = {}, viewSt
   };
   treeList.onscroll = renderTreeRows; search.oninput = () => { treeList.scrollTop = 0; filterTree(); };
   treeList.onkeydown = event => {
+    if (event.target === treeList && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+      const item = document.getElementById(treeList.getAttribute("aria-activedescendant"));
+      if (item && treeRows[focused]?.file) {
+        event.preventDefault(); item.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", cancelable: true }));
+      }
+      return;
+    }
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       event.preventDefault(); focused = event.key === "Home" ? 0 : event.key === "End" ? treeRows.length - 1 : Math.max(0, Math.min(treeRows.length - 1, focused + (event.key === "ArrowDown" ? 1 : -1)));
       if (focused * 28 < treeList.scrollTop) treeList.scrollTop = focused * 28;

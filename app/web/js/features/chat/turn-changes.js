@@ -1,3 +1,4 @@
+import { bindFileMenu, changeReference, sessionFiles } from "../workbench/file-references.js";
 import { element } from "../../utils/dom.js";
 import { mountIcons } from "../../components/icons.js";
 import { setUiAttribute, uiMessage } from "../../i18n.js";
@@ -145,8 +146,10 @@ export function createTurnChanges({ read = (context, turn, signal) => readOperat
     if (data.unmeasured_files !== count) heading.append(stats);
     heading.append(actions);
     const list = element("div", { className: "turn-changes-files" });
+    const sdk = sessionFiles(context);
     for (const file of data.files.slice(0, entry.expanded ? undefined : 3)) {
       const row = button(undefined, () => go(file.path), "turn-changes-file");
+      bindFileMenu(row, changeReference(data, file, sdk, entry.controller.signal));
       if (file.source) row.append(element("span", { className: `turn-changes-status status-${file.status}`, text: changeLabel(file) }));
       const path = changePath(file), name = file.path.split(/[\\/]/).at(-1);
       const prefix = path.endsWith(name) ? path.length - name.length : 0;

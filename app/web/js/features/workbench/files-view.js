@@ -1,3 +1,4 @@
+import { bindFileMenu, fileMenuItems, fileReference } from "./file-references.js";
 import { currentLocale, setUiAttribute as writeUiAttribute, setUiText as writeUiText, uiMessage, t as uiText } from "../../i18n.js";
 
 import { element as make, icon, iconButton, popupMenu } from "./controls.js";
@@ -256,15 +257,16 @@ export async function mountFilesView(root, { panelId, sdk, context, params = {},
     } else if (change.kind === "remove" && file && relocatedPath(file.path, change.path, "", change.directory) !== file.path) { missing = true; draft(); showInfo(); controls(); }
     queueTreeRefresh();
   }).catch(error => { queueTreeRefresh(); controls(); showInfo(); if (!signal.aborted) failToast(error); }); }, { signal });
+  const currentReference = () => file && fileReference(file.path, sdk, signal, "native", missing);
+  heading.tabIndex = 0; bindFileMenu(heading, currentReference);
   const menus = [popupMenu(more, () => [
     { label: uiText("ui.filesView.findInLoadedContent", {}, "查找已加载内容"), disabled: !file || binary || Boolean(image), execute: showFind },
     { label: uiText("ui.filesView.goToLine", {}, "跳转到行…"), disabled: !file || binary || Boolean(image), execute: () => { const line = prompt(uiMessage("ui.filesView.enterLineNumber", {}, "输入行号"), "1"); if (line && /^\d+$/.test(line)) moveTo(line); } },
-    { label: uiText("ui.filesView.copyFilePath", {}, "复制文件路径"), disabled: !file, execute: () => navigator.clipboard.writeText(file.path) },
+    ...(file ? fileMenuItems(currentReference()) : []),
     { label: uiText("ui.filesView.renameFile", {}, "重命名文件…"), disabled: !file || missing || mutating, execute: () => fileActions.rename(file) },
     { label: uiText("ui.filesView.deleteFile", {}, "删除文件…"), disabled: !file || missing || mutating, execute: () => fileActions.remove(file) },
     { label: uiText("ui.filesView.newFile", {}, "新建文件…"), disabled: mutating, execute: () => fileActions.create(creationDirectory()) },
     { label: uiText("ui.filesView.newFolder", {}, "新建文件夹…"), disabled: mutating, execute: () => fileActions.create(creationDirectory(), true) },
-    { label: uiText("ui.filesView.openInASystemApplicationOnTheTargetDevice", {}, "在目标设备的系统应用打开"), disabled: !file, execute: () => sdk.call("system.open", { target: file.path }, { signal }) },
     { label: uiText("ui.filesView.showHiddenFiles", {}, "显示隐藏文件"), checked: hidden, execute: () => { hidden = !hidden; remember(); return refreshTree(); } },
     { label: uiText("ui.filesView.openAnotherDirectory", {}, "打开其他目录…"), execute: async () => { const path = prompt(uiMessage("ui.filesView.enterTheDirectoryPathToBrowse", {}, "输入要浏览的目录路径"), directory); if (!path) return; directory = (await sdk.call("files.resolve", { path, space: "native" }, { signal })).path; expanded.clear(); remember(); return refreshTree(); } },
   ], { signal, onError: failToast }), popupMenu(newEntry, () => [
@@ -276,13 +278,19 @@ export async function mountFilesView(root, { panelId, sdk, context, params = {},
     button.type = "button"; writeUiAttribute(button, "title", path); button.dataset.path = path; button.append(icon(item.type === 2 ? "folder" : "file"), make("span", "wb-tree-label", label));
     const actions = action("more", uiMessage("ui.filesView.moreActionsValue1", { value1: label }, "更多操作：{value1}"), () => {}); actions.classList.add("wb-tree-actions");
     line.append(button, actions); row.append(line);
-    rowMenus.set(row, popupMenu(actions, () => [
-      ...(item.type === 2 ? [{ label: uiText("ui.filesView.newFile", {}, "新建文件…"), disabled: mutating, execute: () => fileActions.create(path) }, { label: uiText("ui.filesView.newFolder", {}, "新建文件夹…"), disabled: mutating, execute: () => fileActions.create(path, true) }] : []),
+    const manage = () => [
       { label: uiText("ui.filesView.rename", {}, "重命名…"), disabled: mutating, execute: () => fileActions.rename(entry) },
       { label: uiText("ui.filesView.delete", {}, "删除…"), disabled: mutating, execute: () => fileActions.remove(entry) },
+    ];
+    const ref = fileReference(path, sdk, signal);
+    rowMenus.set(row, popupMenu(actions, () => item.type !== 2 ? [...fileMenuItems(ref), ...manage()] : [
+      { label: uiText("ui.filesView.newFile", {}, "新建文件…"), disabled: mutating, execute: () => fileActions.create(path) },
+      { label: uiText("ui.filesView.newFolder", {}, "新建文件夹…"), disabled: mutating, execute: () => fileActions.create(path, true) },
+      ...manage(),
       { label: uiText("ui.filesView.copyPath", {}, "复制路径"), execute: () => navigator.clipboard.writeText(path) },
     ], { signal, onError: failToast }));
-    line.oncontextmenu = event => { event.preventDefault(); selectedEntry = entry; actions.click(); };
+    if (item.type === 2) line.oncontextmenu = event => { event.preventDefault(); selectedEntry = entry; actions.click(); };
+    else bindFileMenu(line, () => { selectedEntry = entry; return ref; }, manage);
     button.onkeydown = event => { if (event.key === "F2" || event.key === "Delete") { event.preventDefault(); event.stopPropagation(); void (event.key === "F2" ? fileActions.rename(entry) : fileActions.remove(entry)).catch(failToast); } };
     if (item.type === 2) {
       children.hidden = !expanded.has(path); button.setAttribute("aria-expanded", String(!children.hidden)); if (!searching) row.append(children);

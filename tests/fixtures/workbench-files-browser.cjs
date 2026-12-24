@@ -35,8 +35,12 @@ const assert=require('node:assert/strict');
   await page.locator('.wb-file-find').getByText('第 1 行',{exact:true}).waitFor();await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'选择第 1 行',exact:true}).click();await page.getByRole('button',{name:'引用到对话',exact:true}).click();
   await page.getByRole('button',{name:'编辑文件',exact:true}).click();await page.locator('.wb-file-editor').fill('const answer = 43;\n');
-  await page.getByRole('button',{name:'保存文件',exact:true}).evaluate(button=>button.click());
-  await page.waitForFunction(()=>document.querySelector('[aria-label="保存文件"]')?.disabled===true);
+  const save=async()=>{ const [response]=await Promise.all([
+    page.waitForResponse(r=>r.url().endsWith('/application/call')&&r.request().postDataJSON().method==='files.write'),
+    page.getByRole('button',{name:'保存文件',exact:true}).click()]);
+    assert.ok(response.ok());await response.finished();
+  };
+  await save();
   assert.equal(await page.evaluate(()=>mdo.files.read({path:window.fileFixture.root+'/primary.js'}).then(value=>value.text)),'const answer = 43;\n');
   await page.locator('.wb-file-editor').fill('const answer = 44; // draft\n');
   await page.evaluate(()=>mdo.files.write({path:window.fileFixture.root+'/primary.js',text:'external content\n'}));
@@ -59,7 +63,7 @@ const assert=require('node:assert/strict');
   await page.getByRole('textbox',{name:'搜索项目文件',exact:true}).fill('utf16.txt');await page.getByRole('button',{name:'utf16.txt',exact:true}).click();
   await page.locator('.wb-source-text').filter({hasText:'原始'}).waitFor();
   await page.getByRole('button',{name:'编辑文件',exact:true}).click();await page.locator('.wb-file-editor').fill('修改 🌙\n内容\n');
-  await page.getByRole('button',{name:'保存文件',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="保存文件"]')?.disabled===true);
+  await save();
   const unicodeSaved=await page.evaluate(path=>mdo.files.read({path}),fixture.root+'/utf16.txt');
   assert.equal(Buffer.from(unicodeSaved.base64,'base64').toString('utf16le'),'\ufeff修改 🌙\r\n内容\r\n');
   const located=await page.evaluate(root=>mdo.panel.open({client:mdo.clientId,type:'mdo.editor',key:'line-location',params:{path:root+'/large.log',line:25000},reveal:'activate'}),fixture.root);

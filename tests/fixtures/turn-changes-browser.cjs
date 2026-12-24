@@ -5,6 +5,14 @@ const assert=require('node:assert/strict');
  page.on('pageerror',e=>errors.push(String(e)));
  try{
   await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
+  const actions=[];
+  await page.route('**/application/call',route=>{
+   const request=route.request().postDataJSON();
+   if(request.method!=='files.action'||request.params.action==='inspect')return route.fallback();
+   actions.push(request.params);
+   return route.fulfill({json:{ok:true,data:{}}});
+  });
+  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{async writeText(text){window.copied=text;}}}));
   await page.goto(process.argv[2]+'/#/projects/qa/sessions/turn-review');await page.waitForFunction(()=>Boolean(window.mdo));
   // Open the actual persisted session through ordinary navigation.
   await page.locator('.turn-changes:not([hidden])').first().waitFor({timeout:25000});
@@ -14,13 +22,30 @@ const assert=require('node:assert/strict');
   assert.doesNotMatch(await first.innerText(),/同期外部修改/);
   assert.equal(await first.locator('.turn-changes-file').count(),3);
   await first.getByRole('button',{name:'再显示 2 个文件',exact:true}).click();assert.equal(await first.locator('.turn-changes-file').count(),5);
+  const popup=page.locator('.wb-file-menu'),item=name=>popup.getByRole('menuitem',{name,exact:true});
+  const row=name=>first.locator('.turn-changes-file').filter({hasText:name});
+  await row('tracked.txt').click({button:'right'});await popup.waitFor();
+  assert.equal(await popup.getByRole('menuitem').count(),4);
+  await popup.screenshot({path:process.argv[3]+'/file-menu.png'});
+  await item('复制路径').click();await page.waitForFunction(()=>window.copied);
+  assert.match(await page.evaluate(()=>window.copied),process.platform==="win32"?/^[a-z]:\\.*\\tracked\.txt$/i:/^\/.*\/tracked\.txt$/);
+  await row('removed.txt').click({button:'right'});await popup.waitFor();
+  assert.ok(await item('打开文件').isDisabled()&&await item('编辑文件').isDisabled());
+  await Promise.all([
+   page.waitForResponse(r=>r.url().endsWith('/application/call')&&r.request().postDataJSON().params?.action==='reveal'),
+   item('在资源管理器中打开').click(),
+  ]);
+  assert.equal(actions.at(-1)?.parent_only,true);
+  assert.equal(await page.locator('.wb-changes-view:visible').count(),0);
   await first.locator('.turn-changes-file').filter({hasText:'tracked.txt'}).click();
   const view=page.locator('.wb-changes-view:visible');await view.locator('.wb-change-code').filter({hasText:'first reply'}).waitFor();
+  await view.locator('.wb-file-path').first().click({button:'right'});await item('打开文件').waitFor();await page.keyboard.press('Escape');
   assert.equal(await view.getByRole('combobox',{name:'变更比较范围',exact:true}).inputValue(),'turn');
   await first.locator('.turn-changes-file').filter({hasText:'新增文件.txt'}).click();
   await view.locator('.wb-change-code').filter({hasText:'new text'}).waitFor();
   assert.equal(await page.locator('.wb-tab').count(),1,'file clicks reuse this reply panel');
   await first.getByRole('button',{name:'查看变更',exact:true}).click();await view.locator('.wb-continuous-file').first().waitFor();
+  await view.locator('.wb-continuous-file .wb-file-path').first().click({button:'right'});await item('编辑文件').waitFor();await page.keyboard.press('Escape');
   assert.match(await view.locator('.wb-changes-notes').innerText(),/同期外部修改/);
   await view.locator('.wb-change-code').filter({hasText:'new text'}).waitFor();
   await view.locator('.wb-change-code').filter({hasText:'first reply'}).waitFor();
