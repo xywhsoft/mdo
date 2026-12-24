@@ -13,17 +13,24 @@ export function replySuffix(path) {
 // replaced as more history arrives. An event ID alone is not a cache key.
 export function createFileEvidence(toolFileTarget) {
   const parsed = new Map();
+  const projections = new WeakMap();
   let session;
   return (owner, items, changes) => {
     const key = JSON.stringify([owner.projectId, owner.sessionId]);
     if (key !== session) { parsed.clear(); session = key; }
+    // The timeline publishes a new projection on history changes. Reuse its
+    // evidence for repeated gestures, including when a changes card settles.
+    const member = owner.member || "";
+    const last = projections.get(items);
+    if (last && last.session === key && last.turn === owner.turn && last.member === member &&
+        last.changes === changes && last.undo === changes?.undo_state) return last.evidence;
     const current = new Set(), recent = new Set(), modified = new Set();
     if (!owner.turn) return { current, recent, modified };
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
       if (item.kind !== "tool" || item.state !== "done" || !item.runEpoch || item.runEpoch > owner.turn ||
           item.inputTruncated || !item.inputText || !["read", "write", "edit"].includes(item.role) ||
-          (item.executionSource?.member || "") !== owner.member) continue;
+          (item.executionSource?.member || "") !== member) continue;
       if (item.runEpoch < owner.turn && recent.size >= 128) break;
       let entry = parsed.get(item.inputEventId);
       if (entry?.input !== item.inputText || entry?.role !== item.role) {
@@ -42,7 +49,9 @@ export function createFileEvidence(toolFileTarget) {
         modified.add(changes.repository ? slash(changes.repository).replace(/\/$/, "") + "/" + file.path : file.path);
       }
     }
-    return { current, recent, modified };
+    const evidence = { current, recent, modified };
+    projections.set(items, { session: key, turn: owner.turn, member, changes, undo: changes?.undo_state, evidence });
+    return evidence;
   };
 }
 

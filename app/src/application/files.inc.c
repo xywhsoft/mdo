@@ -27,31 +27,44 @@ static bool SdkFileWalk(const mdo_sdk_context_v1* C,char* Root,cstr Query,uint64
     if(!Root)return false;
     xfileinfo Info={0};if(!xrtPathStat(Root,false,&Info)){xrtFree(Root);return SdkNativeFailure(E,"filesystem");}
     if(Info.Type!=XFILE_TYPE_DIRECTORY){xrtFree(Root);return MdoApplicationError(E,"sdk_arguments_invalid","Search root must be a directory","filesystem",400,false);}
-    xvalue* Queue=xrtValueArray(),*Items=xrtValueArray();xrtValueArrayAppendNew(Queue,SdkString(""));
-    uint64 Deadline=MdoDeadlineAfterUs(750000),Scanned=0,Skipped=0;bool Incomplete=false,Ok=true;
-    for(size_t At=0;At<xrtValueCount(Queue);At++){
+    xroot Anchor=Suffix?xrtRootOpen(Root):NULL;
+    if(Suffix&&!Anchor){xrtFree(Root);return SdkNativeFailure(E,"filesystem");}
+    xvalue* Queue=xrtValueArray(),*Items=xrtValueArray();
+    bool Ok=Queue&&Items&&xrtValueArrayAppendNew(Queue,SdkString(""));
+    uint64 Deadline=MdoDeadlineAfterUs(750000),Scanned=0,Skipped=0;bool Incomplete=false;
+    for(size_t At=0;Ok&&At<xrtValueCount(Queue);At++){
+        if(MdoDeadlineExpired(Deadline)){Incomplete=true;break;}
         char* Relative=xrtStrDup(SdkText(xrtValueArrayGet(Queue,At)));
-        char* Directory=Relative?xrtPathJoin(Root,Relative):NULL;
-        if(!Relative||!Directory){xrtFree(Relative);xrtFree(Directory);Ok=false;break;}
-        xdir Dir=Directory?xrtDirOpen(Directory,XDIR_STAT):NULL;xrtFree(Directory);
+        if(!Relative){Ok=false;break;}
+        xdir Dir;
+        if(Anchor)Dir=xrtRootDirOpen(Anchor,Relative[0]?Relative:".",XDIR_STAT);
+        else{
+            char* Directory=xrtPathJoin(Root,Relative);
+            if(!Directory){xrtFree(Relative);Ok=false;break;}
+            Dir=xrtDirOpen(Directory,XDIR_STAT);xrtFree(Directory);
+        }
         if(!Dir){Skipped++;xrtFree(Relative);continue;}
         xdirentry Entry;xdirnext Next;
         while((Next=xrtDirNext(Dir,&Entry))==XDIR_NEXT_ITEM){
             if(SdkCancelled(C)){Ok=MdoApplicationError(E,"sdk_cancelled","File search cancelled","filesystem",499,false);break;}
             if(++Scanned>10000||MdoDeadlineExpired(Deadline)){Incomplete=true;break;}
+            if(Suffix&&!(Entry.Flags&XDIR_ENTRY_UTF8)){Incomplete=true;continue;}
             char* Name=xrtStrDupN(Entry.Name.Data,Entry.Name.Size);
             if(!Name){Ok=false;break;}
             if(!strcmp(Name,".")||!strcmp(Name,"..")||!strcmp(Name,".git")||(!Hidden&&Name[0]=='.')){xrtFree(Name);continue;}
             char* Child=Relative[0]?xrtFormat("%s/%s",Relative,Name):xrtStrDup(Name);xrtFree(Name);
             if(!Child){Ok=false;break;}
-            if(strlen(Child)>8192){xrtFree(Child);Incomplete=true;continue;}
+            if(strlen(Child)>(Suffix?4096u:8192u)){xrtFree(Child);Incomplete=true;continue;}
             if(Suffix ? (Entry.Info.Type==XFILE_TYPE_FILE && SdkFileSuffix(Child,Query)) : SdkFileContains(Child,Query)){
-                xvalue* Value=SdkFileInfo(&Entry.Info);SdkPut(Value,"path",Child);xrtValueArrayAppendNew(Items,Value);
+                xvalue* Value=Suffix?xrtValueObject():SdkFileInfo(&Entry.Info);
+                if(!Value||!SdkPut(Value,"path",Child)){xrtValueRelease(Value);Ok=false;}
+                else Ok=xrtValueArrayAppendNew(Items,Value);
             }
             if(Entry.Info.Type==XFILE_TYPE_DIRECTORY){
-                if(xrtValueCount(Queue)<1024)xrtValueArrayAppendNew(Queue,SdkString(Child));else Incomplete=true;
+                if(xrtValueCount(Queue)<1024)Ok=Ok&&xrtValueArrayAppendNew(Queue,SdkString(Child));else Incomplete=true;
             }
-            xrtFree(Child);if(xrtValueCount(Items)>=Limit){Incomplete=true;break;}
+            xrtFree(Child);if(!Ok)break;
+            if(xrtValueCount(Items)>=Limit){Incomplete=true;break;}
         }
         if(Next==XDIR_NEXT_ERROR)Skipped++;
         if(!xrtDirClose(Dir))Skipped++;
@@ -60,10 +73,13 @@ static bool SdkFileWalk(const mdo_sdk_context_v1* C,char* Root,cstr Query,uint64
         if(!Ok||Scanned>10000||xrtValueCount(Items)>=Limit)break;
     }
     if(Ok){
-        *R=xrtValueObject();SdkPut(*R,"root",Root);SdkPutUInt(*R,"scanned",Scanned);SdkPutUInt(*R,"skipped",Skipped);
-        xrtValueObjectSetNew(*R,XRT_STR_LITERAL("incomplete"),xrtValueBool(Incomplete||Skipped>0));
-        xrtValueObjectSet(*R,XRT_STR_LITERAL("items"),Items);
+        *R=xrtValueObject();
+        Ok=*R && (Suffix||SdkPut(*R,"root",Root)) && SdkPutUInt(*R,"scanned",Scanned) && SdkPutUInt(*R,"skipped",Skipped) &&
+            xrtValueObjectSetNew(*R,XRT_STR_LITERAL("incomplete"),xrtValueBool(Incomplete||Skipped>0)) &&
+            xrtValueObjectSet(*R,XRT_STR_LITERAL("items"),Items);
+        if(!Ok){xrtValueRelease(*R);*R=NULL;}
     }
+    if(Anchor)xrtRootClose(Anchor);
     xrtFree(Root);xrtValueRelease(Queue);xrtValueRelease(Items);return Ok;
 }
 static bool SdkFileSearch(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E){

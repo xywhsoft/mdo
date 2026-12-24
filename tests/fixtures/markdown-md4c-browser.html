@@ -122,6 +122,19 @@ try{
  choices()[0].click();await wait(()=>opened.length===10);
  checks.ambiguousEdit=opened[9].action==='edit'&&opened[9].path==='a/shared.txt'&&!!opened[9].revision;
  links.destroy();refBox.remove();
+ // Two real matches. The completed read, not a command or tool output,
+ // supplies the evidence even when the tool row is folded.
+ const historyStore=createResourceStore(),historyBox=document.createElement('div'),list=document.createElement('ol');
+ historyBox.className='conversation';historyBox.append(list);document.querySelector('#scratch').append(historyBox);
+ const history=createTimelineView({container:list,welcome:document.createElement('p'),toBottom:document.createElement('button'),store:historyStore});
+ const input={tool_name:'read',tool_call_id:'read-1'};
+ historyStore.setData({...owner,events:[e('agent_start',{text:'Read',user_message_sequence:1}),
+   e('tool_start',{...input,text:JSON.stringify({path:'b/shared.txt'})}),
+   e('tool_done',{...input,text:'a/shared.txt',success:true}),e('model_start'),e('model_text_delta',{text:'`shared.txt`'})]});
+ await wait(()=>list.querySelector('.md-file-path'));list.querySelector('.md-file-path').click();
+ await wait(()=>opened.length===11);
+ checks.turnTool=opened[10].path==='b/shared.txt'&&!menu();
+ history.destroy();historyBox.remove();
  images[0].closest('button').click();await wait(()=>document.querySelector('#preview').open);checks.preview=true;
  const code=timeline.querySelector('.md-codeblock'),copy=code.querySelector('button'),pre=code.querySelector('pre');
  pre.scrollLeft=12;const originalScroll=pre.scrollLeft;copy.focus();

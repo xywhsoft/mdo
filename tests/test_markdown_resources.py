@@ -37,6 +37,34 @@ def main():
                 import _winapi
                 _winapi.CreateJunction(str(home),str(linked));symlink=True
         if symlink:get('linked/outside.png',expected=404)
+        def action(path, op='resolve', expected=200, **extra):
+            params=dict(path=path, action=op, space='conversation' if op=='resolve' else 'workspace', **extra)
+            status,reply=call('files.action',params,dict(project='default',session=owner['sessionId']))
+            assert status==expected,(params,status,reply)
+            return reply.get('data')
+        workspace=Path(owner['workspace'])
+        page=workspace/'xrt'/'src'/'page.md'
+        page.parent.mkdir(parents=True)
+        page.write_text('test',encoding='utf8')
+        (page.parent/'homepage.md').touch()
+        assert action('page.md',candidates=[page.as_posix()])['items']==[dict(path='xrt/src/page.md',index=0)]
+        assert action('src/page.md',candidates=[])['items']==[dict(path='xrt/src/page.md')]
+        assert Path(action('xrt/src/page.md','inspect')['path'])==page
+        action('xrt/src/page.md','edit',409,revision='stale')
+        page.rename(page.with_name('new.md'))
+        action('xrt/src/page.md','inspect',404)
+        assert action('page.md',candidates=['xrt/src/page.md'])['items']==[]
+        action('../outside.png',expected=400,candidates=[])
+        action('@uploads/图.png',expected=400,candidates=[])
+        action('../outside.png','inspect',404)
+        assert not action('outside.png',candidates=[(home/'outside.png').as_posix(),'linked/outside.png'])['items']
+        for index in range(33):
+            directory=workspace/f'subdir-{index}'
+            directory.mkdir()
+            (directory/'common.md').touch()
+        many=action('common.md',candidates=[])
+        assert many['incomplete'] and len(many['items'])==32
+        print('PASS workspace-only suggestions, suffixes, moves, stale revisions and bounded lookup')
         print('PASS scoped images/files, Unicode/space/native paths, artifacts, missing/type/traversal/cross-session checks; symlink=',symlink)
 
 if __name__=='__main__':main()

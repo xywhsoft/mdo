@@ -47,6 +47,7 @@ function chosen(ref, path) {
   return { ...ref, space: "workspace", path, hints: undefined };
 }
 
+const resolvedPaths = new WeakMap();
 // Full-access sessions report a missing path in inspect. Confined sessions
 // return 404 instead. Both can use the same workspace-only fallback.
 export async function resolveReference(ref, signal = ref.signal) {
@@ -60,6 +61,21 @@ export async function resolveReference(ref, signal = ref.signal) {
   if (!suffix || info?.exists) return { ref, info };
   checkTarget(ref);
   const hints = ref.hints(suffix);
+  // Only cache a single contextual match. Recheck the exact path above
+  // and the inferred target below. A directory search can gain a second
+  // match at any time, so never cache its uniqueness or a missing file.
+  const cached = resolvedPaths.get(ref);
+  if (cached && hints.paths.length === 1 && cached.hint === hints.paths[0]) {
+    const target = chosen(ref, cached.path);
+    try {
+      const current = await inspect(target, signal);
+      if (current.exists) return { ref: target, info: current };
+    } catch (error) {
+      if (error.code !== "file_reference_unavailable") throw error;
+    }
+    resolvedPaths.delete(ref);
+    checkTarget(ref);
+  }
   const lookup = candidates => ref.sdk.call("files.action", {
     path: suffix, space: "conversation", action: "resolve", candidates,
   }, { signal });
@@ -85,7 +101,10 @@ export async function resolveReference(ref, signal = ref.signal) {
   }
   if (!ranked.automatic) return { ref, ...ranked, platform: result.platform };
   const target = chosen(ref, ranked.choices[0].path);
-  return { ref: target, info: await inspect(target, signal) };
+  const current = await inspect(target, signal);
+  if (current.exists && hints.paths.length === 1 && ranked.choices[0].source !== "workspace")
+    resolvedPaths.set(ref, { hint: hints.paths[0], path: target.path });
+  return { ref: target, info: current };
 }
 
 export function openReplyReference(node, ref, open) {
