@@ -141,6 +141,8 @@ typedef struct MdoAgentRunInfo {
     char TurnRepeat[65];
     bool RejectedWithoutDelivery;
     uint64 InputTokens, OutputTokens; /* provider-reported usage for this runtime */
+    /* Completed work in the current root run, excluding network retries. */
+    uint64 AgentTurns, ModelCalls, ToolCalls, Compactions;
 } MdoAgentRunInfo;
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options);

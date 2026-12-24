@@ -2,6 +2,7 @@
 #include "../../include/mdo/service_identity.h"
 #include "../../include/mdo/agent_limits.h"
 #include "../../include/mdo/distribution.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -170,6 +171,7 @@ typedef struct MdoAgentOwner {
     char Namespace[129],MemberId[65];
     char* Workspace;
     xmutex* InstanceLock;
+    uint64 ProgressRunId, LiveTurns, LiveModels, LiveTools, LiveCompactions;
     xmutex* ReviewLock;
     MdoTurnCapture* Review;
     xmutex* LifecycleLock;
@@ -957,6 +959,18 @@ static xllm_result MdoAgentsComplete(void* UserData,
         if (Recovery.Waiting) MdoAgentsSetModelWait(&Recovery, NULL);
         xllmRequestUnit(&Storage);
         if (!Recovery.Replace) {
+            /* Count once per xwork model completion, outside transport retries
+             * and model replacement. Summary attempts are not agent turns. */
+            const xwork_event* Identity = &Recovery.Progress.Identity;
+            if (Root && Identity->uRunId && (Identity->eKind == XWORK_EVENT_MODEL_START ||
+                Identity->eKind == XWORK_EVENT_COMPACTION_START)) {
+                xrtMutexLock(Owner->InstanceLock);
+                if (Owner->ProgressRunId == Identity->uRunId) {
+                    ++Owner->LiveModels;
+                    if (Identity->eKind == XWORK_EVENT_MODEL_START) ++Owner->LiveTurns;
+                }
+                xrtMutexUnlock(Owner->InstanceLock);
+            }
             if (Rejected && Result == XLLM_RESULT_ERROR) {
                 xrtMutexLock(Owner->InstanceLock);
                 Owner->RejectedWithoutDelivery = true;
@@ -3137,10 +3151,10 @@ bool MdoAgentRunCancel(MdoAgentRun* Run)
 bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
 {
     uint32 Size;
-    if ( Run == NULL || Info == NULL || Info->Size < sizeof(*Info) )
+    if ( Run == NULL || Info == NULL || Info->Size < offsetof(MdoAgentRunInfo, AgentTurns) )
         return false;
     Size = Info->Size;
-    memset(Info, 0, sizeof(*Info));
+    memset(Info, 0, Size < sizeof(*Info) ? Size : sizeof(*Info));
     Info->Size = Size;
     Info->ConfigRevision = Run->Session->ConfigRevision;
     Info->ModelGeneration = Run->Session->ModelGeneration;
@@ -3161,6 +3175,12 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     xrtMutexLock(Owner->InstanceLock);
     Info->InputTokens = Owner->InputTokens;
     Info->OutputTokens = Owner->OutputTokens;
+    if (Size >= sizeof(*Info) && Info->Run.uRunId == Owner->ProgressRunId) {
+        Info->AgentTurns = Owner->LiveTurns;
+        Info->ModelCalls = Owner->LiveModels;
+        Info->ToolCalls = Owner->LiveTools;
+        Info->Compactions = Owner->LiveCompactions;
+    }
     Info->TurnCalls = Owner->TaskCalls;
     Info->TurnRetries = Owner->Turn.Retries;
     Info->TurnTokens = Owner->Turn.Tokens;

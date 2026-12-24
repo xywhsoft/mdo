@@ -616,7 +616,14 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         if ( !MdoRunsTerminal(AgentInfo.Run.eState) ) {
             bool Changed = Entry->Info.State != AgentInfo.Run.eState ||
                 Entry->Info.ModelWait != AgentInfo.ModelWait ||
-                Entry->Info.StorageWait != AgentInfo.StorageWait;
+                Entry->Info.StorageWait != AgentInfo.StorageWait ||
+                Entry->Info.ModelCalls != AgentInfo.ModelCalls ||
+                Entry->Info.ToolCalls != AgentInfo.ToolCalls ||
+                Entry->Info.Compactions != AgentInfo.Compactions;
+            Entry->Info.AgentTurns = AgentInfo.AgentTurns;
+            Entry->Info.ModelCalls = AgentInfo.ModelCalls;
+            Entry->Info.ToolCalls = AgentInfo.ToolCalls;
+            Entry->Info.Compactions = AgentInfo.Compactions;
             Entry->Info.State = AgentInfo.Run.eState;
             Entry->Info.ModelWait = AgentInfo.ModelWait;
             Entry->Info.StorageWait = AgentInfo.StorageWait;

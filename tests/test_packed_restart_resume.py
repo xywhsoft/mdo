@@ -220,6 +220,15 @@ def check(packed: Path, browser: Path | None = None):
                 ("Queued", "Standalone", "Replace interrupted turn", "Old format", "Uncertain effect", "Explicit stop")]
             enqueue(queued, "a", "queued original")
             wait(lambda: calls("queued original") == 2, "The read result did not reach the first service")
+            # The second model request is gated. Counters must be visible
+            # while it is still running, before xwork delivers a final result.
+            def live_progress():
+                rows = call("GET", "/runs")["items"]
+                return next((row for row in rows if row["session_id"] == queued.split("/")[-1] and
+                             not row["terminal"] and row["tool_calls"] == 1 and row["model_calls"] == 1), None)
+            progress = wait(live_progress, "Live model/tool counters did not follow the completed read")
+            current = call("GET", "/runs/" + progress["id"])
+            assert not current["terminal"] and current["agent_turns"] == 1 and current["compactions"] == 0, current
             enqueue(queued, "b", "queued next")
             run(standalone, "standalone original")
             run(replacement, "replace original")
