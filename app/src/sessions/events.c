@@ -1935,6 +1935,20 @@ bool MdoSessionsInternalQueueInput(const char* ProjectId,
     MdoEventReader* Reader=MdoEventReaderOpen(Path);if(!Reader)return false;
     /* The journal appends complete lines. Clear, trim and restore replace it.
      * Never advance across a torn tail or cache a failed record decode. */
+    if (Cursor && !Reader->File) {
+        /* A prepared receipt can race the worker's first append. Reopen once
+         * only for first publication, then validate the new handle as usual. */
+        bool Exists = false;
+        Cursor->Offset = 0u;
+        MdoEventReaderClose(Reader);
+        if (!MdoHomeExternalStat(Path, &Exists, NULL)) return false;
+        if (!Exists) return true;
+        Reader = MdoEventReaderOpen(Path);
+        if (!Reader || !Reader->File) {
+            MdoEventReaderClose(Reader);
+            return false;
+        }
+    }
     char Epoch[65];
     bool Cacheable = Cursor && (Reader->Info.Available & XFILE_INFO_IDENTITY) &&
         Reader->Size && MdoViewEpoch(Reader, Epoch);
