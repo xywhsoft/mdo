@@ -71,6 +71,7 @@ typedef struct MdoSessionCreateOptions {
     MdoAgentSessionOptions Agent;
     const char* RequestedId;     /* NULL generates an ID; otherwise reserved. */
     bool AutoTitle;              /* Explicit opt-in; existing/custom titles stay manual. */
+    bool SkipGitBaseline;        /* Service-only opt-out for new conversation sessions. */
 } MdoSessionCreateOptions;
 
 /* Open-time callbacks are intentionally separate from durable identity.

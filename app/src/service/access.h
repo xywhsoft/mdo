@@ -45,6 +45,7 @@ void MdoServiceRecheckRuns(cstr App);
 bool MdoServiceReauthorize(cstr Application, cstr Key, uint64 Policy, MdoServicePrincipal* P);
 bool MdoServiceDispatchOpen(const xvalue* Job);
 bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope);
+bool MdoServiceSkipGitBaseline(const MdoServicePrincipal* P);
 
 bool MdoServiceIdentity(const MdoServicePrincipal* P, xvalue** Result, MdoOperationFailure* Failure);
 bool MdoServiceProject(const MdoServicePrincipal* P, MdoOperationFailure* Failure);

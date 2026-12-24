@@ -72,7 +72,7 @@ static xvalue* MdoServiceBinding(MdoServiceTransaction* T, cstr Field, cstr Valu
 }
 
 static bool MdoServiceNativeSession(const MdoServicePrincipal* P, cstr Agent, cstr Id, cstr Title,
-    MdoSessionInfo* Info, bool* Matched, MdoOperationFailure* Failure)
+    bool SkipBaseline, MdoSessionInfo* Info, bool* Matched, MdoOperationFailure* Failure)
 {
     MdoSessionCreateOptions Options;
     MdoSessionCreateOptionsInit(&Options);
@@ -82,6 +82,7 @@ static bool MdoServiceNativeSession(const MdoServicePrincipal* P, cstr Agent, cs
     Options.Agent.AgentId = Agent;
     Options.Agent.ModelId = P->Model;
     Options.Agent.PermissionProfile = "read-only";
+    Options.SkipGitBaseline = SkipBaseline;
     return MdoResolveSession(&Options,Info,Matched,Failure);
 }
 
@@ -245,14 +246,19 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
         return MdoServiceMissing(Failure);
     /* Bind the selected role and execution mode before creating native state.
      * A later default change or a replay under another key must not promote it. */
+    bool Skip=!(P->Scopes & MDO_SERVICE_EXECUTE) && MdoServiceSkipGitBaseline(P);
     if (Reserved) {
         Agent=SdkField(T->Intent,"agent_id");
         if (!Agent) Agent="mdo.default";
         T->Execute=MdoServiceBool(T->Intent,"execute");
+        /* Both the saved intent and the current grant must allow skipping.
+         * Older intents have no flag and always capture. */
+        Skip=Skip && !T->Execute && MdoServiceBool(T->Intent,"skip_git_baseline");
     } else {
         if (!Agent) Agent=P->Agent;
         T->Execute=(P->Scopes & MDO_SERVICE_EXECUTE)!=0;
-        if (!SdkPut(T->Intent,"agent_id",Agent) || !MdoServicePutBool(T->Intent,"execute",T->Execute))
+        if (!SdkPut(T->Intent,"agent_id",Agent) || !MdoServicePutBool(T->Intent,"execute",T->Execute) ||
+            (Skip && !MdoServicePutBool(T->Intent,"skip_git_baseline",true)))
             return MdoServiceUnavailable(Failure);
     }
     if (!MdoServiceAgentAllowed(P,Agent) || (T->Execute && !(P->Scopes&MDO_SERVICE_EXECUTE)))
@@ -276,7 +282,7 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
             !MdoServiceWrite(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, T->Sessions)) return false;
     }
     bool Matched=false;
-    if (!MdoServiceNativeSession(P,Agent,Id,Title,Info,&Matched,Failure)) return false;
+    if (!MdoServiceNativeSession(P,Agent,Id,Title,Skip,Info,&Matched,Failure)) return false;
     if (strcmp(Agent,Info->AgentId) || (Matched && (!Reserved || Info->AccessEpoch || Info->Status != MDO_SESSION_ACTIVE)))
         return MdoServiceMissing(Failure);
     if (!SdkPut(Entry,"agent_id",Agent) || !MdoServicePutBool(Entry,"execute",T->Execute) ||

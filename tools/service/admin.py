@@ -41,6 +41,7 @@ def main():
     create.add_argument("--agent",default="mdo.default",help="default main Agent ID")
     create.add_argument("--allow-agent",action="append",default=[],help="additional main Agent ID (repeatable)")
     create.add_argument("--scopes",choices=SCOPES,nargs="+",default=["read","submit"])
+    create.add_argument("--no-git-baseline",action="store_true",help="skip session Git snapshots (without execute only)")
     for name in ("issue","rotate","revoke","pending","audit"):
         action=commands.add_parser(name)
         action.add_argument("id",help="key ID" if name in ("rotate","revoke") else "application ID")
@@ -49,6 +50,8 @@ def main():
             action.add_argument("--scopes",nargs="+",choices=SCOPES)
             action.add_argument("--expires-at",type=int,default=0)
     args=parser.parse_args()
+    if args.action=="create" and args.no_git_baseline and "execute" in args.scopes:
+        parser.error("--no-git-baseline requires a conversation-only application")
     port=args.ui_port
     state,token=request(port,CONTROL)
     cmd=args.action
@@ -62,6 +65,8 @@ def main():
     elif cmd=="create":
         fields.update(action="create_app",name=args.name,model_id=args.model,project_id=args.project,
                       agent_id=args.agent,agent_ids=[args.agent,*args.allow_agent],scopes=args.scopes)
+        if args.no_git_baseline:
+            fields["capture_git_baseline"]=False
     elif cmd=="issue":
         fields.update(action="issue_key",app_id=args.id,name=args.name,expires_at=args.expires_at)
         if args.scopes:

@@ -66,6 +66,15 @@ static uint32 MdoAccessMask(const xvalue* Scopes)
     return Mask;
 }
 
+/* Only an explicit opt-out on a non-executing application is effective.
+ * Check the full application grant, including for narrow keys and shares. */
+static bool MdoAccessCaptureBaseline(const xvalue* App)
+{
+    bool Capture=true;
+    return !xrtValueGetBool(SdkGet(App,"capture_git_baseline"),&Capture) || Capture ||
+        (MdoAccessMask(SdkGet(App,"scopes")) & MDO_SERVICE_EXECUTE);
+}
+
 bool MdoServiceAgentAvailable(cstr Id)
 {
     MdoModuleCatalog* Catalog = MdoModuleCatalogSnapshot();
@@ -176,10 +185,12 @@ static bool MdoAccessValid(const xvalue* Config)
     for (size_t i = 0; i < xrtValueCount(Apps); ++i) {
         const xvalue* App = xrtValueArrayGet(Apps, i);
         uint64 Owner, Created;
+        bool Capture;
         if (MdoAccessFind(Config, "applications", SdkField(App, "id")) != App ||
             !MdoHookConfig(App) || !MdoServiceText(SdkField(App, "name"), 96u) ||
             !SdkUInt(SdkGet(App, "owner"), &Owner) || !SdkUInt(SdkGet(App, "project_created"), &Created) ||
             !xrtValueGetBool(SdkGet(App, "enabled"), &Enabled) ||
+            (SdkGet(App,"capture_git_baseline") && !xrtValueGetBool(SdkGet(App,"capture_git_baseline"),&Capture)) ||
             !MdoServiceNumber(App, "policy") || !MdoAccessMask(SdkGet(App, "scopes")) ||
             !MdoServiceText(SdkField(App, "project_id"), MDO_PROJECT_ID_CAPACITY-1u) ||
             !MdoServiceText(SdkField(App, "model_id"), MDO_SESSION_IDENTITY_CAPACITY-1u) ||
@@ -384,6 +395,18 @@ bool MdoServiceAllowed(const MdoServicePrincipal* Principal, uint32 Scope)
         Principal->Policy == Now.Policy && (Principal->Scopes & Now.Scopes & Scope) == Scope;
     xrtMutexUnlock(g_MdoAccess.Lock);
     return Ok;
+}
+
+/* Snapshot this creation preference after acquiring the application stripe.
+ * Changes do not invalidate the policy of previously admitted jobs. */
+bool MdoServiceSkipGitBaseline(const MdoServicePrincipal* P)
+{
+    if (!g_MdoAccess.Lock || !xrtMutexLock(g_MdoAccess.Lock)) return false;
+    const xvalue* App=MdoAccessFind(g_MdoAccess.Config,"applications",P->Application);
+    bool Skip=App && !g_MdoAccess.Moved && P->Owner==MdoServiceNumber(App,"owner") &&
+        !MdoAccessCaptureBaseline(App);
+    xrtMutexUnlock(g_MdoAccess.Lock);
+    return Skip;
 }
 
 #include "audit.inc.c"

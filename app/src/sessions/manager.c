@@ -7,6 +7,7 @@
 #include "../../include/mdo/home_restore.h"
 #include "../../include/mdo/attachments.h"
 #include "../../include/mdo/sessions.h"
+#include "../../include/mdo/service_identity.h"
 #include "../../include/mdo/session_external.h"
 #include "internal.h"
 
@@ -1163,7 +1164,8 @@ MdoSession* MdoSessionCreate(const MdoSessionCreateOptions* Options,
     AgentOptions.LivePermissionScope = g_MdoSessions.Active[
         MdoSessionsActiveFind(AgentOptions.ProjectId, AgentOptions.ProductSessionId)].PermissionScope;
     xrtMutexUnlock(g_MdoSessions.Lock);
-    if(g_MdoSessions.WorkspaceCapture)g_MdoSessions.WorkspaceCapture(Options->ProjectId,SessionId,Workspace);
+    if (g_MdoSessions.WorkspaceCapture && !(Options->SkipGitBaseline && MdoServiceReservedSession(SessionId)))
+        g_MdoSessions.WorkspaceCapture(Options->ProjectId,SessionId,Workspace);
     Agent = MdoAgentSessionCreateWithRuntime(g_MdoSessions.Runtime,
         &AgentOptions, Error);
     if ( Agent == NULL ) goto done;

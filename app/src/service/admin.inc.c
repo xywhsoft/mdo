@@ -30,6 +30,7 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
         if (Item) xrtValueObjectRemove(Item,XRT_STR_LITERAL("webhook_ref"));
         Ok = Item && xrtValueObjectRemove(Item, XRT_STR_LITERAL("owner")) &&
             xrtValueObjectRemove(Item, XRT_STR_LITERAL("project_created")) &&
+            MdoServicePutBool(Item,"capture_git_baseline",MdoAccessCaptureBaseline(Row)) &&
             xrtValueArrayAppend(Apps, Item);
         xrtValueRelease(Item);
     }
@@ -54,7 +55,7 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
 static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool Create,
     MdoOperationFailure* Failure)
 {
-    if (!MdoServiceFields(Doc, "revision action app_id name project_id agent_id agent_ids model_id enabled scopes max_active max_pending requests_per_minute"))
+    if (!MdoServiceFields(Doc, "revision action app_id name project_id agent_id agent_ids model_id enabled scopes max_active max_pending requests_per_minute capture_git_baseline"))
         return MdoServiceInvalid(Failure, "Unknown application field");
     xvalue* Apps = xrtValueObjectGet(Config, XRT_STR_LITERAL("applications"));
     xvalue* App = Create ? NULL : MdoAccessFind(Config, "applications", SdkField(Doc, "app_id"));
@@ -67,6 +68,14 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
     if (!Name && !SdkGet(Doc, "name") && !Create) Name = SdkField(App, "name");
     const xvalue* Scopes = SdkGet(Doc, "scopes");
     if (!Scopes && !Create) Scopes = SdkGet(App, "scopes");
+    bool Capture=Create || MdoAccessCaptureBaseline(App);
+    const xvalue* Setting=SdkGet(Doc,"capture_git_baseline");
+    if (Setting && !xrtValueGetBool(Setting,&Capture))
+        return MdoServiceInvalid(Failure,"Expected a boolean for capture_git_baseline");
+    if (MdoAccessMask(Scopes) & MDO_SERVICE_EXECUTE) {
+        if (Setting && !Capture) return MdoServiceInvalid(Failure,"Execution requires Git baseline capture");
+        Capture=true;
+    }
     const xvalue* Agents=SdkGet(Doc,"agent_ids");
     if (!Agents && !Create) Agents=SdkGet(App,"agent_ids");
     uint64 Rate=Create ? MDO_SERVICE_DEFAULT_RPM : MdoServiceNumber(App,"requests_per_minute");
@@ -110,6 +119,7 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
         (!SdkGet(Doc,"agent_ids") || xrtValueObjectSet(App,XRT_STR_LITERAL("agent_ids"),Agents)) &&
         SdkPutUInt(App,"requests_per_minute",Rate) &&
         SdkPutUInt(App, "max_active", Active) && SdkPutUInt(App, "max_pending", Pending) &&
+        MdoServicePutBool(App,"capture_git_baseline",Capture) &&
         MdoServicePutBool(App, "enabled", Enabled) &&
         SdkPutUInt(App, "policy", MdoServiceNumber(App, "policy") + (PolicyChanged ? 1u : 0u));
 }

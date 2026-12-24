@@ -85,7 +85,7 @@ def profile_writes(f):
 
     span("application/session_create.inc.c", "create_lock", "if (Options.RequestedId && (!g_MdoApiSessionCreateLock",
          "bool Ok = MdoCreateOrMatchSession(")
-    span("sessions/manager.c", "capture", "if(g_MdoSessions.WorkspaceCapture)g_MdoSessions.WorkspaceCapture(Options",
+    span("sessions/manager.c", "capture", "if (g_MdoSessions.WorkspaceCapture && !(Options->SkipGitBaseline",
          "Agent = MdoAgentSessionCreateWithRuntime(")
     span("service/runs.c", "prune", "const xvalue* Previous=SdkGet(Old,\"items\");",
          "xrtValueRelease(Old);")
@@ -98,7 +98,8 @@ def totals(rows):
     return {key: round(value / 1000, 2) for key, value in values.items()}
 
 
-def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=False, full_checks=0):
+def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=False, full_checks=0,
+          no_git_baseline=False):
     with isolated(host, handler=Delayed, prepare=profile_writes if profile else None) as f:
         if git_files:
             repo = f.home / "workspace"
@@ -115,14 +116,15 @@ def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=F
             app, _, key = provision(f, f"client-{i}")
             stripes.add(app["id"][0])
             change(f, "update_app", app_id=app["id"], requests_per_minute=6000, max_active=8,
-                   max_pending=count if full_checks else 100)
+                   max_pending=count if full_checks else 100, capture_git_baseline=not no_git_baseline)
             keys.append(key)
         change(f, "configure", enabled=True, port=port)
         read = lambda i: http(port, keys[i % len(keys)])
         read(0)
         for readers in (1, 8, 24):
             measure("me", readers, 240, read)
-        print(json.dumps(dict(apps=apps, stripes=len(stripes), git_files=git_files, precreate=precreate)))
+        print(json.dumps(dict(apps=apps, stripes=len(stripes), git_files=git_files, precreate=precreate,
+                              capture_git_baseline=not no_git_baseline)))
         if precreate:
             def create(i):
                 return http(port, keys[i % apps], "/service/v1/sessions", 201, method="POST",
@@ -187,7 +189,11 @@ def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=F
                               elapsed_s=round(elapsed, 2))), flush=True)
         receipts = f.home / "workbench-baselines/default/sessions"
         for run in runs:
-            record = json.loads((receipts / (run["session_id"] + ".json")).read_bytes())
+            path = receipts / (run["session_id"] + ".json")
+            if no_git_baseline:
+                assert not path.exists()
+                continue
+            record = json.loads(path.read_bytes())
             if git_files:
                 assert record["available"] and record["tree"], record.get("reason")
             else:
@@ -204,6 +210,7 @@ if __name__ == "__main__":
     parser.add_argument("--clients", type=int, default=12)
     parser.add_argument("--apps", type=int, default=4)
     parser.add_argument("--git-files", type=int, default=0, help="initialize a local Git fixture with N one-KiB files")
+    parser.add_argument("--no-git-baseline", action="store_true", help="opt out of Git capture for fixture apps")
     parser.add_argument("--precreate", action="store_true", help="time session creation separately from submission")
     parser.add_argument("--full-checks", type=int, default=0,
                         help="measure N rejections and N replays while the application's pending limit is full")
@@ -214,4 +221,4 @@ if __name__ == "__main__":
     if args.full_checks and not (args.apps == 1 and args.hold and 1 <= args.full_checks <= 100):
         parser.error("--full-checks requires --apps 1 --hold and a count between 1 and 100")
     check(args.host, args.jobs, args.profile_writes, args.hold, args.clients,
-          args.apps, args.git_files, args.precreate, args.full_checks)
+          args.apps, args.git_files, args.precreate, args.full_checks, args.no_git_baseline)
