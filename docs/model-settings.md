@@ -70,11 +70,34 @@ API `/api/v1/models/add` 使用可选布尔值 `verify`，省略为 true；返�
 可选择 none/low/high/max；上下文由其 API 的 `context_window` 读取。
 
 工具验证采用自动工具选择和明确提示词，仍核对测试工具名、参数、工具结果回传和最终可见回复。
-不再强制指定一个思考模式不支持的工具。DeepSeek Chat 的思考内容随助手历史回传，
-使思考模式下的工具调用能够继续；不修改显式请求钩子已有的 reasoning_content。
+不再强制指定一个思考模式不支持的工具。需要在工具调用后继续推理的模型按下表回传对应字段。
 
 新客户端通过 `?sampling_defaults=1` 请求温度推荐字段；服务器对旧客户端省略该新增字段，
 避免旧版本配置校验拒绝。此兼容措施不改变用户的供应商 Key 或已有模型配置。
+
+## 工具调用后的推理状态
+
+mdo 按当前协议保存服务端返回的推理状态。工具执行完毕或重新打开会话时，mdo 会在原助手消息中回传对应字段。
+
+| 接口 | 回传内容 |
+|---|---|
+| Anthropic Messages | 保留 `thinking` 与对应的 `signature`，以及 `redacted_thinking.data`。空思考块的签名、文本和工具调用都保留原有顺序。 |
+| Gemini 的 OpenAI Chat Completions 兼容接口 | 将 `extra_content.google.thought_signature` 放回对应的工具调用。并行调用各自保留自己的签名。 |
+| OpenRouter 等 Chat Completions 网关 | 保留 `reasoning_details` 列表、加密内容和扩展字段。按块合并流式分片。 |
+| DeepSeek、Kimi K2/K3、GLM 4.7/5 的 Chat Completions 接口 | 回传原有的 `reasoning_content`，支持带路由前缀的模型名，例如 `vendor/deepseek-...`。其他需要此字段的自定义 Chat 模型可在高级设置启用“回传 reasoning_content（Chat）”，对应能力为 `reasoning-replay`。 |
+| GPT、Grok 等 Responses 接口 | 请求并保留 `reasoning.encrypted_content`，同时保留推理项目及消息的 `phase`。 |
+
+回传要求协议、接口地址、实际模型名和凭据身份一致。自配密钥或租户请求头变化会隔离旧状态。请求头中的动态请求 ID 和会话 ID 使用模板参与匹配。在线模型按账号区分，同一账号刷新访问令牌后仍能续接。工具结果仍可按原有规则精简，附带推理状态的调用保留原参数。旧会话中已经丢失的字段无法补回。
+
+## 工具调用与结束状态
+
+Responses 流按项目合并增量、完整参数、最终消息及推理内容。若两份完整参数含义冲突，或服务明确取消了响应、未完成工具项，mdo 会停止派发本批工具。拒绝、内容过滤、上下文耗尽与普通输出截断分别处理。Chat 和 Messages 的工具调用必须带有效结束原因。
+
+配置为串行工具调用时，Chat 和 Responses 发送 `parallel_tool_calls: false`，Messages 使用 `tool_choice.disable_parallel_tool_use`。Messages 在工具执行失败时回传 `tool_result.is_error`。
+
+Claude 选择供应商默认值时省略思考控制，选择关闭时发送 `thinking.type=disabled`。支持自适应思考的模型使用 `thinking.type=adaptive` 和 `output_config.effort`。已识别的旧版手动预算模型按 low、medium、high 分别请求 1024、4096、8192 个思考 token，预算上限为 `max_tokens - 1`。手动思考需要 `max_tokens` 大于 1024。网关和模型版本需支持相应参数。
+
+DeepSeek 的 `prompt_cache_hit_tokens` 在缺少标准缓存字段时计入已缓存输入。缓存命中属于输入的一部分，不重复计入总量。实际费用以服务商统计为准。
 
 ## 账号模型与启动
 

@@ -24,6 +24,7 @@ from test_packed_home_lease import ROOT, site, start, stop, wait_bootstrap, rele
 class Provider(BaseHTTPRequestHandler):
     requests: list[dict] = []
     fail_next = False
+    replay_next = False
     lock = threading.Lock()
 
     def log_message(self, *_args):
@@ -35,6 +36,8 @@ class Provider(BaseHTTPRequestHandler):
             self.requests.append(body)
             rejected = self.fail_next
             type(self).fail_next = False
+            replay = self.replay_next
+            type(self).replay_next = False
         rejected |= any(item.get('role') == 'assistant' and
                         item.get('type') == 'message' and
                         isinstance(item.get('content'), str)
@@ -48,6 +51,16 @@ class Provider(BaseHTTPRequestHandler):
                 'status': 'completed', 'content': [{
                     'type': 'output_text', 'text': 'Reply complete', 'annotations': []}]}],
             'usage': {'input_tokens': 16, 'output_tokens': 4, 'total_tokens': 20}}
+        if replay and not rejected:
+            result['output'] = [
+                {'type': 'reasoning', 'id': 'rs_a', 'summary': [], 'encrypted_content': 'opaque-a'},
+                {'type': 'message', 'id': 'msg_a', 'role': 'assistant', 'phase': 'commentary',
+                 'content': [{'type': 'output_text', 'text': 'Checking'}]},
+                {'type': 'reasoning', 'id': 'rs_b', 'summary': [], 'encrypted_content': 'opaque-b'},
+                {'type': 'function_call', 'id': 'fc_a', 'call_id': 'call_a',
+                 'name': 'read', 'arguments': '{"path":"sample.txt"}'}]
+        elif not rejected and body['input'][-1].get('call_id') == 'call_a':
+            result['output'][0].update(id='msg_final', phase='final_answer')
         payload = json.dumps(result).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
@@ -179,6 +192,25 @@ def run(packed: Path, session_copy: Path | None):
                 send(path, 'Next question after recovery')
                 assert len(Provider.requests) == 6, len(Provider.requests)
                 print('PASS first reply, follow-up, reopen, stopped follow-up recovery, next question')
+                (home / 'workspace' / 'sample.txt').write_text('fixture data', encoding='utf-8')
+                Provider.replay_next = True
+                send(path, 'Check sample.txt')
+                follow = Provider.requests[-1]
+                assert 'reasoning.encrypted_content' in follow['include']
+                items = follow['input'][-5:]
+                assert [item['type'] for item in items] == [
+                    'reasoning', 'message', 'reasoning', 'function_call', 'function_call_output']
+                assert [items[i]['encrypted_content'] for i in (0, 2)] == ['opaque-a', 'opaque-b']
+                assert items[1]['phase'] == 'commentary' and items[1]['content'][0]['text'] == 'Checking'
+                assert items[3]['call_id'] == items[4]['call_id'] == 'call_a'
+                assert 'fixture data' in items[4]['output']
+                stop(process)
+                process = launch()
+                send(path, 'Continue with preserved state')
+                reopened = Provider.requests[-1]['input']
+                assert reopened[:-2] == follow['input']
+                assert reopened[-2]['phase'] == 'final_answer'
+                print('PASS ordered Responses reasoning, phase and tool results survive restart')
                 if session_copy:
                     stop(process)
                     process = None
