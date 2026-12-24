@@ -73,7 +73,7 @@ export function createExtensionPanels() {
   let disposed = false, paused = false;
   const reads = createExtensionReads();
   const directoryEditor = createDirectoryEditor({onChange:kind=>{announceChange(kind);if(selected===kind)void load(kind);}});
-  const skillWorkbench = createSkillWorkbench({ owner: roots.get("skills"), onChange: () => announceChange("skills"), onShare: item => stores.get("skills").publish(item),onEdit:()=>openEditor("skills") });
+  const skillWorkbench = createSkillWorkbench({ owner: roots.get("skills"), onChange: () => announceChange("skills"), onEdit: () => openEditor("skills") });
   const mcpContext = createMcpContext();
   const mcpAuthorization = createMcpAuthorization();
   const mcpConnections = createMcpConnections(() => { announceChange("mcp"); if(selected==="mcp")void load("mcp"); });
@@ -251,7 +251,7 @@ export function createExtensionPanels() {
         if (store) controls.push(...store.localActions(item));
         controls.push(menuButton("folder-open", uiMessage("ui.extensionPanels.directoryAndFiles", {}, "目录与文件"),()=>directoryEditor.open({kind,item})));
         if (kind === "skills" && editable) controls.push(menuButton("spark", label("improveSkill", "用 AI 改进"), () =>
-          skillWorkbench.open({ builder: true, mode: "improve", id: item.id, scope: "user" })));
+          skillWorkbench.open({ builder: true, mode: "improve", id: item.id })));
         let primary=null;
         if(kind==="mcp"){
           const action=mcpActivationAction(item),id=item.default_connection_id;

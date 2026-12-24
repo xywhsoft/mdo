@@ -12,21 +12,20 @@ import { directoryId } from "./directory-documents.js";
 const targetKey = () => targetState().selected?.id || "local";
 const portable = value => directoryId(value,64);
 
-export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: pageOwner }) {
+export function createSkillWorkbench({ onChange, onEdit=()=>{}, owner: pageOwner }) {
   let dialog = null, controller = null, stopTarget = null;
   function close(force = false) {
     if (!dialog) return true;
-    if (!force && dialog._dirty?.() && !window.confirm(uiText("ui.skillWorkbench.discardUnsavedSkillContent", {}, "放弃未保存的 Skill 内容？"))) return false;
-    if (!force && dialog._busy?.()) return false;
+    if (!force && !dialog._canClose()) return false;
     dialog.dispose({ restoreFocus: true }); return true;
   }
-  async function open({ builder: showBuilder = false, mode: initialMode = "create", id: initialId = "", scope: initialScope = "user", owner: pageRoot = pageOwner } = {}) {
+  async function open({ builder: showBuilder = false, mode: initialMode = "create", id: initialId = "", owner: pageRoot = pageOwner } = {}) {
     if (dialog) { dialog.closeButton.focus(); return; }
     const owner = targetKey(), requestController = new AbortController(); controller = requestController;
     const live = () => dialog === view && controller === requestController && targetKey() === owner && !requestController.signal.aborted;
     const options = () => ({ signal: requestController.signal });
     const view = openLayer({ title: showBuilder ? uiMessage("ui.skillWorkbench.skillBuilder", {}, "Skill 构建器") : uiMessage("ui.skillWorkbench.skillSourcesAndProjects", {}, "Skill 来源与项目管理"), icon: "spark", width: "52rem", height: "80%", owner: pageRoot,
-      beforeClose: () => !busy && (!dirty() || window.confirm(uiText("ui.skillWorkbench.discardUnsavedSkillContent", {}, "放弃未保存的 Skill 内容？"))),
+      beforeClose: canClose,
       onClosed() { requestController.abort(); if (dialog === view) { stopTarget?.(); stopTarget = null; controller = null; dialog = null; } } });
     dialog = view; view.element.classList.add("extension-authoring", "skill-workbench");
     const project = element("select", { attrs: { "aria-label": uiMessage("nav.projects", {}, "项目") } }, [element("option", { text: uiMessage("nav.defaultProject", {}, "默认项目"), attrs: { value: "default" } })]);
@@ -36,15 +35,14 @@ export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: 
     const status = element("p", { attrs: { role: "status" } });
     const location = element("p", { className: "extension-help" });
     const sources = element("div", { className: "extension-list" }), owned = element("div", { className: "extension-list" });
-    const editor = element("div", { className: "skill-workbench-editor" });
     const builder = element("div", { className: "skill-workbench-editor" });
     const sourceSection = element("section");
-    let busy = false, baseline = "", sourceControl = null, idControl = null, revision = "new", editingProject = "", roots = {};
+    let busy = false, roots = {};
     let builderFields = null;
-    const editorDirty = () => sourceControl && sourceControl.value !== baseline;
     const builderDirty = () => builderFields && (builderFields.request.value || builderFields.id.value !== builderFields.initialId || builderFields.mode.value !== builderFields.initialMode);
-    const dirty = () => editorDirty() || builderDirty();
-    view._dirty = dirty; view._busy = () => busy; view._pending = () => busy || dirty();
+    const discardBuilder = () => !builderDirty() || window.confirm(uiText("ui.skillWorkbench.discardTheUnsentBuildRequest", {}, "放弃未发送的构建需求？"));
+    function canClose() { return !busy && discardBuilder(); }
+    view._canClose = canClose; view._pending = () => busy || builderDirty();
     const button = (text, action) => {
       const node = element("button", { className: "secondary-button", text, attrs: { type: "button" } });
       node.addEventListener("click", () => { void run(action); }); return node;
@@ -52,8 +50,6 @@ export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: 
     const controls = () => {
       if (!live()) return;
       view.element.querySelectorAll("button,select").forEach(node => { node.disabled = busy; });
-      if (idControl) idControl.disabled = busy || revision !== "new";
-      if (sourceControl) sourceControl.readOnly = busy;
       if (builderFields) { builderFields.id.disabled = busy; builderFields.request.readOnly = busy; }
     };
     async function run(action) {
@@ -64,7 +60,6 @@ export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: 
       finally { busy = false; if (live()) controls(); }
     }
     const endpoint = path => `${path}?project=${encodeURIComponent(project.value)}`;
-    const resetEditor = () => { clear(editor); sourceControl = idControl = null; baseline = ""; };
     const dismiss = element("button", { className: "secondary-button", text: uiMessage("context.close", {}, "关闭"), attrs: { type: "button" } });
     dismiss.addEventListener("click", () => { void view.close("cancel"); });
     function footer(title, actions = []) {
@@ -72,8 +67,8 @@ export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: 
       sourceSection.hidden = actions.length > 0;
     }
     function showSources() {
-      if (!discardEditor() || builderDirty() && !window.confirm(uiText("ui.skillWorkbench.discardTheUnsentBuildRequest", {}, "放弃未发送的构建需求？"))) return;
-      resetEditor(); clear(builder); builderFields = null; footer(uiMessage("ui.skillWorkbench.skillSourcesAndProjects", {}, "Skill 来源与项目管理"));
+      if (!discardBuilder()) return;
+      clear(builder); builderFields = null; footer(uiMessage("ui.skillWorkbench.skillSourcesAndProjects", {}, "Skill 来源与项目管理"));
     }
     async function load() {
       const selected = project.value;
@@ -98,18 +93,9 @@ export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: 
       if (all.data.truncated) sources.append(element("p", { className: "extension-help", text: uiMessage("ui.skillWorkbench.onlyTheFirst128SourcesAreShownUseFolder", {}, "来源较多，仅显示前 128 项；可通过原有文件夹导入入口选择其他技能。") }));
       for (const issue of all.data.diagnostics || []) sources.append(element("p", { className: "extension-error", text: `${issue.source_path || `${issue.origin}/${issue.provider}`}：${issue.message}` }));
     }
-    const discardEditor = () => !editorDirty() || window.confirm(uiText("ui.skillWorkbench.discardUnsavedSkillContent", {}, "放弃未保存的 Skill 内容？"));
-    function showReport(report) {
-      if (typeof report?.valid !== "boolean" || !Array.isArray(report.errors) || !Array.isArray(report.warnings))
-        throw new Error(uiText("ui.skillWorkbench.skillValidationReturnedAnInvalidResult", {}, "Skill 校验返回了无效结果"));
-      writeUiText(status, [report.valid ? (report.resources_checked ? uiMessage("ui.skillWorkbench.formatAndDirectoryResourcesPassedValidation", {}, "格式与目录资源检查通过。") : uiMessage("ui.skillWorkbench.formatPassedValidationActualDirectoryResourcesHaveNotBeen", {}, "格式检查通过；尚未检查实际目录资源。")) : uiMessage("ui.skillWorkbench.validationFailedCorrectTheIssuesAndRetry", {}, "检查未通过，请修正后重试。"),
-        ...report.errors, ...report.warnings, uiMessage("ui.skillWorkbench.thisCheckDidNotExecuteScriptsOrTestModel", {}, "此检查未执行脚本或模型行为测试。")].join("\n"));
-    }
-    function openBuilder({ mode = "create", id = "", saveScope } = {}) {
-      if (!discardEditor()) return;
-      if (builderDirty() && !window.confirm(uiText("ui.skillWorkbench.discardTheUnsentBuildRequest", {}, "放弃未发送的构建需求？"))) return;
+    function openBuilder({ mode = "create", id = "" } = {}) {
+      if (!discardBuilder()) return;
       scope.value="user";
-      resetEditor();
       clear(builder);
       const taskMode = element("select", { attrs: { "aria-label": uiMessage("ui.skillWorkbench.buildMode", {}, "构建模式") } }, [
         element("option", { text: uiMessage("ui.skillWorkbench.newSkill", {}, "新建 Skill"), attrs: { value: "create" } }),
@@ -125,7 +111,6 @@ export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: 
         element("label", { className: "extension-field" }, [element("span", { text: "Skill ID" }), skillId]),
         element("label", { className: "extension-field" }, [element("span", { text: uiMessage("ui.skillWorkbench.buildRequest", {}, "构建需求") }), requirements]));
       footer(uiMessage("ui.skillWorkbench.skillBuilder", {}, "Skill 构建器"), [button(uiMessage("ui.skillWorkbench.backToSources", {}, "返回来源"), showSources), button(uiMessage("ui.skillWorkbench.openBuilderConversation", {}, "打开构建对话"), async () => {
-          if (!discardEditor()) return;
           const projectId = project.value, selectedScope = scope.value, selectedMode = taskMode.value;
           const text = await expandSkillAuthoringDraft({ directory: roots.user_directory,
             scope: selectedScope, mode: selectedMode, id: skillId.value, request: requirements.value, projectId }, options());
@@ -138,16 +123,15 @@ export function createSkillWorkbench({ onChange, onShare, onEdit=()=>{}, owner: 
     }
     let previous = "default";
     project.addEventListener("change", () => {
-      if (!discardEditor() || builderDirty() && !window.confirm(uiText("ui.skillWorkbench.changeTheBuilderConversationSProjectYourRequestIs", {}, "更换构建对话所属项目？当前需求将保留。"))) { project.value = previous; return; }
+      if (builderDirty() && !window.confirm(uiText("ui.skillWorkbench.changeTheBuilderConversationSProjectYourRequestIs", {}, "更换构建对话所属项目？当前需求将保留。"))) { project.value = previous; return; }
       previous = project.value;
-      if (sourceControl) { resetEditor(); footer(uiMessage("ui.skillWorkbench.skillSourcesAndProjects", {}, "Skill 来源与项目管理")); }
       void run(load);
     });
     sourceSection.append(element("h3", { text: uiMessage("ui.skillWorkbench.projectSkills", {}, "项目技能") }), owned, element("h3", { text: uiMessage("ui.skillWorkbench.importableSkillSources", {}, "可迁移的技能来源") }), sources);
     view.body.append(element("p", { text: uiMessage("ui.skillWorkbench.browseThirdPartySkillsOnThisDeviceAndExplicitly", {}, "浏览当前设备的第三方技能来源，显式导入完整目录到 Home。项目只选择 Home 技能的启停；AI 构建也写入 Home。") }),
       element("div", { className: "extension-toolbar" }, [project, scope,
-        button(uiMessage("ui.skillWorkbench.refreshSources", {}, "刷新来源"), load), button(uiMessage("ui.skillWorkbench.newHomeSkill", {}, "新建 Home Skill"), async () => { if(discardEditor()){close(true);await onEdit();} }),
-        button(uiMessage("ui.skillWorkbench.writeSkillWithAi", {}, "用 AI 编写 Skill"), () => openBuilder())]), location, status, builder, editor, sourceSection);
+        button(uiMessage("ui.skillWorkbench.refreshSources", {}, "刷新来源"), load), button(uiMessage("ui.skillWorkbench.newHomeSkill", {}, "新建 Home Skill"), async () => { if(discardBuilder()){close(true);await onEdit();} }),
+        button(uiMessage("ui.skillWorkbench.writeSkillWithAi", {}, "用 AI 编写 Skill"), () => openBuilder())]), location, status, builder, sourceSection);
     footer(uiMessage("ui.skillWorkbench.skillSourcesAndProjects", {}, "Skill 来源与项目管理"));
     stopTarget = subscribeTarget(() => { if (targetKey() !== owner) close(true); });
     await run(async () => {

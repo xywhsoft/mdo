@@ -17,7 +17,6 @@ test("Skill workbench uses project-scoped reads, protects edits and emits an uns
   context.mock.method(globalThis, "fetch", async (url, options) => {
     requests.push(url);
     if (options.method === "POST") {
-      if (url === "/api/v1/skills/validate") return Response.json({ok:true,data:{valid:false,resources_checked:false,errors:["Add name and description"],warnings:[]}});
       assert.equal(url,"/api/v1/skills/invoke?project=default");
       assert.equal(JSON.parse(options.body).id,"skill-creator");
       assert.ok(JSON.parse(options.body).arguments.includes("D:/home/skills"));
@@ -40,6 +39,9 @@ test("Skill workbench uses project-scoped reads, protects edits and emits an uns
     const buttons = () => descendants(dialog).filter(node => node.tagName === "BUTTON");
     buttons().find(node => node.textContent === "用 AI 编写 Skill").dispatchEvent(new Event("click"));await flush();
     const requirements=descendants(dialog).find(node=>node.attributes["aria-label"]==="构建需求");requirements.value="Unsent edits";
+    buttons().find(node => node.textContent === "新建 Home Skill").click(); await flush();
+    assert(body.contains(dialog), "declining to discard keeps the builder open");
+    assert.equal(requirements.value, "Unsent edits");
     const project=descendants(dialog).find(node=>node.attributes["aria-label"]==="项目");project.value="work";project.dispatchEvent(new Event("change"));await flush();
     assert.equal(project.value,"default");assert.equal(requirements.value,"Unsent edits");assert(workbench.hasPendingChanges());
     assert(footer.textContent.includes("打开构建对话"));assert(!content.textContent.includes("打开构建对话"));
