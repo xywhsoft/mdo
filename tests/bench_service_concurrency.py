@@ -98,7 +98,7 @@ def totals(rows):
     return {key: round(value / 1000, 2) for key, value in values.items()}
 
 
-def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=False):
+def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=False, full_checks=0):
     with isolated(host, handler=Delayed, prepare=profile_writes if profile else None) as f:
         if git_files:
             repo = f.home / "workspace"
@@ -114,7 +114,8 @@ def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=F
         for i in range(apps):
             app, _, key = provision(f, f"client-{i}")
             stripes.add(app["id"][0])
-            change(f, "update_app", app_id=app["id"], requests_per_minute=6000, max_active=8)
+            change(f, "update_app", app_id=app["id"], requests_per_minute=6000, max_active=8,
+                   max_pending=count if full_checks else 100)
             keys.append(key)
         change(f, "configure", enabled=True, port=port)
         read = lambda i: http(port, keys[i % len(keys)])
@@ -148,6 +149,20 @@ def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=F
             assert f.model.peak == min(8, count), f.model.peak
             assert not any(row["terminal"] for row in states)
             print(json.dumps(dict(held=f.model.active, statuses=sorted({r["status"] for r in states}))))
+            if full_checks:
+                directory = f.home / "service/apps" / app["id"]
+                def snapshot():
+                    return ((directory / "sessions.json").read_bytes(), (directory / "pending.json").read_bytes(),
+                            set((directory / "intents/submit").glob("*.json")))
+                def reject(i):
+                    reply = submit(port, keys[0], f"busy-{i}", dict(input="busy", external_id=f"busy-{i}"), 429)
+                    assert reply["error"]["code"] == "application_busy" and not reply["error"]["may_have_executed"]
+                def replay(i):
+                    assert start(i % count)["run_id"] == runs[i % count]["run_id"]
+                before = snapshot()
+                measure("full_reject", clients, full_checks, reject)
+                measure("full_replay", clients, full_checks, replay)
+                assert snapshot() == before
             f.model.release.set()
         def finish(i):
             def done():
@@ -190,9 +205,13 @@ if __name__ == "__main__":
     parser.add_argument("--apps", type=int, default=4)
     parser.add_argument("--git-files", type=int, default=0, help="initialize a local Git fixture with N one-KiB files")
     parser.add_argument("--precreate", action="store_true", help="time session creation separately from submission")
+    parser.add_argument("--full-checks", type=int, default=0,
+                        help="measure N rejections and N replays while the application's pending limit is full")
     args = parser.parse_args()
     if not (1 <= args.apps <= 64 and 1 <= args.clients and 1 <= args.jobs <= 100 * args.apps
             and 0 <= args.git_files <= 20000):
         parser.error("check app, client, job and workspace sizes against fixture limits")
+    if args.full_checks and not (args.apps == 1 and args.hold and 1 <= args.full_checks <= 100):
+        parser.error("--full-checks requires --apps 1 --hold and a count between 1 and 100")
     check(args.host, args.jobs, args.profile_writes, args.hold, args.clients,
-          args.apps, args.git_files, args.precreate)
+          args.apps, args.git_files, args.precreate, args.full_checks)
