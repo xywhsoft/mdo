@@ -186,6 +186,15 @@ def check(host, folder, stress):
         default = run(write("empty.txt", ""))
         assert len(default["files"]) == 1 and default["files"][0]["path"] == "empty.txt", (default, results)
         assert default["files"][0]["stats_available"] and default["files"][0]["status"] == "A"
+        project = "plain"
+        sid = api("POST", "/sessions", dict(project_id=project, title="Restricted", model_id="queue-fixture",
+            reasoning_effort="none", permission_profile="balanced"))["id"]
+        assert file_action("conversation", "dirty.txt")["exists"]
+        file_action("conversation", outside, expected=404)
+        file_action("conversation", "../outside.txt", expected=404)
+        file_action("conversation", r"\\server\share\file.txt", expected=400)
+        file_action("conversation", "dirty.txt\n", expected=400)
+        file_action("external", alias, expected=404)
         assert not (workspace / ".git").exists()
         print("PASS direct edit, repeat/revert, read only, command, mixed origins, binary, immutable review")
     finally:

@@ -39,7 +39,9 @@ static bool SdkDesktopFile(cstr Path,cstr Action,bool Parent)
         int (__stdcall *Choose)(void*,const OpenAs*);
         MDO_FILE_PROC(Execute,Shell,"ShellExecuteW");
         MDO_FILE_PROC(Choose,Shell,"SHOpenWithDialog");
-        const uint16* Verb=(const uint16*)(!strcmp(Action,"edit")?L"edit":L"open");
+        static const uint16 Edit[]={'e','d','i','t',0};
+        /* A null verb honours the user's default, even if it isn't "open". */
+        const uint16* Verb=!strcmp(Action,"edit")?Edit:NULL;
         intptr_t Code=Execute?Execute(NULL,Verb,Name,NULL,NULL,1):0;
         Ok=Code>32;
         if (!Parent && !Ok && Choose && (Code==31 || Code==27)) {
