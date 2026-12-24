@@ -1,18 +1,23 @@
 """Stop disposable TCC hosts at durable boundaries. No test hooks in product."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 import time
 
 from service_fixture import free_port, isolated, until
 from test_service_access_runtime import change, provision
-from test_service_runs_runtime import submit, task, finished
+from test_service_runs_runtime import submit, task, finished, http
 
 
 # Markers are added to a temporary copy of the unity build only.
 POINTS = {
-    "intent": ("service/runs.c", "    if (T->Repeated) {\n        xvalue* Prior=NULL;"),
-    "staging": ("service/runs.c", "    MdoTurnSubmission Input="),
+    "pre_intent": ("service/runs.c", "    MdoTurnSubmission Input="),
+    "intent": ("service/sessions.c", "    if (!Entry) {\n        xvalue* Items ="),
+    "reservation": ("service/sessions.c", "    if (!MdoServiceNativeSession(P,Agent,Id,Title,"),
+    "bound": ("service/runs.c", "    if (T->Repeated) {\n        xvalue* Prior=NULL;"),
+    "index": ("service/index.inc.c", "    xrtValueRelease(Page);\n    return Ok;\n}\n\nstatic bool MdoServiceDecimal"),
+    "staging": ("service/runs.c", "    Input.Text=xrtStrView(Prompt);"),
     "published": ("service/runs.c", "    return MdoServiceSealJob(Id,T->Intent)"),
     "claim": ("application/turn_start.c", "    bool Started = MdoRunStartWithOutcome("),
     "reserved": ("runs/manager.c", "    RuntimeOptions.PrepareNewTurn ="),
@@ -21,6 +26,8 @@ POINTS = {
     "settling": ("service/job.c", "    Ok = Ok && MdoServiceJobWrite(Work->Id,true,Record);"),
     "settled": ("service/job.c", "    xrtValueRelease(Usage);"),
 }
+
+REPLAYABLE = {"pre_intent", "intent", "reservation", "bound", "index", "staging", "published", "settled"}
 
 
 def inject(f):
@@ -41,9 +48,10 @@ def inject(f):
 def check(host, names):
     with isolated(host, prepare=inject) as f, ThreadPoolExecutor(max_workers=1) as pool:
         port = free_port()
-        _, _, key = provision(f)
+        app, _, key = provision(f)
         change(f,"configure",enabled=True,port=port)
-        for name in names:
+        directory = f.home / "service/apps" / app["id"]
+        for position, name in enumerate(names):
             before = len(f.model.calls)
             marker = f.home / "service" / ("break-"+name)
             marker.touch()
@@ -58,10 +66,14 @@ def check(host, names):
             pending.exception(timeout=3)  # Connection closed or reply already sent.
             marker.unlink()
             f.start()
+            if name in {"index", "staging"}:
+                # An index page can reach disk before the visibility watermark.
+                runs = http(port, key, "/service/v1/runs?limit=50")["items"]
+                assert len(runs) == position + (name == "staging"), (name, len(runs))
             complete = name == "settled"
             resp = submit(port,key,name,body,200 if complete else 202)
             run = resp["run_id"]
-            if name in {"intent", "staging", "published", "settled"}:
+            if name in REPLAYABLE:
                 view = finished(port,key,run)
                 assert view["status"] == "succeeded", view
                 assert view["usage"]["model_calls"] == 1
@@ -69,8 +81,11 @@ def check(host, names):
                 time.sleep(.5)
                 view = task(port,key,run)
                 assert view["status"] in {"paused","reconciling"}, view
-            assert len(f.model.calls)-before == int(name in {
-                "intent","staging","published","settling","settled"}), name
+            assert len(f.model.calls)-before == int(name in REPLAYABLE or name == "settling"), name
+            index = json.loads((directory / "pending.json").read_bytes())
+            assert index["total"] == position + 1 and index["items"].count(run) == 1, name
+            page = json.loads((directory / "runs/0.json").read_bytes())
+            assert page[str(position)] == run and list(page.values()).count(run) == 1, name
             print(name,view["status"],"PASS", flush=True)
 
 
