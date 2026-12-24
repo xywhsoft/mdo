@@ -652,6 +652,8 @@ class Probe(UploadProbe):
         receipt_path = "queue-receipts/" + "c" * 32 + ".json"
         receipt = {"schema_version": 3, "id": "c" * 32, "state": "starting",
                    "run_id": "run-prepared", "agent_run_id": 7}
+        cancellation_path = "queue-cancellations/" + "d" * 32 + ".json"
+        cancellation = {"schema_version": 1, "id": "d" * 32, "after_event_id": 42}
         binding = {"schema_version": 1, "run_id": 7, "attachments": []}
         # Shape/maximum cases refer to the evicted prefix. Surviving IDs have
         # stronger type/evidence requirements, tested separately below.
@@ -659,6 +661,7 @@ class Probe(UploadProbe):
         set_ui(historical, [{**event, "event_id": i + 1001} for i, event in enumerate(ui)])
         replace(historical, "todo.json", dump({**todo, "event_id": 1002}))
         samples = (("draft.json", draft), ("queue.json", queue), (receipt_path, receipt),
+                   (cancellation_path, cancellation),
                    ("attachments/runs/7.json", binding),
                    ("attachments/events/2.json", binding))
         for path, sample in samples:
@@ -671,6 +674,12 @@ class Probe(UploadProbe):
             encoded = dump(sample)
             altered(path + " duplicate key", lambda doc, p=path, data=encoded:
                     replace(doc, p, b'{"schema_version":1,' + data[1:]))
+        legacy_cancel = copy.deepcopy(historical)
+        replace(legacy_cancel, cancellation_path, dump({"schema_version": 1, "id": "d" * 32}))
+        assert self.validate(dump(legacy_cancel))["ok"]
+        for key, new in (("id", "e" * 32), ("after_event_id", -1), ("after_event_id", 2**53)):
+            altered("cancellation " + key, lambda doc, k=key, n=new:
+                    replace(doc, cancellation_path, dump({**cancellation, k: n})))
         for key, new in (("schema_version", 8), ("revision", 0), ("revision", 1.5),
                          ("text", "nul\x00text"), ("run_admission_uncertain", "no"),
                          ("submissions", [{"id": "a" * 32, "text": "", "attachments": [],
@@ -761,6 +770,11 @@ class Probe(UploadProbe):
             # Match the real v7 writer: model-done records carry five attribution fields.
             model.update(model_request_id="fixture", model_finish_reason="stop",
                          model_tool_call_count=0, model_http_status=200, model_attempts=1)
+        if model["schema_version"] >= 13:
+            # Current model-done events require usage. Reuse the real writer's
+            # schema without copying its run or session identity.
+            model["model_usage"] = next(event["model_usage"] for event in writer_events
+                                        if event["kind"] == kinds["model"])
         plan = {**ui[1], "event_id": 3, "run_id": 7, "artifact_id": 0, "artifact_path": ""}
         related = copy.deepcopy(small)
         set_ui(related, [start, model, plan])
@@ -773,6 +787,9 @@ class Probe(UploadProbe):
             doc = copy.deepcopy(related)
             change(doc)
             cases.append((label, dump(doc)))
+        if "model_usage" in model:
+            incomplete = {k: v for k, v in model.items() if k != "model_usage"}
+            related_bad("missing model usage", lambda doc: set_ui(doc, [start, incomplete, plan]))
         related_bad("binding wrong run", lambda doc: replace(doc, "attachments/events/1.json", dump({**binding, "run_id": 8})))
         related_bad("binding wrong target kind", lambda doc: replace(doc, "attachments/events/2.json", dump(binding)))
         related_bad("todo wrong event", lambda doc: replace(doc, "todo.json", dump({**todo, "event_id": 1})))
@@ -942,7 +959,7 @@ class Probe(UploadProbe):
 
     def check_model_history(self, with_snapshot, populated, template, kinds):
         # Keep the synthetic history cases in their original v6 schema. The
-        # real-writer round trip above separately checks the current v7 schema.
+        # real-writer round trip above separately checks the current schema.
         template = {**template, "schema_version": 6}
         base = with_snapshot(populated)
         base["files"] = [f for f in base["files"] if f["path"] in ("meta.json", "snapshot.json")]
