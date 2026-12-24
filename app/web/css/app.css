@@ -2130,7 +2130,8 @@ select:focus-visible,
     scroll-behavior: auto !important;
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: .01ms !important;
+    /* A nonzero duration also animates measured menu coordinates for a frame. */
+    transition-duration: 0s !important;
   }
   /* Keep essential progress visible; reduce its speed without animating the layout. */
   .session-item-row[data-run-state="running"] .session-run-indicator {

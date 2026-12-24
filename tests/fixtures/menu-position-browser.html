@@ -109,12 +109,17 @@ try{
   }
   changeRuns({status:"ready",data:{items:[{id:"r",session_id:"s0",project_id:"default",state:"running",terminal:false}]}});
   const context=new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:innerWidth-10,clientY:innerHeight-10});
-  list.querySelector(".session-item").dispatchEvent(context);await paint();
+  list.querySelector(".session-item").dispatchEvent(context);
   const liveMenu=document.querySelector("#sidebar-session-menu");
+  const opening=liveMenu.getBoundingClientRect();
+  checks.liveFirstFrame=opening.right<=innerWidth-7 && opening.bottom<=innerHeight-7 &&
+    near(opening.right,innerWidth-8) && near(opening.bottom,innerHeight-11);
+  await paint();
   verifyIcons("runningContext",liveMenu);
   const rect=liveMenu.getBoundingClientRect();
-  checks.liveActions=context.defaultPrevented && !!liveMenu.querySelector('[data-session-action="stopTrash"]') &&
-    rect.right<=innerWidth-7 && rect.bottom<=innerHeight-7;
+  checks.liveActions=context.defaultPrevented && !!liveMenu.querySelector('[data-session-action="stopTrash"]');
+  checks.liveBounds=rect.left>=7 && rect.top>=7 && rect.right<=innerWidth-7 && rect.bottom<=innerHeight-7;
+  metrics.running={rect:rect.toJSON(),style:liveMenu.getAttribute("style"),width:innerWidth,height:innerHeight};
   dismiss();
   view.destroy();document.querySelector('.sidebar').hidden=true;
   for(const count of [2,40]){
