@@ -123,10 +123,12 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     /* A provider may signal overload inside a successful HTTP event stream.
      * Keep typed business errors and HTTP rejections authoritative. */
     if (Error->eCode == XLLM_ERROR_UPSTREAM &&
-        (!Error->iHttpStatus || (Error->iHttpStatus >= 200 && Error->iHttpStatus < 300)) &&
-        (MdoModelsCode(Error, "server_error") || MdoModelsCode(Error, "overloaded_error") ||
-         MdoModelsCode(Error, "internal_server_error") || MdoModelsCode(Error, "service_unavailable")))
-        return "service_unavailable";
+        (!Error->iHttpStatus || (Error->iHttpStatus >= 200 && Error->iHttpStatus < 300))) {
+        if (MdoModelsCode(Error, "rate_limit_error")) return "upstream_rate_limited";
+        if (MdoModelsCode(Error, "server_error") || MdoModelsCode(Error, "overloaded_error") ||
+            MdoModelsCode(Error, "internal_server_error") || MdoModelsCode(Error, "service_unavailable"))
+            return "service_unavailable";
+    }
     if (Error->eCode == XLLM_ERROR_PARSE || Error->eCode == XLLM_ERROR_PROTOCOL ||
         Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE)
         return "invalid_response";

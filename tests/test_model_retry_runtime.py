@@ -22,6 +22,7 @@ PROBE = r'''
 #include "model-plugin-free.h"
 #define MDO_MODEL_RETRY_BASE_MS 10u
 #define MDO_MODEL_RETRY_MAX_MS 80u
+#define MDO_RECOVERY_WAIT_MS 85u
 static unsigned long long TestRecoveryBudget=900000000ULL;
 #define MDO_MODEL_RECOVERY_BUDGET_US TestRecoveryBudget
 #include "src/storage/home.c"
@@ -68,7 +69,8 @@ void ServiceInit(XS_HostInfo* Host) {
         "output-protected","output-recover","output-exhausted","malformed-recover","long-recover","local-invalid",
         "persistent-budget","reset","unknown-recover","retry-after-grow",
         "empty-recover","thinking-recover","whitespace-recover","empty-exhausted","empty-protected",
-        "empty-cancel","empty-reset","budget-expired","budget-stall"};
+        "empty-cancel","empty-reset","budget-expired","budget-stall",
+        "sse-rate","sse-opaque","sse-denied"};
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
         TestRecoveryBudget=!strcmp(Names[i],"budget-expired")?50000ULL:
             !strcmp(Names[i],"budget-stall")?200000ULL:900000000ULL;
@@ -77,7 +79,8 @@ void ServiceInit(XS_HostInfo* Host) {
         Request.uMaxOutputTokens=128u;
         if (!strcmp(Names[i],"local-invalid")) Request.uMaxOutputTokens=UINT32_MAX;
         uint32 OriginalOutputLimit=Request.uMaxOutputTokens;
-        Request.bStream=!strncmp(Names[i],"partial",7) || !strncmp(Names[i],"eof",3) ||
+        bool Retained=!strncmp(Names[i],"sse-",4);
+        Request.bStream=Retained || !strncmp(Names[i],"partial",7) || !strncmp(Names[i],"eof",3) ||
             !strncmp(Names[i],"output",6) || !strncmp(Names[i],"malformed",9);
         xllm_stream_callbacks Stream={&O,Event};
         xllm_hooks Hooks={0}; Hooks.pOnRetry=Retry; Hooks.pUserData=&O;
@@ -94,7 +97,9 @@ void ServiceInit(XS_HostInfo* Host) {
         uint64 OriginalDeadline=Request.uDeadline;
         bool Restartable=strstr(Names[i],"recover") || strstr(Names[i],"exhausted") ||
             (!strncmp(Names[i],"empty-",6) && strcmp(Names[i],"empty-protected"));
-        xllm_result Result=Restartable?
+        MdoModelRetryObserver Watch={.WaitForRecovery=true,.DeferRejected=true};
+        xllm_result Result=Retained?
+            MdoModelCompleteRestartableObserved(Client,&Request,&Stream,&Response,&Error,&Watch):Restartable?
             MdoModelCompleteRestartable(Client,&Request,&Stream,&Response,&Error):
             MdoModelComplete(Client,&Request,&Stream,&Response,&Error);
         printf("case=%s result=%d kind=%s attempts=%u retries=%u deltas=%u exhausted=%u ms=%llu first_delay=%u last_delay=%u\n",
@@ -168,6 +173,19 @@ class Model(BaseHTTPRequestHandler):
         with self.lock:
             self.calls[name] += 1
             attempt = self.calls[name]
+        if name.startswith('sse-') and attempt <= 11:
+            error = dict(type='rate_limit_error', message='temporary')
+            if name == 'sse-opaque':
+                error['type'] = 'opaque_error'
+            if name == 'sse-denied':
+                error['code'] = 'insufficient_quota'
+            raw = ('data: ' + json.dumps(dict(error=error)) + '\n\n').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if name.startswith('output'):
             assert body.get('max_tokens', body.get('max_completion_tokens')) == 128, body
             if attempt > 1:
@@ -324,6 +342,8 @@ def main():
                         'local-invalid': (-1, 'request_configuration', 1),
                         'persistent-budget': (-1, 'service_unavailable', 11), 'budget-expired': (-1, 'service_unavailable', 11), 'reset': (0, 'unknown', 2),
                         'unknown-recover': (0, 'unknown', 11), 'retry-after-grow': (0, 'unknown', 3),
+                        'sse-rate': (0, 'unknown', 12), 'sse-opaque': (-1, 'unknown', 11),
+                        'sse-denied': (-1, 'quota_exceeded', 1),
                         'empty-recover': (0, 'unknown', 11), 'thinking-recover': (0, 'unknown', 11),
                         'whitespace-recover': (0, 'unknown', 11), 'empty-exhausted': (-1, 'empty_response', 11),
                         'empty-protected': (0, 'unknown', 1), 'empty-cancel': (-3, 'cancelled', 10),
