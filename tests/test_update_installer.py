@@ -53,29 +53,34 @@ def run():
             executable=base/(version+".exe")
             subprocess.run(["gcc","-municode",str(code),'-DVERSION="'+version+'"',"-o",str(executable)],check=True)
             versions[version]=executable
-        for failure in ("", "portable", "arguments", "locked", "hash", "identity"):
+        for failure in ("", "portable", "arguments", "relative-home", "locked", "hash", "identity"):
             directory=base/("墨斗 [测试] $&' " + (failure or "success")); directory.mkdir()
             cache=directory/"mdo-home/data/update"; cache.mkdir(parents=True)
             target=directory/"墨斗 '$&.exe"; shutil.copy2(versions["old"],target)
             new=cache/"new.exe"; shutil.copy2(versions["new"],new)
             script=cache/"install.ps1"; shutil.copy2(ROOT/"app/update/install.ps1",script)
             stop=directory/"exit.marker"
-            parent=subprocess.Popen([str(target),"--wait",str(stop)],cwd=directory,
+            original=["--wait",str(stop)]
+            if failure=="relative-home": original += ["--","--home","relative","--extra","value with spaces"]
+            parent=subprocess.Popen([str(target),*original],cwd=directory,
                                     creationflags=subprocess.CREATE_NO_WINDOW)
             created,end,system,user=(wintypes.FILETIME() for _ in range(4))
             assert kernel.GetProcessTimes(parent._handle,ctypes.byref(created),ctypes.byref(end),
                                           ctypes.byref(system),ctypes.byref(user))
             identity=(created.dwHighDateTime<<32)|created.dwLowDateTime
             args=["has spaces","中文参数",'quote"inside', "tail\\", ""]
-            preserve=failure=="arguments"
+            preserve=failure in ("arguments","relative-home")
             restart_args=["--wait",str(stop)] if preserve else args
+            if failure=="relative-home":
+                args=["--","--home",".","--extra","value with spaces"]
+                restart_args+=["--","--home",str(directory/"mdo-home"),"--extra","value with spaces"]
             expected=hashlib.sha256(new.read_bytes()).hexdigest()
             parameters=cache/"install.json"
             parameters.write_text(json.dumps(dict(target=str(target),sha256="0"*64 if failure=="hash" else expected,
                 pid=str(parent.pid),identity=str(identity+1 if failure=="identity" else identity),
                 home=str(directory/"mdo-home"),work_dir=str(directory),args=args,
                 restart_mode="original" if preserve else "explicit")),encoding="utf-8")
-            if failure == "portable":
+            if failure in ("portable","relative-home"):
                 document=json.loads(parameters.read_text(encoding="utf-8"))
                 document.update(target=target.name,home=".",path_format="home-relative-v1")
                 document.pop('work_dir')

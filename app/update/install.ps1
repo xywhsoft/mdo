@@ -115,6 +115,17 @@ try {
         if (-not $record.CommandLine) { throw 'Unable to preserve the original startup arguments' }
         $arguments = [MdoInstallerNative]::Arguments($record.CommandLine)
         $restartArgs = @($arguments | Select-Object -Skip 1)
+        # A relative --home was resolved from the original working directory.
+        # Restart-App runs from the EXE directory. Pin the actual Home that
+        # owns this verified package while retaining the native host options.
+        if ($parametersData.path_format -eq 'home-relative-v1' -and
+            $parametersData.args.Count -ge 3 -and $parametersData.args[0] -eq '--' -and
+            $parametersData.args[1] -eq '--home' -and $parametersData.args[2] -eq '.') {
+            $separator = [Array]::IndexOf($restartArgs, '--')
+            if ($separator -ge 0) { $restartArgs = @($restartArgs | Select-Object -First $separator) }
+            $restartArgs += @('--', '--home', $homeRoot)
+            $restartArgs += @($parametersData.args | Select-Object -Skip 3)
+        }
     }
     $services = @(Get-CimInstance Win32_Service -Filter ("ProcessId=" + $parent.Id))
     if ($services.Count) {
