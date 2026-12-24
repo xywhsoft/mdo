@@ -2,11 +2,39 @@
 
 [OpenAPI 3.1 契约](openapi.json) · [Python 客户端、结构化输出、签名回调和 MCP](integrations.zh-CN.md) · [实现与验收记录](README.md)
 
-在 mdo 的「设置 → 服务 API」创建应用，选择项目和模型。先勾选「读取会话」与「提交任务」，按需增加问答、取消和文件权限。为每个调用方签发独立密钥，立即把只显示一次的明文放入调用方的密钥管理器。最后启用服务并保存。
+在 mdo 的「设置 → 服务 API」创建应用，选择项目、模型和默认 Agent。先勾选「读取会话」与「提交任务」，按需增加问答、取消和文件权限。为每个调用方签发独立密钥，立即把只显示一次的明文放入调用方的密钥管理器。最后启用服务并保存。
 
 默认仅监听 127.0.0.1，端口 5391。mdo 宿主须保持运行，前端页面可以关闭。请从后端调用，禁止把密钥放到 URL、浏览器脚本或提交到仓库。管理接口只供本机设置页和本机管理命令使用。
 
-每个应用绑定一个项目、一个模型和受限的 `mdo.default`。先请求 `GET /service/v1/me` 验证连通性、身份、权限与应用额度，这一步不消耗模型用量。不同系统需要隔离时应分别创建应用。轮换时可给旧密钥保留最多 7 天的过渡期，默认立即失效，过渡期不会延长原到期时间。请先妥善保存新密钥，再关闭一次性显示页面。
+每个应用绑定一个项目和一个模型，可授权最多 16 个主 Agent（含默认项）。原应用默认使用 `mdo.default`，保持问答模式。先请求 `GET /service/v1/me` 验证连通性、身份、权限与应用额度，这一步不消耗模型用量。不同系统需要隔离时应分别创建应用。轮换时可给旧密钥保留最多 7 天的过渡期，默认立即失效，过渡期不会延长原到期时间。请先妥善保存新密钥，再关闭一次性显示页面。
+
+## 外部平台自动修复
+
+以持续集成平台发现单元测试失败为例。修复任务在 mdo 主机绑定的项目目录中执行。上游应先确认该工作区对应失败的代码版本，并避免同时改写同一工作区。建议使用独立的工作副本和低权限系统账户。
+
+1. 在本机安装修复用主 Agent，明确允许 `read`、`edit`、`exec` 等所需工具。可另建只读审查 Agent。在接入应用中选择默认 Agent，勾选允许按请求选择的其他 Agent。纯子智能体不能作为入口。
+2. 给可信应用勾选「允许 Agent 执行工具」，再为修复平台签发同样勾选此项的新密钥。建议同时授予 `read` 和 `submit`。已有密钥不会因应用新增权限而升级。普通问答密钥和具有执行权限的密钥属于同一应用时仍可能共享历史，需隔离数据时请另建应用。
+3. 上游先调 `GET /service/v1/agents`，从 `items` 获取已授权且可用的主 Agent ID。下例假设应用绑定 `ci` 项目，已安装并授权 `agent.fixer`。请求头使用 Bearer 密钥、`Content-Type: application/json` 和持久化的 `Idempotency-Key`。对 `POST /service/v1/runs` 发送以下请求体。
+
+```json
+{
+  "project_id": "ci",
+  "agent_id": "agent.fixer",
+  "external_id": "build-482-test-add",
+  "input": "构建 482 的加法测试失败，add(1, 2) 返回 -1。请复现、修复并运行测试，报告修改文件、实际命令、退出码和剩余问题。",
+  "response_format": "json_object"
+}
+```
+
+4. 保存 `run_id` 和 `session_id`。通过查询、SSE 或签名回调跟踪任务，终态后读取结果。检查 `agent_id`、`execute` 和验证证据。任务成功表示本轮执行完成，修复是否生效应以上游复测为准。请求超时时重用原幂等键和请求体，避免重复修改。
+5. 复测仍失败时，使用原 `session_id` 和新的幂等键提交补充日志。要换成审查 Agent，请另开会话并提供要审查的工作区变更信息。
+
+### 角色与权限边界
+
+- `POST /sessions` 和 `POST /runs` 都接受 `agent_id`。新建时省略则选用应用默认项，续聊时省略则沿用绑定的角色。请求其他已授权角色返回 409 `agent_conflict`，请求未获授权的角色返回 403 `agent_not_allowed`，授权角色无法加载时不会回退到其他 Agent。
+- `execute` 是本机授予的权限，请求体不能自行声明。应用和密钥都授予该权限时新建的专属会话才可以使用项目工具。普通会话和共享副本保持问答模式。执行会话的续聊、上传和回答同样需要执行权限。修改默认项或轮换密钥不会提升旧会话权限。移除已授权角色会阻止该角色继续执行。
+- `execute: true` 表示会话获准使用工具，实际工具还要符合 Agent 的工具清单、允许的操作和项目配置。服务只开放 `read`、`ls`、`glob`、`grep`、`edit`、`write`、`exec`、`ask`。角色使用本机定义的系统提示词，不加载个人记忆、技能、MCP、子智能体或自定义路由钩子。只读角色无法改文件或运行命令。显式 `balanced` 仍需本机审批，`inherit` 和 `full-access` 的角色在上述授权范围内自动执行。
+- **命令使用宿主系统账户运行，可能读写项目之外的文件并访问网络。** 仅给受信任的上游分配执行密钥。独立工作区不能隔离系统权限。建议隔离运行账户、凭据和网络，提交故障日志前先脱敏。撤销授权可阻止后续操作，已经执行的命令产生的影响不会自动回滚。
 
 ## 局域网与迁移
 
@@ -63,7 +91,7 @@ if run["status"] == "succeeded":
 - GET `/sessions/{session_id}/messages` 每页 1 至 4 轮。用 `before` 向前翻页，`after` 查询增量，两者均传给 `cursor`。按 `message_id` 合并。历史换代返回 409 时重新获取基页。发件人来源区分本机、接入应用和助手。
 - GET `/runs` 可按 `session_id`、`client_request_id`、`status` 和时间区间 `[since,before)` 过滤。时间使用 UTC 微秒。分页时保持过滤条件不变，将 `next_cursor` 原样传回 `cursor`，即使当前页为空也以有无下一页游标为准。
 - 结果超过 16 KiB 时，`output.truncated` 为真。使用具有 read 和 files 权限的密钥 GET `/artifacts/{artifact_id}`，按 `next_offset` 继续，拼接每页的 `text` 至没有下一页。偏移按字节计，不能把字符数直接作为偏移。
-- 服务专属会话只启用业务问答，隔离本机记忆、技能、文件工具、命令、子智能体和路由钩子。请避免在对外可见的会话中输入私密内容。密钥可以在同应用内轮换，旧密钥被撤销后不能继续读取。
+- 未授权执行的服务会话只启用业务问答工具。请避免在对外可见的会话中输入私密内容。密钥可以在同应用内轮换，旧密钥被撤销后不能继续读取。
 
 ## 本人接管与共享
 
@@ -111,6 +139,9 @@ if run["status"] == "succeeded":
 python tools/service/admin.py --ui-port 5390 status
 python tools/service/admin.py create tickets --model MODEL_ID --scopes read submit answer cancel
 python tools/service/admin.py issue APP_ID backend
+# 仅用于受信任的自动修复平台，CI_APP_ID 取自上一条创建操作的返回值
+python tools/service/admin.py create ci --project ci --model MODEL_ID --agent agent.reviewer --allow-agent agent.fixer --scopes read submit execute
+python tools/service/admin.py issue CI_APP_ID repair --scopes read submit execute
 python tools/service/admin.py enable --port 5391
 python tools/service/admin.py pending APP_ID
 python tools/service/admin.py audit APP_ID

@@ -2,6 +2,10 @@
 
 先在「设置 → 服务 API」创建应用、为调用方签发密钥并开启监听。[接入说明](local-api.zh-CN.md)介绍项目授权、会话共享和网络配置。[OpenAPI 契约](openapi.json)描述可调用的接口。
 
+## 选择主 Agent
+
+调用 `client.agents()["items"]` 或 MCP 的 `mdo_agents` 获取已授权的主 Agent，使用返回的 ID。Python 的 `client.create_session` 和 `client.submit` 支持 `agent_id`，MCP 的 `mdo_submit` 支持同名参数。新会话使用指定角色或应用默认项，续聊沿用原角色。[外部平台自动修复](local-api.zh-CN.md#外部平台自动修复)介绍如何在本机授予执行权限。
+
 ## Python 客户端
 
 使用 Python 3.10 或更高版本。把 [mdo_service.py](../../sdk/python/mdo_service.py) 放在调用程序旁，或将仓库的 `sdk/python` 加入 `PYTHONPATH`。只用标准库。下面的工单系统需要 `read` 和 `submit`，读取超过 16 KiB 的完整原文还需要 `files`。
@@ -82,7 +86,7 @@ def receive(headers, raw_body, signing_secret, expected_app, inbox):
 
 将 [mdo_mcp.py](../../sdk/python/mdo_mcp.py) 与 Python 客户端放在同一目录。由 MCP 客户端启动子进程，指定 `python` 或 Python 解释器完整路径，参数为 `mdo_mcp.py` 的绝对路径。通过进程环境提供 `MDO_SERVICE_KEY`，按需设置 `MDO_SERVICE_URL` 与 `MDO_SERVICE_CA`。不要把服务密钥放入命令行或工具参数。
 
-适配器使用 MCP `2025-11-25`，通过标准输入输出交换逐行 JSON-RPC。初始化后执行 `tools/list` 获取当前密钥允许的操作。工具包括 `mdo_submit`、`mdo_run`、`mdo_runs`、`mdo_session`、`mdo_sessions`、`mdo_messages`、`mdo_questions`、`mdo_answer`、`mdo_cancel` 和 `mdo_artifact`。每次操作仍由服务端鉴权。该适配器不启动第二套调度器，也不提供本机管理接口。
+适配器使用 MCP `2025-11-25`，通过标准输入输出交换逐行 JSON-RPC。初始化后执行 `tools/list` 获取当前密钥允许的操作。工具包括 `mdo_agents`、`mdo_submit`、`mdo_run`、`mdo_runs`、`mdo_session`、`mdo_sessions`、`mdo_messages`、`mdo_questions`、`mdo_answer`、`mdo_cancel` 和 `mdo_artifact`。每次操作仍由服务端鉴权。该适配器不启动第二套调度器，也不提供本机管理接口。
 
 例如调用 `mdo_submit` 时传入如下参数，之后用返回的 `run_id` 查询 `mdo_run`。
 

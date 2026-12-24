@@ -6,10 +6,11 @@ import subprocess
 import sys
 from service_fixture import ROOT, isolated, free_port
 from test_service_listener_runtime import http, closed
+from test_service_agents_runtime import roles
 
 
 def check(host):
-    with isolated(host) as f:
+    with isolated(host, prepare=roles) as f:
         port=free_port()
         def cli(*args):
             return json.loads(subprocess.check_output([sys.executable,str(ROOT/"tools/service/admin.py"),
@@ -19,6 +20,12 @@ def check(host):
         key=cli("issue",app,"test")
         assert cli("enable","--port",str(port))["listening"]
         assert http(port,key["secret"])["app_id"]==app
+        ci=cli("create","CI","--model","queue-fixture","--agent","agent.reviewer",
+               "--allow-agent","agent.fixer","--scopes","read","submit","execute")
+        repair=cli("issue",ci["id"],"repair","--scopes","read","submit","execute")
+        identity=http(port,repair["secret"])
+        assert identity["agent_id"]=="agent.reviewer" and "execute" in identity["scopes"]
+        assert [a["id"] for a in http(port,repair["secret"],"/service/v1/agents")["items"]]==ci["agent_ids"]
         next_key=cli("rotate",key["key_id"])
         http(port,key["secret"],expected=401)
         http(port,next_key["secret"])

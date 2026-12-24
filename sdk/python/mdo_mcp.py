@@ -21,8 +21,9 @@ def operation(scopes, description, required="", **properties):
 
 
 TOOLS = {
-    "submit": operation("submit", "Queue a turn or continue by session_id. Save the run_id.",
-                        "text key", text=TEXT, key=KEY, session_id=ID, external_id=TEXT,
+    "agents": operation("read", "List authorized main Agent IDs."),
+    "submit": operation("submit", "Select agent_id for a new turn or continue by session_id. Authorized Agents may execute tools. Save the run_id.",
+                        "text key", text=TEXT, key=KEY, session_id=ID, external_id=TEXT, agent_id=TEXT, project_id=TEXT,
                         expected_revision=dict(TEXT, pattern="^[a-f0-9]{64}$"),
                         response_format=dict(TEXT, enum=["text", "json_object"]),
                         wait_ms={"type": "integer", "minimum": 0, "maximum": 10000}),

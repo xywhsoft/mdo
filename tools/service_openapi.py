@@ -71,8 +71,9 @@ reply("Identity","app_id key_id version scopes project_id agent_id model_id max_
       app_id=ID,key_id=ID,version=STR,scopes=array(STR),project_id=STR,agent_id=STR,model_id=STR,
       max_active=UINT,max_pending=UINT,requests_per_minute=UINT)
 page("Catalog",model("Resource","id",id=STR))
-model("NewSession",closed=True,title=dict(STR,maxLength=256),project_id=STR,external_id=dict(STR,maxLength=256))
-session = dict(mode=dict(STR,enum=["read","continue","control"]),session_id=ID,project_id=STR,revision=UINT,status=STR,title=STR,external_id=STR)
+agent_id=dict(STR,minLength=1,maxLength=128,description="Authorized main Agent. Defaults to the application Agent on creation and the bound Agent on continuation.")
+model("NewSession",closed=True,agent_id=agent_id,title=dict(STR,maxLength=256),project_id=STR,external_id=dict(STR,maxLength=256))
+session = dict(agent_id=STR,execute=BOOL,mode=dict(STR,enum=["read","continue","control"]),session_id=ID,project_id=STR,revision=UINT,status=STR,title=STR,external_id=STR)
 session_fields = "session_id project_id revision status title"
 page("Sessions",model("Session",session_fields,**session))
 history=dict(STR,pattern="^[a-f0-9]{64}$")
@@ -80,13 +81,13 @@ reply("SessionReply",session_fields+" history_revision",history_revision=history
 page("Messages",model("Message","message_id role source text created_at truncated",message_id=STR,
      role=dict(STR,enum=["user","assistant"]),source=dict(STR,enum=["local","assistant","application"]),
      text=STR,created_at=TIME,truncated=BOOL,run_id=ID),before=STR,after=STR,incomplete=BOOL)
-model("NewRun","input",closed=True,session_id=ID,project_id=STR,external_id=STR,input=dict(STR,minLength=1),
+model("NewRun","input",closed=True,agent_id=agent_id,session_id=ID,project_id=STR,external_id=STR,input=dict(STR,minLength=1),
       attachments=dict(array(ID),minItems=1,maxItems=4,uniqueItems=True),
       response_format=dict(STR,enum=["text","json_object"]),
       expected_revision=history,if_busy=dict(STR,enum=["queue","reject"]),wait_ms=dict(UINT,maximum=30000),client_request_id=STR)
 SCHEMAS["NewRun"]["dependentRequired"]={"attachments":["session_id"],"expected_revision":["session_id"]}
 SCHEMAS["NewRun"]["not"]={"required":["session_id"],"anyOf":[{"required":["project_id"]},{"required":["external_id"]}]}
-run = dict(run_id=ID,session_id=ID,app_id=ID,model_id=STR,client_request_id=STR,status=STR,
+run = dict(agent_id=STR,execute=BOOL,run_id=ID,session_id=ID,app_id=ID,model_id=STR,client_request_id=STR,status=STR,
            terminal=BOOL,reason=STR,created_at=TIME,ended_at=TIME,
            resumes=UINT,usage=model("Usage","input_tokens output_tokens model_calls tool_calls",input_tokens=UINT,
                        output_tokens=UINT,model_calls=UINT,tool_calls=UINT))
@@ -111,7 +112,7 @@ route("messages","/sessions/{session_id}/messages","Messages","read",
       query=dict(cursor=STR,limit=dict(UINT,minimum=1,maximum=4)),
       description="Chronological whole turns. Pass before or after as cursor. Merge by message_id. Restart on 409.")
 route("submit","/runs","Run","submit",body="NewRun",codes=(200,202),
-      description="Send session_id or optional project_id and external_id. Reuse the key and body on network errors. "
+      description="Send session_id or optional project_id and external_id. Select agent_id on creation. Agent changes require a new session. Native tools require explicit execute grants on both application and key. Reuse the key and body on network errors. "
                   "Changing only wait_ms is allowed. Waiting is best effort and requires read.")
 route("listRuns","/runs","Runs","read",
       query=dict(**paging,session_id=ID,status=STR,since=TIME,before=TIME,client_request_id=STR))

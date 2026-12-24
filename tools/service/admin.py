@@ -5,7 +5,7 @@ import json
 import sys
 
 CONTROL="/api/v1/connector/service"
-SCOPES=("read","submit","answer","cancel","files")
+SCOPES=("read","submit","answer","cancel","files","execute")
 
 
 def request(port, path, body=None, token=None):
@@ -38,6 +38,8 @@ def main():
     create.add_argument("name")
     create.add_argument("--model",required=True)
     create.add_argument("--project",default="default")
+    create.add_argument("--agent",default="mdo.default",help="default main Agent ID")
+    create.add_argument("--allow-agent",action="append",default=[],help="additional main Agent ID (repeatable)")
     create.add_argument("--scopes",choices=SCOPES,nargs="+",default=["read","submit"])
     for name in ("issue","rotate","revoke","pending","audit"):
         action=commands.add_parser(name)
@@ -58,7 +60,8 @@ def main():
     if cmd in ("enable","disable"):
         fields.update(action="configure",enabled=cmd=="enable",port=getattr(args,"port",None) or state["port"])
     elif cmd=="create":
-        fields.update(action="create_app",name=args.name,model_id=args.model,project_id=args.project,scopes=args.scopes)
+        fields.update(action="create_app",name=args.name,model_id=args.model,project_id=args.project,
+                      agent_id=args.agent,agent_ids=[args.agent,*args.allow_agent],scopes=args.scopes)
     elif cmd=="issue":
         fields.update(action="issue_key",app_id=args.id,name=args.name,expires_at=args.expires_at)
         if args.scopes:

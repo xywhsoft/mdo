@@ -400,7 +400,7 @@
             }
           }
         },
-        "description": "Send session_id or optional project_id and external_id. Reuse the key and body on network errors. Changing only wait_ms is allowed. Waiting is best effort and requires read.",
+        "description": "Send session_id or optional project_id and external_id. Select agent_id on creation. Agent changes require a new session. Native tools require explicit execute grants on both application and key. Reuse the key and body on network errors. Changing only wait_ms is allowed. Waiting is best effort and requires read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1042,6 +1042,12 @@
       "NewSession": {
         "type": "object",
         "properties": {
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Authorized main Agent. Defaults to the application Agent on creation and the bound Agent on continuation."
+          },
           "title": {
             "type": "string",
             "maxLength": 256
@@ -1059,6 +1065,12 @@
       "Session": {
         "type": "object",
         "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "execute": {
+            "type": "boolean"
+          },
           "mode": {
             "type": "string",
             "enum": [
@@ -1132,6 +1144,12 @@
           "active_run_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "execute": {
+            "type": "boolean"
           },
           "mode": {
             "type": "string",
@@ -1252,6 +1270,12 @@
       "NewRun": {
         "type": "object",
         "properties": {
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Authorized main Agent. Defaults to the application Agent on creation and the bound Agent on continuation."
+          },
           "session_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$"
@@ -1363,6 +1387,12 @@
       "RunSummary": {
         "type": "object",
         "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "execute": {
+            "type": "boolean"
+          },
           "run_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$"
@@ -1473,6 +1503,12 @@
           "request_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "execute": {
+            "type": "boolean"
           },
           "run_id": {
             "type": "string",

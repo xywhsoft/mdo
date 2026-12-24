@@ -35,14 +35,16 @@ def check(host):
             return {t["name"] for t in replies[1]["result"]["tools"]},replies[2:]
         tools,result=invoke(key,[
             ("submit",dict(text="one",key="first",external_id="case")),
-            ("submit",dict(text="two",key="second",session_id=original["session_id"])),
+            ("submit",dict(text="two",key="second",session_id=original["session_id"],agent_id="mdo.default")),
             ("run",dict(run_id=run)),
             ("submit",dict(text="different",key="first",external_id="case")),
             ("submit",dict(text="third",key="third",tools=["exec"])),
-            ("_request",dict(path="/connector/service"))])
-        assert "mdo_artifact" not in tools and "mdo_submit" in tools
+            ("_request",dict(path="/connector/service")),
+            ("agents",{})])
+        assert "mdo_artifact" not in tools and "mdo_submit" in tools and "mdo_agents" in tools
         def data(i):
             return result[i]["result"]["structuredContent"]
+        assert data(6)["items"] == [{"id": "mdo.default"}]
         assert data(0)["run_id"]==run and data(2)["status"]=="succeeded"
         assert finished(port,key,data(1)["run_id"])["status"]=="succeeded"
         assert data(3)["code"]=="idempotency_conflict" and result[3]["result"]["isError"]
