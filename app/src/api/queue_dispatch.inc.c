@@ -299,6 +299,18 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         (Queue.Items[0].State != MDO_QUEUE_SENDING && Queue.Items[0].State != MDO_QUEUE_PENDING)) {
         MdoQueueRelease(&Queue); goto done;
     }
+    /* A waiting head needs no second queue scan or job publication check.
+     * Keep the regular wake and recheck everything before any mutation.
+     * Do not delay steering, predecessor settlement or receipt recovery. */
+    if (Queue.Items[0].State == MDO_QUEUE_PENDING && !Queue.Items[0].Priority) {
+        MdoRunManagerStatus Slots = {.Size = sizeof(Slots)};
+        if ((Active.Id[0] && !strcmp(Queue.LastRunId, Active.Id)) ||
+            (!Active.Id[0] && !Queue.LastRunId[0] && MdoRunManagerGetStatus(&Slots) &&
+             Slots.ActiveRuns + Slots.StartingRuns >= Slots.MaxActive)) {
+            RetryQueue = true;
+            MdoQueueRelease(&Queue); goto done;
+        }
+    }
     char Published[33]={0};
     if (!Active.Id[0] && Queue.Items[0].State==MDO_QUEUE_PENDING &&
         MdoServiceReservedRun(Queue.Items[0].Id)) {
