@@ -4,6 +4,8 @@
 
 [本机接入](local-api.zh-CN.md) · [OpenAPI 3.1](openapi.json) · [Python、MCP 与 Webhook](integrations.zh-CN.md)
 
+[服务端持久化专项排查与复测方法](persistence-audit-1.3.2.md)
+
 | 阶段 | 进展 | 验收依据 |
 | --- | --- | --- |
 | 0 现状基线 | 已通过 | 下方的隔离探针与入口清单 |
@@ -91,7 +93,7 @@
 | 隔离用例 | 已验证的结果 |
 | --- | --- |
 | `test_service_restart_runtime.py` | 模拟模型收到请求后杀掉宿主。单轮、排队续接及恢复后按原编号取消均通过。模型调用次数含中断前已登记的一次 |
-| `test_service_crash_runtime.py` | 仅向临时副本插入 9 个停点。受理、入队和已提交结果可用原键重试。认领、预留、启动及结果提交前出现不确定记录时保留核对状态，没有隐式重复投递 |
+| `test_service_crash_runtime.py` | 仅向临时副本插入 13 个停点。覆盖会话预留、索引页与分页可见性、暂存和发布。8 处按原键重试后成功，另 5 处保留核对状态。逐项检查索引位置、待办编号与调用次数 |
 | `test_service_events_runtime.py` | SSE 双订阅、容量耗尽时查询、撤权、重启补读、过期游标和终态关闭。仅承诺已观察到的状态变化 |
 | `test_service_upload_runtime.py` | 二进制上传、重复上传、权限与跨会话隔离、模型能力校验。模拟模型收到原图。新增 SSE 和附件后，OpenAPI 实际请求及响应校验覆盖 17 项操作 |
 | `test_service_sharing_runtime.py`、`test_service_consent_runtime.py` | 只读授权、隔离续聊与控制，接管后隐藏并暂停，重启和明确交回。私密测试原文没有进入共享副本的模型请求 |

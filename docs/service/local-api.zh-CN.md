@@ -83,6 +83,8 @@ if run["status"] == "succeeded":
 
 - 下一条消息换用新的幂等键。可继续使用同一 `external_id`，或只传返回的 `session_id`。两种寻址方式互斥。不同应用可以使用相同业务编号。
 - 不传会话标识时新建独立对话。默认同会话串行，`if_busy=reject` 在忙时返回 409。`wait_ms` 为可选的短等预算，最大 30000 毫秒，容量不足时可提前返回。202 表示已受理，HTTP 超时不等于取消。
+- `429 application_busy` 表示应用待办已满。首次提交在此处被拒绝时不会创建会话、登记新意图或占用首次共享摘录。按 `Retry-After` 等待，保留原幂等键和请求体。已受理任务可以按原键查询，仍受身份、权限和请求频率限制。
+- `409 session_limit` 表示应用无法再添加会话绑定。每个应用最多 8,192 条，绑定文件上限为 4 MiB。新绑定会预留 4 KiB 元数据空间，共享摘录按 JSON 转义后的大小另计。请核对应用容量，避免持续改用新编号重试。已有会话的读取和续写仍按原权限处理。
 - `waiting_input` 时，可在本机回答，或 GET `/runs/{run_id}/questions` 后向 `/runs/{run_id}/questions/{id}/answer` POST `{"answer":"A"}`。只接受仍在等待的业务问题。工具授权保留给本人。
 - POST `/runs/{run_id}/cancel` 只停止指定任务。所有 POST 均需独立的 `Idempotency-Key`，包括回答和取消。已完成的副作用不会被撤回。
 - `paused` 或 `reconciling` 表示存在待核对状态，请保留编号核实。不要换新键重复提交。错误体提供 `request_id`、`error.code`、`retryable` 和 `may_have_executed`。
