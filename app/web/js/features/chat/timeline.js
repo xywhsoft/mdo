@@ -120,6 +120,7 @@ export function eventsToTimeline(events, historyLost = false,
   const modelStarts = new Map();
   const toolStageDurations = new Map();
   const runUsages = new Map();
+  let removedRows = 0;
   const streams = new Map();
   const promptsByRun = new Map();
   const promptsBySource = new Map();
@@ -158,18 +159,23 @@ export function eventsToTimeline(events, historyLost = false,
       }
     }
   }
-  function settleStreams(runKey, epoch, state) {
-    // ERROR is a terminal event in xwork, just like AGENT_DONE. Scope the
-    // settlement to this execution: other Agents and reused run IDs survive.
-    for (const item of items) {
-      if (item.runKey === runKey && item.runEpoch === epoch && item.state === "running" &&
-          ["assistant", "reasoning", "tool"].includes(item.kind)) {
+  function settleStreams(scope, runKey, epoch, state) {
+    // Deletions can shift the start left. Count all of them conservatively,
+    // including those after the start. Partial runs scan from the beginning.
+    const first = Math.max(0, (runUsages.get(scope)?.firstRow ?? 0) - removedRows);
+    let answer;
+    for (let i = first; i < items.length; i++) {
+      const item = items[i];
+      if (item.runKey !== runKey || item.runEpoch !== epoch) continue;
+      if (item.kind === "assistant" && (state === "failed" || !item.executionDetail)) answer = item;
+      if (item.state === "running" && ["assistant", "reasoning", "tool"].includes(item.kind)) {
         // A later tool error can also mark an earlier, already committed
         // answer failed. Only unfinished text streams need a draft action.
         if (item.kind === "assistant" && state !== "done") item.interruptedDraft = true;
         item.state = state;
       }
     }
+    return answer;
   }
   // An explicit history boundary already explains why earlier events are
   // absent. A second generic gap notice would imply an unrelated loss.
@@ -225,7 +231,7 @@ export function eventsToTimeline(events, historyLost = false,
       case "agent_start":
         runEpochs.set(runKey, Number(event.event_id) || 0);
         runUsages.set(`${runKey}:${Number(event.event_id) || 0}`,
-          { calls: 0, input: 0, output: 0, modelSeconds: 0,
+          { firstRow: items.length + removedRows, calls: 0, input: 0, output: 0, modelSeconds: 0,
             valid: true, durationValid: true });
         if (event.goal_continuation) {
           latestMainPrompt = null;
@@ -378,6 +384,9 @@ export function eventsToTimeline(events, historyLost = false,
           previous.outputEventId == null && !previous.inputTruncated &&
           event.text_truncated !== true && previous.inputText === (event.text || "");
         if (reuse) {
+          // The adopted tool row predates the new run's start.
+          const usage = runUsages.get(scope);
+          if (usage) usage.firstRow = 0;
           tools.delete(`${previous.runKey}:${previous.runEpoch}:${event.tool_call_id}`);
           // A shutdown before any reply leaves only an empty stopped marker.
           // Once its pending call resumes, the recovery marker explains it.
@@ -386,6 +395,7 @@ export function eventsToTimeline(events, historyLost = false,
             item.runKey === previous.runKey && item.runEpoch === previous.runEpoch);
           if (stopped !== -1) {
             const [removed] = items.splice(stopped, 1);
+            removedRows++;
             if (streams.get(removed.key) === removed) streams.delete(removed.key);
           }
         }
@@ -496,9 +506,7 @@ export function eventsToTimeline(events, historyLost = false,
         break;
       case "error": {
         terminalRuns.set(`${runKey}:${epoch}`, "failed");
-        settleStreams(runKey, epoch, "failed");
-        const answer = items.findLast((item) => item.kind === "assistant" &&
-          item.runKey === runKey && item.runEpoch === epoch);
+        const answer = settleStreams(scope, runKey, epoch, "failed");
         if (answer) answer.state = "failed";
         const text = modelErrorMessage(event.model_error_kind,
           event.text || t("timeline.agentFailed", {}, "Agent 运行失败"));
@@ -527,9 +535,7 @@ export function eventsToTimeline(events, historyLost = false,
         if (terminalRuns.get(`${runKey}:${epoch}`) === "failed") break;
         const terminalState = event.success ? "done" : "cancelled";
         terminalRuns.set(`${runKey}:${epoch}`, terminalState);
-        settleStreams(runKey, epoch, terminalState);
-        let answer = items.findLast((item) => item.kind === "assistant" &&
-          item.runKey === runKey && item.runEpoch === epoch && !item.executionDetail);
+        let answer = settleStreams(scope, runKey, epoch, terminalState);
         if (!answer && (event.text || !event.success)) {
           answer = {
             key: `done-${event.event_id}`, kind: "assistant",
@@ -608,7 +614,7 @@ export function eventsToTimeline(events, historyLost = false,
             const draft = streams.get(prefix + key);
             if (draft) {
               const index = items.indexOf(draft);
-              if (index !== -1) items.splice(index, 1);
+              if (index !== -1) { items.splice(index, 1); removedRows++; }
               streams.delete(prefix + key);
             }
           }

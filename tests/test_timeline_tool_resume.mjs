@@ -25,6 +25,22 @@ const resume = () => [
 ];
 const tools = events => eventsToTimeline(events).filter(item => item.kind === "tool");
 
+test("settlement reaches reused rows and interleaved runs shifted by draft removal", () => {
+  for (const [kind, state] of [["agent_done", "cancelled"], ["error", "failed"]]) {
+    const results = tools([...pending(), ...resume().slice(0, 2), event(kind, 6, 1)]);
+    assert.deepEqual(results.map(item => item.state), [state]);
+  }
+  const rows = eventsToTimeline([
+    event("agent_start", 1, 4), event("model_text_delta", 2, 4, { text: "draft" }),
+    event("agent_start", 3, 7, { agent_depth: 1 }),
+    event("tool_start", 4, 7, { ...call, agent_depth: 1 }),
+    event("model_start", 5, 4, { text: "stream_restart" }),
+    event("agent_done", 6, 7, { agent_depth: 1, success: true }),
+  ]);
+  assert.equal(rows.find(item => item.kind === "tool").state, "done");
+  assert.ok(!rows.some(item => item.text === "draft"));
+});
+
 test("explicit recovery completes the original unfinished tool card under a new process run ID", () => {
   const events = [...pending(), ...resume()];
   const frozen = structuredClone(events);
