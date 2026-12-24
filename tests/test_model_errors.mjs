@@ -22,6 +22,11 @@ test("final model errors use the UI language and preserve unknown explanations",
       const expectedTitle = locale === "zh-CN" ? "模型额度不足"
         : locale === "en-US" ? "Model allowance exhausted" : "Лимит модели исчерпан";
       assert.equal(eventsToTimeline(events).find(i => i.kind === "error").role, expectedTitle);
+      for (const kind of ["unsafe_tool_response", "content_filter", "partial_length"]) {
+        const detail = eventsToTimeline([{ ...events[1], model_error_kind: kind }])[0];
+        assert.ok(detail.text && !detail.text.includes("raw provider prose"), [locale, kind]);
+        assert.ok(detail.role && !detail.role.includes("model.errorTitle"), [locale, kind]);
+      }
       const duplicate = eventsToTimeline([...events, { ...events[1], event_id: 3 }]);
       assert.equal(duplicate.filter(i => i.kind === "error").length, 1);
       assert.equal(duplicate.find(i => i.kind === "error").role, expectedTitle);

@@ -926,13 +926,17 @@ static xllm_result MdoAgentsComplete(void* UserData,
             return XLLM_RESULT_ERROR;
         }
         Result = MdoAgentsRouteComplete(Owner, Match, Projected, Callbacks, Response, Error, &Observer);
-        if (!Callbacks && Result == XLLM_RESULT_OK && *Response && (*Response)->eFinish == XLLM_FINISH_LENGTH)
+        if (!Callbacks && Result == XLLM_RESULT_OK && *Response && (*Response)->eFinish == XLLM_FINISH_LENGTH &&
+            (!(*Response)->sFinishReason || strcmp((*Response)->sFinishReason, "model_context_window_exceeded")))
             Result = MdoAgentsRetrySummary(Owner, Match, Projected, Instance, &Recovery, &Observer, Response, Error);
         /* Keep incomplete replies away from the journal and tool dispatch.
          * xwork requests compaction summaries without stream callbacks. */
         if (Result==XLLM_RESULT_OK && *Response &&
-            ((*Response)->eFinish==XLLM_FINISH_LENGTH || (*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER)) {
-            bool Filtered=(*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER;
+            ((*Response)->eFinish==XLLM_FINISH_LENGTH || (*Response)->eFinish==XLLM_FINISH_CONTENT_FILTER ||
+             (*Response)->eFinish==XLLM_FINISH_REFUSAL)) {
+            bool Filtered=(*Response)->eFinish!=XLLM_FINISH_LENGTH;
+            bool ContextLimit = !Filtered && (*Response)->sFinishReason &&
+                !strcmp((*Response)->sFinishReason, "model_context_window_exceeded");
             bool RetrySummary = !Callbacks && !Filtered;
             bool Saved=true;
             cstr Body=(*Response)->sContent;
@@ -953,11 +957,12 @@ static xllm_result MdoAgentsComplete(void* UserData,
                 Error->tDiagnostics.bModelDataDelivered=!RetrySummary;
                 snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"%s",
                     RetrySummary ? "max_tokens_exceeded" : !Saved ? "mdo_retry_storage" :
-                    Filtered ? "mdo_filtered" : "mdo_partial_length");
+                    Filtered ? "mdo_filtered" : ContextLimit ? "model_context_window_exceeded" : "mdo_partial_length");
                 snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",
                     RetrySummary ? "The context summary reached the output limit." :
                     !Saved ? "Could not retain the draft." : Filtered ?
-                    "The provider filtered the answer." : "The answer reached the output limit.");
+                    "The provider filtered the answer." : ContextLimit ?
+                    "The model exhausted its context window." : "The answer reached the output limit.");
             }
             xllmResponseDestroy(*Response);
             *Response=NULL;

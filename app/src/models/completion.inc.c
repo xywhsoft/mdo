@@ -74,6 +74,10 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (Error->eCode == XLLM_ERROR_TIMEOUT) return "timeout";
     if (Error->eCode == XLLM_ERROR_OUTPUT_LIMIT) return "output_limit";
     if (MdoModelsCode(Error, "empty_response")) return "empty_response";
+    if (MdoModelsCode(Error, "mdo_partial_length")) return "partial_length";
+    if (MdoModelsCode(Error, "content_filter") || MdoModelsCode(Error, "mdo_filtered")) return "content_filter";
+    if (MdoModelsCode(Error, "tool_arguments_conflict") || MdoModelsCode(Error, "unfinished_provider_item") ||
+        MdoModelsCode(Error, "unfinished_tool_call")) return "unsafe_tool_response";
     if (MdoModelsCode(Error, "mdo_retry_storage")) return "mdo_retry_storage";
     if (MdoModelsCode(Error, "mdo_task_token_limit")) return "mdo_task_token_limit";
     if(!strncmp(Error->sProviderCode,"waiting_",8))return Error->sProviderCode;
@@ -97,6 +101,7 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (MdoModelsCode(Error, "price_changed")) return "model_changed";
     if (MdoModelsCode(Error, "1313")) return "account_restricted";
     if (MdoModelsCode(Error, "context_length_exceeded") ||
+        MdoModelsCode(Error, "model_context_window_exceeded") ||
         MdoModelsCode(Error, "1261") ||
         MdoModelsCode(Error, "max_tokens_exceeded")) return "context_limit";
     if (MdoModelsCode(Error, "model_unavailable") ||
@@ -193,6 +198,10 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "The model service is temporarily unavailable and automatic recovery did not succeed. Your conversation is saved; try again later.";
     if (!strcmp(Kind, "invalid_response")) return
         "The model service returned an incomplete or invalid response. Your conversation is saved; you can continue or choose another model.";
+    if (!strcmp(Kind, "unsafe_tool_response")) return
+        "The provider returned incomplete or conflicting tool data. No tool from this reply was executed.";
+    if (!strcmp(Kind, "partial_length")) return "The answer reached the output limit. You can continue the draft.";
+    if (!strcmp(Kind, "content_filter")) return "The provider declined or filtered the request.";
     if (!strcmp(Kind, "empty_response")) return
         "The model repeatedly returned only reasoning or no usable reply after automatic recovery. Your conversation is saved; you can continue or choose another model.";
     if (!strcmp(Kind, "output_limit")) return
@@ -244,7 +253,7 @@ cstr MdoModelRecoveryAction(cstr Kind)
 {
     if (!strcmp(Kind, "mdo_retry_storage")) return "check_storage";
     if (!strcmp(Kind, "mdo_task_token_limit")) return "extend_tokens";
-    if (!strcmp(Kind, "request_pending")) return "check_request";
+    if (!strcmp(Kind, "request_pending") || !strcmp(Kind, "unsafe_tool_response")) return "check_request";
     if (!strcmp(Kind, "insufficient_balance") || !strcmp(Kind, "quota_exceeded") ||
         !strcmp(Kind, "daily_token_limit") || !strcmp(Kind, "daily_spending_limit") ||
         !strcmp(Kind, "membership_required") || !strcmp(Kind, "service_quota_exceeded"))
@@ -278,7 +287,9 @@ static bool MdoModelsUsableResponse(const xllm_response* Response)
 {
     const unsigned char* Text;
     if (!Response) return false;
-    if (Response->iToolCallCount) return true;
+    if (Response->iToolCallCount || Response->eFinish == XLLM_FINISH_LENGTH ||
+        Response->eFinish == XLLM_FINISH_REFUSAL ||
+        Response->eFinish == XLLM_FINISH_CONTENT_FILTER) return true;
     Text = (const unsigned char*)Response->sContent;
     for (; Text && *Text; ++Text)
         if (*Text != ' ' && *Text != '\t' && *Text != '\r' && *Text != '\n') return true;

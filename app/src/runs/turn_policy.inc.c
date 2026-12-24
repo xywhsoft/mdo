@@ -35,7 +35,8 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
         MdoTurnDisposition(Turn, "paused", "continue_text", "output_limit");
         return;
     }
-    if (!strcmp(Error->tModelError.sProviderCode, "mdo_filtered")) {
+    if (!strcmp(Error->tModelError.sProviderCode, "mdo_filtered") ||
+        !strcmp(Error->tModelError.sProviderCode, "content_filter")) {
         MdoTurnDisposition(Turn, "review", "review_filter", "content_filter");
         return;
     }
