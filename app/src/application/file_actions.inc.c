@@ -19,6 +19,8 @@ static bool SdkFileNeedsConfirmation(cstr Path,const xfileinfo* Info)
 {
 #if !defined(_WIN32) && !defined(_WIN64) && !defined(__ANDROID__)
     if (Info->Mode & 0111) return true;
+#else
+    (void)Info;
 #endif
     const char* Dot=strrchr(Path,'.');
     if (!Dot || !Dot[1] || strlen(Dot)>16) return false;

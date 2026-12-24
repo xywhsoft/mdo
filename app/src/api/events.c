@@ -494,7 +494,7 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
         if (Position == Query.Size && End < Query.Size) goto invalid;
     }
     if ((Before && After) || ((Seen & 16u) && (!(Seen & 8u) || (Seen & 2u)))) goto invalid;
-    MdoHistoryWindow Window = {Before, After, Epoch, (size_t)Limit, (Seen & 16u) != 0u, ScanBefore};
+    MdoHistoryWindow Window = {Before, After, Epoch, (size_t)Limit, (Seen & 16u) != 0u, ScanBefore, false};
     MdoSessionEventSnapshot* Snapshot = MdoReadMessages(Project, Session, &Window, &Page, &Failure);
     if (!Snapshot) return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     Items = xrtValueArray(); Data = xrtValueObject();
