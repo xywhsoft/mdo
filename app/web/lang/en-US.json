@@ -1,5 +1,13 @@
 {
   "fileMenu.open": "Open file",
+  "fileMenu.choose": "Choose a file",
+  "fileMenu.partial": "Partial search. Confirm the path",
+  "fileMenu.searchLimited": "Some folders were not searched. Use a more complete path.",
+  "fileMenu.source.reply": "This reply",
+  "fileMenu.source.current": "Used this turn",
+  "fileMenu.source.modified": "Changed this turn",
+  "fileMenu.source.recent": "Recently used",
+  "fileMenu.source.workspace": "Workspace",
   "fileMenu.edit": "Edit file",
   "fileMenu.reveal": "Show in file manager",
   "fileMenu.defaultApp": "Default app",

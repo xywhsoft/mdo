@@ -1,5 +1,13 @@
 {
   "fileMenu.open": "打开文件",
+  "fileMenu.choose": "选择要操作的文件",
+  "fileMenu.partial": "搜索范围有限，请确认路径",
+  "fileMenu.searchLimited": "部分目录尚未搜索，请使用更完整的路径。",
+  "fileMenu.source.reply": "本条回复",
+  "fileMenu.source.current": "本轮读写",
+  "fileMenu.source.modified": "本轮修改",
+  "fileMenu.source.recent": "近期访问",
+  "fileMenu.source.workspace": "工作区",
   "fileMenu.edit": "编辑文件",
   "fileMenu.reveal": "在资源管理器中打开",
   "fileMenu.defaultApp": "默认应用",

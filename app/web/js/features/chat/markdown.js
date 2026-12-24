@@ -1,9 +1,10 @@
-import { element, errorMessage, toast } from "../../utils/dom.js";
+import { element } from "../../utils/dom.js";
 import { t } from "../../i18n.js";
 import { copyText } from "../../utils/clipboard.js";
 import { sourceTokens } from "../workbench/source-view.js";
 import { parseMarkdown } from "./markdown-transport.js";
-import { bindFileMenu, fileReference, sessionFiles, openReference } from "../workbench/file-references.js";
+import { bindFileMenu, fileReference, sessionFiles, openReplyReference } from "../workbench/file-references.js";
+import { replyHints } from "./reply-files.js";
 import { filePaths } from "./file-paths.js";
 import { markdownAddress, markdownResourceUrl, markdownImage, openMarkdownFile, nativeExternalLink } from "./markdown-assets.js";
 
@@ -52,20 +53,24 @@ function codeBlock(node, takeCode) {
   block.append(header, element("pre", {}, [content])); return block;
 }
 
-export function renderMarkdownNodes(nodes, { previous, owner, signal, onLayout, onOpenFile } = {}) {
+export function renderMarkdownNodes(nodes, { previous, owner, signal, onLayout, onOpenFile, referenceContext } = {}) {
   const takeImage = reusable(previous, "[data-md-image-key]", node => node.dataset.mdImageKey);
   const takeCode = reusable(previous, "[data-md-code]", node => node.dataset.mdCode);
   const headings = new Map(); let count = 0;
   let files, remaining = 384;
+  const paths = new Set();
+  const hints = suffix => replyHints(suffix, paths, referenceContext?.(owner));
   function attach(link, address) {
     files ??= sessionFiles(owner);
+    paths.add(address.path);
     const ref = fileReference(address.path, files, signal, "conversation");
+    ref.hints = hints;
     bindFileMenu(link, ref);
     link.addEventListener("click", event => {
       event.preventDefault();
       if (signal?.aborted || document.getSelection?.()?.isCollapsed === false) return;
-      if (!onOpenFile) return void openReference(ref);
-      openMarkdownFile(address, owner, { signal, onOpenFile }).catch(error => { if (error.name !== "AbortError") toast(errorMessage(error), "error"); });
+      void openReplyReference(link, ref, onOpenFile && (path =>
+        openMarkdownFile({ ...address, path }, owner, { signal, onOpenFile })));
     });
   }
   function textNode(text, inLink, inline) {
@@ -127,7 +132,7 @@ export function renderMarkdownNodes(nodes, { previous, owner, signal, onLayout, 
   for (const node of nodes) fragment.append(build(node)); return fragment;
 }
 
-export function createMarkdownRenderer({ parse = parseMarkdown, onLayout = () => {}, decorate = () => {}, onOpenFile,
+export function createMarkdownRenderer({ parse = parseMarkdown, onLayout = () => {}, decorate = () => {}, onOpenFile, referenceContext,
   delay = 120, concurrency = 2, timeoutMs = 8000 } = {}) {
   const entries = new Map(), cache = new Map(), waiting = new Set(); let running = 0, stopped = false, cacheBytes = 0;
   function drain() {
@@ -146,7 +151,7 @@ export function createMarkdownRenderer({ parse = parseMarkdown, onLayout = () =>
     const active = document.activeElement, hadFocus = active && entry.blocks.contains(active);
     const focusedAction = hadFocus ? active.dataset?.timelineAction : "";
     const fragment = renderMarkdownNodes(tree.nodes, { previous: entry.blocks, owner: entry.owner,
-      signal: entry.life.signal, onLayout, onOpenFile });
+      signal: entry.life.signal, onLayout, onOpenFile, referenceContext });
     entry.blocks.replaceChildren(fragment);
     entry.tail.textContent = entry.source.startsWith(source) ? entry.source.slice(source.length) : "";
     entry.parsed = source; entry.tree = tree; decorate(entry.root, entry);
@@ -203,6 +208,7 @@ export function createMarkdownRenderer({ parse = parseMarkdown, onLayout = () =>
         entry = { key, owner, itemKey, blocks, tail, root: element("div", { className: "md-content" }, [blocks, tail]),
           source: null, parsed: "", version: 0, life: new AbortController() }; entries.set(key, entry);
       }
+      entry.owner = owner;
       entry.final = final;
       if (entry.source !== source) {
         entry.source = String(source || ""); entry.version++;

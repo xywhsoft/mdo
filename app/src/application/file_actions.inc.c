@@ -132,8 +132,10 @@ static char* SdkConversationFile(const mdo_sdk_context_v1* C,cstr Path,cstr Spac
 static bool SdkFileAction(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,mdo_error_v1* E)
 {
     cstr Action=SdkField(P,"action"),Space=SdkField(P,"space"),Path=SdkField(P,"path");
-    if (Action && !strcmp(Action,"resolve") && Space && !strcmp(Space,"conversation") && SdkFileReferenceValid(Path))
-        return SdkFileCandidates(C,P,Path,R,E);
+    if (Action && !strcmp(Action,"resolve") && Space && !strcmp(Space,"conversation") && SdkFileReferenceValid(Path)) {
+        if (!SdkFileCandidates(C,P,Path,R,E)) return false;
+        return SdkPut(*R,"platform",MDO_FILE_PLATFORM);
+    }
     if (!Action || !Space || !SdkFileReferenceValid(Path) ||
         (strcmp(Action,"inspect") && strcmp(Action,"open") && strcmp(Action,"edit") && strcmp(Action,"reveal")) ||
         (strcmp(Space,"native") && strcmp(Space,"conversation") && strcmp(Space,"external") && strcmp(Space,"workspace")))

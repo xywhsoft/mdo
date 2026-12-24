@@ -11,6 +11,12 @@ def main():
     proof=ROOT/'.build/markdown-browser';proof.mkdir(exist_ok=True);reports=[]
     with markdown_host(args.packed) as (port,call,home):
         owner=markdown_session(port,home);retry={}
+        for name in ('xrt/api-http-compress.md', '.work/before/xrt/api-http-compress.md',
+                     'xrt/other.md', 'a/shared.txt', 'b/shared.txt', 'xrt/src/main.c',
+                     'root/actual.md', 'xrt/中文 file.txt', 'xrt/verified.md'):
+            file = Path(owner['workspace']) / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(name, encoding='utf-8')
         class Handler(SimpleHTTPRequestHandler):
             def log_message(self,*_):pass
             def proxy(self):

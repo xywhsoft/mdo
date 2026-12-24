@@ -33,6 +33,10 @@
 .wb-file-menu { min-width:205px;max-width: min(300px,calc(100vw - 16px)); }
 .wb-file-menu .wb-menu-item { min-height:34px;font-size:13px; }
 .wb-file-menu .wb-menu-item:disabled { background:none;cursor:default;opacity:.55; }
+.wb-file-candidates { width:max-content; }
+.wb-file-candidate { max-width:min(490px,calc(100vw - 30px));overflow-wrap:anywhere;line-height:1.45; }
+.wb-file-candidate .wb-menu-hint { flex:none;max-width:36%; }
+.wb-file-candidates .wb-menu-heading { white-space:normal;max-width:100%; }
 .wb-menu-divider { height:1px;margin:4px 5px;border:0;background:var(--border); }
 .wb-menu-hint,.wb-menu-heading { color:var(--muted);font-size:11px; }
 .wb-menu-hint { margin-left:auto;padding-left:10px; }

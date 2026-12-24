@@ -5,6 +5,7 @@ import { copyText } from "../../utils/clipboard.js";
 import { toast, errorMessage } from "../../utils/dom.js";
 import { popupMenu } from "./controls.js";
 import { createNativeBrowserBridge } from "./native-browser.js";
+import { replySuffix, rankReferences } from "../chat/reply-files.js";
 
 export function fileReference(path, sdk, signal, space = "native", deleted = false) {
   return { path, sdk, signal, space, deleted, target: targetState().selected };
@@ -42,6 +43,55 @@ function failure(error) {
 
 export const openReference = ref => fileAction(ref).catch(failure);
 
+function chosen(ref, path) {
+  return { ...ref, space: "workspace", path, hints: undefined };
+}
+
+// Full-access sessions report a missing path in inspect. Confined sessions
+// return 404 instead. Both can use the same workspace-only fallback.
+export async function resolveReference(ref, signal = ref.signal) {
+  const suffix = ref.hints && ref.space === "conversation" && !ref.deleted && replySuffix(ref.path);
+  let info, missing;
+  try { info = await inspect(ref, signal); }
+  catch (error) {
+    if (!suffix || error.code !== "file_reference_unavailable") throw error;
+    missing = error;
+  }
+  if (!suffix || info?.exists) return { ref, info };
+  checkTarget(ref);
+  const hints = ref.hints(suffix);
+  const lookup = candidates => ref.sdk.call("files.action", {
+    path: suffix, space: "conversation", action: "resolve", candidates,
+  }, { signal });
+  let result;
+  try { result = await lookup(hints.paths); }
+  catch (error) {
+    // Older remote hosts only support exact references.
+    if (error.code !== "sdk_arguments_invalid") throw error;
+    if (missing) throw missing;
+    return { ref, info };
+  }
+  checkTarget(ref);
+  let ranked = rankReferences(result, hints);
+  if (ranked.choices[0]?.auxiliary && result.items.some(item => item.index != null)) {
+    const scan = await lookup([]);
+    checkTarget(ref);
+    ranked = rankReferences({ ...scan, items: [...result.items, ...scan.items] }, hints);
+  }
+  if (!ranked.choices.length) {
+    if (ranked.incomplete) throw new Error(t("fileMenu.searchLimited"));
+    if (missing) throw missing;
+    return { ref, info };
+  }
+  if (!ranked.automatic) return { ref, ...ranked, platform: result.platform };
+  const target = chosen(ref, ranked.choices[0].path);
+  return { ref: target, info: await inspect(target, signal) };
+}
+
+export function openReplyReference(node, ref, open) {
+  return showMenu(node, ref, null, () => [], { open });
+}
+
 export async function fileAction(ref, action = "open", info) {
   checkTarget(ref);
   info ??= await inspect(ref);
@@ -65,10 +115,11 @@ export async function fileAction(ref, action = "open", info) {
     ...(action !== "reveal" && { revision: info.revision }), ...(confirm && { confirm: true }) }, { signal: ref.signal });
 }
 
-export function fileMenuItems(ref, info) {
+export function fileMenuItems(ref, info, choices) {
   const desktop = ref?.target?.mode !== "view" && !(info?.platform === "android" && ref?.target);
   const missing = ref?.deleted || (info && !info.exists);
-  const item = (action, icon, label, hint, disabled) => ({ label, icon, hint, disabled, divider: action === "copy",
+  const item = (action, icon, label, hint, disabled) => ({ label, icon, hint: choices ? "›" : hint,
+    children: choices?.(action), disabled, divider: action === "copy",
     execute: () => fileAction(ref, action, info) });
   return [
     item("open", "file", uiMessage("fileMenu.open"), missing ? uiMessage("fileMenu.missing") : uiMessage("fileMenu.defaultApp"), !desktop || missing),
@@ -79,7 +130,12 @@ export function fileMenuItems(ref, info) {
 }
 
 let dismiss;
-async function showMenu(node, ref, point, extra) {
+const sources = {
+  reply: uiMessage("fileMenu.source.reply"), current: uiMessage("fileMenu.source.current"),
+  modified: uiMessage("fileMenu.source.modified"), recent: uiMessage("fileMenu.source.recent"),
+  workspace: uiMessage("fileMenu.source.workspace"),
+};
+async function showMenu(node, ref, point, extra, click) {
   dismiss?.();
   const lifetime = new AbortController(), { signal } = lifetime;
   let popup, observer;
@@ -96,10 +152,25 @@ async function showMenu(node, ref, point, extra) {
   document.addEventListener("pointerdown", cancel, { capture: true, signal: pending.signal });
   document.addEventListener("keydown", cancel, { capture: true, signal: pending.signal });
   try {
-    const info = await inspect(ref, pending.signal);
+    const result = await resolveReference(ref, pending.signal);
     if (signal.aborted || !node.isConnected) { cancel(); return; }
-    popup = popupMenu(node, [...fileMenuItems(ref, info), ...extra()], {
-      manual: true, point, heading: ref.target?.name, onClose: cancel, onError: failure,
+    const run = async (target, action, info) => {
+      checkTarget(target);
+      if (click?.open) return click.open(target.path);
+      return fileAction(target, action, info);
+    };
+    if (click && !result.choices) {
+      cancel();
+      return await run(result.ref, "open", result.info).catch(failure);
+    }
+    const choices = result.choices && (action => result.choices.map(({ path, source }) => ({
+      label: path, hint: sources[source], candidate: true,
+      execute: () => run(chosen(ref, path), action),
+    })));
+    const info = choices ? { exists: true, platform: result.platform } : result.info;
+    const heading = choices && t(result.incomplete ? "fileMenu.partial" : "fileMenu.choose");
+    popup = popupMenu(node, click ? choices("open") : [...fileMenuItems(result.ref, info, choices), ...extra()], {
+      manual: true, point, heading: [ref.target?.name, heading].filter(Boolean).join(" · "), onClose: cancel, onError: failure,
     });
     popup.open();
     observer = new MutationObserver(() => { if (!node.isConnected) cancel(); });

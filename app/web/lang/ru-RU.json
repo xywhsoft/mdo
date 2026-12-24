@@ -1,5 +1,13 @@
 {
   "fileMenu.open": "Открыть файл",
+  "fileMenu.choose": "Выберите файл",
+  "fileMenu.partial": "Поиск неполный. Проверьте путь",
+  "fileMenu.searchLimited": "Поиск выполнен не во всех папках. Уточните путь.",
+  "fileMenu.source.reply": "Этот ответ",
+  "fileMenu.source.current": "Использован в этом ходе",
+  "fileMenu.source.modified": "Изменён в этом ходе",
+  "fileMenu.source.recent": "Недавние",
+  "fileMenu.source.workspace": "Рабочая область",
   "fileMenu.edit": "Изменить файл",
   "fileMenu.reveal": "Показать в проводнике",
   "fileMenu.defaultApp": "Приложение",

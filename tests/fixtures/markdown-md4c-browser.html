@@ -25,7 +25,7 @@ try{
    if(String(url).includes('/application/call')&&options?.body){
      const {method,params}=JSON.parse(options.body);
      if(method==='files.action'){
-       if(params.action==='inspect')inspections.push(params);
+       if(['inspect','resolve'].includes(params.action))inspections.push(params);
        else {opened.push(params);return Response.json({ok:true,data:{}});}
      }
    }
@@ -83,6 +83,45 @@ try{
  refs[1].dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',isPrimary:true,clientX:100,clientY:200,bubbles:true}));
  await wait(menu);refs[1].click();menu().querySelectorAll('button')[2].click();await wait(()=>opened.length===3);
  checks.longPress=opened[2].action==='reveal'&&opened[2].path==='中文 file.txt';
+ // Use the real SDK for exact inspection, candidate resolution, and reinspection.
+ // Only the final desktop effect and clipboard are stubbed.
+ const links=createMarkdownRenderer({delay:0});
+ const refBox=links.render(['`api-http-compress.md` and [article](xrt/api-http-compress.md)',
+   '`shared.txt` `src/main.c:3` `中文 file.txt` `xrt/中文 file.txt`'].join('\n\n'),
+   {key:'links',owner,final:true});
+ document.querySelector('#scratch').append(refBox);
+ await wait(()=>refBox.querySelectorAll('.md-file-path').length===5);
+ const [short,shared,partial,exact]=refBox.querySelectorAll('.md-file-path');
+ const before=inspections.length;
+ short.click();await wait(()=>opened.length===4);
+ checks.replyWins=opened[3].path==='xrt/api-http-compress.md'&&opened[3].space==='workspace'&&
+   inspections.slice(before).some(item=>item.action==='resolve'&&item.candidates.includes('xrt/api-http-compress.md'));
+ rightClick(short);await wait(menu);menu().querySelectorAll('button')[1].click();await wait(()=>opened.length===5);
+ checks.resolvedEdit=opened[4].path===opened[3].path&&opened[4].action==='edit'&&!!opened[4].revision;
+ rightClick(short);await wait(menu);menu().querySelectorAll('button')[2].click();await wait(()=>opened.length===6);
+ checks.resolvedReveal=opened[5].path===opened[3].path&&opened[5].action==='reveal'&&!opened[5].parent_only;
+ let copied;
+ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{copied=value;}}});
+ rightClick(short);await wait(menu);menu().querySelectorAll('button')[3].click();await wait(()=>!!copied);
+ checks.resolvedCopy=copied.replaceAll('\\','/')===owner.workspace+'/xrt/api-http-compress.md';
+ delete navigator.clipboard;
+ partial.click();await wait(()=>opened.length===7);
+ checks.suffix=opened[6].path==='xrt/src/main.c';
+ exact.click();await wait(()=>opened.length===8);
+ checks.exactWins=opened[7].path==='中文 file.txt'&&opened[7].space==='conversation';
+ const choices=()=>[...document.querySelectorAll('.wb-file-candidate')];
+ shared.click();await wait(()=>choices().length===2);
+ checks.ambiguous=opened.length===8&&choices().map(c=>c.title).join('|')==='a/shared.txt|b/shared.txt';
+ choices()[1].click();await wait(()=>opened.length===9);
+ checks.pickSecond=opened[8].action==='open'&&opened[8].path==='b/shared.txt';
+ rightClick(shared);await wait(menu);menu().querySelectorAll('button')[1].click();await wait(()=>choices().length===2);
+ document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}));
+ checks.back=choices().length===0&&document.activeElement===menu().querySelectorAll('button')[1];
+ document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));await wait(()=>choices().length===2);
+ checks.narrowChooser=menu().getBoundingClientRect().right<=innerWidth&&menu().scrollWidth<=menu().clientWidth;
+ choices()[0].click();await wait(()=>opened.length===10);
+ checks.ambiguousEdit=opened[9].action==='edit'&&opened[9].path==='a/shared.txt'&&!!opened[9].revision;
+ links.destroy();refBox.remove();
  images[0].closest('button').click();await wait(()=>document.querySelector('#preview').open);checks.preview=true;
  const code=timeline.querySelector('.md-codeblock'),copy=code.querySelector('button'),pre=code.querySelector('pre');
  pre.scrollLeft=12;const originalScroll=pre.scrollLeft;copy.focus();
