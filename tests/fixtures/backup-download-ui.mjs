@@ -32,6 +32,8 @@ for (const file of document.files) {
 for (const name of ["meta.json", "snapshot.json", "ui-events.jsonl", "draft.json", "queue.json"])
   assert.ok(files.has(name), name);
 assert.equal(files.get("artifacts/run-00000000000000000001/00000000000000000001-export.txt").length, 2097152);
+assert.equal(files.get("artifacts/run-00000000000000000001/00000000000000000002-web_search.md").toString(), "# search result");
+assert.ok(![...files.keys()].some(path => /^artifacts\/(process|requests|completed)\//.test(path)));
 const images = document.files.filter((entry) => /^attachments\/[a-f0-9]{32}\.bin$/.test(entry.path));
 assert.equal(images.length, 1); assert.equal(images[0].bytes, 68);
 const info = JSON.parse(files.get(images[0].path.replace(/\.bin$/, ".json")));

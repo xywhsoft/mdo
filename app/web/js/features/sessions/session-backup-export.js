@@ -26,7 +26,7 @@ export function createSessionBackupExport({ dialog, download = exportSession,
     writeUiText(title, uiMessage("backupExport.title", { title: job.session.title ||
       uiMessage("sessionAction.untitled", {}, "未命名任务") }, "导出“{title}”"));
     writeUiText(scope, uiMessage("backupExport.scope", {},
-      "包含已保存且仍保留的模型记录、消息、附件、产物、待办、反馈、草稿和队列。已清理的记录和未保存的输入不在备份中。"));
+      "包含保留的模型记录、消息、附件、产物、待办、草稿和队列。已清理记录、未保存的输入和进程临时输出不在备份中。"));
     writeUiAttribute(closeButton, "aria-label", t("sessionAction.close", {}, "关闭"));
     writeUiText(cancel, uiMessage(job.failure ? "project.close" : "sessionAction.cancel", {}, job.failure ? "关闭" : "取消"));
     writeUiText(retry, uiMessage("backupExport.retry", {}, "重新导出"));

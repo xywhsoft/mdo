@@ -107,6 +107,7 @@ static bool MdoBackupExcluded(const char* Path)
     char Base[MDO_SESSION_BACKUP_PATH_CAPACITY];
     size_t Size = strlen(Path), Tail = 0u;
     if ( strcmp(Path, ".runtime.lock") == 0 || strcmp(Path, "feedback.json") == 0 ) return true;
+    if ( !strcmp(Path, "run-restart") || !strcmp(Path, "run-update-restart") ) return true;
     if (!strcmp(Path,"turn-ledger.json") || !strcmp(Path,"turn-ledger.json.tmp")) return true;
     if ( MdoBackupSuffix(Path, ".bak.tmp") ) Tail = 8u;
     else if ( MdoBackupSuffix(Path, ".bak") || MdoBackupSuffix(Path, ".tmp") ) Tail = 4u;
@@ -200,7 +201,12 @@ static bool MdoBackupScan(MdoSessionBackup* Backup, const char* Base,
     if ( !MdoHomeExternalStat(HomePath, &Exists, &Before) || !Exists ) goto io;
     if ( Before.Type != XFILE_TYPE_FILE && Before.Type != XFILE_TYPE_DIRECTORY )
         return MdoBackupError(Error, XWORK_ERROR_IO, "session backup rejects links and special files", Path);
-    /* Even excluded names must be regular files. Never traverse an alias. */
+    /* xwork's expiring process spools, locks and execution receipts belong
+     * to this runtime only. Never restore them as trusted execution state.
+     * Check the type before excluding the exact directories. */
+    if ( Before.Type == XFILE_TYPE_DIRECTORY &&
+         (!strcmp(Path, "artifacts/process") || !strcmp(Path, "artifacts/requests") ||
+          !strcmp(Path, "artifacts/completed")) ) return true;
     if ( Before.Type == XFILE_TYPE_FILE && MdoBackupExcluded(Path) ) return true;
     if ( MdoBackupPathLimit(Path, Before.Type == XFILE_TYPE_DIRECTORY) == 0u )
         return MdoBackupError(Error, XWORK_ERROR_IO, "unknown session backup content", Path);

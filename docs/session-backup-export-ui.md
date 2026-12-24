@@ -1,11 +1,9 @@
 # 正式会话 JSON 完整备份导出
 
-2026-10-02：会话菜单的“导出 JSON 备份”现调用现有完整 v2 下载入口。
-保留原来的一次点击操作；新增接收/校验进度、取消、错误说明与同会话重试。
-Markdown 快捷键和入口保持原操作。旧 `/export` v1 API 保留兼容，但正式
-JSON 菜单不再使用它。完整恢复入口尚未开放，`restore_ready:false` 保持。
+从会话右键或更多菜单进入“导出”，选择 Markdown 或 JSON 备份。JSON 使用完整 v2 下载入口。
+列表菜单的“导入会话备份”提供[预检和确认恢复](session-backup-import-ui.md)。保留旧 `/export` v1 API。
 
-后续同日 [浏览器复验](browser-download-validation.md) 已在同一产品包
+早期 [浏览器复验](browser-download-validation.md) 已在同一产品包
 的 Windows 桌面和 Linux 服务小屏页观察到 JSON/Markdown 完整字节
 completed，并读回 v2 UI/原图/原名。下文保留初始取消事实；此前原因
 仍未确认，下载等待接口也未给出磁盘路径，不能宣称初次问题已修复或
@@ -15,7 +13,10 @@ completed，并读回 v2 UI/原图/原名。下文保留初始取消事实；此
 
 `state/sessions.js` 将原项目/会话交给独立 `api/backup-download.js`。
 服务端捕获已保存且仍保留的模型历史、UI 事件、附件原字节/名称、产物、
-待办、反馈、草稿和队列。页面明确说明未保存输入及已清理历史不包含在内。
+待办、草稿和队列。产物包括 `artifacts/run-…` 下按工具规范命名的 `.txt` 和 `.md`。
+未保存的输入、已清理历史、重启标记、`artifacts/process` 下的临时输出及锁、
+`artifacts/requests` 和 `artifacts/completed` 中的执行凭据不进入备份。
+扫描器只跳过类型和路径均符合的运行时条目。未知文件、链接、特殊文件仍会阻止备份。
 下载不修改来源；旧 v1 快照不因入口换名变成完整备份。
 
 前端接收使用共享 30 秒截止时间，最大 96 MiB；要求 HTTP 200、精确

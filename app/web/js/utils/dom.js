@@ -126,7 +126,7 @@ const API_ERROR_COPY = Object.freeze({
   session_busy: ["error.sessionBusy", "这个会话仍有任务在运行。"],
   session_capture_busy: ["error.sessionCaptureBusy", "会话数据正在保存或清理，请稍后重新导出。"],
   session_backup_busy: ["error.sessionBackupBusy", "另一个会话备份正在进行，请稍后重试。"],
-  session_backup_limit: ["error.sessionBackupLimit", "会话备份超出大小或时间限额，请稍后重试或减少保留内容。"],
+  session_backup_limit: ["error.sessionBackupLimit", "JSON 备份超出大小或时间限制。文件上限为 96 MiB，如只需对话内容可导出 Markdown。"],
   session_backup_invalid: ["error.sessionBackupInvalid", "会话记录存在不可读内容或缺失附件，暂时无法完整备份。"],
   session_backup_unavailable: ["error.sessionBackupUnavailable", "备份服务暂时不可用，原始会话仍保留，请稍后重试。"],
   backup_download_invalid: ["error.backupDownloadInvalid", "备份响应不完整或格式异常，没有生成下载文件，请重新导出。"],

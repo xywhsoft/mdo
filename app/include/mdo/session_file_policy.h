@@ -129,9 +129,13 @@ static inline size_t MdoSessionFileLimit(const char* Path, bool Directory)
     if ( strncmp(Path, "artifacts/run-", 14u) != 0 || strlen(Path) < 60u ||
          Path[34] != '/' || !MdoSessionFileDecimal(Path + 14u, 20u) ) return 0u;
     Name = Path + 35u; Size = strlen(Name);
-    if ( Size < 26u || Size > 153u || Name[20] != '-' ||
-         !MdoSessionFileDecimal(Name, 20u) || !MdoSessionFileSuffix(Name, ".txt") ) return 0u;
-    for ( i = 21u; i < Size - 4u; ++i ) {
+    if ( Size < 25u || Size > 153u || Name[20] != '-' ||
+         !MdoSessionFileDecimal(Name, 20u) ) return 0u;
+    /* Same two published formats and strict leaf grammar as the artifact API. */
+    if ( Size >= 26u && MdoSessionFileSuffix(Name, ".txt") ) Size -= 4u;
+    else if ( MdoSessionFileSuffix(Name, ".md") ) Size -= 3u;
+    else return 0u;
+    for ( i = 21u; i < Size; ++i ) {
         char Ch = Name[i];
         if ( !((Ch >= 'a' && Ch <= 'z') || (Ch >= 'A' && Ch <= 'Z') ||
                (Ch >= '0' && Ch <= '9') || Ch == '-' || Ch == '_') ) return 0u;

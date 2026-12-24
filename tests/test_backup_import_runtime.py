@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from test_restore_worker_runtime import Probe as WorkerProbe
-from test_restore_coordinator_runtime import ROOT, ARTIFACT, dump
+from test_restore_coordinator_runtime import ROOT, ARTIFACT, dump, replace
 
 
 class Probe(WorkerProbe):
@@ -19,6 +19,8 @@ class Probe(WorkerProbe):
 
     def check(self):
         document, payload = self.setup_source()
+        search = "artifacts/run-00000000000000000001/00000000000000000002-web_search.md"
+        replace(document, search, b"# search result")
         source = self.base / "source.json"
         source.write_bytes(dump(document))
         before_catalog = {item["id"] for item in self.api("GET", "/api/v1/sessions")[1]["data"]["items"]}
@@ -44,6 +46,7 @@ class Probe(WorkerProbe):
             if name in original:
                 assert files[name] == original[name], name
         assert files[ARTIFACT] == payload
+        assert files[search] == b"# search result"
         assert json.loads(files["draft.json"])["text"] == "Preserve 草稿"
         assert json.loads(files["queue.json"])["items"][0]["state"] == "staged"
         catalog = self.api("GET", "/api/v1/sessions")[1]["data"]["items"]

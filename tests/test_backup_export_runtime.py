@@ -38,6 +38,16 @@ class Probe(DecodeProbe):
         artifact = directory / "artifacts/run-00000000000000000001/00000000000000000001-export.txt"
         artifact.parent.mkdir(parents=True, exist_ok=True)
         artifact.write_bytes(bytes(range(256)) * 8192)
+        artifact.with_name("00000000000000000002-web_search.md").write_bytes(b"# search result")
+        for category in ("requests", "completed"):
+            cache = directory / "artifacts" / category
+            cache.mkdir(exist_ok=True)
+            (cache / ("a" * 64 + ".json")).write_bytes(b'{"runtime":true}')
+        process = directory / "artifacts/process" / ("a" * 32)
+        process.mkdir(parents=True, exist_ok=True)
+        (process / ".active.lock").touch()
+        (process / ".finished.json").write_bytes(b"{}")
+        (process / "stdout.log").write_bytes(b"cached stdout")
         before = {p.relative_to(directory).as_posix(): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
         output = self.base / "frontend.backup.json"
         env = dict(os.environ)
@@ -53,6 +63,13 @@ class Probe(DecodeProbe):
         assert history["ok"] and history["matched"] >= 6, history
         pixels = self.api("GET", DECODE + "images")[1]["data"]
         assert pixels["ok"] and pixels["attachments"] == pixels["inline_images"] == 1, pixels
+        unknown = artifact.with_name("00000000000000000003-unknown.exe")
+        unknown.write_bytes(b"not a supported artifact")
+        try:
+            status, _, raw = self.call("GET", prefix + "/backup")
+            assert status == 422 and json.loads(raw)["error"]["code"] == "session_backup_invalid"
+        finally:
+            unknown.unlink()
         after = {p.relative_to(directory).as_posix(): p.read_bytes()
             for p in directory.rglob("*") if p.is_file()}
         changed = sorted(name for name in before.keys() | after.keys()
