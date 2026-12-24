@@ -55,8 +55,13 @@ bool MdoSubmissionCancellationConfirmed(cstr Project, cstr Session, cstr Id)
     bool Fenced = false;
     MdoSubmissionReceipt Receipt;
     MdoOperationFailure Failure = {0};
-    return MdoQueueCancelled(Project, Session, Id, &Fenced) && Fenced &&
-        MdoReadSubmissionReceipt(Project, Session, Id, &Receipt, &Failure) && Receipt.Cancelled;
+    if (!MdoQueueCancelled(Project, Session, Id, &Fenced) || !Fenced ||
+        !MdoReadSubmissionReceipt(Project, Session, Id, &Receipt, &Failure) ||
+        !Receipt.Cancelled || !Receipt.Terminal) return false;
+    /* The native ID may not yet be bound. Match the active turn as the
+     * service status endpoint does before reporting cancellation complete. */
+    MdoRunInfo Active = {.Size = sizeof(Active)};
+    return !MdoRunGetActive(Project, Session, &Active) || strcmp(Active.Turn.Id, Id) != 0;
 }
 
 bool MdoCancelSubmission(const MdoSubmissionTarget* Target, cstr Id,

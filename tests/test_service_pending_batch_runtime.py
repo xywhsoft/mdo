@@ -8,6 +8,32 @@ from test_service_access_runtime import change, provision
 from test_service_runs_runtime import cancel, finished, submit, task
 
 
+def cancelling(host):
+    with isolated(host) as f:
+        port = free_port()
+        app, _, key = provision(f)
+        change(f, "update_app", app_id=app["id"], max_pending=1)
+        change(f, "configure", enabled=True, port=port)
+        f.model.hold = True
+        running = submit(port, key, "start", dict(input="one"))
+        assert f.model.started.wait(5)
+        sid, run = running["session_id"], running["run_id"]
+        # Freeze the interval between publishing the fence and stopping the runner.
+        path = f.home / "sessions/default" / sid / "queue-cancellations" / (run + ".json")
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(dict(schema_version=1, id=run, after_event_id=0)), encoding="utf8")
+        assert task(port, key, run)["status"] == "cancelling"
+        body = dict(input="two", session_id=sid)
+        assert submit(port, key, "next", body, 429)["error"]["code"] == "application_busy"
+        assert [r["run_id"] for r in change(f, "pending", app_id=app["id"])["items"]] == [run]
+        cancel(port, key, run)
+        f.model.release.set()
+        assert finished(port, key, run)["status"] == "cancelled"
+        assert submit(port, key, "next", dict(body, wait_ms=8000), 200)["status"] == "succeeded"
+        assert len(f.model.calls) == 2
+        print("PASS live cancellation holds capacity until terminal")
+
+
 def check(host):
     with isolated(host) as f:
         port = free_port()
@@ -58,4 +84,6 @@ def check(host):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", type=Path, required=True)
-    check(parser.parse_args().host)
+    host = parser.parse_args().host
+    cancelling(host)
+    check(host)
