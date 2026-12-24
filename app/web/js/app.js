@@ -1974,17 +1974,6 @@ export async function boot() {
     purgeWasPaused = paused;
   });
 
-  function currentWorkspace() {
-    const route = navigation.get();
-    const session = sessionDetailStore.get().data;
-    if (session && session.project_id === route.projectId &&
-        session.id === route.sessionId)
-      return session.workspace_root || "";
-    const project = (projectsStore.get().data?.items ?? [])
-      .find((item) => item.id === (route.projectId || "default"));
-    return project?.managed ? project.workspace_root || "" : "";
-  }
-
   function currentExportSession() {
     const route = navigation.get();
     const session = sessionDetailStore.get().data;
