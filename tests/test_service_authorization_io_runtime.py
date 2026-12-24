@@ -58,7 +58,7 @@ def check(host, stages):
         reader = change(f, "issue_key", app_id=app["id"], name="observer", scopes=["read"])["secret"]
         change(f, "configure", enabled=True, port=port)
         for name in stages:
-            stage = name if name not in ("cancel", "revoke") else "authorization"
+            stage = name if name not in ("cancel", "revoke", "rename", "other_key") else "authorization"
             block = f.home / "service" / ("block-" + stage)
             seen = block.with_name("seen-" + stage)
             seen.unlink(missing_ok=True)
@@ -83,6 +83,11 @@ def check(host, stages):
                 change(f, "revoke_key", key_id=kid)
             elif name == "cancel":
                 cancel(port, key, run)
+            elif name == "rename":
+                change(f, "update_app", app_id=app["id"], name="Renamed")
+            elif name == "other_key":
+                other = change(f, "issue_key", app_id=app["id"], name="other", scopes=["read"])
+                change(f, "revoke_key", key_id=other["secret"][4:36])
             if name in ("cancel", "revoke"):
                 assert finished(port, reader, run)["status"] == "cancelled"
                 block.unlink()
@@ -100,4 +105,5 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=Path, required=True)
     parser.add_argument("stages", nargs="*")
     args = parser.parse_args()
-    check(args.host, args.stages or ["dispatch", "result", "seal", "authorization", "binding", "meta", "cancel", "revoke"])
+    check(args.host, args.stages or ["dispatch", "result", "seal", "authorization", "binding", "meta",
+                                    "rename", "other_key", "cancel", "revoke"])

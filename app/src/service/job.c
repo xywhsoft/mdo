@@ -125,6 +125,8 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
     if (Ok) {
         memcpy(Work->Id,Id,sizeof(Work->Id));
         memcpy(Work->Application,P.Application,sizeof(Work->Application));
+        memcpy(Work->KeyId,P.Key,sizeof(Work->KeyId));
+        Work->Policy=P.Policy;
         Work->ActiveLimit=P.ActiveLimit;
         Work->Execute=T.Execute;
         cstr Format=SdkField(Record,"response_format");

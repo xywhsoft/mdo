@@ -277,7 +277,7 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
     xvalue* Current = g_MdoAccess.Config;
     xvalue* Next = NULL;
     char Plain[102] = {0}, Added[71]={0}, Retired[71]={0};
-    bool Saved=false;
+    bool Saved=false, Recheck=false;
     bool Ok = false;
     if (!Current) goto done;
     if (!Input) {
@@ -356,6 +356,12 @@ bool MdoServiceAdmin(const xvalue* Input, xvalue** Result, MdoOperationFailure* 
                 AppId=SdkField(xrtValueArrayGet(Apps,xrtValueCount(Apps)-1u),"id");
             }
             if (AppId) memcpy(AuditApp,AppId,33);
+            /* Display and quota edits do not invalidate a running grant.
+             * Avoid cancelling a healthy job on an unrelated read error. */
+            Recheck=!strcmp(Action,"revoke_key") || !strcmp(Action,"rotate_key") ||
+                (!strcmp(Action,"update_app") &&
+                 MdoServiceNumber(MdoAccessFind(Current,"applications",AppId),"policy")!=
+                 MdoServiceNumber(MdoAccessFind(Next,"applications",AppId),"policy"));
             if (KeyId) memcpy(AuditKey,KeyId,33);
             else if (Plain[0] && !strcmp(Action,"issue_key")) memcpy(AuditKey,Plain+4,32);
         }
@@ -379,8 +385,7 @@ done:
     if (!Saved && Added[0]) (void)MdoSecretDiscard(Added);
     if (AuditApp[0]) {
         MdoAuditLocal(AuditApp,Action,AuditKey,NULL);
-        if (!strcmp(Action,"update_app") || !strcmp(Action,"revoke_key") || !strcmp(Action,"rotate_key"))
-            MdoServiceRecheckRuns(AuditApp);
+        if (Recheck) MdoServiceRecheckRuns(AuditApp);
     }
     if (!Ok) {
         xrtValueRelease(*Result);

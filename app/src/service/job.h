@@ -7,9 +7,9 @@
 typedef struct MdoServiceWork {
     char Id[33];
     bool Busy, Storage, HistoryChanged, Json, Execute;
-    char Application[33];
+    char Application[33], KeyId[33];
     uint32 ActiveLimit, Dispatched, Resumes;
-    uint64 InputTokens, OutputTokens;
+    uint64 InputTokens, OutputTokens, Policy;
 } MdoServiceWork;
 
 bool MdoServiceResultsInit(void);
