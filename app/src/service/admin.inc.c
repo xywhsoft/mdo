@@ -54,7 +54,7 @@ static xvalue* MdoAccessView(const xvalue* Config, uint64 Owner)
 static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool Create,
     MdoOperationFailure* Failure)
 {
-    if (!MdoServiceFields(Doc, "revision action app_id name project_id agent_id model_id enabled scopes max_active max_pending requests_per_minute"))
+    if (!MdoServiceFields(Doc, "revision action app_id name project_id agent_id agent_ids model_id enabled scopes max_active max_pending requests_per_minute"))
         return MdoServiceInvalid(Failure, "Unknown application field");
     xvalue* Apps = xrtValueObjectGet(Config, XRT_STR_LITERAL("applications"));
     xvalue* App = Create ? NULL : MdoAccessFind(Config, "applications", SdkField(Doc, "app_id"));
@@ -67,13 +67,15 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
     if (!Name && !SdkGet(Doc, "name") && !Create) Name = SdkField(App, "name");
     const xvalue* Scopes = SdkGet(Doc, "scopes");
     if (!Scopes && !Create) Scopes = SdkGet(App, "scopes");
+    const xvalue* Agents=SdkGet(Doc,"agent_ids");
+    if (!Agents && !Create) Agents=SdkGet(App,"agent_ids");
     uint64 Rate=Create ? MDO_SERVICE_DEFAULT_RPM : MdoServiceNumber(App,"requests_per_minute");
     if (!Rate) Rate=MDO_SERVICE_DEFAULT_RPM;
     uint64 Active = Create ? 2u : MdoServiceNumber(App, "max_active");
     uint64 Pending = Create ? 100u : MdoServiceNumber(App, "max_pending");
     bool Enabled = Create || MdoServiceBool(App, "enabled");
     if (!MdoServiceText(Name, 96) || !MdoServiceText(Model, MDO_SESSION_IDENTITY_CAPACITY-1u) ||
-        !MdoServiceText(Project, MDO_PROJECT_ID_CAPACITY-1u) || !Agent || strcmp(Agent, "mdo.default") ||
+        !MdoServiceText(Project, MDO_PROJECT_ID_CAPACITY-1u) || !MdoAccessAgentList(Agents,Agent,Create || SdkGet(Doc,"agent_id") || SdkGet(Doc,"agent_ids")) ||
         !MdoAccessMask(Scopes) || (Create && SdkGet(Doc, "app_id")) ||
         (!Create && strcmp(Project, SdkField(App, "project_id"))) ||
         (SdkGet(Doc, "enabled") && !xrtValueGetBool(SdkGet(Doc, "enabled"), &Enabled)) ||
@@ -99,11 +101,13 @@ static bool MdoAccessApp(xvalue* Config, const xvalue* Doc, uint64 Owner, bool C
     }
     bool PolicyChanged=Create || Enabled!=MdoServiceBool(App,"enabled") ||
         strcmp(Model,SdkField(App,"model_id")) || strcmp(Agent,SdkField(App,"agent_id")) ||
+        !MdoAccessSameAgents(Agents,SdkGet(App,"agent_ids")) ||
         MdoAccessMask(Scopes)!=MdoAccessMask(SdkGet(App,"scopes"));
     return (!SdkGet(Doc, "scopes") || xrtValueObjectSet(App, XRT_STR_LITERAL("scopes"), Scopes)) &&
         ((!Create && !SdkGet(Doc, "name")) || SdkPut(App, "name", Name)) &&
         ((!Create && !SdkGet(Doc, "model_id")) || SdkPut(App, "model_id", Model)) &&
         ((!Create && !SdkGet(Doc, "agent_id")) || SdkPut(App, "agent_id", Agent)) &&
+        (!SdkGet(Doc,"agent_ids") || xrtValueObjectSet(App,XRT_STR_LITERAL("agent_ids"),Agents)) &&
         SdkPutUInt(App,"requests_per_minute",Rate) &&
         SdkPutUInt(App, "max_active", Active) && SdkPutUInt(App, "max_pending", Pending) &&
         MdoServicePutBool(App, "enabled", Enabled) &&
@@ -132,6 +136,8 @@ static bool MdoAccessKey(xvalue* Config, const xvalue* Doc, uint64 Owner, cstr A
     if (!Scopes) Scopes = SdkGet(Rotate ? Old : App, "scopes");
     uint32 Mask = MdoAccessMask(Scopes);
     uint64 Now = (uint64)MdoUtcUs()/1000000u, Expiry = 0u, Overlap = 0u;
+    if (!Rotate && (Mask&MDO_SERVICE_EXECUTE) && !SdkGet(Doc,"scopes"))
+        return MdoServiceInvalid(Failure,"Specify key scopes explicitly for an execution-enabled application");
     if (!MdoServiceText(Name, 96u) || !Mask || (Mask & ~MdoAccessMask(SdkGet(App,"scopes"))) ||
         (SdkGet(Doc, "expires_at") && !SdkUInt(SdkGet(Doc, "expires_at"), &Expiry)) ||
         (Expiry && (Expiry <= Now || Expiry > UINT64_C(253402300799))) ||
@@ -185,7 +191,7 @@ bool MdoServiceLocalApp(cstr Id, uint64 Revision, MdoServicePrincipal* P, MdoOpe
         memcpy(P->Application,Id,33);
         snprintf(P->Project,sizeof(P->Project),"%s",SdkField(App,"project_id"));
         snprintf(P->Model,sizeof(P->Model),"%s",SdkField(App,"model_id"));
-        snprintf(P->Agent,sizeof(P->Agent),"%s",SdkField(App,"agent_id"));
+        MdoAccessAgents(App,P);
     }
     xrtMutexUnlock(g_MdoAccess.Lock);
     return Ok;

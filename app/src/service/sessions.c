@@ -41,7 +41,7 @@ static xvalue* MdoServiceBinding(MdoServiceTransaction* T, cstr Field, cstr Valu
     return NULL;
 }
 
-static bool MdoServiceNativeSession(const MdoServicePrincipal* P, cstr Id, cstr Title,
+static bool MdoServiceNativeSession(const MdoServicePrincipal* P, cstr Agent, cstr Id, cstr Title,
     MdoSessionInfo* Info, bool* Matched, MdoOperationFailure* Failure)
 {
     MdoSessionCreateOptions Options;
@@ -49,7 +49,7 @@ static bool MdoServiceNativeSession(const MdoServicePrincipal* P, cstr Id, cstr 
     Options.ProjectId = P->Project;
     Options.RequestedId = Id;
     Options.Title = Title ? Title : "Service";
-    Options.Agent.AgentId = P->Agent;
+    Options.Agent.AgentId = Agent;
     Options.Agent.ModelId = P->Model;
     Options.Agent.PermissionProfile = "read-only";
     return MdoResolveSession(&Options,Info,Matched,Failure);
@@ -91,6 +91,12 @@ static bool MdoServiceSessionVisible(const MdoServicePrincipal* P, const xvalue*
 
 static bool MdoServiceSessionAccess(MdoServiceTransaction* T, const xvalue* Entry, MdoOperationFailure* F)
 {
+    /* A question answer or follow-up can drive another tool call. Never let
+     * a conversation-only key supply input to an execution session. */
+    T->Execute=MdoServiceBool(Entry,"execute");
+    if (T->Execute && (T->Required & (MDO_SERVICE_SUBMIT|MDO_SERVICE_ANSWER|MDO_SERVICE_FILES)) &&
+        !(T->Principal->Scopes & MDO_SERVICE_EXECUTE))
+        return MdoOperationFail(F,403,"scope_required","This session requires the execute scope");
     if (MdoServiceBool(Entry,"taken"))
         return MdoOperationFail(F,409,"session_taken_over","The local owner has taken over this session");
     cstr Mode=SdkField(Entry,"mode");
@@ -120,7 +126,10 @@ bool MdoServiceWorkActive(cstr Id)
         MdoServiceHexId(SdkField(Job,"session_id"),32) && MdoServiceProject(&P,&F) &&
         MdoServiceSessionsOpen(&T,&F) &&
         MdoServiceSessionVisible(&P,MdoServiceBinding(&T,"session_id",SdkField(Job,"session_id")),&Info) &&
-        Info.Status==MDO_SESSION_ACTIVE;
+        Info.Status==MDO_SESSION_ACTIVE && MdoServiceAgentAllowed(&P,Info.AgentId) &&
+        (!MdoServiceBool(Job,"execute") || ((P.Scopes & MDO_SERVICE_EXECUTE) &&
+            MdoServiceBool(MdoServiceBinding(&T,"session_id",Info.Id),"execute") &&
+            SdkField(Job,"agent_id") && !strcmp(Info.AgentId,SdkField(Job,"agent_id"))));
     xrtValueRelease(T.Sessions);
     xrtValueRelease(Job);
     return Ok;
@@ -143,7 +152,12 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
     const MdoServicePrincipal* P = T->Principal;
     cstr Project = SdkField(Input, "project_id"), Id = SdkField(Input, "session_id");
     cstr External = SdkField(Input, "external_id"), Title = SdkField(Input, "title");
+    cstr Agent=SdkField(Input,"agent_id");
     *Created = false;
+    if (SdkGet(Input,"agent_id") && !MdoServiceText(Agent,MDO_SESSION_IDENTITY_CAPACITY-1u))
+        return MdoServiceInvalid(Failure,"Invalid agent_id");
+    if (Agent && !MdoServiceAgentAllowed(P,Agent))
+        return MdoOperationFail(Failure,403,"agent_not_allowed","Agent is outside the application grant");
     if ((SdkGet(Input, "external_id") && !MdoServiceText(External, 256u)) ||
         (SdkGet(Input, "title") && !MdoServiceText(Title, MDO_SESSION_TITLE_CAPACITY-1u)) ||
         (SdkGet(Input, "session_id") && (!MdoServiceHexId(Id,32u) || External || SdkGet(Input,"project_id"))) ||
@@ -162,6 +176,10 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
     if (Entry && MdoServiceNumber(Entry, "created")) {
         if (!MdoServiceSessionVisible(P, Entry, Info)) return MdoServiceMissing(Failure);
         if (!MdoServiceSessionAccess(T,Entry,Failure)) return false;
+        if (Agent && strcmp(Agent,Info->AgentId))
+            return MdoOperationFail(Failure,409,"agent_conflict","Start a new session to change the Agent");
+        if (!MdoServiceAgentAllowed(P,Info->AgentId))
+            return MdoOperationFail(Failure,403,"agent_not_allowed","The session Agent is no longer authorized");
         return T->Repeated || (SdkPut(T->Intent, "session_id", Info->Id) && MdoServiceSaveIntent(T, Failure));
     }
     if (Entry && !Reserved)
@@ -169,6 +187,22 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
     if (Id && !Reserved) return MdoServiceMissing(Failure);
     if (Reserved && (!MdoServiceReservedSession(Id) || (External && MdoServiceBinding(T, "external_id", External) != Entry)))
         return MdoServiceMissing(Failure);
+    /* Bind the selected role and execution mode before creating native state.
+     * A later default change or a replay under another key must not promote it. */
+    if (Reserved) {
+        Agent=SdkField(T->Intent,"agent_id");
+        if (!Agent) Agent="mdo.default";
+        T->Execute=MdoServiceBool(T->Intent,"execute");
+    } else {
+        if (!Agent) Agent=P->Agent;
+        T->Execute=(P->Scopes & MDO_SERVICE_EXECUTE)!=0;
+        if (!SdkPut(T->Intent,"agent_id",Agent) || !MdoServicePutBool(T->Intent,"execute",T->Execute))
+            return MdoServiceUnavailable(Failure);
+    }
+    if (!MdoServiceAgentAllowed(P,Agent) || (T->Execute && !(P->Scopes&MDO_SERVICE_EXECUTE)))
+        return MdoOperationFail(Failure,403,"scope_required","The original execution grant is required");
+    if (!MdoServiceAgentAvailable(Agent))
+        return MdoOperationFail(Failure,409,"agent_unavailable","The authorized main Agent is not available");
     char NewId[33];
     if (!Id) {
         if (!MdoServiceRandom(NewId,16u)) return false;
@@ -187,10 +221,11 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
             !MdoServiceWrite(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, T->Sessions)) return false;
     }
     bool Matched=false;
-    if (!MdoServiceNativeSession(P,Id,Title,Info,&Matched,Failure)) return false;
-    if (Matched && (!Reserved || Info->AccessEpoch || Info->Status != MDO_SESSION_ACTIVE))
+    if (!MdoServiceNativeSession(P,Agent,Id,Title,Info,&Matched,Failure)) return false;
+    if (strcmp(Agent,Info->AgentId) || (Matched && (!Reserved || Info->AccessEpoch || Info->Status != MDO_SESSION_ACTIVE)))
         return MdoServiceMissing(Failure);
-    if (!SdkPutUInt(Entry, "created", (uint64)Info->CreatedAt) || !SdkPutUInt(Entry, "epoch", Info->AccessEpoch) ||
+    if (!MdoServicePutBool(Entry,"execute",T->Execute) ||
+        !SdkPutUInt(Entry, "created", (uint64)Info->CreatedAt) || !SdkPutUInt(Entry, "epoch", Info->AccessEpoch) ||
         !MdoServiceWrite(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, T->Sessions))
         return MdoServiceUnavailable(Failure);
     *Created = !Matched;
@@ -202,6 +237,8 @@ static xvalue* MdoServiceSessionView(const MdoSessionInfo* Info, const xvalue* E
     xvalue* View = xrtValueObject();
     cstr External = SdkField(Entry, "external_id");
     if (View && SdkPut(View,"session_id",SdkField(Entry,"session_id")) && SdkPut(View,"project_id",Info->ProjectId) &&
+        (!MdoServiceReservedSession(Info->Id) || SdkPut(View,"agent_id",Info->AgentId)) &&
+        MdoServicePutBool(View,"execute",MdoServiceBool(Entry,"execute")) &&
         (!SdkField(Entry,"mode") || SdkPut(View,"mode",SdkField(Entry,"mode"))) &&
         SdkPutUInt(View,"revision",Info->Revision) && SdkPut(View,"title",Info->Title) &&
         SdkPut(View,"status",Info->Status==MDO_SESSION_ACTIVE ? "active" : "archived") &&
@@ -286,7 +323,7 @@ bool MdoServiceSessionResource(MdoServiceRequest* R, cstr Id, uint16* Status,
     xvalue** Result, MdoOperationFailure* Failure)
 {
     bool Create = R->Head->MethodCode == XHTTP_METHOD_POST;
-    if (Create && (Id || !MdoServiceFields(R->Input,"project_id external_id title")))
+    if (Create && (Id || !MdoServiceFields(R->Input,"project_id agent_id external_id title")))
         return MdoServiceInvalid(Failure,"Unsupported session creation field or path");
     if ((Create || Id) && R->Target.Query.Size) return MdoServiceInvalid(Failure,"Unexpected query");
     MdoServiceTransaction T;

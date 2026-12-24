@@ -14,7 +14,7 @@ typedef struct MdoServiceTransaction {
     xvalue* Sessions;
     xvalue* Intent;
     char* Combined;
-    bool Repeated;
+    bool Repeated, Execute;
     char SessionsPath[144];
     char IntentPath[192];
 } MdoServiceTransaction;

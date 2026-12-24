@@ -8,7 +8,9 @@
 #define MDO_SERVICE_ANSWER  4u
 #define MDO_SERVICE_CANCEL  8u
 #define MDO_SERVICE_FILES   16u
-#define MDO_SERVICE_SCOPES  31u
+#define MDO_SERVICE_EXECUTE 32u
+#define MDO_SERVICE_SCOPES  63u
+#define MDO_SERVICE_AGENT_LIMIT 16u
 
 typedef struct MdoServicePrincipal {
     char Application[33];
@@ -20,9 +22,13 @@ typedef struct MdoServicePrincipal {
     uint64 ProjectCreated;
     char Model[MDO_SESSION_IDENTITY_CAPACITY];
     char Agent[MDO_SESSION_IDENTITY_CAPACITY];
+    uint32 AgentCount;
+    char Agents[MDO_SERVICE_AGENT_LIMIT][MDO_SESSION_IDENTITY_CAPACITY];
     uint32 ActiveLimit, QueueLimit, Rate;
 } MdoServicePrincipal;
 
+bool MdoServiceAgentAllowed(const MdoServicePrincipal* P, cstr Id);
+bool MdoServiceAgentAvailable(cstr Id);
 bool MdoServiceHookRegister(const xvalue* Job, MdoOperationFailure* F);
 void MdoServiceHookStop(void);
 bool MdoServiceAccessInit(xnetengine* Engine);

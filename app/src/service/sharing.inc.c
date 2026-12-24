@@ -40,7 +40,7 @@ static bool MdoConsentShare(MdoServiceTransaction* T, cstr Id, const xvalue* Inp
         bool Matched=false;
         if (!MdoServiceRandom(NewId,16)) return false;
         memcpy(NewId,MDO_SERVICE_SESSION_PREFIX,sizeof(MDO_SERVICE_SESSION_PREFIX)-1u);
-        if (!MdoServiceNativeSession(P,NewId,"Shared session",&Info,&Matched,F) || Matched) return false;
+        if (!MdoServiceNativeSession(P,P->Agent,NewId,"Shared session",&Info,&Matched,F) || Matched) return false;
         F->MayHaveExecuted=true;
         if (!SdkPut(Entry,"source_id",Id) || !SdkPutUInt(Entry,"source_created",Origin.CreatedAt) ||
             !SdkPutUInt(Entry,"source_epoch",Origin.AccessEpoch) || !SdkPut(Entry,"context",Context)) return false;

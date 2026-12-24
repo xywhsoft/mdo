@@ -111,11 +111,15 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         (O->Resume || !SdkGet(Record,"expected_revision") ||
             (MdoServiceHexId(SdkField(Record,"expected_revision"),64u) &&
             MdoServiceHistoryCheck(&Info,SdkField(Record,"expected_revision"),NULL,&Failure))) &&
-        Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && !strcmp(Info.AgentId,P.Agent) && MdoServiceSealJob(Id,Record);
+        Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && MdoServiceAgentAllowed(&P,Info.AgentId) &&
+        !strcmp(Info.AgentId,SdkField(Record,"agent_id") ? SdkField(Record,"agent_id") : "mdo.default") &&
+        MdoServiceAgentAvailable(Info.AgentId) && T.Execute==MdoServiceBool(Record,"execute") &&
+        MdoServiceSealJob(Id,Record);
     if (Ok) {
         memcpy(Work->Id,Id,sizeof(Work->Id));
         memcpy(Work->Application,P.Application,sizeof(Work->Application));
         Work->ActiveLimit=P.ActiveLimit;
+        Work->Execute=T.Execute;
         cstr Format=SdkField(Record,"response_format");
         Work->Json=Format && !strcmp(Format,"json_object");
     }

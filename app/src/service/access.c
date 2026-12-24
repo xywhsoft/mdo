@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "sessions.h"
+#include "../../include/mdo/modules.h"
 #include "../../include/mdo/secrets.h"
 #include "../../include/mdo/account.h"
 #include "../../include/mdo/projects.h"
@@ -48,7 +49,7 @@ static xvalue* MdoAccessFind(const xvalue* Config, cstr Table, cstr Id)
 
 #include "webhook_admin.inc.c"
 
-static const char* const MdoAccessScopes[] = {"read", "submit", "answer", "cancel", "files"};
+static const char* const MdoAccessScopes[] = {"read", "submit", "answer", "cancel", "files", "execute"};
 
 static uint32 MdoAccessMask(const xvalue* Scopes)
 {
@@ -63,6 +64,60 @@ static uint32 MdoAccessMask(const xvalue* Scopes)
         Mask |= Bit;
     }
     return Mask;
+}
+
+bool MdoServiceAgentAvailable(cstr Id)
+{
+    MdoModuleCatalog* Catalog = MdoModuleCatalogSnapshot();
+    MdoModuleAgentInfo Info = {.Size=sizeof(Info)};
+    bool Ok = Catalog && Id && MdoModuleCatalogAgentFind(Catalog,Id,&Info) &&
+        (Info.Flags & MDO_AGENT_MAIN) && !strcmp(Id,Info.Id);
+    MdoModuleCatalogRelease(Catalog);
+    return Ok;
+}
+
+/* Older grants have only a default. Never expand an absent list to the catalog. */
+static bool MdoAccessAgentList(const xvalue* List, cstr Default, bool CheckInstalled)
+{
+    if (!MdoServiceText(Default,MDO_SESSION_IDENTITY_CAPACITY-1u)) return false;
+    if (!List) return !CheckInstalled || MdoServiceAgentAvailable(Default);
+    if (xrtValueType(List)!=XVALUE_ARRAY || xrtValueCount(List)>MDO_SERVICE_AGENT_LIMIT) return false;
+    bool Found=false;
+    for (size_t i=0; i<xrtValueCount(List); ++i) {
+        cstr Id=SdkText(xrtValueArrayGet(List,i));
+        if (!MdoServiceText(Id,MDO_SESSION_IDENTITY_CAPACITY-1u) ||
+            (CheckInstalled && !MdoServiceAgentAvailable(Id))) return false;
+        for (size_t j=0;j<i;++j)
+            if (!strcmp(Id,SdkText(xrtValueArrayGet(List,j)))) return false;
+        if (!strcmp(Default,Id)) Found=true;
+    }
+    return Found;
+}
+
+static bool MdoAccessSameAgents(const xvalue* A,const xvalue* B)
+{
+    if (A==B) return true;
+    if (xrtValueCount(A)!=xrtValueCount(B)) return false;
+    for (size_t i=0;i<xrtValueCount(A);++i)
+        if (strcmp(SdkText(xrtValueArrayGet(A,i)),SdkText(xrtValueArrayGet(B,i)))) return false;
+    return true;
+}
+
+static void MdoAccessAgents(const xvalue* App, MdoServicePrincipal* P)
+{
+    cstr Default=SdkField(App,"agent_id");
+    const xvalue* List=SdkGet(App,"agent_ids");
+    snprintf(P->Agent,sizeof(P->Agent),"%s",Default);
+    P->AgentCount=List ? (uint32)xrtValueCount(List) : 1u;
+    for (uint32 i=0;i<P->AgentCount;++i)
+        snprintf(P->Agents[i],sizeof(P->Agents[i]),"%s",List ? SdkText(xrtValueArrayGet(List,i)) : Default);
+}
+
+bool MdoServiceAgentAllowed(const MdoServicePrincipal* P,cstr Id)
+{
+    for (uint32 i=0;Id && i<P->AgentCount;++i)
+        if (!strcmp(Id,P->Agents[i])) return true;
+    return false;
 }
 
 static bool MdoAccessLocation(char Location[65])
@@ -128,7 +183,7 @@ static bool MdoAccessValid(const xvalue* Config)
             !MdoServiceNumber(App, "policy") || !MdoAccessMask(SdkGet(App, "scopes")) ||
             !MdoServiceText(SdkField(App, "project_id"), MDO_PROJECT_ID_CAPACITY-1u) ||
             !MdoServiceText(SdkField(App, "model_id"), MDO_SESSION_IDENTITY_CAPACITY-1u) ||
-            !MdoServiceText(SdkField(App, "agent_id"), MDO_SESSION_IDENTITY_CAPACITY-1u) ||
+            !MdoAccessAgentList(SdkGet(App,"agent_ids"),SdkField(App,"agent_id"),false) ||
             (SdkGet(App,"requests_per_minute") && (!MdoServiceNumber(App,"requests_per_minute") ||
                 MdoServiceNumber(App,"requests_per_minute")>6000u)) ||
             !MdoServiceNumber(App, "max_active") || MdoServiceNumber(App, "max_active") > 16u ||
@@ -235,7 +290,7 @@ static bool MdoAccessPrincipal(const xvalue* Key, uint64 Owner, MdoServicePrinci
     snprintf(Out->Application, sizeof(Out->Application), "%s", SdkField(App, "id"));
     snprintf(Out->Project, sizeof(Out->Project), "%s", SdkField(App, "project_id"));
     snprintf(Out->Model, sizeof(Out->Model), "%s", SdkField(App, "model_id"));
-    snprintf(Out->Agent, sizeof(Out->Agent), "%s", SdkField(App, "agent_id"));
+    MdoAccessAgents(App,Out);
     snprintf(Out->Key, sizeof(Out->Key), "%s", SdkField(Key, "id"));
     return true;
 }

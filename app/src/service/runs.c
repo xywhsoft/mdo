@@ -18,6 +18,8 @@ static bool MdoServiceJobView(const MdoServicePrincipal* P, cstr Id, const xvalu
 {
     cstr Client = SdkField(Job,"client_request_id");
     return SdkPut(Result,"run_id",Id) && SdkPut(Result,"session_id",SdkField(Job,"session_id")) &&
+        SdkPut(Result,"agent_id",SdkField(Job,"agent_id") ? SdkField(Job,"agent_id") : "mdo.default") &&
+        MdoServicePutBool(Result,"execute",MdoServiceBool(Job,"execute")) &&
         SdkPut(Result,"app_id",P->Application) && SdkPut(Result,"model_id",SdkField(Job,"model_id")) &&
         SdkPutUInt(Result,"created_at",MdoServiceNumber(Job,"created_at")) &&
         (!Client || SdkPut(Result,"client_request_id",Client));
@@ -222,8 +224,10 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
     }
     if (Expected && (!MdoServiceHistoryCheck(Info,Expected,NULL,Failure) ||
         !SdkPut(T->Intent,"expected_revision",Expected))) return false;
-    if (strcmp(P->Model,Info->ModelId) || strcmp(P->Agent,Info->AgentId))
+    if (strcmp(P->Model,Info->ModelId) || !MdoServiceAgentAllowed(P,Info->AgentId))
         return MdoOperationFail(Failure,409,"profile_changed","Session profile no longer matches the application");
+    if (!MdoServiceAgentAvailable(Info->AgentId))
+        return MdoOperationFail(Failure,409,"agent_unavailable","The authorized main Agent is not available");
     if (Images) {
         if (!MdoServiceImages(P,Info->Id,Input.Attachments,Input.AttachmentCount,false))
             return MdoServiceMissing(Failure);
@@ -252,6 +256,7 @@ static bool MdoServicePublishInput(MdoServiceTransaction* T, MdoServiceRequest* 
         if (!SdkPut(T->Intent,"response_format",Format)) return false;
     }
     if (!MdoServiceDigest(Prompt,strlen(Prompt),Hash) || !SdkPut(T->Intent,"hash",Hash) ||
+        !SdkPut(T->Intent,"agent_id",Info->AgentId) || !MdoServicePutBool(T->Intent,"execute",T->Execute) ||
         !SdkPut(T->Intent,"app_id",P->Application) || !SdkPut(T->Intent,"model_id",P->Model) ||
         (Client && !SdkPut(T->Intent,"client_request_id",Client)) ||
         !MdoServicePending(P,Id,T->Intent,Failure)) return false;
@@ -290,7 +295,7 @@ bool MdoServiceSubmit(MdoServiceRequest* R, uint16* Status, xvalue** Result, Mdo
 {
     uint64 Wait=0;
     if (R->Target.Query.Size || !MdoServiceFields(R->Input,
-        "project_id external_id session_id input attachments expected_revision response_format if_busy client_request_id wait_ms") ||
+        "project_id agent_id external_id session_id input attachments expected_revision response_format if_busy client_request_id wait_ms") ||
         (SdkGet(R->Input,"wait_ms") && (!SdkUInt(SdkGet(R->Input,"wait_ms"),&Wait) || Wait>30000u)))
         return MdoServiceInvalid(Failure,"Unexpected run field or wait_ms outside 0..30000");
     MdoServiceTransaction T;

@@ -18,12 +18,18 @@ bool MdoServiceProject(const MdoServicePrincipal* P, MdoOperationFailure* Failur
 
 #include "messages.inc.c"
 
-static bool MdoServiceCatalog(cstr Id, xvalue** Result)
+static bool MdoServiceCatalog(const MdoServicePrincipal* P, cstr Id, xvalue** Result)
 {
-    xvalue* Data = xrtValueObject(), *Items = xrtValueArray(), *Item = xrtValueObject();
-    bool Ok = Data && Items && Item && SdkPut(Item, "id", Id) && xrtValueArrayAppend(Items, Item) &&
-        xrtValueObjectSet(Data, XRT_STR_LITERAL("items"), Items);
-    xrtValueRelease(Item);
+    xvalue* Data = xrtValueObject(), *Items = xrtValueArray();
+    bool Ok = Data && Items;
+    for (uint32 i=0; Ok && i<(Id ? 1u : P->AgentCount); ++i) {
+        cstr Name=Id ? Id : P->Agents[i];
+        if (!Id && !MdoServiceAgentAvailable(Name)) continue;
+        xvalue* Item=xrtValueObject();
+        Ok=Item && SdkPut(Item,"id",Name) && xrtValueArrayAppend(Items,Item);
+        xrtValueRelease(Item);
+    }
+    Ok=Ok && xrtValueObjectSet(Data, XRT_STR_LITERAL("items"), Items);
     xrtValueRelease(Items);
     if (Ok) *Result = Data;
     else xrtValueRelease(Data);
@@ -56,14 +62,14 @@ bool MdoServiceDispatch(MdoServiceRequest* Request, uint16* Status, xvalue** Res
     }
     bool Identity = Get && xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/me"));
     cstr Id = !Get ? NULL : xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/projects")) ? P->Project :
-        xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/agents")) ? P->Agent :
         xrtStrEqual(Path, XRT_STR_LITERAL("/service/v1/models")) ? P->Model : NULL;
-    if (Identity || Id) {
+    bool Agents=Get && xrtStrEqual(Path,XRT_STR_LITERAL("/service/v1/agents"));
+    if (Identity || Id || Agents) {
         if (Request->Target.Query.Size) return MdoServiceInvalid(Failure, "Unexpected query");
         MdoProjectLease* Lease = MdoOperationProjectLease(P->Project, Failure);
         if (!Lease) return false;
         bool Ok = MdoServiceProject(P, Failure) && (Identity ?
-            MdoServiceIdentity(P, Result, Failure) : MdoServiceCatalog(Id, Result));
+            MdoServiceIdentity(P, Result, Failure) : MdoServiceCatalog(P, Id, Result));
         MdoProjectLeaseRelease(Lease);
         return Ok;
     }
