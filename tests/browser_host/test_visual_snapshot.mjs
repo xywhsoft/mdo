@@ -1,29 +1,38 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createVisualSnapshotStore,hashVisualRaster,visualTileMatches} from '../../app/web/js/features/workbench/visual-snapshot.js';
+import {createVisualSnapshotStore,hashVisualRaster,visualPointUnchanged} from '../../app/web/js/features/workbench/visual-snapshot.js';
 
 const raster=(width=256,height=128)=>{const data=new Uint8ClampedArray(width*height*4);data.fill(42);return{
-  width,height,data,getContext:()=>({getImageData:()=>({data})})};};
+  width,height,data,getContext:()=>({getImageData(x,y,w,h){
+    assert(x>=0 && y>=0 && x+w<=width && y+h<=height);
+    const result=new Uint8ClampedArray(w*h*4);
+    for(let row=0;row<h;row++){
+      const start=((y+row)*width+x)*4;
+      result.set(data.subarray(start,start+w*4),row*w*4);
+    }
+    return {data:result};
+  }})};};
 const reference=(()=>{let number=0;return()=>`vs-${(++number).toString(16).padStart(48,'0')}`;})();
 const context={document:'document-fixture',navigation:'1',frame_stamp:'[]',region:{x:10,y:20,width:256,height:128},
   options:{mode:'viewport',document:'document-fixture'},redactions:[]};
 
 test('visual tile hashes detect local/neighbor changes without retaining pixel arrays',async()=>{
-  const first=raster(),second=raster(),before=await hashVisualRaster(first),same=await hashVisualRaster(second);
-  assert(visualTileMatches(before,same,20.5,30.5));assert(!JSON.stringify(before).includes('data'));
-  second.data[(30*256+220)*4]=99;const distant=await hashVisualRaster(second);
-  assert(visualTileMatches(before,distant,20,30));assert(!visualTileMatches(before,distant,220,30));
-  second.data[(30*256+65)*4]=100;const adjacent=await hashVisualRaster(second);
-  assert(!visualTileMatches(before,adjacent,63,30),'A point near the tile edge ignored its padded neighborhood');
-  assert(!visualTileMatches(before,adjacent,-1,0));assert(!visualTileMatches(before,adjacent,256,0));
-  assert(!visualTileMatches(before,adjacent,NaN,0));assert(!visualTileMatches(before,{...adjacent,width:255},10,10));
+  const second=raster(),before=await hashVisualRaster(raster());
+  const unchanged=(x,y)=>visualPointUnchanged(second,before,x,y);
+  assert(await unchanged(20.5,30.5));assert(!JSON.stringify(before).includes('data'));
+  second.data[(30*256+220)*4]=99;
+  assert(await unchanged(20,30));assert(!await unchanged(220,30));
+  second.data[(30*256+65)*4]=100;
+  assert(!await unchanged(63,30),'A point near the tile edge ignored its padded neighborhood');
+  assert(!await unchanged(-1,0));assert(!await unchanged(256,0));
+  assert(!await unchanged(NaN,0));assert(!await visualPointUnchanged(raster(255),before,10,10));
 });
 
 test('raster bounds are checked before readback and malformed data is refused',async()=>{
   let reads=0;const invalid={width:4096,height:4096,getContext(){reads++;throw Error('Must not allocate');}};
   await assert.rejects(hashVisualRaster(invalid),{code:'visual_raster_invalid'});assert.equal(reads,0);
   await assert.rejects(hashVisualRaster({width:1,height:1,getContext:()=>({getImageData:()=>({data:[]})})}),{code:'visual_raster_invalid'});
-  assert(!visualTileMatches({width:1,height:1},{width:1,height:1},0,0));
+  assert(!await visualPointUnchanged(raster(1,1),{width:1,height:1},0,0));
 });
 
 test('references are browser-scoped, latest-image-only, immutable and consumed once',async()=>{

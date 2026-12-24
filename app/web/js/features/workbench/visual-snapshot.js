@@ -27,13 +27,6 @@ export async function hashVisualRaster(canvas){
   return{width,height,size,padding,columns,rows,hashes};
 }
 
-export function visualTileMatches(before,after,x,y){
-  if(!validRaster(before)||!validRaster(after)||!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=before.width||y>=before.height)return false;
-  for(const key of ['width','height','size','padding','columns','rows'])if(before[key]!==after[key])return false;
-  const index=Math.floor(y/before.size)*before.columns+Math.floor(x/before.size);
-  return /^[a-f0-9]{64}$/.test(before.hashes?.[index]||'')&&before.hashes[index]===after.hashes?.[index];
-}
-
 export async function visualPointUnchanged(canvas,before,x,y){
   if(!validRaster(before)||canvas.width!==before.width||canvas.height!==before.height||
      !Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=before.width||y>=before.height)return false;
