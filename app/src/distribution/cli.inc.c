@@ -34,7 +34,10 @@ static MdoCliUse* CliUseCreate(xvalue* Items){
         char Error[512]={0};MdoExtensionLease* Lease=MdoExtensionsAcquire("external-tools",CliText(Item,"directory_id",96),Error);
         if(Lease)Use->Leases[Use->Count++]=Lease;
         else{CliSet(Item,"error",Error);xrtValueObjectSetNew(Item,XRT_STR_LITERAL("valid"),xrtValueBool(false));xrtValueObjectSetNew(Item,XRT_STR_LITERAL("present"),xrtValueBool(false));}
-    }return Use;
+    }
+    /* Bind only after leases for both directories have been acquired. */
+    if(!CliBindInterpreters(Items)){CliUseReleaseLocked(Use);return NULL;}
+    return Use;
 }
 bool MdoCliUseBegin(MdoCliUse** Use,char Error[512]){
     if(!Use)return false;
@@ -56,7 +59,11 @@ static xvalue* CliDirectoryItems(char Error[512])
         char Why[512]={0},*Path=Valid?xrtFormat("%s/%s",Root,Entry):NULL;
         char* Text=Path?MdoExtensionRead(Path,true,256u*1024u,NULL):NULL;xvalue* Config=Text?xrtJsonParse(xrtStrView(Text)):NULL;xrtFree(Text);xrtFree(Path);
         Valid=Valid&&MdoExternalToolConfig(Config,Why);
-        cstr Program=CliText(Config,"program",4096);char* Relative=Valid?xrtFormat("%s/%s",Root,Program):NULL;
+        bool Script=xrtValueObjectHas(Config,XRT_STR_LITERAL("interpreter"));
+        if(Valid&&!MdoCliInterpreterRequired(Meta,Config)){
+            Valid=false;snprintf(Why,sizeof(Why),"Interpreter must be a required external tool dependency");
+        }
+        cstr Program=Valid?MdoCliEntry(Config):"";char* Relative=Valid?xrtFormat("%s/%s",Root,Program):NULL;
         char* Native=Relative?MdoHomeExternalPath(Relative):NULL;bool Present=false;xfileinfo Info={0};
         Valid=Valid&&Relative&&Native&&MdoHomeExternalStat(Relative,&Present,&Info)&&Present&&Info.Type==XFILE_TYPE_FILE&&Info.Size;
         const xvalue* Commands=xrtValueObjectGet(Config,XRT_STR_LITERAL("commands"));
@@ -68,7 +75,7 @@ static xvalue* CliDirectoryItems(char Error[512])
         }
         bool Supported=MdoExtensionSupportsPlatform(Meta,MdoExtensionRuntimePlatform());
         Valid=Valid&&Supported;
-        if(Valid&&MdoAndroidToolsActive()){
+        if(Valid&&!Script&&MdoAndroidToolsActive()){
             Valid=MdoAndroidToolPrepare(Id,Why);char* Executable=Valid?MdoAndroidToolProgram(Id,Program):NULL;
             if(!Executable)Valid=false;else{xrtFree(Native);Native=Executable;}
         }
@@ -80,7 +87,7 @@ static xvalue* CliDirectoryItems(char Error[512])
             CliSet(Row,"prompt",CliText(Config,"prompt",16384))&&CliSet(Row,"command",CliText(Config,"command",64)[0]?CliText(Config,"command",64):CliText(Meta,"alias",64))&&
             xrtValueObjectSetNew(Row,XRT_STR_LITERAL("valid"),xrtValueBool(Valid))&&xrtValueObjectSetNew(Row,XRT_STR_LITERAL("present"),xrtValueBool(Valid))&&
             CliSet(Row,"error",Valid?"":Why[0]?Why:Supported?"The registered program is missing or not a regular file":"This tool directory does not support the current platform");
-        const char* Keys[]={"commands","aliases","links"};for(size_t J=0;Ok&&J<3;J++){const xvalue* Value=xrtValueObjectGet(Config,xrtStrView(Keys[J]));if(Value)Ok=xrtValueObjectSet(Row,xrtStrView(Keys[J]),Value);}
+        const char* Keys[]={"commands","aliases","links","interpreter","python_paths"};for(size_t J=0;Ok&&J<5;J++){const xvalue* Value=xrtValueObjectGet(Config,xrtStrView(Keys[J]));if(Value)Ok=xrtValueObjectSet(Row,xrtStrView(Keys[J]),Value);}
         if(Ok)Ok=xrtValueArrayAppend(Items,Row);
         xrtValueRelease(Row);
         xrtValueRelease(Config);
@@ -94,7 +101,7 @@ char* MdoCliProgram(cstr Ref,cstr Export,char Error[512])
     cstr Kind=MdoExtensionRefKind(Ref);if(!Kind||strcmp(Kind,"external-tools")||!MdoCliCommandName(Export)){if(Error)snprintf(Error,512,"Choose a typed external program ID and a named executable export");return NULL;}
     xvalue* Meta=MdoExtensionsResolve(Ref,Error);cstr Directory=MdoExtensionText(Meta,"directory_id",96),Root=MdoExtensionText(Meta,"root",4096),Entry=MdoExtensionText(Meta,"entry",4096);
     bool Ok=Directory&&MdoExtensionsPreflight(Ref,Error)&&MdoExtensionsVerify("external-tools",Directory,NULL,Error);char* Path=Ok?xrtFormat("%s/%s",Root,Entry):NULL;
-    char* Text=Path?MdoExtensionRead(Path,true,262144,NULL):NULL;xvalue* Config=Text?xrtJsonParse(xrtStrView(Text)):NULL;xrtFree(Text);xrtFree(Path);Ok=Ok&&MdoExternalToolConfig(Config,Error);cstr Program=NULL;
+    char* Text=Path?MdoExtensionRead(Path,true,262144,NULL):NULL;xvalue* Config=Text?xrtJsonParse(xrtStrView(Text)):NULL;xrtFree(Text);xrtFree(Path);Ok=Ok&&MdoExternalToolConfig(Config,Error)&&!xrtValueObjectHas(Config,XRT_STR_LITERAL("interpreter"));cstr Program=NULL;
     cstr Default=CliText(Config,"command",64);if(!Default[0])Default=MdoExtensionText(Meta,"alias",64);
     const xvalue* Commands=xrtValueObjectGet(Config,XRT_STR_LITERAL("commands"));
     if(!xrtValueCount(Commands)&&Default&&!strcmp(Default,Export))Program=MdoExtensionText(Config,"program",4096);

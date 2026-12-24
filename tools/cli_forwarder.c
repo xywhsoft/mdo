@@ -86,9 +86,17 @@ int wmain(int argc,wchar_t** argv)
     Failure="Command target escapes mdo Home";if(!ForwardInside(RealHome,RealTarget)||!_stricmp(Self,RealTarget))goto done;
     const xvalue* Prefix=xrtValueObjectGet(Entry,XRT_STR_LITERAL("args"));
     Failure="Invalid command argument prefix";if(Prefix&&xrtValueType(Prefix)!=XVALUE_ARRAY)goto done;
-    PrefixCount=xrtValueCount(Prefix);Count=PrefixCount+(size_t)argc-1;if(PrefixCount>64||Count>FORWARD_ARG_LIMIT)goto done;
+    cstr Script=ForwardText(Entry,"script",4096);
+    if(xrtValueObjectHas(Entry,XRT_STR_LITERAL("script"))&&(!Script||!xrtPathIsLocal(xrtStrView(Script),XPATH_NATIVE)||strncmp(Script,"external-tools/",15)))goto done;
+    PrefixCount=xrtValueCount(Prefix);Count=PrefixCount+(Script?1u:0u)+(size_t)argc-1;if(PrefixCount>64||Count>FORWARD_ARG_LIMIT)goto done;
     Args=xrtCalloc(Count+1,sizeof(*Args));if(!Args){Failure="Out of memory";goto done;}
     for(size_t I=0;I<PrefixCount;I++){xstrview V={0};if(!xrtValueGetString(xrtValueArrayGet(Prefix,I),&V)||V.Size>32768||memchr(V.Data,0,V.Size))goto done;Args[I]=xrtStrDupN(V.Data,V.Size);if(!Args[I])goto done;}
+    if(Script){
+        str Local=xrtPathJoin(Home,Script);
+        Args[PrefixCount]=Local?xrtPathReal(Local):NULL;xrtFree(Local);
+        if(!Args[PrefixCount]||!ForwardInside(RealHome,Args[PrefixCount]))goto done;
+        PrefixCount++;
+    }
     for(int I=1;I<argc;I++){Args[PrefixCount+I-1]=ForwardUtf8(argv[I]);if(!Args[PrefixCount+I-1]){Failure="Invalid Unicode argument or out of memory";goto done;}}
     str Prior=xrtEnvGet("MDO_CLI_FORWARD_DEPTH");unsigned Depth=0;bool Valid=!Prior||!Prior[0];
     if(Prior&&Prior[0]){Valid=strlen(Prior)<=2;for(cstr C=Prior;Valid&&*C;C++){Valid=*C>='0'&&*C<='9';if(Valid)Depth=Depth*10+(unsigned)(*C-'0');}}xrtFree(Prior);

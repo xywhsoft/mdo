@@ -15,12 +15,19 @@ static bool CliStoredMapValid(const xvalue* Map)
     if(!Map)return true;
     if(xrtValueType(Map)!=XVALUE_OBJECT||xrtValueCount(Map)>1024)return false;
     for(size_t I=0;I<xrtValueCount(Map);I++){xstrview Name;const xvalue* Row=xrtValueObjectAt(Map,I,&Name);if(memchr(Name.Data,0,Name.Size)||!MdoCliCommandName(Name.Data)||!CliRelativeValid(CliText(Row,"target",4096))||!MdoExtensionDirectoryId(CliText(Row,"tool_id",96)))return false;
+        if(xrtValueObjectHas(Row,XRT_STR_LITERAL("script"))&&(!CliRelativeValid(CliText(Row,"script",4096))||!MdoExtensionDirectoryId(CliText(Row,"provider_id",96))))return false;
         const xvalue* Args=xrtValueObjectGet(Row,XRT_STR_LITERAL("args"));if(xrtValueType(Args)!=XVALUE_ARRAY||xrtValueCount(Args)>64)return false;
         for(size_t J=0;J<xrtValueCount(Args);J++){xstrview V;if(!xrtValueGetString(xrtValueArrayGet(Args,J),&V)||V.Size>32768||memchr(V.Data,0,V.Size))return false;}}
     return true;
 }
 static bool CliMapAdd(xvalue* Map,const xvalue* Tool,cstr Name,cstr Relative,const xvalue* Args)
 {
+    cstr Script=NULL;
+    if(xrtValueObjectHas(Tool,XRT_STR_LITERAL("interpreter"))){
+        Script=Relative;Relative=CliText(Tool,"provider_target",4096);
+        Args=xrtValueObjectGet(Tool,XRT_STR_LITERAL("prefix"));
+        if(!CliRelativeValid(Script)||!Args)return false;
+    }
     char Key[65];snprintf(Key,sizeof(Key),"%s",Name);
 #if defined(_WIN32) || defined(_WIN64)
     for(char* C=Key;*C;C++)if(*C>='A'&&*C<='Z')*C+=32;
@@ -33,6 +40,7 @@ static bool CliMapAdd(xvalue* Map,const xvalue* Tool,cstr Name,cstr Relative,con
     char* Native=MdoHomeExternalPath(Relative);bool Present=Native&&CliPresent(Native);xrtFree(Native);
     if(!Present){snprintf(g_MdoCli.BindingError,sizeof(g_MdoCli.BindingError),"Command '%s' program does not exist: %.130s",Key,Relative);return false;}
     xvalue* Row=xrtValueObject();bool Ok=Row&&CliSet(Row,"target",Relative)&&CliSet(Row,"tool_id",CliText(Tool,"directory_id",96));
+    if(Script)Ok=Ok&&CliSet(Row,"script",Script)&&CliSet(Row,"provider_id",CliText(Tool,"provider_id",96));
     if(Args)Ok=Ok&&xrtValueObjectSet(Row,XRT_STR_LITERAL("args"),Args);else Ok=Ok&&xrtValueObjectSetNew(Row,XRT_STR_LITERAL("args"),xrtValueArray());
     Ok=Ok&&xrtValueObjectSet(Map,xrtStrView(Key),Row);xrtValueRelease(Row);return Ok;
 }
@@ -61,10 +69,16 @@ static char* CliWrapper(const xvalue* Row)
     /* exec the real entry, rather than a raw symlink: portable Linux runtime
      * scripts derive their loader/library paths from their own $0. */
     cstr Header="#!/bin/sh\n# mdo managed command v1\ncase $0 in */*) self=$0;; *) self=$(command -v -- \"$0\") || exit 126;; esac\nbin=${self%/*}\nhome=$(CDPATH= cd -- \"$bin/../../..\" && pwd -P) || exit 126\nexec \"$home/\"";
-    const xvalue* Args=xrtValueObjectGet(Row,XRT_STR_LITERAL("args"));size_t Capacity=strlen(Header)+strlen(CliText(Row,"target",4096))*4+64;
+    cstr Script=CliText(Row,"script",4096);
+    const xvalue* Args=xrtValueObjectGet(Row,XRT_STR_LITERAL("args"));size_t Capacity=strlen(Script)*4+strlen(Header)+strlen(CliText(Row,"target",4096))*4+64;
     for(size_t I=0;I<xrtValueCount(Args);I++){xstrview V={0};xrtValueGetString(xrtValueArrayGet(Args,I),&V);Capacity+=V.Size*4+4;}
     char* Out=xrtMalloc(Capacity);if(!Out)return NULL;strcpy(Out,Header);size_t At=strlen(Out);
-    for(size_t I=0;I<=xrtValueCount(Args);I++){xstrview V=I?xrtStrView(""):xrtStrView(CliText(Row,"target",4096));if(I)xrtValueGetString(xrtValueArrayGet(Args,I-1),&V);if(I)Out[At++]=' ';Out[At++]='\'';
+    for(size_t I=0;I<=xrtValueCount(Args)+(Script[0]?1u:0u);I++){
+        xstrview V=xrtStrView(CliText(Row,"target",4096));
+        if(I)Out[At++]=' ';
+        if(I>xrtValueCount(Args)){memcpy(Out+At,"\"$home/\"",8);At+=8;V=xrtStrView(Script);}
+        else if(I)xrtValueGetString(xrtValueArrayGet(Args,I-1),&V);
+        Out[At++]='\'';
         for(size_t J=0;J<V.Size;J++){if(V.Data[J]=='\''){memcpy(Out+At,"'\\''",4);At+=4;}else Out[At++]=V.Data[J];}Out[At++]='\'';}
     memcpy(Out+At," \"$@\"\n",7);return Out;
 }
@@ -83,6 +97,80 @@ static void CliAliasPath(char Out[128],xstrview Name)
     ""
 #endif
 );}
+/* Interpreter resolution is by logical ID + named native export. Never pass
+ * script paths through a shell, user site-packages or process-wide PYTHONPATH. */
+static char* CliInterpreterTarget(const xvalue* Provider,cstr Export)
+{
+    if(!CliBool(Provider,"valid",false)||!CliBool(Provider,"enabled",true)||
+       xrtValueObjectHas(Provider,XRT_STR_LITERAL("interpreter")))return NULL;
+    const xvalue* Commands=xrtValueObjectGet(Provider,XRT_STR_LITERAL("commands"));
+    if(!xrtValueCount(Commands)&&!strcmp(CliText(Provider,"command",64),Export))
+        return xrtStrDup(CliText(Provider,"relative_path",4096));
+    for(size_t I=0;I<xrtValueCount(Commands);I++){
+        const xvalue* Command=xrtValueArrayGet(Commands,I);
+        if(!strcmp(CliText(Command,"name",64),Export)&&!xrtValueCount(xrtValueObjectGet(Command,XRT_STR_LITERAL("args"))))
+            return xrtFormat("%s/%s",CliText(Provider,"managed_root",4096),CliText(Command,"entry",4096));
+    }
+    return NULL;
+}
+static bool CliPythonPrefix(const xvalue* Tool,xvalue* Args)
+{
+    const xvalue* Paths=xrtValueObjectGet(Tool,XRT_STR_LITERAL("python_paths"));
+    if(!Paths)return true;
+    /* The path list and script depth are separate argv values, never code.
+     * Leave sys.path free of cwd, global pip targets, user site and .pth hooks. */
+    const char* Flags[]={"-I","-B","-S","-X","utf8","-c",
+        "import os,sys,runpy; depth=int(sys.argv[1]); n=int(sys.argv[2]); "
+        "paths=sys.argv[3:3+n]; del sys.argv[:3+n]; "
+        "root=os.path.abspath(os.path.join(sys.argv[0],*(['..']*depth))); "
+        "sys.path[:0]=[os.path.join(root,p) for p in paths]+[os.path.dirname(sys.argv[0])]; "
+        "runpy.run_path(sys.argv[0],run_name='__main__')"};
+    for(size_t I=0;I<sizeof(Flags)/sizeof(*Flags);I++)
+        if(!xrtValueArrayAppendNew(Args,xrtValueString(xrtStrView(Flags[I]))))return false;
+    int Depth=1;for(cstr P=CliText(Tool,"entry",4096);*P;P++)if(*P=='/')Depth++;
+    char Number[24];snprintf(Number,sizeof(Number),"%d",Depth);
+    if(!xrtValueArrayAppendNew(Args,xrtValueString(xrtStrView(Number))))return false;
+    snprintf(Number,sizeof(Number),"%u",(unsigned)xrtValueCount(Paths));
+    if(!xrtValueArrayAppendNew(Args,xrtValueString(xrtStrView(Number))))return false;
+    for(size_t I=0;I<xrtValueCount(Paths);I++){
+        const xvalue* V=xrtValueArrayGet(Paths,I);xstrview P={0};
+        if(!xrtValueGetString(V,&P))return false;
+        char* Dir=xrtFormat("%s/%s",CliText(Tool,"managed_root",4096),P.Data);
+        xfileinfo Info;bool Present=false;
+        bool Ok=Dir&&MdoHomeExternalStat(Dir,&Present,&Info)&&Present&&Info.Type==XFILE_TYPE_DIRECTORY;
+        xrtFree(Dir);if(!Ok||!xrtValueArrayAppend(Args,V))return false;
+    }
+    return true;
+}
+static bool CliBindInterpreters(xvalue* Items)
+{
+    for(size_t I=0;I<xrtValueCount(Items);I++){
+        xvalue* R=xrtValueArrayGet(Items,I);
+        const xvalue* Runtime=xrtValueObjectGet(R,XRT_STR_LITERAL("interpreter"));
+        if(!Runtime||!CliBool(R,"enabled",true)||!CliBool(R,"valid",false))continue;
+        const xvalue* Provider=NULL;
+        for(size_t J=0;J<xrtValueCount(Items);J++){
+            const xvalue* P=xrtValueArrayGet(Items,J);
+            if(!strcmp(CliText(P,"id",160),CliText(Runtime,"ref",160))&&CliBool(P,"valid",false)){
+                if(Provider){Provider=NULL;break;}
+                Provider=P;
+            }
+        }
+        char* Target=Provider?CliInterpreterTarget(Provider,CliText(Runtime,"export",64)):NULL;
+        xvalue* Args=xrtValueArray();
+        bool Valid=Target&&Args&&CliPythonPrefix(R,Args);
+        char Name[128];CliAliasPath(Name,xrtStrView(CliText(R,"command",64)));
+        char* Alias=Valid?MdoHomeExternalPath(Name):NULL;
+        bool Ok=Valid?(Alias&&CliSet(R,"path",Alias)&&CliSet(R,"provider_target",Target)&&
+            CliSet(R,"provider_id",CliText(Provider,"directory_id",96))&&xrtValueObjectSet(R,XRT_STR_LITERAL("prefix"),Args)):
+            (CliSet(R,"error","Interpreter export or private package directory is unavailable")&&
+             xrtValueObjectSetNew(R,XRT_STR_LITERAL("valid"),xrtValueBool(false))&&
+             xrtValueObjectSetNew(R,XRT_STR_LITERAL("present"),xrtValueBool(false)));
+        xrtFree(Alias);xrtFree(Target);xrtValueRelease(Args);
+        if(!Ok)return false;
+    }
+    return true;
+}
 static bool CliOwnedAlias(cstr Path,const xvalue* Row,const void* Image,size_t Size)
 {
     if(!Row)return false;
@@ -139,7 +227,7 @@ static bool CliPrepareBindings(xvalue* Map,const xvalue* Previous,const void* Im
             if(!CliFileMatches(Master,Image,Size)&&!MdoHomeAtomicWrite(Master,Image,Size,false))return false;
             Root=MdoHomeOpenStorageDirectory("data/external-tools");if(!Root)return false;bool Linked=xrtRootLinkHard(Root,Master+20,Path+20);xrtRootClose(Root);
             if(!Linked&&!MdoHomeAtomicWrite(Path,Image,Size,false))return false;}
-        else if(!CliFileMatches(Path,Image,Size)&&!MdoHomeAtomicWrite(Path,Image,Size,false)){/* Retain the known running launcher until its process releases the file. */snprintf(Hash,sizeof(Hash),"%s",CliText(Old,"launcher_sha256",64));}
+        else if(!CliFileMatches(Path,Image,Size)&&!MdoHomeAtomicWrite(Path,Image,Size,false)){if(xrtValueObjectHas(Row,XRT_STR_LITERAL("script")))return false;/* Retain the known running launcher until its process releases the file. */snprintf(Hash,sizeof(Hash),"%s",CliText(Old,"launcher_sha256",64));}
         if(!CliSet(Row,"launcher_sha256",Hash))return false;
 #else
         char* Script=CliWrapper(Row);bool Ok=Script&&((Exists&&CliFileMatches(Path,Script,strlen(Script)))||MdoHomeAtomicWrite(Path,Script,strlen(Script),false));xrtFree(Script);if(!Ok||!MdoHomeSetMode(Path,0755))return false;
