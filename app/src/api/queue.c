@@ -44,6 +44,7 @@ typedef struct MdoQueueWork {
     char Project[MDO_PROJECT_ID_CAPACITY];
     char Session[MDO_SESSION_ID_CAPACITY];
     unsigned RestartAttempt;
+    bool WakePending;
     uint64 RestartAfter;
     MdoDispatchRetry Retry;
     struct MdoQueueWork* Next;
@@ -80,10 +81,15 @@ static void MdoQueueScheduleWork(const char* Project, const char* Session, bool 
         (*Next)->RestartAttempt = RestartAttempt;
         (*Next)->RestartAfter = RestartAfter;
     }
+    /* A detached batch can re-arm an old delay after a newer user wake.
+     * Keep this entry ready until dequeued. Preserve the restart identity
+     * and all item-specific backoff and confirmation evidence. */
+    if (*Next && (Wake || (*Next)->WakePending)) {
+        (*Next)->WakePending = true;
+        (*Next)->RestartAfter = 0u;
+        (*Next)->Retry.InspectAfter = 0u;
+    }
     if (Wake) {
-        /* New input, stop/resume and terminal notifications take precedence
-         * over a delayed restart check. Preserve its ownership guards. */
-        if (*Next) { (*Next)->RestartAfter = 0u; (*Next)->Retry.InspectAfter = 0u; }
         g_MdoQueuePending = true;
         xrtCondSignal(g_MdoQueueChanged);
     }

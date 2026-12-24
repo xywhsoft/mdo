@@ -35,14 +35,36 @@ static xvalue* Route(bool (*Fn)(MdoApiContext*),xvalue* Body,unsigned Status){
     C.ParamCount=2;C.Params[0]=XRT_STR_LITERAL("qa");C.Params[1]=XRT_STR_LITERAL("steering");C.ApplicationBody=Body;C.ApplicationResponse=&Response;
     CHECK(Fn(&C));if(Response.Status!=Status)printf("ROUTE status=%u expected=%u body=%s\n",Response.Status,Status,Response.Body?Response.Body:"");CHECK(Response.Status==Status);
     xvalue* V=Response.Body?xrtJsonParse(xrtStrViewN(Response.Body,Response.Bytes)):NULL;
-    MdoQueueResponseUnit(&Response);return V;
+    xrtFree(Response.Body);xrtFree(Response.ContentType);xrtFree(Response.Revision);return V;
 }
 static xvalue* Recovery(unsigned Status){return Route(MdoApiSessionRecoveryRoute,NULL,Status);}
 static void Paused(bool Pause){
     char Path[MDO_SESSION_PATH_CAPACITY];MdoQueue Q;CHECK(MdoQueueRunPath(Path,"qa","steering"));xrtMutexLock(g_MdoQueueLock);
     CHECK(MdoQueueRead(Path,"qa","steering",&Q));Q.Paused=Pause;CHECK(MdoQueueWrite(Path,&Q));MdoQueueRelease(&Q);xrtMutexUnlock(g_MdoQueueLock);
 }
+static void CheckWakeOrder(void){
+    CHECK(MdoApiQueueInit());
+    MdoDispatchRetry delayed={.InspectAfter=300,.Failures=2,.After=400};
+    // The dispatcher detached a batch. A user wake can precede or follow
+    // re-arming the old inspection and restart deadlines.
+    MdoApiQueueSchedule("qa","first",true);
+    MdoQueueScheduleWork("qa","first",false,3,500,&delayed);
+    MdoQueueScheduleWork("qa","second",false,3,500,&delayed);
+    MdoApiQueueSchedule("qa","second",true);
+    MdoQueueScheduleWork("qa","other",false,3,500,&delayed);
+    unsigned count=0;
+    for(MdoQueueWork* w=g_MdoQueueWork;w;w=w->Next){
+        bool other=!strcmp(w->Session,"other");
+        CHECK(w->RestartAfter==(other?500u:0u));
+        CHECK(w->Retry.InspectAfter==(other?300u:0u));
+        CHECK(w->RestartAttempt==3&&w->Retry.After==400&&w->Retry.Failures==2);
+        ++count;
+    }
+    CHECK(count==3);
+    MdoApiQueueUnit();
+}
 void ServiceInit(XS_HostInfo* Host){
+    CheckWakeOrder();
     SteeringProductInit(Host);CHECK(MdoBootstrapRuntime()!=NULL);MdoApiQueueStop();Workspace=xrtEnvGet("MDO_CHANGES_WORKSPACE");
     CHECK(MdoConfigImport(MDO_CONFIG_SETTINGS,XRT_STR_LITERAL("{\"schema_version\":1,\"patch\":{\"agent\":{\"memory\":false,\"web_search\":false}}}")));
     MdoRunManagerUnit();MdoRunManagerOptions Manager;MdoRunManagerOptionsInit(&Manager);Manager.Automatic=false;Manager.OnModelComplete=Model;xwork_error E;
