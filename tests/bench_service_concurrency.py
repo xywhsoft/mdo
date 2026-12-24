@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from threading import Lock
-from time import perf_counter, sleep
+from time import perf_counter, sleep, time_ns
 
 from service_fixture import free_port, isolated, until
 from test_queue_actions_runtime import Model
@@ -165,6 +165,7 @@ def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=F
                 measure("full_reject", clients, full_checks, reject)
                 measure("full_replay", clients, full_checks, replay)
                 assert snapshot() == before
+            released_ns = time_ns()
             f.model.release.set()
         def finish(i):
             def done():
@@ -176,6 +177,14 @@ def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=F
         measure("drain", 8, count, finish)
         assert len(f.model.calls) == count and f.child.poll() is None
         elapsed = perf_counter() - started
+        if gated:
+            # Pollers start in waves of eight. Measure every terminal result
+            # from the same release instant, independently of polling order.
+            jobs = f.home / "service/jobs"
+            ages = sorted(((jobs / run["run_id"] / "result.json").stat().st_mtime_ns - released_ns)
+                          / 1e6 for run in runs)
+            print(json.dumps(dict(release_to_result_ms=dict(p50=round(ages[count // 2], 2),
+                p95=round(ages[(count * 95 - 1) // 100], 2), maximum=round(ages[-1], 2)))))
         if profile:
             log = (f.base / "host.log").read_bytes()[offset:]
             rows = re.findall(rb"atomic_us=(\d+),(\d+),([\w-]+)", log)
