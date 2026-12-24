@@ -146,7 +146,7 @@ static bool MdoSuiteOnline(cstr Id,xvalue* Packages,xcancel* Cancel,char Error[5
     xrtValueRelease(Q);xrtValueRelease(Resolved);xrtValueRelease(Remote);
     return Ok&&Found;
 }
-static bool MdoExtMakePlan(const xvalue*,const xvalue*,cstr,xvalue**,char*);
+static bool MdoExtMakePlan(const xvalue*,const xvalue*,cstr,xvalue**,char[512]);
 bool MdoExtensionsSuitePlan(const xvalue* Input,xcancel* Cancel,xvalue** Result,char Error[512]){
     cstr Id=MdoExtensionText(Input,"suite",64);*Result=NULL;
     if(!MdoSuiteValid(Id))return MdoExtError(Error,"Choose a suite ID");
