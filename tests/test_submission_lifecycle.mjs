@@ -134,6 +134,57 @@ test("two Stop clicks cancel once and leave the original message for an explicit
   f.coordinator.destroy();
 });
 
+test("a status read started before Stop cannot undo its confirmation", async () => {
+  let tick, answer;
+  const f = coordinatorFixture({
+    setTimer(fn) { tick = fn; return 1; },
+    read: () => new Promise(resolve => { answer = resolve; }),
+  });
+  f.coordinator.schedule(); tick();
+  await f.coordinator.stop(f.row);
+  answer({ state: "accepted", phase: "running" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.observations.at(-1).phase, "cancelled");
+  f.coordinator.destroy();
+});
+
+test("settled stops stop polling, but a removed retained input is rechecked", async () => {
+  let tick, time = 10000;
+  const f = coordinatorFixture({ now: () => time, setTimer(fn) { tick = fn; return 1; } });
+  await f.coordinator.stop(f.row);
+  time += 3000; tick();
+  assert.equal(f.calls.read, 0);
+  f.row.missing = true;
+  f.coordinator.schedule(); tick();
+  assert.equal(f.calls.read, 1);
+  f.coordinator.destroy();
+});
+
+test("a full queue checks every receipt with bounded parallelism", async () => {
+  let tick, time = 10000, active = 0, peak = 0;
+  const seen = new Set(), pending = [];
+  const values = Array.from({ length: 256 }, (_, i) => ({ ...input(String(i)), durable: true }));
+  const f = coordinatorFixture({
+    rows: () => values, now: () => time,
+    setTimer(fn, delay) { tick = () => { time += delay; fn(); }; return 1; },
+    read: row => new Promise(resolve => {
+      peak = Math.max(peak, ++active); seen.add(row.id);
+      pending.push(() => { active--; resolve(null); });
+    }),
+  });
+  f.coordinator.schedule(); tick(); tick();
+  assert(peak <= 8, String(peak));
+  for (let i = 0; i < 40 && seen.size < values.length; i++) {
+    pending.splice(0).forEach(finish => finish());
+    await new Promise(resolve => setImmediate(resolve));
+    tick();
+  }
+  assert.equal(seen.size, 256);
+  assert(peak <= 8);
+  f.coordinator.destroy();
+  pending.splice(0).forEach(finish => finish());
+});
+
 test("late cancellation acknowledgements cannot restore text or mutate the next device", async () => {
   let resolve; const waiting = new Promise(done => resolve = done);
   const f = coordinatorFixture({ cancel: () => waiting });

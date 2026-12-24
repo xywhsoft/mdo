@@ -2,6 +2,8 @@ import { ApiError } from "../../api/client.js";
 import { createRequestRecovery } from "../../api/request-recovery.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 
+const MAX_READS = 8;
+
 // All asynchronous results are scoped to the original device and message.
 // A missing ACK causes reads; it is never permission to resend a user input.
 export function createSubmissionCoordinator({ scope, rows, status, read, cancel,
@@ -9,7 +11,7 @@ export function createSubmissionCoordinator({ scope, rows, status, read, cancel,
   changed = () => {}, failure = () => {},
   setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now,
   createRecovery = createRequestRecovery }) {
-  const reading = new Set(), stopping = new Map(), checked = new Map(), recoveries = new Set();
+  const reading = new Map(), stopping = new Map(), checked = new Map(), recoveries = new Set();
   let owner = scope(), timer = 0, destroyed = false;
   function check() {
     if (owner === scope()) return;
@@ -24,41 +26,56 @@ export function createSubmissionCoordinator({ scope, rows, status, read, cancel,
     status(row.id, value); changed(row, value);
   }
   async function inspect(row) {
-    const id = identity(row), origin = owner;
-    reading.add(id); checked.set(id, now());
+    const id = identity(row), origin = owner, ticket = {};
+    reading.set(id, ticket); checked.set(id, now());
     try {
       const value = await read(row);
+      if (ticket.stale || reading.get(id) !== ticket) return;
       if (value) {
         observe(row, value, origin);
       } else if (row.missing) observe(row, { state: "starting", phase: "unconfirmed" }, origin);
     } catch (error) {
-      if (error?.name !== "AbortError" && current(row, origin))
+      if (error?.name !== "AbortError" && !ticket.stale && reading.get(id) === ticket)
         observe(row, { state: "starting", phase: "unconfirmed" }, origin);
-    } finally { if (scope() === origin) { reading.delete(id); schedule(); } }
+    } finally { if (reading.get(id) === ticket) { reading.delete(id); schedule(); } }
   }
-  function schedule() {
+  function schedule(delay = 750) {
     if (destroyed) return;
     check();
     if (timer) return;
-    timer = setTimer(() => { timer = 0; tick(); }, 750);
+    timer = setTimer(() => { timer = 0; tick(); }, delay);
   }
   function tick() {
     if (destroyed) return;
     check();
-    const values = rows().filter(row => row.durable && row.sessionId && !row.error);
+    const values = rows().filter(row => row.durable && row.sessionId && !row.error &&
+      !["failed", "completed"].includes(row.displayPhase) &&
+      !(row.displayPhase === "cancelled" && row.receipt?.terminal && !row.missing));
+    if (!values.length) { checked.clear(); return; }
+    const live = new Set(values.map(identity));
+    for (const id of checked.keys()) if (!live.has(id)) checked.delete(id);
+    // Serve unobserved and oldest items first. A restored outbox may hold
+    // 256 receipts, all contending for the same native queue lock.
+    if (values.length > MAX_READS) values.sort((a, b) =>
+      (checked.get(identity(a)) ?? 0) - (checked.get(identity(b)) ?? 0));
+    const free = reading.size < MAX_READS;
+    const time = now();
     for (const row of values) {
       const id = identity(row);
-      if (reading.has(id) || stopping.has(id) || now() - (checked.get(id) || 0) < 2000 ||
-          ["failed", "completed"].includes(row.displayPhase)) continue;
+      if (reading.has(id) || stopping.has(id)) continue;
       // Unconfirmed reads remain recoverable, but never spin the UI or run.
-      if (row.displayPhase === "unconfirmed" && now() - (checked.get(id) || 0) < 10000) continue;
+      if (checked.has(id) && time - checked.get(id) < (row.displayPhase === "unconfirmed" ? 10000 : 2000)) continue;
+      if (reading.size >= MAX_READS) { schedule(free ? 75 : 750); return; }
       void inspect(row);
     }
-    if (values.length) schedule();
+    schedule();
   }
   async function stop(row) {
     check(); const id = identity(row), origin = owner;
     if (stopping.has(id)) return stopping.get(id);
+    // Invalidate earlier observations even after this stop finishes.
+    const earlier = reading.get(id);
+    if (earlier) earlier.stale = true;
     const recovery = createRecovery(); recoveries.add(recovery);
     // History may take ownership while Stop is in flight. That handoff must
     // not cancel the cancellation itself; only a device epoch change may.
@@ -93,6 +110,6 @@ export function createSubmissionCoordinator({ scope, rows, status, read, cancel,
     busy: row => stopping.has(identity(row)),
     hasSession(projectId, sessionId) { check(); return [...stopping.keys()].some(id => id.startsWith(`${projectId}/${sessionId}/`)); },
     destroy() { destroyed = true; if (timer) clearTimer(timer);
-      for (const recovery of recoveries) recovery.dispose(); recoveries.clear(); stopping.clear(); },
+      for (const recovery of recoveries) recovery.dispose(); recoveries.clear(); stopping.clear(); reading.clear(); checked.clear(); },
   };
 }
