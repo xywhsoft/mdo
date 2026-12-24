@@ -35,7 +35,7 @@ function fixture(items, notify = false) {
   const runsStore = { get: () => runs, subscribe(listener) {
     runListeners.add(listener); listener(runs); return () => runListeners.delete(listener);
   } };
-  const projectActions = [];
+  const projectActions = [], sessionActions = [];
   let selected = { view: "workspace", projectId: items[0]?.project_id, sessionId: items[0]?.id };
   const navigationListeners = new Set();
   const navigation = { get: () => selected, subscribe(listener) {
@@ -43,7 +43,7 @@ function fixture(items, notify = false) {
   } };
   const view = createSessionList({ container, count: root.querySelector("span"), filter, store, runsStore,
     projectsStore: { get: () => ({ data: { items: [] } }), subscribe: () => () => {} },
-    navigation, onSelect(session) { select(session.id, session.project_id); }, onAction() {}, onNewInProject() {},
+    navigation, onSelect(session) { select(session.id, session.project_id); }, onAction(name, item, run) { sessionActions.push([name, item.id, run?.id]); }, onNewInProject() {},
     onProjectAction(action, id) { projectActions.push({ action, id }); } });
   function select(id, projectId = "default", page = "workspace") {
     selected = { view: page, projectId, sessionId: id };
@@ -53,7 +53,7 @@ function fixture(items, notify = false) {
   if (notify) createRunNotifications({ runsStore, navigation,
     settingsStore: { get: () => ({ data: { notifications: { sound: false } } }) },
     onUnreadChange(keys) { view.setUnread(keys); } });
-  return { container, filter, view, projectActions,
+  return { container, filter, view, projectActions, sessionActions, selected: navigation.get,
     select,
     item(id) { return [...container.querySelectorAll(".session-item")]
       .find(node => node.dataset.sessionKey.endsWith("/" + id)); },
@@ -70,6 +70,37 @@ async function check(name, items, run, notify = false) {
 }
 
 try {
+  await check("running_filter_and_background_stop", [session("idle"), session("busy", "p"), session("ask", "q"),
+      ...Array.from({ length: 18 }, (_, i) => session("row" + i, "other" + i))], async f => {
+    const toggle = () => f.container.querySelector('[data-sidebar-focus="project:p"]');
+    f.container.style.cssText = "display:block;flex:none;height:132px;max-height:132px;overflow:auto";
+    toggle().click();
+    await painted(() => toggle().getAttribute("aria-expanded") === "false", "collapse project");
+    f.runs([{ id:"r1", project_id:"p", session_id:"busy", state:"running", terminal:false, execution_state:"waiting_rate_limit" },
+            { id:"r2", project_id:"q", session_id:"ask", state:"running", terminal:false, attention:"approval" }]);
+    f.container.scrollTop = 93;
+    const top = f.container.scrollTop;
+    assert(top > 0, "fixture is scrollable " + [f.container.scrollHeight, f.container.clientHeight, f.container.querySelectorAll(".session-item").length]);
+    const count = f.container.querySelector(".sidebar-live-count");
+    assert(!count.hidden && count.textContent.includes("2"), "both remote projects counted");
+    count.click();
+    assert(f.item("busy") && f.item("ask") && !f.item("idle"), "running filter ignores collapse");
+    assert(f.item("busy").querySelector(".is-waiting") && f.item("ask").querySelector(".is-attention"), "retry and approval are distinct");
+    const right = new MouseEvent("contextmenu", { bubbles:true, cancelable:true, clientX:45, clientY:80 });
+    f.item("busy").dispatchEvent(right);
+    assert(right.defaultPrevented, "no native context menu");
+    document.querySelector('#sidebar-session-menu [data-session-action="stop"]').click();
+    assert(f.selected().sessionId === "idle" && JSON.stringify(f.sessionActions) === '[["stop","busy","r1"]]', "stop targets just one background run");
+    f.container.querySelector('[data-sidebar-focus="section:projects"]').click();
+    assert(toggle().getAttribute("aria-expanded") === "false" && f.container.scrollTop === top, "restore scroll and collapse");
+  });
+  await check("long_press", [session("current"), session("another")], async f => {
+    f.item("another").dispatchEvent(new PointerEvent("pointerdown", { pointerType:"touch", isPrimary:true, bubbles:true, clientX:25, clientY:70 }));
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert(document.querySelector('#sidebar-session-menu [data-session-action="rename"]'), "long press opens actions");
+    f.item("another").dispatchEvent(new MouseEvent("click", { bubbles:true, cancelable:true, clientX:25, clientY:70 }));
+    assert(f.selected().sessionId === "current", "no navigation from synthetic click");
+  });
   await check("project_directory_menu", [session("entry", "workspace")], async f => {
     const trigger = f.container.querySelector('[data-sidebar-focus="menu:project:workspace"]');
     trigger.click();

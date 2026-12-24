@@ -66,6 +66,13 @@ def check(host, browser, width, packed=None):
                 session = call("POST", "/sessions", {"project_id": project, "title": title, "agent_id": "mdo.default",
                     "model_id": "queue-fixture", "protocol": "openai-responses", "reasoning_effort": "none"}, 201)
                 ids.append(session["id"])
+            legacy_session = call("POST", "/sessions", {"project_id": "default", "title": "Historical archive",
+                "agent_id": "mdo.default", "model_id": "queue-fixture", "protocol": "openai-responses", "reasoning_effort": "none"}, 201)
+            old = legacy_session["id"]
+            status, _, raw = request(port, "PATCH", "/api/v1/projects/default/sessions/" + old,
+                body=b'{"archived":true}', headers={"Content-Type": "application/json",
+                    "If-Match": f'"mdo-session-{old}-{legacy_session["revision"]}"'})
+            assert status == 200, (status, raw)
             stop()
             layout = home / "data/sidebar-layout.json"
             legacy = {**saved, "groups": [group],
@@ -81,7 +88,7 @@ def check(host, browser, width, packed=None):
             assert json.loads(layout.read_text(encoding="utf-8")) == legacy
             shot = ROOT / f".build/sidebar-ui/{'packed-' if packed else ''}{width}.png"; shot.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="sidebar-browser-") as profile:
-                query = urlencode(dict(one=ids[0], two=ids[1], free=ids[3], workspace=str(workspace / "gamma")))
+                query = urlencode(dict(one=ids[0], two=ids[1], free=ids[3], old=old, workspace=str(workspace / "gamma")))
                 url = f"http://127.0.0.1:{port}/?{query}#/projects/alpha/new"
                 result = subprocess.run(["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser), profile, url,
                     str(width), str(shot), str(ROOT / "tests/fixtures/sidebar-layout-runtime.js")],
@@ -92,6 +99,9 @@ def check(host, browser, width, packed=None):
                 assert report["passed"], report
             assert call("GET", f"/projects/alpha/sessions/{ids[0]}")["project_id"] == "alpha"
             assert call("GET", f"/projects/default/sessions/{ids[3]}")["project_id"] == "default"
+            assert call("GET", "/projects/default/sessions/" + old)["status"] == "archived"
+            assert call("GET", "/projects/alpha/sessions/" + ids[0])["title"] == "Renamed alpha"
+            call("GET", "/projects/alpha/sessions/" + ids[1], expected=404)
             before = call("GET", "/sidebar-layout")
             assert before["groups"] == [] and before["placements"] == [] and before["collapsed"] == ["project:beta"]
             assert json.loads(layout.read_text(encoding="utf-8")) == before
