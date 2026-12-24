@@ -12,10 +12,22 @@ addEventListener("load", async () => {
   }
   const result = document.createElement("pre");
   try {
-    await wait("catalog", () => action("create_app")?.elements.model_id.value);
+    // The submit button depends on two independent catalogs. Exercise
+    // model removal only after the initial Agent selection is available.
+    await wait("catalog", () => action("create_app")?.elements.model_id.value &&
+      action("create_app").elements.agent_id.value === "mdo.default");
     const form = action("create_app");
     form.parentNode.open = true;
     form.elements.name.value = "Service UI";
+    step = "same locale must preserve pending input";
+    const { currentLocale, loadLocale } = await import("/js/i18n.js");
+    await loadLocale(currentLocale());
+    if (!form.isConnected || form.elements.name.value !== "Service UI") throw Error();
+    form.elements.name.dispatchEvent(new Event("input", { bubbles: true }));
+    const originalLocale = currentLocale();
+    await loadLocale(originalLocale === "zh-CN" ? "en-US" : "zh-CN");
+    await loadLocale(originalLocale);
+    if (!form.isConnected || form.elements.name.value !== "Service UI") throw Error();
     step = "model catalog and layout";
     const { modelsStore } = await import("/js/state/catalogs.js");
     const catalog = modelsStore.get().data;
@@ -32,7 +44,6 @@ addEventListener("load", async () => {
     setModels(catalog.models);
     if (model.disabled || !model.value || save.disabled || form.elements.name.value !== "Service UI") throw Error();
     step = "choose default and additional Agents";
-    await wait("agent catalog", () => form.elements.agent_id.value === "mdo.default");
     form.elements.agent_id.value = "agent.reviewer";
     form.elements.agent_id.dispatchEvent(new Event("change"));
     form.querySelector('[name=extra_agent][value="agent.fixer"]').click();
@@ -75,6 +86,9 @@ addEventListener("load", async () => {
     const secret = find("[role=status] code").textContent;
     step = "one-time";
     if (secret.length !== 101) throw Error();
+    action("refresh").click();
+    await loadLocale(currentLocale());
+    if (find("[role=status] code")?.textContent !== secret) throw Error();
     action("dismiss").click();
     if (document.body.textContent.includes(secret)) throw Error();
     action("rotate").click();

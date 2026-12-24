@@ -1,5 +1,5 @@
 import { sharingPanel } from "./service-sharing.js";
-import { t, subscribeLocale } from "../../i18n.js";
+import { t, currentLocale, subscribeLocale } from "../../i18n.js";
 
 const admin = "/connector/service";
 const tr = key => t("service." + key);
@@ -352,7 +352,9 @@ function editor(title, action, build, save) {
 
 export function createServiceSettings(panel, { api, projectsStore, modelsStore, loadModels, agentsStore, loadAgents, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
   let active = false, version = 0, busy = false, state = null;
+  let language, edited = false;
   const content = node("div"), notice = node("div");
+  content.addEventListener("input", () => { edited = true; });
   notice.setAttribute("role", "status");
   function clear() {
     ++version;
@@ -365,8 +367,12 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
   function refresh() {
     clear();
     if (!active) return;
+    language = currentLocale();
     if (isRemoteTarget()) return panel.append(node("p", tr("local")));
-    const reload = () => { void loadModels(); void loadAgents(); refresh(); };
+    const reload = () => {
+      if ((busy && state) || notice.querySelector("code")) return;
+      void loadModels(); void loadAgents(); refresh();
+    };
     const header = node("div", row(node("h2", tr("title")), button("refresh", reload)), node("p", tr("intro")));
     header.className = "settings-section-heading";
     panel.append(header, notice, content);
@@ -457,6 +463,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     return row(name, actions);
   }
   function render(review = false) {
+    edited = false;
     const s = state;
     const status = node("strong", tr(s.moved ? "moved" : s.error ? "failure" : s.listening ? "online" : "offline"));
     status.classList.toggle("service-online", s.listening);
@@ -542,6 +549,11 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
   agentsStore.subscribe(updateAgents);
   modelsStore.subscribe(updateModels);
   subscribeTarget(refresh);
-  subscribeLocale(refresh);
+  subscribeLocale(locale => {
+    // Startup can finish loading the same locale after the form is live.
+    // Never discard input, a pending mutation or a one-time credential.
+    if (!active || edited || (busy && state) || notice.querySelector("code")) return;
+    if (locale !== language || panel.querySelector("h2")?.textContent !== tr("title")) refresh();
+  });
   return { setActive(value) { if (value !== active) { active = value; refresh(); } } };
 }
