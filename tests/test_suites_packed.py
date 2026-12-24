@@ -12,16 +12,16 @@ from test_interpreter_packed import ROOT, site, start, stop, request, wait_boots
 
 
 @contextmanager
-def server(base, packed, home):
+def server(base, packed, home, with_port=False):
     directory,port=site(base,"site",packed)
     proc=start(directory,packed,home,{**os.environ,"USE_WEBVIEW":"0","MDO_PLUGINS_DISABLED":"1"})
     def api(action, reject=False, **data):
-        code,reply=request(port,"POST","/api/v1/ecosystem",dict(action=action,**data))
+        code,reply=request(port,"POST","/api/v1/ecosystem",dict(action=action,**data),timeout=90)
         assert code==(422 if reject else 200),(code,str(reply)[:600])
         return reply if reject else reply["data"]
     try:
         assert wait_bootstrap(proc,port,directory/"packed.log")[0]==200
-        yield api
+        yield (api,port) if with_port else api
     finally:
         stop(proc)
         release_packed_copies(directory/packed.name)
