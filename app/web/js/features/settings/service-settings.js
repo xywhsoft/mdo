@@ -3,7 +3,7 @@ import { t, subscribeLocale } from "../../i18n.js";
 
 const admin = "/connector/service";
 const tr = key => t("service." + key);
-const scopes = ["read", "submit", "answer", "cancel", "files"];
+const scopes = ["read", "submit", "answer", "cancel", "files", "execute"];
 function node(tag, ...children) {
   const el = document.createElement(tag);
   el.append(...children);
@@ -199,7 +199,6 @@ function updateModelPicker(input, catalog) {
   const selected = models.find(model => model.id === (wanted || input.value));
   const missing = wanted && !selected;
   const hint = input.parentElement.querySelector("small");
-  const submit = input.form.querySelector('button[type="submit"]');
   const empty = !models.length;
   input.replaceChildren();
   if (empty || missing) {
@@ -219,9 +218,73 @@ function updateModelPicker(input, catalog) {
   input.disabled = empty;
   input.onchange = () => {
     input.dataset.modelId = input.value;
-    submit.disabled = !input.value;
+    syncAppSubmit(input.form);
   };
-  submit.disabled = !input.value;
+  syncAppSubmit(input.form);
+}
+function syncAppSubmit(form) {
+  const agent = form.elements.agent_id;
+  form.querySelector('button[type="submit"]').disabled =
+    !form.elements.model_id.value || !agent.value || !agent.validity.valid;
+}
+function agentPicker(form, app) {
+  const input = select(form, "defaultAgent", "agent_id");
+  const hint = node("small");
+  input.parentElement.append(hint);
+  const others = node("fieldset");
+  others.className = "service-agents";
+  form.append(others);
+  let current = app?.agent_id || "mdo.default";
+  const allowed = new Set(app?.agent_ids || [current]);
+  let items = [];
+  const label = item => item.name && item.name !== item.id ? item.name + " · " + item.id : item.id;
+  function sync() {
+    const missing = [...allowed].some(id => !items.some(a => a.id === id));
+    const error = allowed.size > 16 ? "agentLimit" : missing ? "agentMissing" : "";
+    hint.textContent = error ? tr(error) : "";
+    input.setCustomValidity(hint.textContent);
+    syncAppSubmit(form);
+  }
+  function render() {
+    input.replaceChildren();
+    if (!items.some(item => item.id === current)) {
+      const empty = new Option(items.length ? tr("agentMissing") : tr("agentsEmpty"), "");
+      empty.disabled = true;
+      input.add(empty);
+    }
+    for (const item of items) input.add(new Option(label(item), item.id));
+    input.value = items.some(item => item.id === current) ? current : "";
+    input.disabled = !items.length;
+    const extra = items.filter(item => item.id !== current);
+    for (const id of allowed) {
+      if (id !== current && !extra.some(a => a.id === id)) extra.push({ id, name: tr("agentUnavailable") });
+    }
+    others.hidden = !extra.length;
+    others.replaceChildren(node("legend", tr("moreAgents")));
+    for (const item of extra) {
+      const check = node("input");
+      check.type = "checkbox";
+      check.name = "extra_agent";
+      check.value = item.id;
+      check.checked = allowed.has(item.id);
+      check.onchange = () => {
+        if (check.checked) allowed.add(item.id); else allowed.delete(item.id);
+        sync();
+      };
+      others.append(node("label", check, label(item)));
+    }
+    sync();
+  }
+  input.onchange = () => {
+    allowed.delete(current);
+    current = input.value;
+    allowed.add(current);
+    render();
+  };
+  input.updateAgents = catalog => {
+    items = (catalog.data?.items || []).filter(item => Number(item.flags) & 1);
+    render();
+  };
 }
 function permissions(form, choices, checked) {
   const box = node("fieldset", node("legend", tr("scopes")));
@@ -230,7 +293,13 @@ function permissions(form, choices, checked) {
     input.value = key;
     return input;
   });
-  const sync = () => { inputs[0].required = !inputs.some(input => input.checked); };
+  const warning = node("small", tr("executeWarning"));
+  warning.className = "service-execute-warning";
+  const sync = () => {
+    inputs[0].required = !inputs.some(input => input.checked);
+    warning.hidden = !inputs.some(input => input.value === "execute" && input.checked);
+  };
+  box.append(warning);
   box.onchange = sync;
   sync();
   form.append(box);
@@ -242,9 +311,13 @@ function editor(title, action, build, save) {
   form.append(button("save"));
   form.onsubmit = event => {
     event.preventDefault();
-    if (form.elements.model_id && !form.elements.model_id.value) return;
+    if (form.elements.model_id && (!form.elements.model_id.value || !form.elements.agent_id.value)) return;
     const data = new FormData(form);
     const fields = Object.fromEntries(data);
+    if (data.has("agent_id")) {
+      fields.agent_ids = [fields.agent_id, ...data.getAll("extra_agent")];
+      delete fields.extra_agent;
+    }
     if (data.has("scope")) {
       fields.scopes = data.getAll("scope");
       delete fields.scope;
@@ -260,7 +333,7 @@ function editor(title, action, build, save) {
   return title ? node("details", node("summary", tr(title)), form) : form;
 }
 
-export function createServiceSettings(panel, { api, projectsStore, modelsStore, loadModels, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
+export function createServiceSettings(panel, { api, projectsStore, modelsStore, loadModels, agentsStore, loadAgents, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
   let active = false, version = 0, busy = false, state = null;
   const content = node("div"), notice = node("div");
   notice.setAttribute("role", "status");
@@ -276,7 +349,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
     clear();
     if (!active) return;
     if (isRemoteTarget()) return panel.append(node("p", tr("local")));
-    const reload = () => { void loadModels(); refresh(); };
+    const reload = () => { void loadModels(); void loadAgents(); refresh(); };
     const header = node("div", row(node("h2", tr("title")), button("refresh", reload)), node("p", tr("intro")));
     header.className = "settings-section-heading";
     panel.append(header, notice, content);
@@ -315,6 +388,9 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
   function updateModels(catalog) {
     for (const input of content.querySelectorAll('select[name="model_id"]')) updateModelPicker(input, catalog);
   }
+  function updateAgents(catalog) {
+    for (const input of content.querySelectorAll('select[name="agent_id"]')) input.updateAgents(catalog);
+  }
   function appForm(app) {
     return editor(app ? "settings" : "newApp", app ? "update_app" : "create_app", form => {
       const identity = group("service-fields");
@@ -328,6 +404,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       const model = select(form, "model", "model_id");
       model.dataset.modelId = app?.model_id || "";
       model.parentElement.append(node("small"));
+      agentPicker(form, app);
       const limits = group("service-limits");
       field(limits, "active", "max_active", app?.max_active ?? 2, "number", 16);
       field(limits, "pending", "max_pending", app?.max_pending ?? 100, "number", 1000);
@@ -437,13 +514,15 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
         field(fields, "name", "name", "");
         field(fields, "expire", "expires_at", "", "datetime-local");
         form.append(fields);
-        permissions(form, app.scopes, app.scopes);
+        permissions(form, app.scopes, app.scopes.filter(scope => scope !== "execute"));
       }, (action, data) => load(action, { ...data, app_id: app.id })));
       content.append(card);
     }
     content.append(node("article", appForm()));
+    updateAgents(agentsStore.get());
     updateModels(modelsStore.get());
   }
+  agentsStore.subscribe(updateAgents);
   modelsStore.subscribe(updateModels);
   subscribeTarget(refresh);
   subscribeLocale(refresh);

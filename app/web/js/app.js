@@ -17,7 +17,7 @@ import {
   patchSession, trashSession, purgeSession, restoreSession, loadSessionHistory, forkSession,
   truncateSession, clearSession, loadSessionTranscript,
 } from "./state/sessions.js";
-import { modelsStore, agentsStore, projectsStore, loadCatalogs, loadModels, loadProjects, recoverCatalogs } from "./state/catalogs.js";
+import { modelsStore, agentsStore, projectsStore, loadCatalogs, loadModels, loadAgents, loadProjects, recoverCatalogs } from "./state/catalogs.js";
 import {
   settingsStore, loadSettings, recoverSettings, previewSettings, applySettings,
   resumeSettingsLocaleInitialization, applyAppearance,
@@ -1572,7 +1572,7 @@ export async function boot() {
   const account = createAccount({ navigation, onModelsChange: loadModels });
   window.addEventListener("pagehide", () => account.dispose(), { once: true });
   const remotePanel = createRemotePanel();
-  const serviceSettings = createServiceSettings($("#service-panel"), { api, modelsStore, loadModels, projectsStore, sessionsStore, loadSessions,
+  const serviceSettings = createServiceSettings($("#service-panel"), { api, modelsStore, loadModels, agentsStore, loadAgents, projectsStore, sessionsStore, loadSessions,
     isRemoteTarget, subscribeTarget, copyText,
     openSession(projectId, sessionId) {
       if (isRemoteTarget()) return;

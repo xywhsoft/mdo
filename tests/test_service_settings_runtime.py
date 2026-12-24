@@ -6,10 +6,11 @@ import subprocess
 
 from service_fixture import isolated, free_port, ROOT
 from test_service_access_runtime import ADMIN
+from test_service_agents_runtime import roles
 
 
 def check(host, browser, width):
-    with isolated(host) as f:
+    with isolated(host, prepare=roles) as f:
         f.session()
         script = f.base / 'service-settings.js'
         port = free_port()
@@ -24,7 +25,10 @@ def check(host, browser, width):
         assert report['passed'], (report,view['revision'],view['port'],view['listening'],len(view['keys']))
         assert view['listening'] and view['port'] == port
         assert len(view['applications']) == 1 and len(view['keys']) == 2
-        assert all(k['revoked'] for k in view['keys'])
+        app = view['applications'][0]
+        assert app['agent_id'] == 'agent.reviewer' and app['agent_ids'] == ['agent.reviewer', 'agent.fixer']
+        assert 'execute' in app['scopes']
+        assert all(k['revoked'] and 'execute' in k['scopes'] for k in view['keys'])
         print('service settings passed', width, report['width'])
 
 

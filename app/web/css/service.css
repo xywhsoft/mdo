@@ -107,6 +107,10 @@
   padding: 0;
   margin: 0;
 }
+#service-panel .service-agents[hidden], #service-panel .service-execute-warning[hidden] { display: none; }
+#service-panel .service-agents { max-height: 180px; overflow: auto; }
+#service-panel .service-agents label { overflow-wrap: anywhere; min-width: 0; }
+#service-panel .service-execute-warning { flex-basis: 100%; color: var(--ink); line-height: 1.55; }
 #service-panel legend { margin-bottom: 10px; padding: 0; font-size: 12px; color: var(--muted); }
 #service-panel summary { cursor: pointer; font-weight: 550; }
 #service-panel summary + form { margin-top: 16px; }

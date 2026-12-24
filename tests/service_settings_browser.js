@@ -31,10 +31,21 @@ addEventListener("load", async () => {
     if (new Set(limits).size !== (form.clientWidth < 500 ? 3 : 1)) throw Error();
     setModels(catalog.models);
     if (model.disabled || !model.value || save.disabled || form.elements.name.value !== "Service UI") throw Error();
+    step = "choose default and additional Agents";
+    await wait("agent catalog", () => form.elements.agent_id.value === "mdo.default");
+    form.elements.agent_id.value = "agent.reviewer";
+    form.elements.agent_id.dispatchEvent(new Event("change"));
+    form.querySelector('[name=extra_agent][value="agent.fixer"]').click();
+    const execute = el => el.querySelector('[name=scope][value=execute]');
+    if (execute(form).checked || !form.querySelector(".service-execute-warning").hidden) throw Error();
+    execute(form).click();
+    if (form.querySelector(".service-execute-warning").hidden || form.scrollWidth > form.clientWidth + 1) throw Error();
     form.requestSubmit();
     await wait("create", () => action("issue_key"));
     step = "unavailable saved model";
     const settings = action("update_app");
+    if (settings.elements.agent_id.value !== "agent.reviewer" ||
+        !settings.querySelector('[name=extra_agent][value="agent.fixer"]').checked) throw Error();
     const original = settings.elements.model_id.value;
     setModels([{ id: "another-model", name: "Long model title ".repeat(20) }]);
     if (!original || settings.elements.model_id.value || !settings.querySelector('[type="submit"]').disabled) throw Error();
@@ -43,6 +54,8 @@ addEventListener("load", async () => {
     const issue = action("issue_key");
     issue.parentNode.open = true;
     issue.elements.name.value = "Automation";
+    if (execute(issue).checked) throw Error();
+    execute(issue).click();
     issue.requestSubmit();
     await wait("issue", () => action("dismiss"));
     const secret = find("[role=status] code").textContent;
