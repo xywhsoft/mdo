@@ -12,7 +12,7 @@ const ok = data => Response.json({ ok: true, data });
 const fail = (code = "queue_unavailable", status = 503) => Response.json({ ok: false,
   error: { code, message: code } }, { status });
 
-function fixture() {
+function fixture(stamp) {
   let time = 0, next = 0;
   const timers = new Map(), events = new EventTarget();
   const createRecovery = () => createRequestRecovery({ now: () => time, random: () => 0,
@@ -20,7 +20,7 @@ function fixture() {
     clearTimer(key) { timers.delete(key); }, eventTarget: events });
   // Exercise real queue state and HTTP code for a background session. The
   // physical rendering paths are covered by separate real-browser fixtures.
-  const queue = createPromptQueue({ createRecovery,
+  const queue = createPromptQueue({ createRecovery, stamp,
     container: { dataset: {}, hidden: true, contains: () => false,
       replaceChildren() {}, querySelector: () => null },
     navigation: { get: () => ({}), subscribe() {} }, isRunActive: () => false,
@@ -53,6 +53,48 @@ test("coalesced queue loads recover two temporary failures without writes", asyn
   assert.equal(env.queue.find("default", "one", id).text, "saved");
   assert.equal(env.queue.hasUnsettled("default", "one"), true);
   assert.equal(env.timers.size, 0);
+});
+
+test("cancellation supersedes a stale refresh even at the same queue revision", async context => {
+  const env = fixture();
+  let reads = 0, writes = 0, release;
+  context.mock.method(globalThis, "fetch", async (path, options) => {
+    if (options.method === "POST") { writes++; return ok({}); }
+    if (path.endsWith("/" + id)) return ok({ id, state: "cancelled", cancel_requested: true });
+    if (++reads === 1) return new Promise(resolve => { release = resolve; });
+    return ok({ revision: 4, items: [{ ...item(), state: "cancelled" }] });
+  });
+  const prior = env.queue.select("default", "one"); await flush();
+  const cancelled = env.queue.cancel("default", "one", id); await flush();
+  release(ok({ revision: 4, items: [item()] }));
+  await env.settle(Promise.all([prior, cancelled]));
+  assert.equal(env.queue.find("default", "one", id).state, "cancelled");
+  assert.equal(env.queue.hasUnsettled("default", "one"), false);
+  assert.equal(reads, 2); assert.equal(writes, 1);
+});
+
+test("a new target owns its load, cache and gate even with identical session IDs", async context => {
+  let target = "first", reads = 0, release, complete;
+  const env = fixture(() => target);
+  const select = () => env.queue.select("default", "one");
+  context.mock.method(globalThis, "fetch", async () => {
+    if (++reads === 1) return ok({ revision: 7, remaining_items: 0, items: [item()] });
+    if (reads === 2) return new Promise(resolve => { release = resolve; });
+    return new Promise(resolve => { complete = resolve; });
+  });
+  await select();
+  const prior = assert.rejects(select(), { name: "AbortError" }); await flush();
+  target = "second";
+  const current = select(); await flush();
+  assert.equal(env.queue.find("default", "one", id), null);
+  assert.equal(env.queue.capacityFor("default", "one", "new"), null);
+  assert.deepEqual(env.queue.snapshot("default", "one").items, []);
+  release(ok({ revision: 8, items: [item("late")] })); await prior;
+  const joined = select(); await flush();
+  assert.equal(reads, 3);
+  complete(ok({ revision: 1, items: [item("new")] }));
+  await env.settle(Promise.all([current, joined]));
+  assert.equal(env.queue.peek("default", "one").text, "new");
 });
 
 test("a full 256-item queue is a valid snapshot", () => {

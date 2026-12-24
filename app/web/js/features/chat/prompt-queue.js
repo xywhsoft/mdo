@@ -46,9 +46,8 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   isRunReviewPending = () => false, isSessionWritable = () => true,
   isSessionRunActive = () => false, modelsStore,
   onRetry, onRemoved, onWithdraw, onChanged = () => {}, onFeedback = () => {} }) {
-  const queues = new Map();
+  const snapshots = new Map();
   const loads = new Map();
-  const versions = new Map();
   const expanded = new Map();
   const busy = new Set();
   const actionBusy = new Set();
@@ -56,12 +55,17 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   // Cache only mounted rows. A receipt or delete should not parse every
   // remaining prompt and rebuild its controls to compare serialized HTML.
   let cards = new WeakMap();
-  const metadata = new Map();
-  const dispatchOwners = new Map();
   const transport = createPromptQueueTransport({ createRecovery, stamp });
+  function snapshotFor(key, origin = transport.stamp()) {
+    const snapshot = snapshots.get(key);
+    return snapshot?.origin === origin ? snapshot : undefined;
+  }
+  function loading(key, origin = transport.stamp()) {
+    const load = loads.get(key);
+    return load?.origin === origin ? load : undefined;
+  }
   function dispatchOwner(key) {
-    const owner = dispatchOwners.get(key);
-    return owner && owner.origin === transport.stamp() ? owner.mode : "unknown";
+    return snapshotFor(key)?.mode ?? "unknown";
   }
   function feedback(key, origin, error, refresh = false) {
     if (key !== selectedKey() || origin !== transport.stamp() || error?.name === "AbortError" ||
@@ -72,22 +76,24 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     deleteImage: api.deleteImage, isRunActive: isSessionRunActive,
   });
   const reorder = createQueueReorder({ container,
-    snapshot: () => { const key = selectedKey(); return { key,
-      origin: transport.stamp(),
-      ids: visibleItems(key).filter(item => item.state === "pending" && canChange(item) && !isMessagePresented(item.id)).map(item => item.id) }; },
+    snapshot: () => {
+      const key = selectedKey(), origin = transport.stamp();
+      const paused = snapshotFor(key, origin)?.data.paused;
+      return { key, origin, ids: visibleItems(key, origin).filter(item =>
+        item.state === "pending" && canChange(item, paused) && !isMessagePresented(item.id)).map(item => item.id) };
+    },
     onMove: (id, before, owner) => editQueue(owner.key, "move", id, before, owner.origin),
     onEnd: () => render(),
   });
 
-  function canChange(item) {
-    return ["pending", "cancelled"].includes(item.state) && (!item.priority || metadata.get(selectedKey())?.paused) &&
+  function canChange(item, paused = false) {
+    return ["pending", "cancelled"].includes(item.state) && (!item.priority || paused) &&
       !item.start_claimed && !item.run_id;
   }
 
-  function visibleItems(key) {
+  function visibleItems(key, origin = transport.stamp(), items = snapshotFor(key, origin)?.data.items ?? []) {
     const pending = edits.get(key);
-    const items = queues.get(key) ?? [];
-    return pending?.origin === transport.stamp()
+    return pending && pending.origin === origin
       ? pending.operations.reduce(applyQueueEdit, items) : items;
   }
 
@@ -105,7 +111,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     feedback(key, origin, null);
     pending.operations.push(edit);
     render();
-    const meta = metadata.get(key);
+    const meta = snapshotFor(key, origin)?.data;
     // Independent removals commute. A slow acknowledgement must not give the
     // scheduler time to claim another row the user already removed.
     if (kind === "remove" && row.state !== "sending" && meta?.compact_actions && isSessionWritable() &&
@@ -120,9 +126,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   async function commitEdits(key, pending) {
     while (pending.operations.length && transport.stamp() === pending.origin) {
       const edit = pending.operations[0];
-      const meta = metadata.get(key) ?? {};
+      const meta = snapshotFor(key, pending.origin)?.data ?? {};
       const body = { ...edit, revision: meta.revision ?? 0 };
-      const removed = edit.kind === "remove" && queues.get(key)?.find(entry => entry.id === edit.item);
+      const removed = edit.kind === "remove" && meta.items?.find(entry => entry.id === edit.item);
       try {
         const compact = meta.compact_actions === true && removed?.state !== "sending" && isSessionWritable();
         const sent = pending.sent.get(edit);
@@ -156,16 +162,15 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   }
 
   function applyDelta(key, delta) {
-    const current = metadata.get(key);
-    if (!queueDelta(delta) || !current || !Number.isSafeInteger(current.revision) ||
-        dispatchOwners.get(key)?.origin !== transport.stamp()) {
+    const current = snapshotFor(key)?.data;
+    if (!queueDelta(delta) || !Number.isSafeInteger(current?.revision)) {
       void resyncQueue(key);
       return;
     }
     if (current.revision >= delta.revision) return;
     // Never attest to a revision whose predecessors are missing. Applying
     // the last removal alone would also make its delayed predecessor look old.
-    const items = queues.get(key);
+    const items = current.items;
     const changed = current.revision === delta.previous_revision && items
       ? applyQueueEdit(items, delta.action) : items;
     if (changed === items) {
@@ -182,13 +187,13 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     try {
       // A read already in flight may predate the command. Join it and then
       // start one fresh read rather than letting it overwrite the receipt.
-      if (loads.has(key)) await loads.get(key);
+      await loading(key, origin)?.request.catch(() => {});
       if (transport.stamp() === origin) await load(key, true);
     } catch { /* The next resource refresh can reconcile the confirmed revision. */ }
   }
 
   async function performAction(key, kind, item = "", before = "", draftRevision = 0,
-    revision = metadata.get(key)?.revision ?? 0) {
+    revision = snapshotFor(key)?.data.revision ?? 0) {
     const body = { id: newId(), kind, item, before, revision, draft_revision: draftRevision };
     const origin = transport.stamp();
     update(key, await transport.action(key, body));
@@ -234,48 +239,50 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     queueResponse(response);
     const data = response.data;
     const origin = transport.stamp();
-    const sameTarget = dispatchOwners.get(key)?.origin === origin;
-    if (sameTarget && data.revision !== undefined && metadata.get(key)?.revision > data.revision) return;
+    const previous = snapshotFor(key, origin);
+    if (data.revision !== undefined && previous?.data.revision > data.revision) return;
     // A partial response, failed read, or changed device can never hand
     // dispatch to the page. Native ownership is sticky for this host epoch.
-    const prior = dispatchOwner(key);
+    const prior = previous?.mode ?? "unknown";
     const mode = prior === "native" || data.native_dispatch === true || data.managed === true
       ? "native" : delta ? prior : data.native_dispatch === false ? "legacy" : "unknown";
-    dispatchOwners.set(key, { origin, mode });
-    metadata.set(key, data);
-    versions.set(key, (versions.get(key) ?? 0) + 1);
-    const items = response.data?.items ?? [];
-    if (!(queues.get(key)?.length) && items.length) expanded.set(key, true);
-    queues.set(key, items);
+    snapshots.set(key, { origin, mode, data });
+    if (!previous?.data.items.length && data.items.length) expanded.set(key, true);
     render();
     onUpdated();
   }
 
-  async function load(key, force = false) {
+  async function load(key, force = false, afterCancel = false) {
     if (!key) return;
-    if (!force && queues.has(key) && dispatchOwners.get(key)?.origin === transport.stamp()) return;
-    if (loads.has(key)) return loads.get(key);
     const origin = transport.stamp();
-    const version = versions.get(key) ?? 0;
-    const request = (async () => {
+    const previous = snapshotFor(key, origin);
+    if (!force && previous) return;
+    const current = loading(key, origin);
+    if (current && !afterCancel) return current.request;
+    // Cancellation can change a receipt without advancing the queue revision.
+    // Only a read begun after its confirmation may release this load gate.
+    const entry = { origin };
+    entry.request = (async () => {
       const response = await transport.readQueue(key);
       if (transport.stamp() !== origin) throw new DOMException("Queue target changed", "AbortError");
-      const known = metadata.get(key)?.revision;
+      if (loads.get(key) !== entry) return;
+      const latest = snapshotFor(key, origin);
+      const known = latest?.data.revision;
       const received = response.data?.revision;
-      if ((versions.get(key) ?? 0) === version ||
+      if (latest === previous ||
           (Number.isSafeInteger(known) && Number.isSafeInteger(received) && received > known)) {
         update(key, response);
         unusedImages.remember(key, response.data?.discard_images);
       }
     })();
-    loads.set(key, request);
-    try { await request; }
+    loads.set(key, entry);
+    try { await entry.request; }
     catch (error) {
-      if (transport.stamp() === origin && dispatchOwner(key) === "legacy")
-        dispatchOwners.set(key, { origin, mode: "unknown" });
+      if (loads.get(key) === entry && transport.stamp() === origin && previous?.mode === "legacy" &&
+          snapshotFor(key, origin) === previous) previous.mode = "unknown";
       throw error;
     }
-    finally { loads.delete(key); }
+    finally { if (loads.get(key) === entry) loads.delete(key); }
   }
 
   async function postItem(projectId, sessionId, text,
@@ -285,8 +292,8 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     if (!key || (!text.trim() && !attachments.length)) return null;
     const origin = transport.stamp();
     if (!direct) await load(key);
-    if (!direct && !stage && (queues.get(key) ?? []).length >= MAX_QUEUE_ITEMS &&
-        !(queues.get(key) ?? []).some((item) => item.id === id)) return null;
+    const items = snapshotFor(key, origin)?.data.items ?? [];
+    if (!direct && !stage && items.length >= MAX_QUEUE_ITEMS && !items.some(item => item.id === id)) return null;
     const body = { id, text: text.trim(), attachments, first, priority, managed: true };
     if (stage) body.stage = true;
     if (resumeStopped) body.resume_stopped = true;
@@ -302,16 +309,17 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       if (container.dataset.queueKey !== key) reorder.cancel();
       else return;
     }
-    const saved = queues.get(key) ?? [];
+    const origin = transport.stamp();
+    const meta = snapshotFor(key, origin)?.data ?? {};
+    const saved = meta.items ?? [];
     const staged = stagedEntries?.() ?? [];
     // Display ownership is independent of durable queue ownership. Retain
     // every item for dispatch/receipts, but never repeat a conversation row.
-    const visible = visibleItems(key);
+    const visible = visibleItems(key, origin, saved);
     const route = navigation.get();
     const presented = id => isMessagePresented(id, route);
     const entries = [...visible, ...staged].filter(item => !presented(item.id));
     const pendingCount = entries.filter(item => item.state !== "cancelled").length;
-    const meta = metadata.get(key) ?? {};
     const head = visible.find(item => item.state !== "cancelled");
     const uncertain = head?.state === "sending";
     // This page still owns the dispatch while exclusive() is running. A
@@ -385,7 +393,6 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       attrs: { type: "button", "data-queue-focus": "retry" },
     });
     if (retry) {
-      const origin = transport.stamp();
       retry.disabled = busy.has(key) || actionBusy.has(key);
       retry.addEventListener("click", async () => {
         if (!isSessionWritable() || busy.has(key) || actionBusy.has(key) || origin !== transport.stamp()) return;
@@ -410,11 +417,11 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     ]);
     let reviewRemove = null;
     if (reviewHead) {
-      const entry = head, origin = transport.stamp();
+      const entry = head;
       reviewRemove = element("button", { text: uiMessage("queue.removeNumber", { number: 1 }), attrs: {
         type: "button", "data-queue-focus": "review-remove" } });
       reviewRemove.disabled = !writable || busy.has(key) || actionBusy.has(key) ||
-        (!canChange(entry) && !(meta.paused && entry.state === "sending"));
+        (!canChange(entry, meta.paused) && !(meta.paused && entry.state === "sending"));
       reviewRemove.addEventListener("click", () => editQueue(key, "remove", entry.id, "", origin));
       header.append(reviewRemove);
     }
@@ -445,7 +452,6 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       list.hidden = !open;
     });
     for (const [index, entry] of entries.entries()) {
-      const origin = transport.stamp();
       const itemAttrs = typeof entry.id === "string" && entry.id
         ? { "data-queue-item-id": entry.id } : {};
       if (entry.staged) {
@@ -462,8 +468,9 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
         ]));
         continue;
       }
-      const locked = !canChange(entry) || !writable || busy.has(key) || actionBusy.has(key);
-      const disableRemove = (!canChange(entry) && !(meta.paused && entry.state === "sending")) ||
+      const changeable = canChange(entry, meta.paused);
+      const locked = !changeable || !writable || busy.has(key) || actionBusy.has(key);
+      const disableRemove = (!changeable && !(meta.paused && entry.state === "sending")) ||
         busy.has(key) || actionBusy.has(key);
       const previous = oldCards.get(entry.id);
       const cached = cards.get(previous);
@@ -603,7 +610,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     },
     allowsLegacyDispatch(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
-      return !loads.has(key) && dispatchOwner(key) === "legacy";
+      return !loading(key) && dispatchOwner(key) === "legacy";
     },
     prepareAdmission: (projectId, sessionId) => load(sessionKey(projectId, sessionId)),
     async resume(projectId, sessionId) { return performAction(sessionKey(projectId, sessionId), "resume"); },
@@ -633,15 +640,16 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       });
     },
     find(projectId, sessionId, id) {
-      return queues.get(sessionKey(projectId, sessionId))?.find((item) =>
+      return snapshotFor(sessionKey(projectId, sessionId))?.data.items.find((item) =>
         item.id === id) ?? null;
     },
     snapshot(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
-      return { ...(metadata.get(key) ?? {}), items: [...(queues.get(key) ?? [])] };
+      const data = snapshotFor(key)?.data;
+      return { ...data, items: [...(data?.items ?? [])] };
     },
     capacityFor(projectId, sessionId, text) {
-      const queue = metadata.get(sessionKey(projectId, sessionId));
+      const queue = snapshotFor(sessionKey(projectId, sessionId))?.data;
       if (queue?.remaining_items === undefined) return null;
       // Older peers also advertise a text budget for their own queue.
       return queue.remaining_items > 0 &&
@@ -655,23 +663,23 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     async cancel(projectId, sessionId, id) {
       const key = sessionKey(projectId, sessionId);
       const result = await transport.cancel(key, id);
-      await load(key, true); return result;
+      await load(key, true, true); return result;
     },
     async withdraw(projectId, sessionId, id) {
       const key = sessionKey(projectId, sessionId);
-      const item = queues.get(key)?.find(entry => entry.id === id);
+      const item = snapshotFor(key)?.data.items.find(entry => entry.id === id);
       if (!item) return false;
       await onWithdraw(key, item, revision => performAction(key, "withdraw", id, "", revision));
       return true;
     },
     hasStaged(projectId, sessionId) {
-      return queues.get(sessionKey(projectId, sessionId))?.some((item) =>
+      return snapshotFor(sessionKey(projectId, sessionId))?.data.items.some((item) =>
         item.state === "staged") ?? false;
     },
     hasUnsettled(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
-      return Boolean(key && (loads.has(key) || busy.has(key) || edits.has(key) ||
-        queues.get(key)?.some(item => item.state !== "cancelled")));
+      return Boolean(key && (loading(key) || busy.has(key) || edits.has(key) ||
+        snapshotFor(key)?.data.items.some(item => item.state !== "cancelled")));
     },
     async promote(projectId, sessionId, id) {
       const key = sessionKey(projectId, sessionId);
@@ -680,7 +688,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     },
     peek(projectId, sessionId) {
       const key = sessionKey(projectId, sessionId);
-      return loads.has(key) ? null : (queues.get(key)?.find(item => item.state !== "cancelled") ?? null);
+      return loading(key) ? null : (snapshotFor(key)?.data.items.find(item => item.state !== "cancelled") ?? null);
     },
     async markSending(projectId, sessionId, id) {
       const key = sessionKey(projectId, sessionId);
