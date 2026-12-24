@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "../../include/mdo/update.h"
+#include "../../include/mdo/remote.h"
 #include "../../include/mdo/version.h"
 
 static bool MdoApiUpdateStatus(MdoApiContext* Context)
@@ -9,6 +10,7 @@ static bool MdoApiUpdateStatus(MdoApiContext* Context)
     char Code[9],LocalCode[9]; MdoVersionCodeFormat(Status.VersionCode,Code); MdoVersionCodeFormat(MDO_VERSION_CODE,LocalCode);
     xvalue* Data = xrtValueObject();
     bool Ok = Data && MdoApiValueSetBool(Data,"enabled",Status.Enabled) &&
+        MdoApiValueSetBool(Data,"remote_install",true) &&
         MdoApiValueSetBool(Data,"busy",Status.Busy) && MdoApiValueSetBool(Data,"ready",Status.Ready) &&
         MdoApiValueSetBool(Data,"available",Status.Available) &&
         MdoApiValueSetBool(Data,"required",Status.Required) &&
@@ -48,7 +50,25 @@ bool MdoApiUpdateDownloadRoute(MdoApiContext* Context)
 }
 bool MdoApiUpdateInstallRoute(MdoApiContext* Context)
 {
-    if (!MdoUpdateInstall()) return MdoApiReplyError(Context,409,"update_not_ready","Download and verify the update first",NULL);
+    const xhttpfield* Field = NULL;
+    xhttpnext Next = xrtHttpFieldGetUnique(Context->Request->head->Fields,
+        Context->Request->head->FieldCount,XRT_STR_LITERAL("X-Mdo-Control-Install"),&Field);
+    bool Accepted;
+    if (Next == XHTTP_NEXT_ERROR || (Next == XHTTP_NEXT_ITEM &&
+        (!Field || !MdoRemoteInstallConsume(Field->Value))))
+        return MdoApiReplyError(Context,403,"remote_install_denied","Remote control authorization is no longer valid",NULL);
+    if (Next == XHTTP_NEXT_ITEM) {
+        MdoApiJsonBody Body={0}; xstrview Hash={0}; char Expected[65]={0};
+        bool Ok = MdoApiJsonBodyRead(Context,&Body)==MDO_API_BODY_OK &&
+            xrtValueGetString(xrtValueObjectGet(Body.Value,XRT_STR_LITERAL("sha256")),&Hash) && Hash.Size==64;
+        if (Ok) memcpy(Expected,Hash.Data,64);
+        MdoApiJsonBodyUnit(&Body);
+        if (!Ok) return MdoApiReplyError(Context,400,"remote_install_confirmation_required","Confirm the verified package on the controller",NULL);
+        if (!MdoRemoteCanRestart())
+            return MdoApiReplyError(Context,409,"remote_restart_unavailable","Cannot restore this login and remote identity after restart",NULL);
+        Accepted = MdoUpdateInstallRemote(Expected);
+    } else Accepted = MdoUpdateInstall();
+    if (!Accepted) return MdoApiReplyError(Context,409,"update_not_ready","Download and verify the update first",NULL);
     MdoUpdateStatus Status; MdoUpdateGetStatus(&Status);
     xvalue* Data = xrtValueObject(); MdoApiValueSetString(Data,"status",Status.State);
     return MdoApiReplySuccessTake(Context,202,Data,NULL);

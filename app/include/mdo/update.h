@@ -22,6 +22,7 @@ bool MdoUpdateCheckEdition(cstr Edition);
 bool MdoUpdateDownload(void);
 bool MdoUpdateResumeDownload(xcancel* Cancel);
 bool MdoUpdateInstall(void);
+bool MdoUpdateInstallRemote(cstr ExpectedHash);
 void MdoUpdateCancel(void);
 bool MdoUpdateInstalling(void);
 bool MdoUpdateBlocked(void);

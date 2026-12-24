@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "../../include/mdo/remote.h"
 #include "service_client.h"
 
 #define MDO_BRIDGE_PEERS 4u
@@ -496,7 +497,19 @@ static int32 MdoBridgeHttpWorker(void* Data)
     if (started && request->Receipt) started = MdoRemoteReceiptRun(request->Receipt);
     xrtMutexUnlock(bridge->Lock);
     MdoRemoteHttpSink sink = {MdoBridgeResponseHead,MdoBridgeResponseBody,request};
+    char proof[65] = "";
+    bool install = started && !request->Request.ReadOnly && !strcmp(request->Request.Method,"POST") &&
+        !strcmp(request->Request.Target,"/api/v1/update/install");
+    if (install) {
+        started = MdoRemoteInstallBegin(proof);
+        if (started) request->Request.InstallProof = proof;
+    }
     bool complete = started && MdoRemoteLoopbackCall(bridge->Server,&request->Request,request->Cancel,&sink);
+    if (install && started) {
+        request->Request.InstallProof = NULL;
+        (void)MdoRemoteInstallConsume(xrtStrView(proof)); /* expire an unused admission */
+    }
+    xrtSecureZero(proof,sizeof(proof));
     xrtMutexLock(bridge->Lock);
     if (request->Receipt) {
         (void)MdoRemoteReceiptFinish(request->Receipt,complete,started ? request->Status : 0u);

@@ -38,6 +38,7 @@ typedef struct MdoRemoteManager {
     uint64 DevicesMember, TicketMember, TicketExpires;
     uint64 Serial, Epoch, Revision;
     char JobId[33];
+    char InstallProof[65];
     MdoRemoteAction JobAction;
     char JobDevice[33];
     cstr JobState;
@@ -50,6 +51,44 @@ typedef struct MdoRemoteManager {
 } MdoRemoteManager;
 
 static MdoRemoteManager g_MdoRemote;
+
+bool MdoRemoteInstallBegin(char Proof[65])
+{
+    if (!g_MdoRemote.Lock || !MdoAccountRandom(Proof)) return false;
+    xrtMutexLock(g_MdoRemote.Lock);
+    bool ok = !g_MdoRemote.Stopping && g_MdoRemote.Config.AllowRemote &&
+        !g_MdoRemote.InstallProof[0];
+    if (ok) memcpy(g_MdoRemote.InstallProof,Proof,65);
+    xrtMutexUnlock(g_MdoRemote.Lock);
+    return ok;
+}
+bool MdoRemoteInstallConsume(xstrview Proof)
+{
+    if (!g_MdoRemote.Lock || Proof.Size != 64 || !Proof.Data) return false;
+    xrtMutexLock(g_MdoRemote.Lock);
+    bool ok = g_MdoRemote.InstallProof[0] && !memcmp(Proof.Data,g_MdoRemote.InstallProof,64);
+    if (ok) xrtSecureZero(g_MdoRemote.InstallProof,sizeof(g_MdoRemote.InstallProof));
+    ok = ok && !g_MdoRemote.Stopping && g_MdoRemote.Config.AllowRemote;
+    xrtMutexUnlock(g_MdoRemote.Lock);
+    return ok;
+}
+bool MdoRemoteCanRestart(void)
+{
+    /* Never turn a temporary login into a remembered one or re-enable a
+     * revoked identity. Verify the files that startup will actually read. */
+    MdoRemoteConfig config = {0};
+    MdoRemoteIdentity identity = {0};
+    if (!g_MdoRemote.Lock || !MdoRemoteConfigLoad(&config) || !config.AllowRemote ||
+        !MdoAccountCanRestore(config.MemberId) ||
+        !MdoRemoteIdentityLoad(config.MemberId,false,&identity)) return false;
+    xrtMutexLock(g_MdoRemote.Lock);
+    bool ok = !g_MdoRemote.Stopping && g_MdoRemote.Config.AllowRemote &&
+        g_MdoRemote.Config.MemberId == config.MemberId && g_MdoRemote.Identity.Persistent &&
+        !strcmp(g_MdoRemote.Identity.Id,identity.Id) && !strcmp(g_MdoRemote.Identity.Secret,identity.Secret);
+    xrtMutexUnlock(g_MdoRemote.Lock);
+    MdoRemoteIdentityClear(&identity);
+    return ok;
+}
 static int32 MdoRemoteServiceWorker(void* Data);
 static int32 MdoRemoteConnectionWorker(void* Data);
 
@@ -90,6 +129,7 @@ static bool MdoRemoteCurrentLocked(uint64 Serial, const MdoAccountLease* Lease)
 }
 static void MdoRemoteOffLocked(cstr Stage, cstr Error)
 {
+    xrtSecureZero(g_MdoRemote.InstallProof,sizeof(g_MdoRemote.InstallProof));
     g_MdoRemote.Config.AllowRemote = false;
     ++g_MdoRemote.Epoch;
     xrtCancelRequest(g_MdoRemote.ConnectionCancel);

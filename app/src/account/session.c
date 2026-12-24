@@ -398,6 +398,26 @@ bool MdoAccountInit(void)
 failed:
     MdoAccountUnit(); return false;
 }
+bool MdoAccountCanRestore(uint64 Member)
+{
+    if (!Member || !g_MdoAccount.Initialized) return false;
+    xrtMutexLock(g_MdoAccount.Lock);
+    bool ok = !g_MdoAccount.Stopping && g_MdoAccount.Remember && g_MdoAccount.Saved &&
+        g_MdoAccount.Tokens.MemberId == Member;
+    if (ok) {
+        char origin[MDO_ACCOUNT_ORIGIN_LIMIT] = "";
+        xvalue* stored = MdoAccountCredentialRead(MDO_ACCOUNT_SESSION_PATH,origin);
+        cstr refresh = MdoAccountText(stored,"refresh_token",64);
+        uint64 id = 0, schema = 0;
+        ok = stored && !strcmp(origin,g_MdoAccount.Origin) && MdoAccountHex(refresh,64) &&
+            !strcmp(refresh,g_MdoAccount.Tokens.Refresh) &&
+            MdoAccountGetUInt(xrtValueObjectGet(stored,XRT_STR_LITERAL("schema_version")),&schema) && schema == 1 &&
+            MdoAccountGetUInt(xrtValueObjectGet(stored,XRT_STR_LITERAL("member_id")),&id) && id == Member;
+        MdoAccountSecretValueUnit(stored);
+    }
+    xrtMutexUnlock(g_MdoAccount.Lock);
+    return ok;
+}
 void MdoAccountUnit(void)
 {
     if (g_MdoAccount.Lock) {

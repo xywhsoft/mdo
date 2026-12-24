@@ -26,6 +26,8 @@ void MdoAccountUnit(void);
 xvalue* MdoAccountSnapshot(void);
 bool MdoAccountHasSession(void);
 uint64 MdoAccountMemberIdentity(void);
+/* Check that the same login can be restored without changing remember-me. */
+bool MdoAccountCanRestore(uint64 Member);
 bool MdoAccountLoginStart(cstr LocalOrigin, bool Remember, xvalue** PublicResult);
 bool MdoAccountLoginPassword(cstr Identifier, cstr Password, bool Remember);
 bool MdoAccountLoginCancel(void);

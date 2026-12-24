@@ -135,6 +135,8 @@ bool MdoRemoteLoopbackCall(XS_ServerInfo* Server, const MdoRemoteHttpRequest* Re
     fields[count++] = (xhttpfield){XRT_STR_LITERAL("Origin"),xrtStrView(origin)};
     fields[count++] = (xhttpfield){XRT_STR_LITERAL("Connection"),XRT_STR_LITERAL("close")};
     fields[count++] = (xhttpfield){XRT_STR_LITERAL("Content-Length"),xrtStrView(length)};
+    if (Request->InstallProof)
+        fields[count++] = (xhttpfield){XRT_STR_LITERAL("X-Mdo-Control-Install"),xrtStrView(Request->InstallProof)};
     for (size_t i = 0u; i < Request->HeaderCount; i++)
         fields[count++] = (xhttpfield){xrtStrView(Request->Headers[i].Name),xrtStrView(Request->Headers[i].Value)};
     if (!xrtHttp1RequestWrite(xrtStrView(Request->Method),xrtStrView(Request->Target),XHTTP_VERSION_1_1,

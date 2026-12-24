@@ -24,6 +24,7 @@ static struct {
     xcancel* Cancel;
     str Source;
     unsigned Command;
+    bool RemoteInstall;
     uint64 NextCheck;
     MdoUpdateStatus Status;
 } g_MdoUpdate;
@@ -215,15 +216,16 @@ static bool MdoUpdateDrain(MdoUpdateStatus* Status)
     return false;
 }
 
-static void MdoUpdateDoInstall(MdoUpdateStatus* Status)
+static void MdoUpdateDoInstall(MdoUpdateStatus* Status,bool Remote)
 {
     bool Windows = !strcmp(Status->Platform,"windows-x86_64");
     bool Linux = !strncmp(Status->Platform,"linux-",6);
 #if !defined(MDO_SERVER_BUILD)
-    if (Windows && !xsAppConfirm("墨斗将暂停正在运行的会话并安装更新。重新打开后，可恢复的会话将自动继续。\n\n是否继续？")) {
+    if (Windows && !Remote && !xsAppConfirm("墨斗将暂停正在运行的会话并安装更新。重新打开后，可恢复的会话将自动继续。\n\n是否继续？")) {
         MdoUpdateComplete(Status,"ready","Installation cancelled or native window unavailable"); return;
     }
 #endif
+    (void)Remote;
     str Path = MdoHomeExternalPath(MdoUpdateDownloadRelative());
     char Hash[65];
     if (!Path || !MdoUpdateFileHash(Path,Hash,Windows || Linux) || strcmp(Hash,Status->Hash)) {
@@ -258,6 +260,8 @@ static int32 MdoUpdateThread(ptr Data)
         MdoUpdateStatus Status; unsigned Command; uint64 NextCheck;
         xrtMutexLock(g_MdoUpdate.Lock);
         Command = g_MdoUpdate.Command; g_MdoUpdate.Command = 0;
+        bool Remote = g_MdoUpdate.RemoteInstall;
+        g_MdoUpdate.RemoteInstall = false;
         Status = g_MdoUpdate.Status;
         NextCheck = g_MdoUpdate.NextCheck;
         xrtMutexUnlock(g_MdoUpdate.Lock);
@@ -270,7 +274,7 @@ static int32 MdoUpdateThread(ptr Data)
         }
         if (Command == 1) MdoUpdateDoCheck(&Status);
         else if (Command == 2) MdoUpdateDoDownload(&Status);
-        else if (Command == 3) MdoUpdateDoInstall(&Status);
+        else if (Command == 3) MdoUpdateDoInstall(&Status,Remote);
         else {
             bool Ok = MdoUpdateIdle() && (!strncmp(Status.Platform,"linux-",6) || xsAppConfirm("退出墨斗？当前配置和会话会保留。"));
             MdoUpdateComplete(&Status,Status.Ready ? "ready" : "available",Ok ? "" :
@@ -291,19 +295,22 @@ static int32 MdoUpdateThread(ptr Data)
     }
     return 0;
 }
-static bool MdoUpdateRequestParent(unsigned Command,xcancel* Parent)
+static bool MdoUpdateRequestParent(unsigned Command,xcancel* Parent,cstr ExpectedHash)
 {
     bool Ok = false;
     if (!g_MdoUpdate.Lock || !g_MdoUpdate.Thread) return false;
     xrtMutexLock(g_MdoUpdate.Lock);
     MdoUpdateStatus* Status = &g_MdoUpdate.Status;
     if (Status->Enabled && !Status->Busy &&
+        (!ExpectedHash || (Command == 3 && MdoUpdateHashValid(ExpectedHash) &&
+            !strcmp(ExpectedHash,Status->Hash))) &&
         (Command == 1 || (Command == 2 && Status->Available && !Status->Ready) ||
          (Command == 3 && Status->Ready) || (Command == 4 && Status->Required && Status->Available))) {
         xcancel* Cancel = xrtCancelChild(Parent);
         if (Cancel) {
             xrtCancelDestroy(g_MdoUpdate.Cancel); g_MdoUpdate.Cancel = Cancel;
             Status->Busy = true; Status->Installing = Command == 3;
+            g_MdoUpdate.RemoteInstall = ExpectedHash != NULL;
             snprintf(Status->State,sizeof(Status->State),"%s",Command == 1 ? "checking" :
                 Command == 2 ? "downloading" : "installing");
             Status->Message[0] = 0; g_MdoUpdate.Command = Command; Ok = true;
@@ -311,8 +318,10 @@ static bool MdoUpdateRequestParent(unsigned Command,xcancel* Parent)
     }
     xrtMutexUnlock(g_MdoUpdate.Lock); return Ok;
 }
-static bool MdoUpdateRequest(unsigned Command){return MdoUpdateRequestParent(Command,NULL);}
-bool MdoUpdateResumeDownload(xcancel* Cancel){return MdoUpdateRequestParent(2,Cancel);}
+static bool MdoUpdateRequest(unsigned Command){return MdoUpdateRequestParent(Command,NULL,NULL);}
+bool MdoUpdateResumeDownload(xcancel* Cancel){return MdoUpdateRequestParent(2,Cancel,NULL);}
+bool MdoUpdateInstallRemote(cstr ExpectedHash)
+{ return ExpectedHash && MdoUpdateRequestParent(3,NULL,ExpectedHash); }
 bool MdoUpdateCheck(void) { return MdoUpdateRequest(1); }
 static void MdoUpdateSelectEdition(MdoUpdateStatus* Status, cstr Edition)
 {

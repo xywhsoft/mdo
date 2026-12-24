@@ -13,6 +13,7 @@ typedef struct MdoRemoteHttpRequest {
     size_t HeaderCount;
     xbytesview Body;
     bool ReadOnly;
+    cstr InstallProof; /* internal only, never taken from request fields */
 } MdoRemoteHttpRequest;
 typedef struct MdoRemoteHttpSink {
     /* Borrowed views for these synchronous callbacks only. Returning false
