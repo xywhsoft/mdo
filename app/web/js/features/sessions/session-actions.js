@@ -7,12 +7,12 @@ export function sessionActionItems(session, { run, sidebar = false, writable = t
   if (session.status === "trash") return writable ? [
     item("restore", "action.restore", "undo"),
     item("send_device", "transfer.title", "monitor"),
-    ...(sidebar ? [item("multi", "side.multi", "review", null, "selection")] : []),
+    ...(sidebar ? [item("multi", "side.multi", "multi", null, "selection")] : []),
     item("purge", "action.purgeSession", "trash", "danger", "danger"),
   ] : [];
   if (session.status === "archived") return writable ? [
     item("unarchive", "action.unarchive", "undo"),
-    ...(sidebar ? [item("multi", "side.multi", "review", null, "selection")] : []),
+    ...(sidebar ? [item("multi", "side.multi", "multi", null, "selection")] : []),
     item("trash", "action.trash", "trash", "danger", "danger"),
   ] : [];
   const actions = [];
@@ -23,17 +23,17 @@ export function sessionActionItems(session, { run, sidebar = false, writable = t
     if (writable && canStop) actions.push(item("stop", "side.stop", "stop"));
   }
   if (writable) {
-    actions.push(item("pin", session.pinned ? "action.unpin" : "action.pin", "pin", null, actions.length ? "edit" : ""),
-      item("rename", "action.rename", "compose"),
+    actions.push(item("pin", session.pinned ? "action.unpin" : "action.pin", session.pinned ? "unpin" : "pin", null, actions.length ? "edit" : ""),
+      item("rename", "action.rename", "rename"),
       item(run ? "historyFork" : "fork", run ? "side.historyFork" : "action.fork", "branch", null, "share"));
     if (!run) actions.push(item("send_device", "transfer.title", "monitor"));
   }
-  actions.push(item("export", "action.export", "file"));
+  actions.push(item("export", "action.export", "file-text"));
   // A portable checkpoint requires an idle model ledger.
   if (!run) actions.push(item("export_json", "action.exportJson", "code"));
-  if (sidebar && writable) actions.push(item("multi", "side.multi", "review", null, "selection"));
+  if (sidebar && writable) actions.push(item("multi", "side.multi", "multi", null, "selection"));
   if (!sidebar) actions.push(item("tasks", "action.tasks", "terminal", null, "tasks"));
-  if (writable && !run) actions.push(item("clear", "action.clear", "trash", "danger", "advanced"));
+  if (writable && !run) actions.push(item("clear", "action.clear", "erase", "danger", "advanced"));
   if (writable && (!run || canStop))
     actions.push(item(run ? "stopTrash" : "trash", run ? "side.stopTrash" : "action.trash", "trash", "danger", "danger"));
   return actions;

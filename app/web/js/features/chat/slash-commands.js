@@ -1,3 +1,4 @@
+import { menuIcon } from "../../components/icons.js";
 import { uiMessage, setUiAttribute as writeUiAttribute, t as uiText, subscribeLocale, t } from "../../i18n.js";
 
 import { loadCommands, subscribeCommands, parseCommand, runCommand, cancelCommand } from "./extension-commands.js";
@@ -50,6 +51,7 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
         attrs: { id: `slash-option-${index}`, role: "option",
           "aria-selected": String(index === active) },
       }, [
+        menuIcon(command.skill ? "spark" : "terminal"),
         element("code", { text: command.name }),
         element("span", { text: `${command.scope === "builtin" ? t(`slash.${command.id}`, {}, command.description) : command.description}${command.argument_hint ? " · " + command.argument_hint : ""}` }),
       ]);

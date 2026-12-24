@@ -46,13 +46,46 @@ const ICONS = Object.freeze({
   split: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
   "panel-right": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   file: '<path d="M14 3H6v18h12V7Zm0 0v5h4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  multi: '<rect x="7" y="3" width="14" height="14" rx="2"/><path d="m10.5 10 2.5 2.5 4.5-5M3 7v12a2 2 0 0 0 2 2h12"/>',
+  unpin: '<path d="m3 3 18 18M9 4h9m-2 0v5l3 4v1M8 8v1l-3 5v1h10m-3 0v6"/>',
+  rename: '<path d="M9 4h2l1 1 1-1h2M9 20h2l1-1 1 1h2M12 5v14M8 8H4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h4m8 0h4a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2h-4"/>',
+  sort: '<path d="M3 6h12M3 11h9M3 16h6m9-10v14m-4-4 4 4 4-4"/>',
+  upload: '<path d="M12 15V3m-5 5 5-5 5 5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
+  "file-text": '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 13h8m-8 4h5"/>',
+  erase: '<path d="m3 14 10-10a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8H7l-4-4a1.5 1.5 0 0 1 0-2Zm5-5 9 9m-5 2h9"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/>',
+  link: '<path d="m10 13 4-4m-6 1-3 3a4.24 4.24 0 0 0 6 6l3-3m2-2 3-3a4.24 4.24 0 0 0-6-6l-3 3"/>',
+  "file-plus": '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M9 14h6m-3-3v6"/>',
+  "folder-plus": '<path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm6-5h6m-3-3v6"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  clipboard: '<rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>',
+  quote: '<path d="M4 6h6v7l-4 5H3l3-6H4V6Zm11 0h6v7l-4 5h-3l3-6h-2V6Z"/>',
+  "font-up": '<path d="m2 19 6-15 6 15M4 14h8m3-6h7m-3.5-3.5v7"/>',
+  "font-down": '<path d="m2 19 6-15 6 15M4 14h8m3-6h7"/>',
+  "go-to": '<path d="M4 5h16M4 19h16M3 12h8m-4-4 4 4-4 4m8-4h5"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
+  share: '<circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 10 6-4M9 14l6 4"/>',
+  storage: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>',
+  chip: '<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 8 4 4-4 4M13 16h4"/>',
 });
 
+function renderIcon(target, name) {
+  if (!Object.prototype.hasOwnProperty.call(ICONS, name)) return;
+  target.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+
+// Popup menus can be mounted outside the view that creates them.
+export function menuIcon(name) {
+  const node = document.createElement("span");
+  node.className = "icon menu-icon";
+  node.setAttribute("aria-hidden", "true");
+  node.setAttribute("data-icon", name);
+  renderIcon(node, name);
+  return node;
+}
+
 export function mountIcons(root = document) {
-  for (const target of root.querySelectorAll("[data-icon]")) {
-    const body = ICONS[target.dataset.icon];
-    if (!body) continue;
-    target.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-  }
+  for (const target of root.querySelectorAll("[data-icon]")) renderIcon(target, target.dataset.icon);
 }

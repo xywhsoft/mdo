@@ -1,3 +1,4 @@
+import { menuIcon } from "../../components/icons.js";
 import { setUiAttribute as writeUiAttribute, uiMessage, subscribeLocale, t } from "../../i18n.js";
 
 import { element, toast, errorMessage, isImeKey } from "../../utils/dom.js";
@@ -10,9 +11,9 @@ export function createComposerAddMenu({ button, input, imageInput, textInput, ad
   const menu = element("div", { className: "composer-add-menu", attrs: { role: "menu", id: `${input.id}-add-menu` } });
   menu.hidden = true; document.body.append(menu);
   button.setAttribute("aria-haspopup", "menu"); button.setAttribute("aria-controls", menu.id); button.setAttribute("aria-expanded", "false");
-  const definitions = [["context.addImages", () => imageInput.click()], ["context.addTextFile", () => textInput.click()],
-    ["context.addFile", () => insert("@")], ["context.addSession", () => insert("#")],
-    ["context.addCommand", () => insert("/")], ["context.addSkill", () => insert("$")]];
+  const definitions = [["context.addImages", "image", () => imageInput.click()], ["context.addTextFile", "file-text", () => textInput.click()],
+    ["context.addFile", "file", () => insert("@")], ["context.addSession", "review", () => insert("#")],
+    ["context.addCommand", "terminal", () => insert("/")], ["context.addSkill", "spark", () => insert("$")]];
   function close(focus = false) { menu.hidden = true; button.setAttribute("aria-expanded", "false"); if (focus) button.focus(); }
   function insert(prefix) {
     input.focus();
@@ -26,9 +27,10 @@ export function createComposerAddMenu({ button, input, imageInput, textInput, ad
   }
   function render() {
     menu.replaceChildren(); writeUiAttribute(button, "title", uiMessage("context.add")); writeUiAttribute(button, "aria-label", t("context.add"));
-    for (const [key, action] of definitions) {
+    for (const [key, glyph, action] of definitions) {
       if (key === "context.addImages" && !imageInput) continue;
       const entry = element("button", { text: uiMessage(key), attrs: { type: "button", role: "menuitem" } });
+      entry.prepend(menuIcon(glyph));
       entry.addEventListener("click", () => { close(); action(); }); menu.append(entry);
     }
   }

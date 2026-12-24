@@ -4,14 +4,14 @@ import { element, clear, formatRelativeTime, errorMessage, isImeKey, toast } fro
 
 import { subscribeTarget } from "../../api/target.js";
 import { sessionActionItems } from "./session-actions.js";
-import { mountIcons } from "../../components/icons.js";
+import { mountIcons, menuIcon } from "../../components/icons.js";
 import { recentSessions, sidebarGroups, sidebarWindow, matchingSessions, sessionActivity } from "./sidebar-tree.js";
 import { createSidebarLayoutStore, organizedSidebar, timelineSidebar } from "./sidebar-layout.js";
 import { createSidebarOrganizer } from "./sidebar-organizer.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 import { positionAnchoredMenu } from "../../utils/anchored-menu.js";
 
-import { divider, menuIcon, menuPage, installSidebarGestures } from "./sidebar-menu.js";
+import { divider, menuPage, installSidebarGestures } from "./sidebar-menu.js";
 import { sessionTitleUtf8Bytes, SESSION_TITLE_UTF8_LIMIT } from "./session-title.js";
 import { activityFilters, activityText, activityKind, sessionRunActivities, sessionRunOutcomes } from "./run-activity.js";
 export { sessionRunActivities, sessionRunOutcomes };
@@ -419,8 +419,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       const button = element("button", { attrs: { type: "button",
         role: checked === undefined ? "menuitem" : "menuitemradio",
         "aria-checked": checked === undefined ? null : String(checked), "data-tone": tone,
-      } }, [menuIcon(glyph), element("span", { text: label }), checked === true
-        ? element("span", { className: "session-menu-check", text: "✓", attrs: { "aria-hidden": "true" } }) : null]);
+      } }, [menuIcon(glyph), element("span", { text: label }), checked === true ? menuIcon("check") : null]);
       button.disabled = disabled;
       button.addEventListener("click", async () => {
         focusRequest = { sidebar: focusKey };
@@ -582,7 +581,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
         }));
       } else items.push(list("side.return", "arrow-left", () => changeScope("active")),
         list("side.search", "search", () => searchButton?.click()));
-      if (writable()) items.push(list("side.multi", "review", () => { multi = true; render(); }, { disabled: !groups.total }));
+      if (writable()) items.push(list("side.multi", "multi", () => { multi = true; render(); }, { disabled: !groups.total }));
       if (workspaceView && !scoped) {
         const expand = expanded => {
           const next = new Set(collapsed);
@@ -594,7 +593,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
           if (layoutStore.writable()) return organizer.save(value => ({ ...value, collapsed: [...next] }));
           collapsed.clear(); for (const key of next) collapsed.add(key); render();
         };
-        items.push(divider(), menuPage(t("side.sort"), "folder", () => ["name", "recent"].map((sort, i) =>
+        items.push(divider(), menuPage(t("side.sort"), "sort", () => ["name", "recent"].map((sort, i) =>
           list(i ? "nav.sortProjectsRecent" : "nav.sortProjectsName", i ? "clock" : "folder", () =>
             organizer.save(value => ({ ...value, project_sort: sort, placements: [] })),
             { checked: !manualProjects && projectSort === sort, disabled: !layoutStore.writable() }))),
@@ -604,7 +603,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       items.push(divider());
       if (status === "active") {
         items.push(list("action.tasks", "terminal", () => onAction("tasks")));
-        if (writable()) items.push(list("action.importJson", "file", () => onAction("import_json")));
+        if (writable()) items.push(list("action.importJson", "upload", () => onAction("import_json")));
       }
       if (status !== "trash") items.push(list("side.bin", "trash", () => changeScope("trash")));
       if (status === "trash") {

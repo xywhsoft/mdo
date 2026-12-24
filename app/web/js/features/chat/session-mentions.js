@@ -1,3 +1,4 @@
+import { menuIcon } from "../../components/icons.js";
 import { uiMessage, t } from "../../i18n.js";
 import { element, isImeKey, toast, errorMessage, revealListOption } from "../../utils/dom.js";
 
@@ -61,8 +62,9 @@ export function createSessionMentions({ composer, input, navigation, sessionsSto
     menu.hidden = false; input.setAttribute("aria-controls", menu.id); input.setAttribute("aria-expanded", "true");
     if (!choices.length) menu.append(element("p", { text: uiMessage("context.noSessions") }));
     choices.forEach((session, index) => {
-      const option = element("div", { className: "file-mention-option", text: `${session.title || session.id} · ${session.project_id}`,
-        attrs: { role: "option", id: `${menu.id}-${index}`, "aria-selected": String(index === active) } });
+      const option = element("div", { className: "file-mention-option",
+        attrs: { role: "option", id: `${menu.id}-${index}`, "aria-selected": String(index === active) } },
+      [menuIcon("review"), element("span", { text: `${session.title || session.id} · ${session.project_id}` })]);
       option.addEventListener("pointerdown", event => event.preventDefault());
       option.addEventListener("click", () => void select(session)); menu.append(option);
     });

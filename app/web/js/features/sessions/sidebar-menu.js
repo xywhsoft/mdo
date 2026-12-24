@@ -1,10 +1,6 @@
 import { t } from "../../i18n.js";
 import { element } from "../../utils/dom.js";
-import { mountIcons } from "../../components/icons.js";
-
-export function menuIcon(name) {
-  return element("span", { className: "icon", attrs: { "data-icon": name, "aria-hidden": "true" } });
-}
+import { menuIcon } from "../../components/icons.js";
 
 export function divider() {
   return element("div", { className: "session-menu-divider", attrs: { role: "separator" } });
@@ -28,7 +24,6 @@ export function menuPage(label, icon, children) {
       button.focus({ preventScroll: true });
     };
     menu.replaceChildren(back, divider(), ...children());
-    mountIcons(menu);
     menu.dispatchEvent(new Event("reposition"));
     menu.scrollTop = 0;
     menu.querySelector('button:not([data-back]):enabled')?.focus({ preventScroll: true });

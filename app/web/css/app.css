@@ -480,13 +480,12 @@ select:focus-visible,
   box-shadow: 0 12px 32px rgb(0 0 0 / 16%);
 }
 .session-list-menu { position: fixed; z-index: 50; right: auto; }
-.session-menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; text-align: left; cursor: pointer; }
-.session-menu button > .icon { flex: none; width: 15px; height: 15px; }
-.session-menu button > .icon:first-child { opacity: .8; }
-.session-menu button > .icon:last-child, .session-menu-check { margin-inline-start: auto; }
+.menu-icon { width: 16px; height: 16px; flex: none; pointer-events: none; }
+.session-menu button { display: flex; align-items: center; justify-content: flex-start; gap: 9px; min-height: 32px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; text-align: start; cursor: pointer; }
+.session-menu button > .menu-icon:first-child { opacity: .8; }
+.session-menu button > .menu-icon:not(:first-child) { margin-inline-start: auto; }
 .session-menu button:disabled { opacity: .5; cursor: default; }
 .session-menu-divider { height: 1px; background: var(--border); margin: 4px 5px; }
-.session-menu button:has(> .icon) { justify-content: flex-start; gap: 9px; }
 .sidebar-live-count { min-width: 24px; height: 22px; padding: 0 5px; border: none; border-radius: 6px; color: var(--ink); background: var(--surface-hover); cursor: pointer; }
 .sidebar-selection { position: sticky; top: 0; z-index: 4; background: var(--surface); padding: 5px 3px 9px; }
 .sidebar-selection [data-tone="danger"] { color: var(--danger); }
@@ -596,8 +595,7 @@ select:focus-visible,
 .header-project-switch span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-title-separator { flex: 0 0 auto; color: var(--faint); }
 .header-project-menu { top: calc(100% + 4px); right: auto; left: 0; min-width: 190px; max-width: min(280px, calc(100vw - 24px)); max-height: min(320px, calc(100vh - 88px)); }
-.header-project-menu button { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; }
-.header-project-menu button span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.project-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .header-project-menu button[aria-current="true"] { color: var(--accent); }
 .header-project-menu .project-menu-manage { border-top: 1px solid var(--border); border-radius: 0; margin-top: 4px; }
 .session-heading h1 { margin: 0; overflow: hidden; font-size: 14px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
@@ -992,13 +990,13 @@ select:focus-visible,
 .composer[data-drag-over]::after { content: attr(data-drop-label); position: absolute; z-index: 15; inset: 5px; display: grid; place-items: center; border-radius: calc(var(--radius-lg) - 5px); background: color-mix(in srgb, var(--surface-raised) 93%, var(--accent)); color: var(--ink); font-size: 13px; font-weight: 650; pointer-events: none; }
 .slash-menu { position: absolute; z-index: 16; left: 0; right: 0; bottom: calc(100% + 8px); max-height: min(320px, 40vh, var(--composer-menu-room, 320px)); overflow-y: auto; padding: 5px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: 0 12px 30px rgb(0 0 0 / 14%); }
 .slash-menu[hidden] { display: none; }
-.slash-option { display: flex; align-items: center; gap: 16px; min-height: 34px; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--muted); cursor: pointer; }
+.slash-option { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--muted); cursor: pointer; }
 .slash-option code { min-width: 80px; color: var(--ink); font: inherit; font-weight: 650; }
 .slash-option[aria-selected="true"], .slash-option:hover { background: var(--surface-hover); }
 .file-mention-menu { position: absolute; z-index: 16; left: 0; right: 0; bottom: calc(100% + 8px); max-height: min(320px, 40vh, var(--composer-menu-room, 320px)); overflow-y: auto; padding: 5px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: 0 12px 30px rgb(0 0 0 / 14%); }
 .file-mention-menu[hidden] { display: none; }
-.file-mention-option { display: flex; align-items: center; min-height: 34px; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--ink); cursor: pointer; }
-.file-mention-option span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-mention-option { display: flex; gap: 9px; align-items: center; min-height: 34px; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--ink); cursor: pointer; }
+.file-mention-option span:not(.icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-mention-option[aria-selected="true"], .file-mention-option:hover { background: var(--surface-hover); }
 .composer textarea {
   display: block;
@@ -1795,8 +1793,7 @@ select:focus-visible,
   .mobile-project-meta [aria-hidden="true"] { flex: 0 0 auto; }
   .mobile-project-meta #mobile-session-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .mobile-project-menu { top: calc(100% + 2px); right: auto; left: 0; min-width: 190px; max-width: min(280px, calc(100vw - 56px)); max-height: min(320px, calc(100vh - 62px)); z-index: 50; }
-  .mobile-project-menu button { display: flex; min-width: 0; min-height: 40px; align-items: center; justify-content: space-between; gap: 8px; }
-  .mobile-project-menu button span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-project-menu button { min-width: 0; }
   .activity-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
   .sidebar {
     position: fixed;
@@ -2262,7 +2259,7 @@ select:focus-visible,
 .prompt-context-preview-status.is-error { color: var(--danger); }
 .prompt-context-preview.is-mobile .prompt-context-preview-copy { min-height: 44px; }
 .composer-add-menu { position: fixed; z-index: 90; width: 240px; padding: 6px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); box-shadow: 0 8px 28px #0003; }
-.composer-add-menu button { display: block; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 6px; text-align: start; background: transparent; color: var(--ink); cursor: pointer; }
+.composer-add-menu button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 6px; text-align: start; background: transparent; color: var(--ink); cursor: pointer; }
 .composer-add-menu button:hover, .composer-add-menu button:focus-visible { background: var(--surface); }
 .selection-quote-button { position: fixed; z-index: 95; padding: 7px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--ink); box-shadow: 0 4px 14px #0002; }
 .session-mention-menu > p { padding: 8px 12px; font-size: 12px; color: var(--muted); }

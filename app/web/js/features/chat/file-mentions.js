@@ -1,3 +1,4 @@
+import { menuIcon } from "../../components/icons.js";
 import { setUiAttribute as writeUiAttribute, uiMessage, subscribeLocale, t } from "../../i18n.js";
 
 import { api } from "../../api/client.js";
@@ -82,7 +83,7 @@ export function createFileMentions({ composer, input, navigation, onReference })
         className: "file-mention-option",
         attrs: { id: `file-mention-option-${index}`, role: "option",
           "aria-selected": String(index === active) },
-      }, [element("span", { text: path })]);
+      }, [menuIcon("file"), element("span", { text: path })]);
       option.addEventListener("pointerdown", (event) => {
         event.preventDefault();
       });

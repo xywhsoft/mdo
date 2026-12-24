@@ -1,7 +1,7 @@
 import { clear, element, errorMessage, isImeKey, revealListOption, toast } from "../../utils/dom.js";
 import { subscribeLocale } from "../../i18n.js";
-import { divider, menuIcon, menuPage } from "./sidebar-menu.js";
-import { mountIcons } from "../../components/icons.js";
+import { divider, menuPage } from "./sidebar-menu.js";
+import { menuIcon } from "../../components/icons.js";
 import { t } from "../../i18n.js";
 import { sessionActionItems } from "./session-actions.js";
 
@@ -68,7 +68,6 @@ export function createSessionActionMenu({ control, button, menu, navigation,
       if (action.name === "clear") menu.append(menuPage(t("side.advanced"), "settings", () => [actionButton(action)]));
       else menu.append(actionButton(action));
     }
-    mountIcons(menu);
     if (focusedAction) {
       const replacement = items().find((item) => item.dataset.sessionAction === focusedAction);
       (replacement ?? button).focus({ preventScroll: true });

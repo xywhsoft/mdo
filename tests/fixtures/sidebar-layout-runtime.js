@@ -103,8 +103,16 @@
       const session = id => row(`s:alpha/${id}`)?.querySelector(".session-item");
       const key = (node, key) => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const mouse = (node, opts) => node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...opts }));
-      const right = node => check(!node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true,
-        clientX: 70, clientY: 98 })), "suppressed native menu");
+      const right = node => {
+        check(!node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true,
+          clientX: 70, clientY: 98 })), "suppressed native menu");
+        const items = [...document.querySelectorAll("#sidebar-session-menu > button")];
+        check(items.length && items.every(item => {
+          const svg = item.querySelector(":scope > .menu-icon:first-child > svg");
+          return svg?.childElementCount && svg.getBoundingClientRect().width >= 12 &&
+            svg.getBoundingClientRect().left - item.getBoundingClientRect().left <= 14;
+        }), "context actions have visible leading SVG icons");
+      };
       const control = selector => wait(() => document.querySelector(selector + ":enabled"), selector);
       const initial = location.hash;
       right(session(one));

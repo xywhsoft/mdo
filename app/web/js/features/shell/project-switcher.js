@@ -1,3 +1,4 @@
+import { menuIcon } from "../../components/icons.js";
 import { setUiText as writeUiText, setUiAttribute as writeUiAttribute, uiMessage, subscribeLocale, t } from "../../i18n.js";
 
 import { clear, element, isImeKey, revealListOption } from "../../utils/dom.js";
@@ -60,9 +61,9 @@ export function createProjectSwitcher({ control, button, name, separator, menu,
       const item = element("button", { attrs: {
         type: "button", role: "menuitem", "data-project-id": project.id,
         "aria-current": String(project.id === current),
-      } }, [element("span", { text: projectLabel(project) }),
-        ...(project.id === current ? [element("span", { text: "✓",
-          attrs: { "aria-hidden": "true" } })] : [])]);
+      } }, [menuIcon(project.id === current ? "folder-open" : "folder"),
+        element("span", { className: "project-menu-label", text: projectLabel(project) }),
+        project.id === current ? menuIcon("check") : null]);
       item.addEventListener("click", () => {
         close(project.id === projectId());
         if (project.id !== projectId()) onSelectProject(project.id);
@@ -73,6 +74,7 @@ export function createProjectSwitcher({ control, button, name, separator, menu,
       text: uiMessage("nav.manageProjects", {}, "管理项目"), attrs: {
         type: "button", role: "menuitem", "data-project-id": "manage",
       } });
+    manage.prepend(menuIcon("settings"));
     manage.addEventListener("click", () => { close(); onManageProjects(); });
     menu.append(manage);
     if (focusedId) {
