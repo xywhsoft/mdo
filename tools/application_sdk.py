@@ -96,6 +96,11 @@ def native_contracts():
     add('runtime.env.get','Read a native environment variable',{'name':string},('name',))
     add('runtime.env.set','Set an environment variable; omit value to remove it',{'name':string,'value':string},('name',))
     add('system.open','Ask the OS to open a native file or URL',{'target':string},('target',))
+    add('files.action','Inspect or use the owning desktop file associations. Confirm potentially executable opens explicitly.',
+        {'path':{**string,'maxLength':4096},'space':{'enum':['native','conversation','external']},
+         'action':{'enum':['inspect','open','edit','reveal']},'confirm':boolean,'parent_only':boolean,'revision':string},
+        ('path','space','action'),{'type':'object','properties':{'path':string,'exists':boolean,
+        'confirm_required':boolean,'revision':string,'platform':string,'parent':boolean}})
     add('extension.current','Read the host-bound extension manifest, physical directory identity and native resource root')
     add('extension.settings.current','Read this invocation\'s own configuration dictionary; credentials remain private to native code')
     add('extension.list','List the installed directories of one of the nine extension types',{'kind':string},('kind',),arr)

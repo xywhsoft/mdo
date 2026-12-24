@@ -119,7 +119,10 @@ static void TurnDescribe(const mdo_sdk_context_v1* C,MdoTurnCapture* T,
     if (Item->Mixed) xrtValueObjectSetNew(File,XRT_STR_LITERAL("mixed"),xrtValueBool(true));
     SdkPutUInt(File,"before_size",A->Info.Size);
     SdkPutUInt(File,"after_size",B->Info.Size);
-    if (Item->External) xrtValueObjectSetNew(File,XRT_STR_LITERAL("external"),xrtValueBool(true));
+    if (Item->External) {
+        xrtValueObjectSetNew(File,XRT_STR_LITERAL("external"),xrtValueBool(true));
+        TurnSaveLocation(C,&T->Store,Item->Path,Item->External);
+    }
     if (!Private) {
         SdkPut(File,"before",A->Hash);
         SdkPut(File,"after",B->Hash);

@@ -1,4 +1,5 @@
 #include "markdown.h"
+#include "../application/conversation_file.h"
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/sessions.h"
 #include <string.h>
@@ -8,23 +9,6 @@ static bool MdoMarkdownId(xstrview Value,char* Out,size_t Capacity) {
     if(!Value.Size||Value.Size>=Capacity||Value.Data[0]=='.')return false;
     for(size_t i=0;i<Value.Size;i++){char C=Value.Data[i];if(!((C>='a'&&C<='z')||(C>='A'&&C<='Z')||(C>='0'&&C<='9')||C=='_'||C=='-'||C=='.'))return false;}
     memcpy(Out,Value.Data,Value.Size);Out[Value.Size]=0;return true;
-}
-/* Open under an anchored root: both lexical traversal and intermediate links
- * remain constrained to the session workspace or its own artifact directory. */
-static xfile MdoMarkdownOpen(cstr Base,cstr Requested,char** Native) {
-    if(!Base||!Base[0])return NULL;
-    char* Joined=xrtPathIsRooted(Requested)?xrtStrDup(Requested):xrtPathJoin(Base,Requested);
-    char* Absolute=Joined?xrtPathAbs(Joined):NULL;xrtFree(Joined);
-    char* Relative=Absolute?xrtPathRel(Base,Absolute):NULL;
-    if(!Relative||xrtPathIsRooted(Relative)||!strcmp(Relative,"..")||!strncmp(Relative,"../",3)||!strncmp(Relative,"..\\",3)){
-        xrtFree(Absolute);xrtFree(Relative);return NULL;
-    }
-    xroot Root=xrtRootOpen(Base);xfile File=NULL;
-    if(Root){xfileoptions Options;xrtFileOptionsInit(&Options);Options.Flags=XFILE_READ|XFILE_NOFOLLOW;
-        File=xrtRootFileOpen(Root,Relative,&Options);xrtRootClose(Root);}
-    xrtFree(Relative);
-    if(File)*Native=Absolute;else xrtFree(Absolute);
-    return File;
 }
 static cstr MdoMarkdownImageType(const uint8* Bytes,size_t Size) {
     if(Size>=8&&!memcmp(Bytes,"\x89PNG\r\n\x1a\n",8))return "image/png";
@@ -52,13 +36,8 @@ bool MdoApiMarkdownResourceRoute(MdoApiContext* C) {
     if(!Handle)return MdoApiReplyError(C,404,"markdown_session_missing","Conversation is unavailable",NULL);
     bool Ok=MdoSessionGetInfo(Handle,&Info);MdoSessionRelease(Handle);
     if(!Ok)return MdoApiReplyError(C,404,"markdown_session_missing","Conversation is unavailable",NULL);
-    char* Workspace=MdoPathResolve(Info.WorkspaceRoot),*Native=NULL;
-    char Relative[320];snprintf(Relative,sizeof(Relative),"sessions/%s/%s",Project,Session);
-    char* SessionRoot=MdoHomeExternalPath(Relative);
-    bool UploadAlias=!strncmp(Path,"@uploads/",9);
-    xfile File=UploadAlias?MdoMarkdownOpen(SessionRoot,Path+1,&Native):MdoMarkdownOpen(Workspace,Path,&Native);
-    if(!File&&!UploadAlias){xrtClearError();File=MdoMarkdownOpen(SessionRoot,Path,&Native);}
-    xrtFree(Workspace);xrtFree(SessionRoot);
+    char* Native=NULL;
+    xfile File=MdoConversationFileOpen(&Info,Path,&Native);
     if(!File){xrtClearError();return MdoApiReplyError(C,404,"markdown_resource_missing","File is missing or outside the conversation workspace and artifacts",NULL);}
     xfileinfo Stat={0};Ok=xrtFileStat(File,&Stat)&&Stat.Type==XFILE_TYPE_FILE;
     if(!Ok){xrtClose(File);xrtFree(Native);return MdoApiReplyError(C,404,"markdown_resource_missing","Resource is not a regular file",NULL);}

@@ -41,6 +41,44 @@ static bool TurnStoreOpen(const mdo_sdk_context_v1* C, TurnStore* Store)
     return true;
 }
 
+/* Only a user action in this session may resolve the opaque external name.
+ * Keep the private lookup out of the receipt, exports and model context. */
+static bool TurnLocationKey(cstr Alias, char Key[65])
+{
+    return Alias && !strncmp(Alias,"@external/",10) && MdoExtensionHash(Alias,Key);
+}
+
+static void TurnSaveLocation(const mdo_sdk_context_v1* C,TurnStore* Store,cstr Alias,cstr Native)
+{
+    char Key[65],Path[608];
+    size_t Length=strlen(Native);
+    if (!Length || Length>4096 || !TurnLocationKey(Alias,Key) || !TurnStoreOpen(C,Store) ||
+        Store->Count>=20000 || Store->Bytes+Length>TURN_STORE_BYTES) return;
+    snprintf(Path,sizeof(Path),"%s/%s.path",Store->Directory,Key);
+    bool Exists; xfileinfo Info={0};
+    if (MdoHomeExternalStat(Path,&Exists,&Info) && !Exists && MdoHomeAtomicWrite(Path,Native,Length,false)) {
+        ++Store->Count; Store->Bytes+=Length;
+    }
+}
+
+static char* TurnReadLocation(const mdo_sdk_context_v1* C,cstr Alias)
+{
+    char Key[65],Base[512],Path[608],Data[4097];
+    if (!TurnLocationKey(Alias,Key) || !TurnObjectDirectory(C,Base)) return NULL;
+    snprintf(Path,sizeof(Path),"%s/%s.path",Base,Key);
+    xfile File=MdoHomeOpenRead(Path);
+    if (!File) return NULL;
+    xfileinfo Info={0};
+    bool Ok=xrtFileStat(File,&Info) && Info.Type==XFILE_TYPE_FILE && Info.Size && Info.Size<sizeof(Data) &&
+        xrtReadFull(File,Data,(size_t)Info.Size,NULL);
+    xrtClose(File);
+    if (!Ok || memchr(Data,0,(size_t)Info.Size)) return NULL;
+    Data[Info.Size]=0;
+    cstr Name=strrchr(Data,'/');
+    if (!Name || !MdoExtensionHash(Data,Key) || strncmp(Alias+10,Key,16) || strcmp(Alias+26,Name)) return NULL;
+    return xrtStrDup(Data);
+}
+
 static bool TurnObjectPut(const mdo_sdk_context_v1* C, TurnStore* Store,
     const char* Data, size_t Size, cstr Hash)
 {

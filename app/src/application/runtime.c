@@ -43,6 +43,7 @@ static const struct {cstr Id,Description;} SdkRuntimeMethods[]={
     {"files.directory","Read a paginated project directory with a revision precondition"},
     {"files.search","Search filenames within a bounded recursive traversal"},
     {"files.resolve","Resolve a file workbench path"},{"files.stat","Read file workbench metadata"},
+    {"files.action","Inspect, open, edit or reveal a file on its owning device"},
     {"files.create","Exclusively create a new empty file without replacing an entry"},
     {"files.inspect","Inspect at most 64 paths with individual metadata or errors"},
     {"files.tree","Read a complete bounded directory manifest with stable identities and SHA-256"},
@@ -249,6 +250,7 @@ invalid:xrtFree(Path);return MdoApplicationError(E,"sdk_arguments_invalid","Inva
 }
 #include "files.inc.c"
 #include "changes.inc.c"
+#include "file_actions.inc.c"
 
 #include "process.inc.c"
 
@@ -270,6 +272,7 @@ bool MdoApplicationRuntimeCall(const mdo_sdk_context_v1* C,cstr Method,const xva
     if(!*Found)return true;
     if(P&&xrtValueType(P)!=XVALUE_OBJECT)return MdoApplicationError(E,"sdk_arguments_invalid","Runtime service parameters must be an object","resolve",400,false);
     if(!strcmp(Method,"markdown.parse"))return SdkMarkdownParse(C,P,R,E);
+    if(!strcmp(Method,"files.action"))return SdkFileAction(C,P,R,E);
     if(!strncmp(Method,"extension.",10))return SdkExtensionCall(C,Method,P,R,E);
     if(!strncmp(Method,"fs.",3)||!strncmp(Method,"vfs.",4)||!strncmp(Method,"storage.",8))return SdkFileCall(C,Method,P,R,E);
     if(!strcmp(Method,"files.tree"))return BuFileTree(C,P,R,E);

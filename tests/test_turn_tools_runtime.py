@@ -124,13 +124,38 @@ def check(host, folder, stress):
                 context=dict(project="plain", session=sid)))
             return [row["text"] for row in response["rows"] if row["text"].startswith(("+", "-"))]
 
-        assert diff(first) == ["-unsaved baseline", "+final"], (diff(first), results)
-        assert diff(mixed) == ["-final", "+shell"], (diff(mixed), results)
+        final = "final" + ("\r" if os.name == "nt" else "")
+        assert diff(first) == ["-unsaved baseline", "+" + final], (diff(first), results)
+        assert diff(mixed) == ["-" + final, "+shell"], (diff(mixed), results)
         outside = folder / "outside.txt"
         external = run(write(outside, "external\n"))
         assert len(external["files"]) == 1 and external["files"][0]["external"], (external, results)
         assert external["files"][0]["path"].endswith("/outside.txt")
         assert str(outside) not in external["files"][0]["path"]
+        def file_action(space, path, action="inspect", expected=200, **params):
+            body = dict(method="files.action", context=dict(project=project, session=sid),
+                        params=dict(space=space, path=str(path), action=action, **params))
+            status, _, reply = request(port, "POST", "/api/v1/application/call",
+                headers={"Content-Type": "application/json"}, body=json.dumps(body).encode())
+            assert status == expected, (status, reply[:600])
+            return json.loads(reply)["data" if status == 200 else "error"]
+
+        alias = external["files"][0]["path"]
+        assert Path(file_action("external", alias)["path"]) == outside
+        file_action("external", alias + "x", expected=404)
+        file_action("conversation", alias, expected=404)
+        assert Path(file_action("conversation", "dirty.txt")["path"]) == workspace / "dirty.txt"
+        assert Path(file_action("conversation", str(outside))["path"]) == outside
+        assert not file_action("native", workspace / "missing.txt")["exists"]
+        file_action("native", "https://example.invalid/test", expected=400 if os.name == "nt" else 404)
+        dangerous = workspace / "试验 & empty.EXE"
+        dangerous.write_bytes(b"")
+        info = file_action("native", dangerous)
+        assert info["exists"] and info["confirm_required"] and Path(info["path"]) == dangerous
+        assert file_action("native", dangerous, "open", 409)["code"] == "file_open_confirmation"
+        assert file_action("native", dangerous, "edit", 409, revision="old")["code"] == "file_reference_changed"
+        dangerous.unlink()
+        print("PASS file inspection, session-private aliases, executable confirmation and stale edit rejection")
         nested = workspace / "src"
         nested.mkdir()
         target = nested / "target.txt"
@@ -152,10 +177,11 @@ def check(host, folder, stress):
                 "from pathlib import Path; Path('src/target.txt').write_bytes(b'intermediate edit')"])),
                 write(target, "last edit\n"))
             changed = next(f for f in replaced["files"] if f["path"] == "src/target.txt")
-            assert changed["before_size"] == len(b"edited\n") and changed["notice"] == "limit", changed
+            assert changed["before_size"] == len("edited" + os.linesep) and changed["notice"] == "limit", changed
         sid = api("POST", "/sessions", dict(project_id="default", title="Default", model_id="queue-fixture",
             reasoning_effort="none", permission_profile="full-access"))["id"]
         project = "default"
+        file_action("external", alias, expected=404)
         receipts = home / "workbench-baselines/default/sessions" / sid / "turns"
         default = run(write("empty.txt", ""))
         assert len(default["files"]) == 1 and default["files"][0]["path"] == "empty.txt", (default, results)
