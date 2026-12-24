@@ -138,6 +138,14 @@
       const confirm = async action => (await control(`[data-confirm-batch="${action}"]`)).click();
       mouse(session(one), { ctrlKey: true }); mouse(session(two), { shiftKey: true });
       check(document.querySelectorAll('.session-item[aria-pressed="true"]').length === 2 && location.hash === initial, "ctrl and shift select in place");
+      for (const item of document.querySelectorAll(".session-item[aria-pressed=true]")) {
+        const box = item.querySelector(".sidebar-check");
+        const frame = box.getBoundingClientRect();
+        const mark = box.querySelector("svg path")?.getBoundingClientRect();
+        check(mark?.height > 0 && Math.abs(mark.left + mark.right - frame.left - frame.right) < 1 &&
+          Math.abs(mark.top + mark.bottom - frame.top - frame.bottom) < 1, "checkmark centered in selection box");
+      }
+      check(!document.querySelector(".session-item[aria-pressed=false] .sidebar-check svg"), "unchecked rows have no mark");
       (await control("[data-batch-action=trash]")).click(); await confirm("trash");
       await wait(() => !session(one) && !session(two), "batch moved to bin");
       (await control(".sidebar-undo button")).click();

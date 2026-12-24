@@ -481,8 +481,9 @@ export function createSessionList({ container, count, filter, searchButton, stor
       ])]);
       button.dataset.summary = button.title;
       if (multi) {
-        button.setAttribute("aria-pressed", String(picked.has(key)));
-        button.querySelector(".session-item-label").prepend(element("span", { className: "sidebar-check", text: picked.has(key) ? "✓" : "" }));
+        const checked = picked.has(key);
+        button.setAttribute("aria-pressed", String(checked));
+        button.querySelector(".session-item-label").prepend(icon(checked ? "check" : null, "sidebar-check"));
       }
       button.addEventListener("click", (event) => {
         if (multi || event.ctrlKey || event.metaKey || event.shiftKey) {
