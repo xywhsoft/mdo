@@ -27,7 +27,7 @@ def check(host, browser, width):
         assert len(view['applications']) == 1 and len(view['keys']) == 2
         app = view['applications'][0]
         assert app['agent_id'] == 'agent.reviewer' and app['agent_ids'] == ['agent.reviewer', 'agent.fixer']
-        assert 'execute' in app['scopes']
+        assert 'execute' in app['scopes'] and app['capture_git_baseline'] is True
         assert all(k['revoked'] and 'execute' in k['scopes'] for k in view['keys'])
         print('service settings passed', width, report['width'])
 

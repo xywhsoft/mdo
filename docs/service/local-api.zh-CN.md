@@ -36,6 +36,14 @@
 - `execute: true` 表示会话获准使用工具，实际工具还要符合 Agent 的工具清单、允许的操作和项目配置。服务只开放 `read`、`ls`、`glob`、`grep`、`edit`、`write`、`exec`、`ask`。角色使用本机定义的系统提示词，不加载个人记忆、技能、MCP、子智能体或自定义路由钩子。只读角色无法改文件或运行命令。显式 `balanced` 仍需本机审批，`inherit` 和 `full-access` 的角色在上述授权范围内自动执行。
 - **命令使用宿主系统账户运行，可能读写项目之外的文件并访问网络。** 仅给受信任的上游分配执行密钥。独立工作区不能隔离系统权限。建议隔离运行账户、凭据和网络，提交故障日志前先脱敏。撤销授权可阻止后续操作，已经执行的命令产生的影响不会自动回滚。
 
+### 新会话的 Git 工作区基线
+
+在本机「设置 → 服务 API」创建或编辑应用时，可以调整「为新会话保存 Git 工作区基线」。默认开启，已有配置缺少该选项时也按开启处理。需要比较会话开始后工作区发生的净变化时，请保留此选项。
+
+纯对话应用可关闭以加快建会话。关闭后，通过创建会话、直接发起任务或分享摘录生成的新会话不再采集初始 Git 快照，按会话比较会返回 `git_baseline_missing`。重新开启不会为已有会话补拍，关闭也不会删除已有快照。个人会话、只读分享的原会话、分叉及每轮变更记录保持原有行为。
+
+本机管理接口的 `create_app` 和 `update_app` 接受布尔字段 `capture_git_baseline`。应用获得 `execute` 时自动开启，即使密钥权限更窄也会保留基线。同时指定 `execute` 和关闭基线会返回 422。服务密钥无法更改此设置，外部 `POST /sessions` 和 `POST /runs` 不接受覆盖参数。单独切换基线不会撤销运行中任务的授权。若原请求只预留了编号就中断，恢复创建时只有原请求和当前配置都允许才跳过采集。
+
 ## 局域网与迁移
 
 在 mdo-home 的 `service/private/` 下由管理员放置 PEM 证书链 `fullchain.pem`（叶证书在前，最多 8 张）和匹配的 P-256 或 RSA 未加密私钥 `server-key.pem`。将私钥文件访问权限制为宿主运行账户。调用方应信任签发证书的 CA，并使用与证书匹配的主机名或 IP。服务不会通过设置接口收发证书或私钥。
@@ -140,6 +148,8 @@ if run["status"] == "succeeded":
 ```sh
 python tools/service/admin.py --ui-port 5390 status
 python tools/service/admin.py create tickets --model MODEL_ID --scopes read submit answer cancel
+# 纯对话应用可在创建时关闭工作区基线
+python tools/service/admin.py create chat --model MODEL_ID --no-git-baseline
 python tools/service/admin.py issue APP_ID backend
 # 仅用于受信任的自动修复平台，CI_APP_ID 取自上一条创建操作的返回值
 python tools/service/admin.py create ci --project ci --model MODEL_ID --agent agent.reviewer --allow-agent agent.fixer --scopes read submit execute

@@ -286,7 +286,7 @@ function agentPicker(form, app) {
     render();
   };
 }
-function permissions(form, choices, checked) {
+function permissions(form, choices, checked, capture) {
   const box = node("fieldset", node("legend", tr("scopes")));
   const inputs = choices.map(key => {
     const input = field(box, key, "scope", checked.includes(key), "checkbox");
@@ -295,14 +295,29 @@ function permissions(form, choices, checked) {
   });
   const warning = node("small", tr("executeWarning"));
   warning.className = "service-execute-warning";
+  box.append(warning);
+  form.append(box);
+  let baseline, hint;
+  if (capture !== undefined) {
+    const option = node("div");
+    baseline = field(option, "gitBaseline", "capture_git_baseline", capture, "checkbox");
+    baseline.onchange = () => { capture = baseline.checked; };
+    hint = node("small");
+    option.append(hint);
+    form.append(option);
+  }
   const sync = () => {
     inputs[0].required = !inputs.some(input => input.checked);
-    warning.hidden = !inputs.some(input => input.value === "execute" && input.checked);
+    const execute = inputs.some(input => input.value === "execute" && input.checked);
+    warning.hidden = !execute;
+    if (baseline) {
+      baseline.checked = execute || capture;
+      baseline.disabled = execute;
+      hint.textContent = tr(execute ? "gitBaselineRequired" : "gitBaselineHint");
+    }
   };
-  box.append(warning);
   box.onchange = sync;
   sync();
-  form.append(box);
 }
 function editor(title, action, build, save) {
   const form = node("form");
@@ -314,6 +329,8 @@ function editor(title, action, build, save) {
     if (form.elements.model_id && (!form.elements.model_id.value || !form.elements.agent_id.value)) return;
     const data = new FormData(form);
     const fields = Object.fromEntries(data);
+    if (form.elements.capture_git_baseline)
+      fields.capture_git_baseline = form.elements.capture_git_baseline.checked;
     if (data.has("agent_id")) {
       fields.agent_ids = [fields.agent_id, ...data.getAll("extra_agent")];
       delete fields.extra_agent;
@@ -410,7 +427,7 @@ export function createServiceSettings(panel, { api, projectsStore, modelsStore, 
       field(limits, "pending", "max_pending", app?.max_pending ?? 100, "number", 1000);
       field(limits, "rpm", "requests_per_minute", app?.requests_per_minute ?? 600, "number", 6000);
       form.append(limits);
-      permissions(form, scopes, app?.scopes ?? ["read", "submit"]);
+      permissions(form, scopes, app?.scopes ?? ["read", "submit"], app?.capture_git_baseline ?? true);
     }, (action, data) => load(action, app ? { ...data, app_id: app.id } : data));
   }
   function credential(key) {

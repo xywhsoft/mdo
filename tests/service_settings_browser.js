@@ -38,12 +38,26 @@ addEventListener("load", async () => {
     form.querySelector('[name=extra_agent][value="agent.fixer"]').click();
     const execute = el => el.querySelector('[name=scope][value=execute]');
     if (execute(form).checked || !form.querySelector(".service-execute-warning").hidden) throw Error();
+    step = "baseline preference";
+    const capture = form.elements.capture_git_baseline;
+    if (!capture.checked || capture.disabled) throw Error();
+    capture.click();
     execute(form).click();
-    if (form.querySelector(".service-execute-warning").hidden || form.scrollWidth > form.clientWidth + 1) throw Error();
+    if (!capture.checked || !capture.disabled || form.querySelector(".service-execute-warning").hidden ||
+        form.scrollWidth > form.clientWidth + 1) throw Error();
+    execute(form).click();
+    if (capture.checked || capture.disabled) throw Error();
     form.requestSubmit();
     await wait("create", () => action("issue_key"));
+    const chat = action("update_app");
+    chat.parentNode.open = true;
+    if (chat.elements.capture_git_baseline.checked || action("issue_key").elements.capture_git_baseline) throw Error();
+    execute(chat).click();
+    chat.requestSubmit();
+    await wait("execution baseline", () => !chat.isConnected && action("update_app")?.elements.capture_git_baseline.disabled);
     step = "unavailable saved model";
     const settings = action("update_app");
+    if (!settings.elements.capture_git_baseline.checked) throw Error();
     if (settings.elements.agent_id.value !== "agent.reviewer" ||
         !settings.querySelector('[name=extra_agent][value="agent.fixer"]').checked) throw Error();
     const original = settings.elements.model_id.value;
