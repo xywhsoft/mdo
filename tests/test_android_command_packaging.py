@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/android"))
-with patch.dict(os.environ, {"MDO_ANDROID_XSERVER_ROOT": str(ROOT)}):
+# patch.dict restores the entire process environment. On Windows that
+# drops inherited empty values and breaks later Git subprocesses.
+with patch.object(os, "environ", dict(os.environ, MDO_ANDROID_XSERVER_ROOT=str(ROOT))):
     spec = importlib.util.spec_from_file_location("mdo_worker_apk", ROOT / "tools/android/build_apk.py")
     packager = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(packager)
