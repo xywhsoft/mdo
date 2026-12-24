@@ -162,7 +162,16 @@ try{
  await until(()=>view.querySelector('.wb-change-added')?.textContent.includes('answer = 2'));
  scope.value='unstaged';scope.dispatchEvent(new Event('change'));
  await until(()=>view.querySelector('.wb-change-removed')?.textContent.includes('answer = 2')&&view.querySelector('.wb-change-added')?.textContent.includes('answer = 3'));
- view.querySelector('[aria-label="打开工作区文件"]').click();
+ // The changes button now uses the OS file association. Cancel the script launch
+ // and use the workbench API explicitly to test the retained tab and file tree.
+ const originalConfirm=window.confirm;
+ let openPrompt;
+ try{
+  window.confirm=message=>{openPrompt=message;return false;};
+  view.querySelector('[aria-label="打开工作区文件"]').click();
+  await until(()=>openPrompt?.includes('native.js'));
+ }finally{window.confirm=originalConfirm;}
+ await mdo.ui.openFile({path:repository+'/native.js'});
  await until(()=>document.querySelector('.wb-files-view:not([hidden]) .wb-source-text')?.textContent.includes('answer = 3'));
  document.querySelector(`.wb-tab[data-panel="${panel.id}"] [role="tab"]`).click();
  await until(()=>!view.hidden);
