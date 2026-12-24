@@ -10,6 +10,7 @@ import { targetState, subscribeTarget } from "../../api/target.js";
 import { createSessionCache } from "./session-cache.js";
 import { decodeConversationPage } from "./conversation-page.js";
 import { mergeConversationNotices } from "./conversation-notices.js";
+import { runAwaitingRelease } from "./run-finishing.js";
 
 const MAX_PAGES_PER_REFRESH = 4;
 const FALLBACK_POLL_MS = 2500;
@@ -31,6 +32,7 @@ let refreshAbort = null;
 let pollTimer = 0;
 let pollDelay = FALLBACK_POLL_MS;
 let watchedRun = null;
+let finishingRun = null;
 let historyRequest = null;
 let indexRequest = null;
 let selectionAbort = null;
@@ -214,6 +216,11 @@ export function watchTimelineRun(run) {
   if (previous?.id === run?.id) return;
   watchedRun = run;
   const current = timelineStore.get().data;
+  // Once the last run disappears, the normal quiet timer stops. Retain
+  // one last reconciliation across visibility changes and silent sockets.
+  if (matchesRun(current, previous) && !matchesRun(current, run))
+    finishingRun = runAwaitingRelease(previous, current) ? null : previous;
+  else if (matchesRun(current, run)) finishingRun = null;
   if (!liveConnection.isConnected() || !current?.sessionId || current.initializing || paused || document.hidden) return;
   if (matchesRun(current, previous)) {
     // A terminal notification (or a successor) can precede the final events.
@@ -226,9 +233,11 @@ function schedulePoll(token) {
   const current = timelineStore.get().data;
   if (token !== generation || paused || document.hidden || !current?.sessionId) return;
   const quiet = liveConnection.isConnected() && !current.initializing && !current.syncing && !current.syncError;
-  if (quiet && !matchesRun(current, watchedRun)) return;
+  const final = matchesRun(current, finishingRun);
+  if (quiet && !final && !matchesRun(current, watchedRun)) return;
   pollTimer = window.setTimeout(() => current?.initializing
-    ? loadInitialTimeline(token) : refreshTimeline(token), quiet ? Math.max(LIVE_QUIET_MS, pollDelay) : pollDelay);
+    ? loadInitialTimeline(token) : refreshTimeline(token),
+    quiet ? (final ? 750 : Math.max(LIVE_QUIET_MS, pollDelay)) : pollDelay);
 }
 
 async function refreshTimeline(token = generation) {
@@ -268,6 +277,7 @@ async function refreshTimeline(token = generation) {
       cursor = next;
       if (additions.length < 32 || cursor >= latestEventId) break;
     }
+    finishingRun = null;
     if (changed || timelineStore.get().status === "error") {
       const latest = timelineStore.get().data;
       events = mergeTimelineEvents(latest.events, events).events;
@@ -338,14 +348,18 @@ async function refreshSnapshot(token) {
       const page = await readConversation(current, `after=${after}&epoch=${current.epoch}&limit=4`, controller.signal);
       if (!isCurrent()) return;
       if (page.delta && page.next_cursor < after) throw new Error(uiErrorText("error.detail.conversationCursorMovedBackwards", {}, "Conversation cursor moved backwards"));
-      if (after < current.cursor && page.epoch === current.epoch && page.next_cursor < current.cursor) break;
+      const behindPreview = after < current.cursor && page.epoch === current.epoch && page.next_cursor < current.cursor;
+      if (behindPreview && !finishingRun) break;
       if (!page.delta || page.items.some(event => historyRemovalRange(event)?.first === 1))
         resetHistoryReads();
       // Older pages and the navigation index can finish during this GET.
       // A delta owns the live cursor, not the history window it started with.
-      const latest = timelineStore.get().data;
+      // A stopped run can leave a preview that will never be committed.
+      // On its final read reconcile from the last durable cursor instead.
+      const latest = behindPreview ? committedTimeline(timelineStore.get().data) : timelineStore.get().data;
       if (page.delta && page.next_cursor < latest.cursor) break;
-      if (!page.delta || page.items.length || page.notices.length || latest.syncing || latest.syncError ||
+      finishingRun = null;
+      if (behindPreview || !page.delta || page.items.length || page.notices.length || latest.syncing || latest.syncError ||
           page.has_more || page.next_cursor !== latest.cursor || page.latest_event_id !== latest.latestEventId ||
           page.history_lost !== latest.historyLost)
         timelineStore.setData(snapshotData(latest, page));
@@ -369,6 +383,7 @@ export function selectTimeline(projectId, sessionId) {
 }
 
 async function reloadTimeline(projectId, sessionId, force = false) {
+  finishingRun = null;
   if (force) sessionCache.delete(cacheKey({ projectId, sessionId }));
   else rememberTimeline();
   generation += 1;
@@ -585,6 +600,7 @@ export function refreshSelectedTimeline() {
 export function clearTimeline() {
   rememberTimeline();
   watchedRun = null;
+  finishingRun = null;
   generation += 1;
   cancelRefresh();
   stopTimer();
@@ -645,7 +661,9 @@ export function applyLiveTimeline(replay) {
       indexHasMore: false, indexBefore: 0,
       olderScanBefore: undefined, historyNotices: [],
       firstLoadedTurn: turns[0]?.first_event_id ?? 0 } : {}) });
-  if (next < latest || matchesRun(current, watchedRun)) schedulePoll(generation);
+  const updated = timelineStore.get().data;
+  if (finishingRun && runAwaitingRelease(finishingRun, updated)) finishingRun = null;
+  if (next < latest || finishingRun || matchesRun(current, watchedRun)) schedulePoll(generation);
 }
 
 liveConnection.subscribe((event) => {

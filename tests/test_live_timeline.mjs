@@ -105,6 +105,54 @@ test("replay/live overlap is deduplicated without rewinding the cursor", () => {
   assert.equal(timelineStore.get().data.cursor, 3);
 });
 
+for (const hidden of [false, true])
+test(`terminal run recovers a silent final batch (hidden=${hidden})`, async t => {
+  t.mock.method(liveConnection, "isConnected", () => true);
+  t.mock.method(liveConnection, "select", () => {});
+  timelineStore.setData({ ...timelineStore.get().data, epoch });
+  watchTimelineRun(running);
+  if (hidden) { document.hidden = true; document.dispatchEvent(new Event("visibilitychange")); }
+  watchTimelineRun(null);
+  if (hidden) {
+    assert.equal(timers.size, 0);
+    document.hidden = false; document.dispatchEvent(new Event("visibilitychange"));
+  }
+  // An acknowledgement at the old cursor does not contain the final reply.
+  applyLiveTimeline(packet([], { after: 1, next_cursor: 1, latest_event_id: 1 }));
+  const [id, check] = [...timers][0] ?? [];
+  assert.ok(check && check.delay <= 2500, "lost the terminal reconciliation");
+  const fetch = t.mock.method(globalThis, "fetch", async () => delta([event(2),
+    event(3, { kind: "agent_done", success: true })], 3));
+  timers.delete(id); await check.fn();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(timelineStore.get().data.cursor, 3);
+  assert.equal(timers.size, 0, "must not keep polling an idle conversation");
+});
+
+test("an already visible terminal event keeps the connected timeline idle", t => {
+  t.mock.method(liveConnection, "isConnected", () => true);
+  t.mock.method(liveConnection, "select", () => {});
+  watchTimelineRun({ ...running, terminal: false, agent_run_id: 9, started_at: 3 });
+  applyLiveTimeline(packet([event(2, { kind: "agent_done", run_id: 9, time: 6 })]));
+  watchTimelineRun(null);
+  assert.equal(timers.size, 0);
+});
+
+test("an abandoned preview does not pin the final cursor or keep polling forever", async t => {
+  t.mock.method(liveConnection, "isConnected", () => true);
+  t.mock.method(liveConnection, "select", () => {});
+  timelineStore.setData({ ...timelineStore.get().data, epoch });
+  watchTimelineRun(running);
+  applyLiveTimeline(packet([event(6, { stream_first_id: 2, stream_volatile: true })]));
+  watchTimelineRun(null);
+  t.mock.method(globalThis, "fetch", async () => delta([], 1));
+  const [id, check] = [...timers][0];
+  timers.delete(id); await check.fn();
+  assert.equal(timelineStore.get().data.cursor, 1);
+  assert.deepEqual(timelineStore.get().data.events.map(e => e.event_id), [1]);
+  assert.equal(timers.size, 0);
+});
+
 test("a duplicate live frame cannot abort gap recovery or hide known outstanding events", async t => {
   t.mock.method(liveConnection, "isConnected", () => true);
   timelineStore.setData({ ...timelineStore.get().data, epoch });
