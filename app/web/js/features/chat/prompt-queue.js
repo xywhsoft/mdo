@@ -342,22 +342,25 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     } : null;
     if (scroll && !scroll.atBottom) {
       const viewport = previousList.getBoundingClientRect();
-      const previousItems = [...previousList.children];
-      const anchorIndex = previousItems.findIndex((item) => {
-        const bounds = item.getBoundingClientRect();
-        return item.dataset.queueItemId && bounds.bottom > viewport.top + 1 &&
-          bounds.top < viewport.bottom - 1;
-      });
-      if (anchorIndex >= 0) {
-        const anchor = previousItems[anchorIndex];
-        scroll.anchorId = anchor.dataset.queueItemId;
-        scroll.anchorTop = anchor.getBoundingClientRect().top - viewport.top;
-        scroll.nextIds = previousItems.slice(anchorIndex + 1)
-          .map((item) => item.dataset.queueItemId).filter(Boolean);
+      // Rows are stacked vertically and may have different heights. Locate
+      // the first visible row without measuring every row above the viewport.
+      const rows = previousList.children;
+      let low = 0, high = rows.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (rows[mid].getBoundingClientRect().bottom <= viewport.top + 1) low = mid + 1;
+        else high = mid;
+      }
+      for (; low < rows.length; ++low) {
+        const row = rows[low], top = row.getBoundingClientRect().top;
+        if (top >= viewport.bottom - 1) break;
+        if (!row.dataset.queueItemId) continue;
+        scroll.anchorId = row.dataset.queueItemId;
+        scroll.anchorTop = top - viewport.top;
+        break;
       }
     }
     const focusKey = focused?.dataset.queueFocus;
-    const imageRef = focused?.dataset.imageRef;
     const focusIndex = Number(focused?.dataset.queueIndex ?? 0);
     if (previousList && (entries.length || reviewOnly)) {
       for (const child of [...container.children]) {
@@ -552,20 +555,19 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       if (list.children[index] !== card)
         list.insertBefore(card, list.children[index] ?? null);
     }
-    while (list.children.length > nextCards.length) list.lastElementChild.remove();
     if (list.parentElement !== container) container.append(list);
     if (scroll && !list.hidden) {
       list.scrollTop = scroll.atBottom ? list.scrollHeight : scroll.top;
       if (!scroll.atBottom && scroll.anchorId) {
-        const items = [...list.children];
-        const anchor = items.find((item) =>
-          item.dataset.queueItemId === scroll.anchorId);
+        const anchor = nextCards[entries.findIndex(item => item.id === scroll.anchorId)];
         if (anchor) list.scrollTop += anchor.getBoundingClientRect().top -
           list.getBoundingClientRect().top - scroll.anchorTop;
         else {
           // The item being read was removed; show the next item from its start.
-          const next = scroll.nextIds.map((id) => items.find((item) =>
-            item.dataset.queueItemId === id)).find(Boolean);
+          const byId = new Map(entries.map((item, i) => [item.id, nextCards[i]]));
+          const oldIds = [...oldCards.keys()];
+          const id = oldIds.slice(oldIds.indexOf(scroll.anchorId) + 1).find(key => byId.has(key));
+          const next = id && byId.get(id);
           if (next) list.scrollTop += next.getBoundingClientRect().top -
             list.getBoundingClientRect().top;
           else list.scrollTop = list.scrollHeight;
@@ -577,8 +579,6 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       const target = focusKey === "toggle" ? toggle :
         focusKey === "retry" ? retry ?? toggle :
         focusKey === "review-remove" ? reviewRemove ?? toggle :
-        imageRef ? [...list.querySelectorAll("button[data-image-ref]")]
-          .find((item) => item.dataset.imageRef === imageRef) :
         [...list.querySelectorAll("button[data-queue-focus]")].find(item => item.dataset.queueFocus === focusKey) ??
           removes[Math.min(focusIndex, removes.length - 1)];
       const restored = target?.disabled ? toggle : target ?? toggle;

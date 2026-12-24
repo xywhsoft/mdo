@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/app/web/css/app.css">
+<title>Full prompt queue</title>
+<div id="queue"></div>
+<pre id="result"></pre>
+<script type="module">
+import { createPromptQueue } from "/app/web/js/features/chat/prompt-queue.js";
+
+const container = document.querySelector("#queue");
+const output = document.querySelector("#result");
+let items = Array.from({ length: 256 }, (_, i) => ({
+  id: i.toString(16).padStart(32, "0"), text: ("row " + i + " ").repeat(i % 3 ? 4 : 18),
+  state: "pending", attachments: [], priority: false,
+}));
+let epochReads = 0, rectReads = 0, revision = 0;
+window.fetch = async () => Response.json({ ok: true, data: { items, revision: ++revision, managed: true } });
+const rect = Element.prototype.getBoundingClientRect;
+Element.prototype.getBoundingClientRect = function () {
+  if (this.tagName === "LI") ++rectReads;
+  return rect.call(this);
+};
+try {
+  const queue = createPromptQueue({ container,
+    navigation: { get: () => ({ projectId: "p", sessionId: "s" }), subscribe() {} },
+    stamp() { ++epochReads; return JSON.stringify(["local", false, null]); },
+    isRunActive: () => true,
+  });
+  await queue.select("p", "s");
+  const list = container.querySelector("ol");
+  const selected = list.children[192];
+  const offset = card => card.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  list.scrollTop += offset(selected) + 5;
+  const original = offset(selected);
+  for (let i = 0; i < 4; i++) queue.render();
+  const samples = [];
+  epochReads = rectReads = 0;
+  for (let i = 0; i < 30; i++) {
+    const start = performance.now();
+    queue.render();
+    samples.push(performance.now() - start);
+  }
+  samples.sort((a, b) => a - b);
+  const stamps = epochReads / samples.length, geometry = rectReads / samples.length;
+  const stable = list.children[192] === selected && Math.abs(offset(selected) - original) <= 1;
+  const successor = list.children[200];
+  items.splice(192, 8);
+  await queue.select("p", "s");
+  const advanced = list.children[192] === successor && Math.abs(offset(successor)) <= 1;
+  const passed = stable && advanced && list.children.length === 248 && stamps < 10 && geometry < 20;
+  output.textContent = JSON.stringify({ passed, stable, advanced, stamps, geometry, p50: samples[15], p95: samples[28] });
+} catch (error) {
+  output.textContent = JSON.stringify({ passed: false, error: String(error) });
+} finally { Element.prototype.getBoundingClientRect = rect; }
+</script>
