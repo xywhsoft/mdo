@@ -56,7 +56,8 @@ assert.throws(() => local.targetLiveSocket("ws://127.0.0.1/api/v1/live", []), er
 const remote = await module();
 const beforeOffline = calls.length;
 await assert.rejects(remote.targetFetch("/api/v1/settings"), error => error.code === "remote_offline");
-await assert.rejects(remote.targetFetch("/api/v1/update/install", { method: "post" }), error => error.code === "remote_native_unavailable");
+await assert.rejects(remote.targetFetch("/api/v1/update/install", { method: "post" }), error => error.code === "remote_offline");
+await assert.rejects(remote.targetFetch("/api/v1/update/exit", { method: "post" }), error => error.code === "remote_native_unavailable");
 assert.equal(calls.length, beforeOffline, "a remote failure must never invoke a local business route");
 owner = 3;
 await remote.initializeTarget();
@@ -66,6 +67,10 @@ assert.equal(sockets.length, 1, "an account mismatch must not obtain or consume 
 owner = 2;
 await remote.initializeTarget();
 assert.equal(remote.targetState().connected, true);
+remote.setTargetSwitchGuard(async () => false);
+await assert.rejects(remote.prepareTargetRestart(), error => error.code === "target_switch_busy");
+remote.setTargetSwitchGuard(async () => true);
+await remote.prepareTargetRestart();
 const socket = sockets.at(-1), localCalls = calls.length;
 const read = remote.targetFetch("/api/v1/settings");
 const request = socket.sent.at(-1);
@@ -97,5 +102,48 @@ assert(deliverTicket);const beforeLate=sockets.length;late.revokeTarget(device,"
 deliverTicket(Response.json({ok:true,data:{ticket:"a".repeat(64),path:"/api/v1/devices/connect",protocol:"xadmin.device-relay.v1",payload_limit:262123}}));
 await connecting;assert.equal(sockets.length,beforeLate,"a late admitted ticket must not reconnect a revoked workspace");
 assert.equal(late.targetState().connected,false);assert.equal(late.targetState().permissionRevoked,true);globalThis.fetch=normalFetch;
+// An acknowledged restart uses the same selected device, even when a relay
+// connection drops first. A changed runtime alone must not clear the write fence.
+const { TestElement, testDocument } = await import("./helpers/extension-dom.mjs");
+const { createUpdatePanel } = await import("../app/web/js/features/update/update-panel.js");
+const target = await import("../app/web/js/api/target.js");
+await target.initializeTarget();
+const doc = Object.assign(new EventTarget(),testDocument());
+globalThis.document = doc;
+const root = new TestElement("section");
+for (const key of ["status","notes"]) {
+  const node = new TestElement("p"); node.setAttribute("data-update-"+key,""); root.append(node);
+}
+doc.body.append(root);
+const verified = "a".repeat(64), installs = [];
+let state = { enabled:true, remote_install:true, ready:true, available:true,
+  sha256:verified, local_sha256:"0".repeat(64), status:"ready", platform:"windows-x86_64" };
+const panel = createUpdatePanel({ root, transport:{
+  get:async () => ({data:state}),
+  post:async (path,body) => {
+    installs.push({path,body});
+    state = {...state,busy:true,status:"installing"};
+  }
+} });
+const flush = () => new Promise(resolve=>setImmediate(resolve));
+try {
+  await flush(); panel.open();
+  const install = doc.body.querySelector("dialog").querySelector("[data-update-action=install]");
+  window.confirm = () => false;
+  install.click(); await flush(); assert.equal(installs.length,0);
+  window.confirm = message => message.includes(selected.name);
+  install.click(); await flush();
+  assert.deepEqual(installs,[{path:"/update/install",body:{sha256:verified}}]);
+  const before = reloads;
+  sockets.at(-1).onclose({code:1006});
+  await target.initializeTarget(); await flush();
+  assert.equal(reloads,before);
+  sockets.at(-1).onclose({code:1006}); runtime = "9".repeat(32);
+  state = {...state,busy:false,ready:false,local_sha256:verified,status:"current"};
+  await target.initializeTarget(); await flush();
+  assert.equal(reloads,before+1,"verified new runtime must reload the selected workspace");
+  assert.deepEqual(JSON.parse(saved.get("mdo.target.v1")),selected);
+  assert.equal(installs.length,1,"reconnection must not replay the installation");
+} finally { panel.destroy(); }
 for (const callback of events.get("pagehide") || []) callback();
 console.log("PASS target selection, account binding, route isolation, switch fence, native-only actions, no local fallback and changed runtime guard");

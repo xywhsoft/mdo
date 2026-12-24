@@ -34,6 +34,12 @@ export function revokeTarget(deviceId, owner) {
   publish({ connected: false, permissionRevoked: true, error: remoteError("remote_revoked", uiText("devices.revoked", {}, "已撤销")) });
 }
 export function setTargetSwitchGuard(guard) { switchGuard = guard; }
+export async function prepareTargetRestart() {
+  const expected = selected;
+  if (!expected || expected.mode !== "control" || !await switchGuard({}) ||
+      expected !== selected || switching || !status.connected || runtimeChanged || permissionRevoked)
+    throw remoteError("target_switch_busy", uiText("ui.target.waitForTheOperationToFinishAndSaveOr", {}, "请等待操作完成，并保存或复制未保存的草稿后切换设备"));
+}
 export async function requestTargetSwitch(next, options = {}) {
   if (!await switchGuard(options)) throw remoteError("target_switch_busy", uiText("ui.target.waitForTheOperationToFinishAndSaveOr", {}, "请等待操作完成，并保存或复制未保存的草稿后切换设备"), { target: next });
   switchTarget(next, options.route);
@@ -44,7 +50,7 @@ export function targetFetch(path, options = {}) {
   if (switching) return Promise.reject(remoteError("target_changing", uiText("ui.target.switchingDevicesPleaseWait", {}, "正在切换设备，请稍候")));
   if (selected && runtimeChanged && !["GET", "HEAD"].includes(method))
     return Promise.reject(remoteError("remote_runtime_changed", uiText("ui.target.theTargetServiceRestartedKeepYourDraftsAndReload", {}, "目标设备运行代已变化，请先保留草稿并重新载入页面")));
-  if (selected && ((path === "/api/v1/update/install" && method === "POST") ||
+  if (selected && ((path === "/api/v1/update/exit" && method === "POST") ||
       (path === "/api/v1/account/login" && method === "POST" && !JSON.parse(options.body || "{}").identifier)))
     return Promise.reject(remoteError("remote_native_unavailable", uiText("ui.target.completeThisOperationInTheTargetDeviceSNative", {}, "此操作需要在目标设备的原生窗口中完成")));
   if (selected) return transport ? transport.fetch(path, options) :

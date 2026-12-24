@@ -78,11 +78,15 @@ test("download and cancellation follow the current operation", () => {
   assert.equal(updateActions({ enabled: true, status: "installing", busy: true }).cancel, false);
 });
 
-test("remote updates never install or exit the physical controller", () => {
-  const ready = { enabled:true, ready:true, available:true, blocked:true, status:"ready" };
+test("only connected control can confirm an advertised remote package, never exit", () => {
+  const ready = { enabled:true, ready:true, available:true, blocked:true, status:"ready",
+    remote_install:true, sha256:"a".repeat(64) };
   const target = { selected:{id:"target", mode:"control"}, connected:true, runtimeChanged:false };
   assert.equal(updateActions(ready,target).check,true);
-  assert.equal(updateActions(ready,target).install,false);
+  assert.equal(updateActions(ready,target).install,true);
+  assert.equal(updateActions({...ready,remote_install:undefined},target).install,false);
+  assert.equal(updateActions({...ready,sha256:""},target).install,false);
+  assert.equal(updateActions({...ready,busy:true},target).install,false);
   assert.equal(updateActions(ready,target).exit,false);
   assert.equal(updateActions({...ready, ready:false},target).download,true);
   for (const context of [
