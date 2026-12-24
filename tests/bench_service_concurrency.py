@@ -1,9 +1,12 @@
 """Local, disposable HTTP + AI workload. No credentials or cloud calls."""
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 from threading import Lock
 from time import perf_counter, sleep
 
@@ -60,19 +63,57 @@ def profile_writes(f):
     unlock = "xrtMutexUnlock(g_MdoHome.Lock);"
     assert body.count(lock) == body.count(unlock) == 1
     body = body.replace(lock, "uint64 T0=MdoMonotonicUs(); " + lock + " uint64 T1=MdoMonotonicUs();")
+    groups = ("intents/", "sessions.json", "pending.json", "/runs/", "request.json", "result.json",
+              "queue-receipts/", "queue.json", "meta.json", "workbench-baselines/",
+              "turn-ledger.json", "turn-recovery.json", "run-restart")
+    label = "".join(f'strstr(Path,"{s}") ? "{s.strip("/").split(".")[0]}" : ' for s in groups)
     body = body.replace(unlock, "uint64 T2=MdoMonotonicUs(); " + unlock + r'''
-    fprintf(stderr,"atomic_us=%llu,%llu\n",(unsigned long long)(T1-T0),(unsigned long long)(T2-T1));
-    ''')
+    fprintf(stderr,"atomic_us=%llu,%llu,%s\n",(unsigned long long)(T1-T0),
+        (unsigned long long)(T2-T1),''' + label + '"other");\n')
     path.write_text(source[:start] + body + source[end:], encoding="utf-8")
 
+    def span(file, name, begin, end):
+        path = f.base / "src" / file
+        text = path.read_text(encoding="utf-8")
+        assert text.count(begin) == 1, name
+        text = text.replace(begin, f"uint64 bench_{name}=MdoMonotonicUs();\n    " + begin)
+        pos = text.index(end, text.index(begin))
+        probe = (f'fprintf(stderr,"stage_us={name},%llu\\n",'
+                 f'(unsigned long long)(MdoMonotonicUs()-bench_{name}));\n    ')
+        text = text[:pos] + probe + text[pos:]
+        path.write_text(text, encoding="utf-8")
 
-def check(host, count, profile, gated, clients):
+    span("application/session_create.inc.c", "create_lock", "if (Options.RequestedId && (!g_MdoApiSessionCreateLock",
+         "bool Ok = MdoCreateOrMatchSession(")
+    span("sessions/manager.c", "capture", "if(g_MdoSessions.WorkspaceCapture)g_MdoSessions.WorkspaceCapture(Options",
+         "Agent = MdoAgentSessionCreateWithRuntime(")
+    span("service/runs.c", "prune", "const xvalue* Previous=SdkGet(Old,\"items\");",
+         "xrtValueRelease(Old);")
+
+
+def totals(rows):
+    values = Counter()
+    for name, us in rows:
+        values[name.decode()] += int(us)
+    return {key: round(value / 1000, 2) for key, value in values.items()}
+
+
+def check(host, count, profile, gated, clients, apps=4, git_files=0, precreate=False):
     with isolated(host, handler=Delayed, prepare=profile_writes if profile else None) as f:
+        if git_files:
+            repo = f.home / "workspace"
+            repo.mkdir(exist_ok=True)
+            env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+            subprocess.run(["git", "init", "--quiet", "--template="], cwd=repo, check=True, env=env)
+            for i in range(git_files):
+                (repo / f"doc{i}.txt").write_bytes(bytes([65 + i % 25]) * 1024)
         f.model.gated = gated
         port = free_port()
         keys = []
-        for i in range(4):
+        stripes = set()
+        for i in range(apps):
             app, _, key = provision(f, f"client-{i}")
+            stripes.add(app["id"][0])
             change(f, "update_app", app_id=app["id"], requests_per_minute=6000, max_active=8)
             keys.append(key)
         change(f, "configure", enabled=True, port=port)
@@ -80,6 +121,12 @@ def check(host, count, profile, gated, clients):
         read(0)
         for readers in (1, 8, 24):
             measure("me", readers, 240, read)
+        print(json.dumps(dict(apps=apps, stripes=len(stripes), git_files=git_files, precreate=precreate)))
+        if precreate:
+            def create(i):
+                return http(port, keys[i % apps], "/service/v1/sessions", 201, method="POST",
+                            body=dict(external_id=f"independent-{i}"), idem=f"create-{i}", timeout=25)
+            sessions = measure("create", clients, count, create)
         started = perf_counter()
         offset = (f.base / "host.log").stat().st_size
         def start(i):
@@ -87,6 +134,8 @@ def check(host, count, profile, gated, clients):
                           dict(input=f"fixture {i}", external_id=f"independent-{i}"))
         runs = measure("submit", clients, count, start)
         assert len({r["run_id"] for r in runs}) == len({r["session_id"] for r in runs}) == count
+        if precreate:
+            assert all(s["session_id"] == r["session_id"] for s, r in zip(sessions, runs))
         def query(i):
             j = i % count
             result = task(port, keys[j % len(keys)], runs[j]["run_id"])
@@ -109,13 +158,25 @@ def check(host, count, profile, gated, clients):
             assert data["usage"]["model_calls"] == 1
         measure("drain", 8, count, finish)
         assert len(f.model.calls) == count and f.child.poll() is None
+        elapsed = perf_counter() - started
         if profile:
-            rows = re.findall(rb"atomic_us=(\d+),(\d+)", (f.base / "host.log").read_bytes()[offset:])
+            log = (f.base / "host.log").read_bytes()[offset:]
+            rows = re.findall(rb"atomic_us=(\d+),(\d+),([\w-]+)", log)
             assert rows
-            print(json.dumps(dict(writes=len(rows), wait_s=sum(int(a) for a, _ in rows) / 1e6,
-                                  held_s=sum(int(b) for _, b in rows) / 1e6)))
+            print(json.dumps(dict(writes=len(rows), wait_s=sum(int(a) for a, _, _ in rows) / 1e6,
+                                  held_s=sum(int(b) for _, b, _ in rows) / 1e6,
+                                  counts=Counter(name.decode() for _, _, name in rows),
+                                  held_ms=totals((name, b) for _, b, name in rows),
+                                  stage_ms=totals(re.findall(rb"stage_us=(\w+),(\d+)", log)))))
         print(json.dumps(dict(model_calls=len(f.model.calls), peak=f.model.peak,
-                              elapsed_s=round(perf_counter() - started, 2))), flush=True)
+                              elapsed_s=round(elapsed, 2))), flush=True)
+        receipts = f.home / "workbench-baselines/default/sessions"
+        for run in runs:
+            record = json.loads((receipts / (run["session_id"] + ".json")).read_bytes())
+            if git_files:
+                assert record["available"] and record["tree"], record.get("reason")
+            else:
+                assert record["reason"] in ("git_not_repository", "git_unavailable"), record.get("reason")
         measure("me_after", 1, 120, read)
 
 
@@ -126,5 +187,12 @@ if __name__ == "__main__":
     parser.add_argument("--profile-writes", action="store_true")
     parser.add_argument("--hold", action="store_true", help="hold replies until the default eight slots are occupied")
     parser.add_argument("--clients", type=int, default=12)
+    parser.add_argument("--apps", type=int, default=4)
+    parser.add_argument("--git-files", type=int, default=0, help="initialize a local Git fixture with N one-KiB files")
+    parser.add_argument("--precreate", action="store_true", help="time session creation separately from submission")
     args = parser.parse_args()
-    check(args.host, args.jobs, args.profile_writes, args.hold, args.clients)
+    if not (1 <= args.apps <= 64 and 1 <= args.clients and 1 <= args.jobs <= 100 * args.apps
+            and 0 <= args.git_files <= 20000):
+        parser.error("check app, client, job and workspace sizes against fixture limits")
+    check(args.host, args.jobs, args.profile_writes, args.hold, args.clients,
+          args.apps, args.git_files, args.precreate)

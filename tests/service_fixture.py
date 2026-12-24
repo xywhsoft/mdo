@@ -40,7 +40,9 @@ class ServiceFixture:
 
     def start(self):
         assert self.child is None
+        # Session capture must not discover the source checkout above .build.
         env = dict(os.environ, USERPROFILE=str(self.base), HOME=str(self.base),
+                   GIT_CEILING_DIRECTORIES=str(self.base),
                    USE_WEBVIEW="0", MDO_QUEUE_FIXTURE_KEY="fixture-only")
         with (self.base / "host.log").open("ab") as log:
             self.child = subprocess.Popen(
