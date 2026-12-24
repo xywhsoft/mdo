@@ -81,6 +81,25 @@ addEventListener("load", async () => {
     issue.elements.name.value = "Automation";
     if (execute(issue).checked) throw Error();
     execute(issue).click();
+    // Leave an administrative POST unresolved. Only the fixture's deadline
+    // runs faster. The form must unlock without a second credential request.
+    const realFetch = window.fetch, realTimer = window.setTimeout;
+    let attempts = 0, aborted = false;
+    try {
+      window.fetch = (path, options) => {
+        if (!String(path).endsWith("/connector/service") || options.method !== "POST" ||
+            JSON.parse(options.body).action !== "issue_key") return realFetch(path, options);
+        attempts++;
+        options.signal?.addEventListener("abort", () => { aborted = true; });
+        return new Promise(() => {});
+      };
+      window.setTimeout = (fn, ms, ...args) => realTimer(fn, ms === 30000 ? 100 : ms, ...args);
+      issue.requestSubmit();
+      await wait("bounded credential issue", () => find("[role=status] p"));
+      if (attempts !== 1 || !aborted || issue.closest("[inert]") || !issue.isConnected) throw Error();
+    } finally {
+      window.fetch = realFetch; window.setTimeout = realTimer;
+    }
     issue.requestSubmit();
     await wait("issue", () => action("dismiss"));
     const secret = find("[role=status] code").textContent;

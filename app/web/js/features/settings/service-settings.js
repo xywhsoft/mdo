@@ -1,5 +1,6 @@
 import { sharingPanel } from "./service-sharing.js";
 import { t, currentLocale, subscribeLocale } from "../../i18n.js";
+import { createRequestRecovery } from "../../api/request-recovery.js";
 
 const admin = "/connector/service";
 const tr = key => t("service." + key);
@@ -350,14 +351,31 @@ function editor(title, action, build, save) {
   return title ? node("details", node("summary", tr(title)), form) : form;
 }
 
-export function createServiceSettings(panel, { api, projectsStore, modelsStore, loadModels, agentsStore, loadAgents, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
+export function createServiceSettings(panel, { api: transport, projectsStore, modelsStore, loadModels, agentsStore, loadAgents, sessionsStore, loadSessions, subscribeTarget, isRemoteTarget, copyText, openSession }) {
   let active = false, version = 0, busy = false, state = null;
   let language, edited = false;
   const content = node("div"), notice = node("div");
+  const requests = new Set();
+  // Each panel action owns its deadline. Only the settings GET may retry.
+  // A timed-out mutation can already have committed on the server.
+  async function request(path, body) {
+    const read = body === undefined;
+    const recovery = createRequestRecovery({ requestMs: read ? 8000 : 30000 });
+    requests.add(recovery);
+    try {
+      return await recovery.request(signal => {
+        if (!active || isRemoteTarget()) throw new DOMException("Panel closed", "AbortError");
+        return read ? transport.get(path, { signal }) : transport.post(path, body, { signal });
+      }, { retry: read });
+    } finally { requests.delete(recovery); recovery.dispose(); }
+  }
+  const api = { get: request, post: request };
   content.addEventListener("input", () => { edited = true; });
   notice.setAttribute("role", "status");
   function clear() {
     ++version;
+    for (const request of requests) request.dispose();
+    requests.clear();
     busy = false;
     state = null;
     notice.replaceChildren();
