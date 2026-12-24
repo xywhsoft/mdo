@@ -54,14 +54,18 @@ export function queueDelta(data) {
     data.remaining_items >= 0 && data.remaining_items <= MAX_QUEUE_ITEMS;
 }
 
+function validReceipt(value, id) {
+  return value?.id === id && ["starting", "accepted", "cancelled"].includes(value.state) &&
+    (!value.run_id || /^run-[A-Za-z0-9_.-]+$/.test(value.run_id)) &&
+    (value.state !== "accepted" || Boolean(value.run_id));
+}
+
 async function receipt(key, id, signal, verify, detailed = false) {
   try {
     const reply = await api.get(path(key, id), { signal });
     verify?.(reply, signal);
     const value = reply.data;
-    if (value?.id !== id || !["starting", "accepted", "cancelled"].includes(value.state) ||
-        (value.run_id && !/^run-[A-Za-z0-9_.-]+$/.test(value.run_id)) ||
-        value.state === "accepted" && !value.run_id)
+    if (!validReceipt(value, id))
       throw new ApiError(uiErrorText("error.detail.invalidPromptQueueReceipt", {}, "Invalid prompt queue receipt"), { code: "invalid_response" });
     return detailed || value.state !== "starting" ? value : null;
   } catch (error) {
@@ -156,7 +160,13 @@ export function createPromptQueueTransport({ createRecovery = createRequestRecov
       try {
         guard();
         try {
-          await recovery.request(signal => { guard(); return api.post(`${path(key, id)}/cancel`, undefined, { signal }); }, { retry: false, mutation: true });
+          const { data } = await recovery.request(signal => { guard(); return api.post(`${path(key, id)}/cancel`, undefined, { signal }); }, { retry: false, mutation: true });
+          guard();
+          // The current host returns the same receipt as GET. Older or
+          // incomplete acknowledgements still require a status read.
+          if (validReceipt(data, id) && data.cancel_requested === true &&
+              typeof data.terminal === "boolean" && typeof data.executed === "boolean" &&
+              typeof data.phase === "string" && data.phase) return data;
         } catch (error) {
           guard();
           if (!uncertain(error) && error?.name !== "AbortError") throw error;

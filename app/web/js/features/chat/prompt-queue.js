@@ -661,9 +661,12 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     },
     status(projectId, sessionId, id) { return transport.readStatus(sessionKey(projectId, sessionId), id); },
     async cancel(projectId, sessionId, id) {
-      const key = sessionKey(projectId, sessionId);
+      const key = sessionKey(projectId, sessionId), origin = transport.stamp();
       const result = await transport.cancel(key, id);
-      await load(key, true, true); return result;
+      // A failed list refresh cannot invalidate an acknowledged stop.
+      if (transport.stamp() === origin)
+        void load(key, true, true).catch(error => feedback(key, origin, error, true));
+      return result;
     },
     async withdraw(projectId, sessionId, id) {
       const key = sessionKey(projectId, sessionId);

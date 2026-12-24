@@ -73,6 +73,21 @@ test("cancellation supersedes a stale refresh even at the same queue revision", 
   assert.equal(reads, 2); assert.equal(writes, 1);
 });
 
+test("an exact stop receipt survives a failed queue refresh without a second status request", async context => {
+  const env = fixture();
+  const stopped = { id, state: "cancelled", phase: "cancelled", cancel_requested: true,
+    terminal: true, executed: false, retained_input: true };
+  let reads = 0, writes = 0, receipts = 0;
+  context.mock.method(globalThis, "fetch", async (path, options) => {
+    if (options.method === "POST") { writes++; return ok(stopped); }
+    if (path.endsWith("/" + id)) { receipts++; return ok(stopped); }
+    reads++; return fail("permission_denied", 403);
+  });
+  assert.deepEqual(await env.settle(env.queue.cancel("default", "one", id)), stopped);
+  await flush();
+  assert.deepEqual({ reads, writes, receipts }, { reads: 1, writes: 1, receipts: 0 });
+});
+
 test("a new target owns its load, cache and gate even with identical session IDs", async context => {
   let target = "first", reads = 0, release, complete;
   const env = fixture(() => target);
