@@ -287,7 +287,11 @@ static bool MdoModelsUsableResponse(const xllm_response* Response)
 {
     const unsigned char* Text;
     if (!Response) return false;
-    if (Response->iToolCallCount || Response->eFinish == XLLM_FINISH_LENGTH ||
+    /* An output cap can consume the entire budget on reasoning. Only a
+     * visible draft can be continued. A full context needs separate repair. */
+    if (Response->iToolCallCount ||
+        (Response->eFinish == XLLM_FINISH_LENGTH && Response->sFinishReason &&
+         !strcmp(Response->sFinishReason, "model_context_window_exceeded")) ||
         Response->eFinish == XLLM_FINISH_REFUSAL ||
         Response->eFinish == XLLM_FINISH_CONTENT_FILTER) return true;
     Text = (const unsigned char*)Response->sContent;
