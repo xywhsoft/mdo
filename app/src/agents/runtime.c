@@ -2271,7 +2271,14 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     DefinitionConfig.eEolPolicy =
         !strcmp(Settings.LineEnding, "file") ? XWORK_EOL_FOLLOW_FILE :
         !strcmp(Settings.LineEnding, "crlf") ? XWORK_EOL_FORCE_CRLF :
-        !strcmp(Settings.LineEnding, "lf") ? XWORK_EOL_FORCE_LF : XWORK_EOL_AUTO;
+        !strcmp(Settings.LineEnding, "lf") ? XWORK_EOL_FORCE_LF : XWORK_EOL_SYSTEM;
+    DefinitionConfig.ReadRecovery.GlobalAlias = "memory-global";
+    DefinitionConfig.ReadRecovery.ProjectAlias = "memory-project";
+    DefinitionConfig.ReadRecovery.Index = "MEMORY.md";
+    DefinitionConfig.ReadRecovery.LegacyPath = "mdo-home/data/memory/";
+    /* The host manages consecutive failures. Repeated successful observations
+     * are allowed while monitoring files and polling external work. */
+    DefinitionConfig.uRepeatedToolBatchLimit = UINT32_MAX;
     DefinitionConfig.sId = AgentInfo.Id;
     DefinitionConfig.sSystemPrompt = Prompt;
     DefinitionConfig.sModel = Model.Info.WireModel;

@@ -205,9 +205,9 @@ python tests/test_mcp_contract.py
 node --test tests/test_mcp*.mjs tests/test_frontend_i18n.mjs
 ```
 
-Regenerate the pinned SDK patch with `python tools/native/update_mcp_overlay.py`
-after editing the canonical xwork MCP implementation. Rebuilding the native
-host is required when that patch changes.
+Maintain the MCP implementation in XRT under extlibs/xwork. Commit and sync
+the XRT revision into XS, then run `python tools/native/refresh_agent_sdk.py`
+and rebuild the native hosts. See the [SDK update procedure](../tools/dependencies/README.md).
 
 ## Browser authorization
 

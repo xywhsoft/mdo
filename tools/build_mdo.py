@@ -185,14 +185,14 @@ def find_xserver(explicit: Path | None, lock: dict) -> Path:
     raise BuildError(f"locked xserver {expected} was not found ({detail})")
 
 
-def prepare_sdk_overlay(source: Path, lock: dict) -> Path:
+def prepare_sdk_overlay(source: Path, lock: dict, *, patch_override: Path | None = None) -> Path:
     """Materialize verified compatibility fixes without editing a user checkout."""
     record = lock.get("sdk_overlay")
     if record is None:
         return source
     if record.get("base_commit") != lock["xserver"]["commit"]:
         raise BuildError("SDK compatibility patch targets a different xs revision")
-    patch = (ROOT / record["path"]).resolve()
+    patch = (patch_override or ROOT / record["path"]).resolve()
     if (not patch.is_relative_to(ROOT) or not patch.is_file()
             or hashlib.sha256(patch.read_bytes()).hexdigest() != record["sha256"]):
         raise BuildError("SDK compatibility patch hash mismatch")
@@ -222,6 +222,13 @@ def prepare_sdk_overlay(source: Path, lock: dict) -> Path:
             contents.extractall(extracted, filter="data")
         if record.get("xrt_single_header_sha256") and source_file_sha256(extracted / "lib/xrt.h") != lock["xrt"]["single_header_sha256"]:
             raise BuildError("SDK patch base xrt header differs from the locked upstream header")
+        # Host fixes must not be a second implementation of the agent libraries.
+        # Check the unpatched archive too, so bumping a patched tree hash cannot
+        # hide source drift. The final SDK is verified again after git apply.
+        for name, library in lock.get("libraries", {}).items():
+            root = extracted / "lib" / name
+            if not root.is_dir() or production_tree_sha256(root) != library["production_tree_sha256"]:
+                raise BuildError(f"{name} must be updated through XRT and XS, not the host overlay")
         # This archive lives below the application's Git checkout. Discovery
         # of that parent repository makes git apply silently skip SDK paths.
         patch_env = os.environ.copy()
@@ -376,6 +383,8 @@ def verify_dependencies(xserver: Path, lock: dict) -> None:
                 f"deps.lock libraries.{name}.source_commit must be "
                 "40 lowercase hexadecimal characters"
             )
+        if source_commit != xrt_commit:
+            raise BuildError(f"{name} must use the same XRT revision as the host")
         root = xserver / "lib" / name
         upstream = (root / "UPSTREAM.txt").read_text(encoding="utf-8")
         if f"基线: xrt@{source_commit}" not in upstream:

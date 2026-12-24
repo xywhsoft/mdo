@@ -1,33 +1,41 @@
-# Locked xs host source
+# mdo 的 XS 依赖基线
 
-## 长会话压缩，2026-12-24
+## 当前基线，2026-12-24
 
-`xwork-mcp.patch` 中的 xllm-session 在一次候选位置扫描中按轮次和工具调用 ID 建立配对索引。
-调用与结果之间的区间不能切分，尚未返回结果的调用必须保留在尾部。索引只在本次扫描内有效，
-避免跨会话变更复用旧指针。缩小摘要预算时，同一轮候选检查不再逐条重新遍历全部历史。
-快照版本保持不变。更新此补丁需要重新编译宿主。
+`deps.lock` 将 XRT 2.1.0、xllm、xllm-session、xwork 和 XRUDP 锁定在
+`3cc46e0536962555bf8e6f89a727ada13505118d`。XS 主线提交为
+`cdd36033a36a31b3324c66e8d81683805c4a1200`。mdo 的紧凑宿主
+`9350eaa74eb2e6eeaf5a73ef7f9963d0f039c323` 直接以该提交为父提交。
+构建机上的相邻 xserver 仓库只需包含 `21918199b9e91d45cd99ff43abd41f1bbb269e4a`，
+即可通过 `xs-compact-9350eaa74eb2.bundle` 还原本次提交链，无需切换分支或导入旧产品快照。
 
-用 `python tests/test_context_usage_runtime.py --host .build/host/xs.exe` 验证长历史压缩。
-用例包含 1,024 轮跨轮复用 ID 的并行工具调用，结果倒序返回，摘要预算要求再次缩小前缀。
+- XS 主线通过 `tools/sync_xrt.py` 接收模块化源码和 TCC 符号。紧凑宿主通过
+  XRT 的 `tools/export_agent_libraries.py` 导出同一提交的三个库。
+  应用 `xs-host.patch` 前后均检查生产源码哈希。该补丁仅用于平台、传输和宿主适配。
+- xwork 3.12.0 使用 ABI 11。必须一起重编宿主与依赖公开结构体的调用方。
+  mdo 负责选择系统换行策略、传入记忆挂载别名以及配置重复调用保护。
+  xllm-session 的持久化格式保持版本 4。
+- 紧凑宿主保留 XRTPACK、Application/SDK 双 VFS、原生 WebView 和 Android 嵌入模式。
+  Windows 下用 `xs.exe --version` 核对提交号，通用 XS 和产品宿主都会显示 1.0.0。
 
-## 当前紧凑宿主，2026-12-20
+## 更新三个库
 
-`deps.lock` 的 `xserver.upstream_commit` 指向 XS 主线
-`21918199b9e91d45cd99ff43abd41f1bbb269e4a`。`xserver.commit` 是直接基于该提交
-生成的产品适配快照 `5a9b9df7`，对应 `xs-compact-20261220.bundle` 中的固定标签
-`mdo-xs-compact-20261220`。首次构建需要相邻的 xserver 仓库包含上述主线提交。
-无需导入 12 月 15 日的旧快照，也无需切换 xserver 工作分支。
-
-- XRT 2.1.0 的实现、声明和 XRUDP 均来自 `a0423366`。xllm、xllm-session 和
-  xwork 继续按 `deps.lock.libraries` 单独锁定。宿主、构建时符号探测和 TCC
-  使用相同的内存调试开关。
-- 保留 XRTPACK 和 Application/SDK 双 VFS。重载时由快照持有脚本字节，
-  编译器借用只读视图。Windows 窗口跨服务换代时持有独立的服务名称。
-  Android 由应用管理嵌入式宿主的生命周期，不使用桌面守护进程共享内存。
-- 在 mdo 根目录执行 `python tools/build_mdo.py --edition gui`，校验
-  `.build/host/` 下的构建回执后，将 `xs.exe` 和 `xsw.exe` 一起复制到项目根目录。
-  `xs.exe --version` 显示产品适配快照的提交号。通用 XS 与产品宿主的版本文本
-  均可能为 `1.0.0`，核对时以提交号为准。
+1. 在 XRT 修改规范源码、重新生成单头并运行对应模块和单头测试，提交版本。
+2. 在 xserver 执行 `python tools/sync_xrt.py --source ../xrt --ref <XRT提交>` 和
+   `python tools/sync_xrt.py --check`。验证导出和构建后提交同步结果。
+3. 在 mdo 执行 `python tools/native/refresh_agent_sdk.py`。默认以原先锁定的 XS 主线
+   为增量包前置提交，可用 `--bundle-base` 指定构建机都拥有的更早祖先。
+   脚本校验两个仓库的版本、重新导出三个库并验证平台适配，再写入快照与依赖锁。
+   核心头文件或无关 XS 模块变化时需先审查紧凑宿主的适配范围。
+4. 分别执行 `python tools/build_mdo.py --edition gui` 和
+   `python tools/build_mdo.py --edition server`。Windows GUI 构建的宿主和回执位于
+   `.build/host/`，将验证过的 `xs.exe` 和 `xsw.exe` 一起复制到项目根目录。
+   修改原生平台文件时使用 `tools/native/update_sdk_overlay.py`，不要复制或修补三个库的实现。
+5. 用新宿主运行 `tests/test_context_usage_runtime.py`、`tests/test_io_reliability_runtime.py`、
+   `tests/test_full_access_file_tools.py` 和 `tests/test_mcp_reliability_runtime.py`，
+   参数为 `--host .build/host/xs.exe`。压缩用例覆盖 1,024 轮跨轮复用 ID 的并行调用、
+   倒序结果和再次缩小摘要前缀。用 `tests/test_memory_read_recovery_packed.py --packed mdo-server.exe`
+   验证打包后的记忆路径恢复。
 
 ## 历史版本，2026-12-15
 

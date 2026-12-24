@@ -98,6 +98,10 @@ void ServiceInit(XS_HostInfo *host) {
     xllmSessionConfigInit(&llm);
     for (i = 0; i < 3; ++i) sessions[i] = xllmSessionCreate(&llm, NULL);
     xworkAgentConfigInit(&config);
+    config.ReadRecovery.GlobalAlias = "memory-global";
+    config.ReadRecovery.ProjectAlias = "memory-project";
+    config.ReadRecovery.Index = "MEMORY.md";
+    config.ReadRecovery.LegacyPath = "mdo-home/data/memory/";
     config.sWorkspaceRoot = ".";
     config.eApprovalMode = XWORK_APPROVAL_AUTO;
     config.bRegisterBuiltinTools = true;

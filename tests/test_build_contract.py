@@ -61,7 +61,10 @@ class BuildContractTests(unittest.TestCase):
             (project / "target.txt").write_text("outer\n", encoding="utf-8")
             git(source, "init")
             (source / "target.txt").write_text("before\n", encoding="utf-8")
-            git(source, "add", "target.txt")
+            library = source / "lib/xwork"
+            library.mkdir(parents=True)
+            (library / "xwork.h").write_bytes(b"/* upstream interface */\n")
+            git(source, "add", "target.txt", "lib")
             git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                 "commit", "-m", "fixture")
             revision = git(source, "rev-parse", "HEAD")
@@ -72,12 +75,17 @@ class BuildContractTests(unittest.TestCase):
             record = {"base_commit": revision, "path": "compat.patch",
                       "sha256": hashlib.sha256(patch_file.read_bytes()).hexdigest()}
             lock = {**self.lock, "xserver": {**self.lock["xserver"], "commit": revision},
-                    "sdk_overlay": record}
+                    "sdk_overlay": record,
+                    "libraries": {"xwork": {"production_tree_sha256": BUILD.production_tree_sha256(library)}}}
             def verify(sdk, _lock):
                 self.assertEqual((sdk / "target.txt").read_text(encoding="utf-8"), "after\n")
             with patch.object(BUILD, "ROOT", project), \
                  patch.object(os, "environ", {**os.environ, "MDO_SDK_OVERLAY_CACHE": str(project / ".build/sdk-overlays")}), \
                  patch.object(BUILD, "verify_dependencies", side_effect=verify) as verified:
+                drift = {**lock, "libraries": {"xwork": {"production_tree_sha256": "0" * 64}}}
+                with self.assertRaisesRegex(BUILD.BuildError, "through XRT and XS"):
+                    BUILD.prepare_sdk_overlay(source, drift)
+                verified.assert_not_called()
                 sdk = BUILD.prepare_sdk_overlay(source, lock)
                 verified.assert_called_once()
                 self.assertEqual((sdk / "target.txt").read_text(encoding="utf-8"), "after\n")

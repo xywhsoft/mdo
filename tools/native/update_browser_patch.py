@@ -94,7 +94,7 @@ def main():
     args=parser.parse_args()
     path=ROOT/'deps.lock';lock=json.loads(path.read_text(encoding='utf-8'));revision=lock['xserver']['commit']
     source=args.source or ROOT/'.build/locked-xs'/revision
-    patch=ROOT/'tools/dependencies/xwork-mcp.patch';text=patch.read_text(encoding='utf-8')
+    patch=ROOT/lock['sdk_overlay']['path'];text=patch.read_text(encoding='utf-8')
     def read(name):return subprocess.check_output(['git','show',revision+':'+name],cwd=source).decode('utf-8').replace('\r\n','\n')
     files={};name='src/webview/webview_impl.cpp';old=read(name)
     new=old.replace('#include "xs_directory_drop.inc.hpp"','#include "xs_directory_drop.inc.hpp"\n#include "xs_browser.inc.hpp"').replace('if ( pWebview != nullptr ) webview_destroy((webview_t)pWebview);','if ( pWebview != nullptr ) { xsWvDestroyBrowsers(pWebview); webview_destroy((webview_t)pWebview); }');files[name]=(old,new)

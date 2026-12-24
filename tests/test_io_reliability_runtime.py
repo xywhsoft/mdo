@@ -122,7 +122,7 @@ def verify_line_endings(host, base, site, work, env, fixture):
     more_cr = b'a\rb\rc\r\nd\n'
     mixed = 'start\nmiddle\rend\r\nlast'
     many = 'more\n'*80
-    for policy, forced in [('AUTO',native), ('FORCE_CRLF',b'\r\n'), ('FORCE_LF',b'\n'),
+    for policy, forced in [('SYSTEM',native), ('FORCE_CRLF',b'\r\n'), ('FORCE_LF',b'\n'),
                            ('FOLLOW_FILE',None)]:
         cases, expected = [], {}
         def write(name, original, mode, content, prevalent):
@@ -160,7 +160,7 @@ def verify_line_endings(host, base, site, work, env, fixture):
             cases.append(('edit',dict(path=name, edits=[dict(old_text='a',new_text='b')]),'UTF-8',False))
         body = fixture[:fixture.index('    bool Compact=false')].replace(
             'DC.sId=', 'DC.eEolPolicy=XWORK_EOL_'+policy+';DC.sId=')
-        if policy == 'AUTO':
+        if policy == 'SYSTEM':
             body = body.replace('DC.sId=', 'DC.bAllowArtifactWrites=false;DC.sId=')
             cases.append(('ls',dict(path='page',max_results=1),'result file unavailable'))
         body += ''.join(check(i,*case) for i,case in enumerate(cases))
@@ -248,7 +248,9 @@ def main():
             ('write',dict(kwargs,path=f'over{k}.txt',content='新\r\n内容'), 'wrote'),
         ])
     base_fixture = (ROOT/'tests/fixtures/process-output-runtime.c').read_text(encoding='utf8')
-    body = base_fixture[:base_fixture.index('    bool Compact=false')]
+    # Match mdo's default. The library's AUTO retains its original file heuristic.
+    body = base_fixture[:base_fixture.index('    bool Compact=false')].replace(
+        'DC.sId=', 'DC.eEolPolicy=XWORK_EOL_SYSTEM;DC.sId=')
     for index, case in enumerate(cases):
         body += check(index,*case)
     body = body.replace('void ServiceInit(', PREVIEW_HELPERS+'\nvoid ServiceInit(')

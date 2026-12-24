@@ -65,12 +65,16 @@ class AgentContractTests(unittest.TestCase):
         self.assertIn("Info->ModuleGeneration = Session->ModuleGeneration", source)
         self.assertIn("Info->SkillGeneration = Session->SkillGeneration", source)
 
-    def test_dependency_lock_supports_independent_library_provenance(self) -> None:
+    def test_dependency_lock_pins_agent_libraries_to_host_xrt(self) -> None:
         lock = json.loads((ROOT / "deps.lock").read_text(encoding="utf-8"))
         libraries = lock["libraries"]
-        self.assertEqual(libraries["xwork"]["version"], "3.11.0")
-        self.assertEqual(libraries["xwork"]["abi_version"], 10)
-        # Independently pinned libraries may share a commit after a mainline merge.
+        self.assertEqual(libraries["xwork"]["version"], "3.12.0")
+        self.assertEqual(libraries["xwork"]["abi_version"], 11)
+        patch = (ROOT / lock["sdk_overlay"]["path"]).read_text(encoding="utf-8")
+        self.assertTrue(patch.startswith("# Compact XS base " + lock["xserver"]["commit"] + "\n"))
+        self.assertNotRegex(patch, r"(?m)^(?:diff --git a/|--- a/|\+\+\+ b/)lib/(?:xllm(?:-session)?|xwork)/")
+        self.assertNotRegex(patch, r"(?m)^\+\+\+ b/src/script/import_(?:xllm(?:_session)?|xwork)\.inc")
+        self.assertEqual({value["source_commit"] for value in libraries.values()}, {lock["xrt"]["commit"]})
         for name in ("xllm", "xllm-session", "xwork"):
             self.assertRegex(libraries[name]["source_commit"], r"^[0-9a-f]{40}$")
             self.assertRegex(libraries[name]["production_tree_sha256"], r"^[0-9a-f]{64}$")
