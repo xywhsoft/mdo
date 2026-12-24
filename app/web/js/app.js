@@ -53,7 +53,7 @@ import { createQueueGate } from "./features/chat/queue-gate.js";
 import { runAwaitingRelease, runStorageWaitKey } from "./features/chat/run-finishing.js";
 import { modelWaitKey } from "./features/chat/model-retry.js";
 import { createResourceRefresh } from "./features/shell/resource-refresh.js";
-import { createRunStopController, resolvesRunStopError, createRunObservation, applySubmissionCancellation } from "./features/chat/run-stop-controller.js";
+import { createRunStopController, resolvesRunStopError, createRunObservation, applySubmissionCancellation, composerStopTarget } from "./features/chat/run-stop-controller.js";
 import { createRunPollRead } from "./features/chat/run-poll-read.js";
 import { createSubmissionCoordinator } from "./features/chat/submission-coordinator.js";
 import { submissionHistoryIds } from "./features/chat/submission-state.js";
@@ -1744,7 +1744,7 @@ export async function boot() {
     const phase = runStops.phase(activeRun?.id);
     const recovery = composerRecovery();
     const handoff = selectedModelHandoff();
-    const submissionStopping = submissionTimeline?.pending().some(row => row.displayPhase === "stopping");
+    const submissionStopping = !activeRun && submissionTimeline?.pending().some(row => row.displayPhase === "stopping");
     const stopLabel = submissionStopping ? uiMessage("submission.stopping") : phase === "waiting"
       ? uiMessage("shell.stopWaiting", {}, "连接恢复后停止任务")
       : phase || activeRun?.cancel_requested
@@ -2980,15 +2980,14 @@ export async function boot() {
   function stopComposer() {
     if (composerStopDisabled()) return;
     void slashCommands.cancel().catch(error => toast(errorMessage(error), "error"));
-    const preparing = submissionTimeline?.pending().find(row =>
-      !["cancelled", "completed", "failed"].includes(row.displayPhase) && !row.error);
-    if (preparing) {
+    const { run, submission: preparing } = composerStopTarget(activeRun, activeRun ? null : submissionTimeline?.pending());
+    if (run) {
+      queueBlocked.block(`${run.project_id}/${run.session_id}`);
+      runStops.request(run, document.activeElement === send);
+    } else if (preparing) {
       if (preparing.cancelEdit && !preparing.durable) preparing.cancelEdit();
       else void submissionCoordinator.stop(preparing);
-      return;
     }
-    if (activeRun) queueBlocked.block(`${activeRun.project_id}/${activeRun.session_id}`);
-    if (activeRun) runStops.request(activeRun, document.activeElement === send);
   }
 
   function offerModelSwitch(run, profile, model) {

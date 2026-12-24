@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRunStopController, resolvesRunStopError, applySubmissionCancellation } from "../app/web/js/features/chat/run-stop-controller.js";
+import { createRunStopController, resolvesRunStopError, applySubmissionCancellation, composerStopTarget } from "../app/web/js/features/chat/run-stop-controller.js";
+import { createSubmissionState } from "../app/web/js/features/chat/submission-state.js";
 import { cancelRun, readRun } from "../app/web/js/state/runs.js";
 
 const active = { id: "run-a", project_id: "qa", session_id: "a",
@@ -8,6 +9,20 @@ const active = { id: "run-a", project_id: "qa", session_id: "a",
 const stopped = { ...active, cancel_requested: true };
 const failure = code => Object.assign(new Error(code), { code });
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test("Stop follows the recovered attempt even when the queue head appeared first", () => {
+  const model = createSubmissionState(() => "local");
+  const state = { projectId: "qa", sessionId: "a", entries: [{ id: "next", state: "pending" }] };
+  const preparing = model.reconcile(state).visible;
+  assert.equal(composerStopTarget(null, preparing).submission.id, "next");
+  const resumed = { ...active, resume: true };
+  const waiting = model.reconcile({ ...state, active: resumed }).visible;
+  assert.equal(waiting[0].displayPhase, "queued");
+  assert.deepEqual(composerStopTarget(resumed, waiting), { run: resumed });
+  for (const displayPhase of ["preparing", "stopping", "unconfirmed"])
+    assert.deepEqual(composerStopTarget(resumed, [{ displayPhase }]), { run: resumed });
+  assert.equal(composerStopTarget(null, waiting).submission, undefined);
+});
 
 test("an old or unadmitted message cancellation cannot mark the next run as stopping", () => {
   const owner={projectId:'qa',sessionId:'a'};

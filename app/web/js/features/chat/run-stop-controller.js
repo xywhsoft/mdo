@@ -15,6 +15,15 @@ export function resolvesRunStopError(error, run) {
     run.session_id === owner.session_id && stopSettled(run));
 }
 
+// A queue head can become visible before recovery publishes its active run.
+// Its bubble stays mounted, but Stop must follow the running attempt.
+export function composerStopTarget(run, submissions) {
+  if (run) return { run };
+  const submission = submissions?.find(row => !row.error &&
+    !["queued", "cancelled", "completed", "failed"].includes(row.displayPhase));
+  return { submission };
+}
+
 // Cancellation is idempotent for one exact run. Keep that intent through a
 // connection loss, then inspect its acknowledgement before repeating DELETE.
 // This deliberately does not retry new runs, tools or other mutations.
