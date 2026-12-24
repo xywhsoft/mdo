@@ -19,7 +19,7 @@ test("all nine stores use directory metadata and the shared numbered pager",asyn
    const search=store.root.querySelector("input");search.value="draft query";search.dispatchEvent(new Event("input"));pager().querySelectorAll("button").find(b=>b.textContent==="下一页").click();await flush();
    assert.equal(calls.at(-1).kind,kind);assert.equal(calls.at(-1).offset,20);assert.equal(calls.at(-1).q,"");assert(!Object.hasOwn(calls.at(-1),"single_kind"));
    assert.equal(store.root.querySelector(".eb-name").textContent,"Resource 20");assert.equal(pager().querySelector(".eb-page-status").textContent,"共 35 条");
-   const toolbar=store.root.querySelector("form");assert.deepEqual(toolbar.children.map(n=>n.tagName),["INPUT","SELECT","BUTTON","BUTTON"]);
+   const toolbar=store.root.querySelector("form");assert.deepEqual(toolbar.children.map(n=>n.tagName),["INPUT","SELECT","BUTTON","BUTTON",...(kind==="external-tools"?["BUTTON"]:[])]);
    assert(!descendants(store.root).some(n=>n.textContent==="创作中心"));
  }finally{store.destroy();}}}finally{restore();}
 });
@@ -86,4 +86,26 @@ test("all nine install buttons request trust once; closing the page does not can
   descendants(store.root).find(n=>n.tagName==="BUTTON"&&n.textContent==="安装").click();await flush();view=document.body.querySelector("dialog");descendants(view).find(n=>n.tagName==="BUTTON"&&n.textContent==="安装").click();await flush();assert.equal(calls,1);
   registry.install("local",id,{state:"failed",error:"Actual transfer failure"});await flush();const failed=descendants(store.root).find(n=>n.dataset?.installState==="failed");assert(failed.textContent.startsWith("安装失败"));assert.equal(failed.title,"Actual transfer failure");assert(!failed.disabled);store.destroy();assert.equal(calls,1);
  }} finally{restore();}
+});
+
+test("suite dialog locks required components and sends only the chosen optional IDs",async()=>{
+ const restore=environment(), calls=[];
+ const api={get:async()=>({data:{}}),post:async(path,body)=>{
+   calls.push(body);
+   if(body.action==="catalog")return {data:{items:[],total:0}};
+   if(body.action==="suites")return {data:{"qa.demo":{name:"Demo",components:[
+     {id:"external-tool:qa.one",name:"One"},{id:"skill:qa.extra",name:"Extra",optional:true}]}}};
+   throw Error("stop at preview");
+ }};
+ const store=(await loadStore(api)).createSingleResourceStore("external-tools",()=>{});
+ try{
+   store.activate(true);await flush();
+   descendants(store.root).find(n=>n.tagName==="BUTTON"&&n.textContent==="扩展套件").click();await flush();
+   const dialog=document.body.querySelector("dialog"),boxes=descendants(dialog).filter(n=>n.tagName==="INPUT");
+   assert.equal(boxes.length,2);
+   assert.ok(boxes[0].checked&&boxes[0].disabled&&boxes[1].checked&&!boxes[1].disabled);
+   boxes[1].checked=false;
+   descendants(dialog).find(n=>n.textContent==="预览安装"&&n.tagName==="BUTTON").click();await flush();
+   assert.deepEqual(calls.at(-1),{kind:"external-tools",action:"suite_plan",suite:"qa.demo",uninstall:false,selected:["external-tool:qa.one"]});
+ }finally{store.destroy();restore();}
 });

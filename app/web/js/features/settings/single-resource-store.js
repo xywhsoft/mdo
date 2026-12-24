@@ -67,6 +67,48 @@ export function createSingleResourceStore(kind, onChange, onBrowse=()=>{}, onMan
   function report(error){writeUiText(statusRoot, errorMessage(error));statusRoot.className="extension-error";}
   function close(force=false){if(!dialog)return true;if(!force&&(saving||dirty&&!confirm(uiMessage("ui.singleResourceStore.discardUnsubmittedInformation", {}, "放弃未提交的信息？"))))return false;dialog.dispose();dialog=null;dirty=saving=false;return true;}
   function modal(title){if(!close())return null;const view=openLayer({title,icon:kind==="skills"?"spark":"folder",width:"48rem",height:"80%",beforeClose:()=>!saving&&(!dirty||confirm(uiMessage("ui.singleResourceStore.discardUnsubmittedInformation", {}, "放弃未提交的信息？"))),onClosed(){if(dialog===view){dialog=null;dirty=saving=false;}}});dialog=view;return view;}
+  async function suites(){
+    const target=device(),view=modal(uiMessage("suite.title", {}, "扩展套件"));
+    if(!view)return;
+    const valid=()=>!disposed&&target===device()&&dialog===view;
+    const info=text("p",uiMessage("suite.help", {}, "将套件解压到 mdo-home，保留 suites 目录。选择要安装的组件，预览后确认。已安装的组件不会因取消勾选而删除。"),"extension-help");
+    view.body.append(info);
+    try{
+      const rows=await call({action:"suites"});
+      if(!valid())return;
+      if(!Object.keys(rows).length)view.body.append(text("p",uiMessage("suite.none", {}, "未发现扩展套件。请检查 suites/<套件 ID>/suite.json。")));
+      for(const [id,row] of Object.entries(rows)){
+        const card=text("section","","dependency-plan"),selected=[],installed=row.installed||[];
+        card.append(text("strong",row.name||id),text("code",id));
+        for(const c of row.components||[]){
+          const input=element("input",{attrs:{type:"checkbox"}});
+          input.checked=!c.optional||!installed.length||installed.includes(c.id);
+          input.disabled=!c.optional||installed.includes(c.id);
+          selected.push([input,c.id]);
+          const suffix=installed.includes(c.id)?uiMessage("suite.installed", {}, " · 已安装"):c.optional?uiMessage("suite.optional", {}, " · 可选"):uiMessage("suite.required", {}, " · 必需");
+          card.append(element("label",{className:"store-code-consent"},[input,text("span",c.name+suffix),text("code",c.id)]));
+        }
+        const status=text("p","","extension-help"),bar=text("div","","eb-toolbar");
+        async function preview(uninstall){
+          if(saving||!valid())return;
+          saving=true;
+          writeUiText(status,uiMessage("suite.preparing", {}, "正在核对组件、依赖和文件摘要…"));
+          try{
+            const plan=await call({action:"suite_plan",suite:id,uninstall,...(uninstall?{}:{selected:selected.filter(([box])=>box.checked).map(([,ref])=>ref)})});
+            if(!valid())return;
+            const result=await reviewDependencyPlan(plan);
+            if(!valid())return;
+            if(result){saving=false;view.close();await onChange();void load();}
+            else writeUiText(status,"");
+          }catch(e){if(valid())writeUiText(status,errorMessage(e));}
+          finally{saving=false;}
+        }
+        if(row.components?.length)bar.append(button(uiMessage("suite.install", {}, "预览安装"),()=>preview(false),true));
+        if(installed.length)bar.append(button(uiMessage("suite.remove", {}, "预览卸载套件"),()=>preview(true)));
+        card.append(bar,status);view.body.append(card);
+      }
+    }catch(e){if(valid())writeUiText(info,errorMessage(e));}
+  }
   async function load(append=false){
     if(busy||disposed)return;
     const n=++epoch,target=device();
@@ -87,6 +129,7 @@ export function createSingleResourceStore(kind, onChange, onBrowse=()=>{}, onMan
     browser.rememberFocus();const form=element("form",{className:"store-search eb-toolbar"}),input=element("input",{attrs:{type:"search",maxlength:"240",placeholder:uiMessage("ui.singleResourceStore.searchValue1AuthorsOrUses", { value1: names[kind] }, "搜索{value1}、作者或用途"),"aria-label":uiMessage("ui.singleResourceStore.searchValue1", { value1: names[kind] }, "搜索{value1}")}});input.value=query;input.addEventListener("input",()=>{query=input.value;});
     const select=element("select",{attrs:{"aria-label":uiMessage("task.meta.state", {}, "状态")}});for(const [value,label]of [["all",uiText("extensionBrowser.all", {}, "全部状态")],["installed",uiText("store.installed", {}, "已安装")],["updates",uiText("extensionBrowser.updates", {}, "可更新")],["new",uiText("extensionBrowser.notInstalled", {}, "未安装")]])select.append(element("option",{text:label,attrs:{value}}));select.value=state;select.addEventListener("change",()=>{state=select.value;render();});
     form.append(input,select,element("button",{text:uiMessage("store.searchButton", {}, "搜索"),className:"secondary-button",attrs:{type:"submit"}}),button(uiMessage("resource.refresh", {}, "刷新"),()=>load()));form.addEventListener("submit",e=>{e.preventDefault();query=input.value.trim();void load();});for(const b of form.querySelectorAll("button"))b.disabled=busy;
+    if(kind==="external-tools")form.append(button(uiMessage("suite.title", {}, "扩展套件"),suites));
     const rows=items.filter(row=>{const local=owned(row),same=sameVersion(row);return !inventoryReady||state==="all"||state==="installed"&&local||state==="updates"&&local&&!same||state==="new"&&!local;}).map(row=>{
       const local=owned(row),same=sameVersion(row),credits=resourceCredits({...row,source:"store"}),primary=installButton(row);
       return {...extensionPresentation(row),key:row.version_id,kind,title:row.name,byline:credits.submitter,description:row.description,meta:credits.meta,badge:{text:same?uiText("store.installed", {}, "已安装"):local?uiText("extensionBrowser.updates", {}, "可更新"):""},primary,onSelect:()=>loadDetail(row)};

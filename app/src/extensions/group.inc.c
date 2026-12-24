@@ -127,19 +127,26 @@ static bool MdoExtPlanAffected(MdoExtensionGraph* G,bool* Selected){
 }
 /* Packages is verified store metadata, supplied only by the first-party
  * service adapter. It is never accepted directly from an HTTP request. */
+#include "suites.inc.c"
 bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Result,char Error[512]){
+    return MdoExtMakePlan(Input,Packages,NULL,Result,Error);
+}
+static bool MdoExtMakePlan(const xvalue* Input,const xvalue* Packages,cstr Suite,xvalue** Result,char Error[512]){
     *Result=NULL;if(Error)Error[0]=0;cstr Action=MdoExtensionText(Input,"action",16),Ref=MdoExtensionText(Input,"ref",MDO_EXTENSION_REF_BYTES);
     bool Install=Action&&!strcmp(Action,"install"),Enable=Action&&!strcmp(Action,"enable"),Disable=Action&&!strcmp(Action,"disable"),Remove=Action&&!strcmp(Action,"remove"),Cascade=MdoGraphBool(Input,"cascade",false);
-    if(!MdoExtensionRefValid(Ref)||(!Install&&!Enable&&!Disable&&!Remove)||(Install&&xrtValueType(Packages)!=XVALUE_ARRAY))return MdoExtError(Error,"Choose an extension ID and dependency plan action");
+    if((!(Suite&&Remove)&&!MdoExtensionRefValid(Ref))||(!Install&&!Enable&&!Disable&&!Remove)||(Install&&xrtValueType(Packages)!=XVALUE_ARRAY))return MdoExtError(Error,"Choose an extension ID and dependency plan action");
     xrtMutexLock(MdoExtLock);xvalue *State=MdoExtReadJson(MDO_EXT_STATE,MDO_EXT_STATE_LIMIT,true),*Rows=State?MdoExtSnapshotLocked(State,Error):NULL,*Plan=xrtValueObject(),*Items=xrtValueArray(),*Affected=xrtValueArray(),*Issues=xrtValueArray();MdoExtensionGraph G={0};bool Ok=!MdoExtGroupActive&&MdoExtPlansPrune(Error)&&Rows&&Plan&&Items&&Affected&&Issues&&MdoGraphInit(&G,Rows,Error);
-    size_t Root=Ok?MdoGraphFind(&G,Ref):SIZE_MAX;bool* Selected=Ok?xrtCalloc(G.Count?G.Count:1,sizeof(bool)):NULL;Ok=Ok&&Selected&&(Install||Root!=SIZE_MAX);char StateHash[65];if(Ok)Ok=MdoExtValueHash(State,StateHash);
+    size_t Root=Ok&&Ref?MdoGraphFind(&G,Ref):SIZE_MAX;bool* Selected=Ok?xrtCalloc(G.Count?G.Count:1,sizeof(bool)):NULL;Ok=Ok&&Selected&&(Install||Suite||Root!=SIZE_MAX);char StateHash[65];if(Ok)Ok=MdoExtValueHash(State,StateHash);
     if(Ok&&Remove&&Root!=SIZE_MAX){
         const xvalue* Row=G.Nodes[Root].Row;
         cstr Kind=MdoExtensionText(Row,"kind",32),Source=MdoExtensionText(Row,"source",16);
         if(Kind&&!strcmp(Kind,"plugins")&&Source&&!strcmp(Source,"builtin"))
             Ok=MdoExtError(Error,"Built-in plugins are updated with mdo. Disable the plugin instead.");
     }
-    if(Ok&&Install){
+    if(Ok&&Suite&&Remove){
+        Ok=MdoSuiteDetach(&G,State,Suite,Selected,Items,Error);
+        if(Ok)Ref=MdoExtensionText(xrtValueArrayGet(Items,0),"id",MDO_EXTENSION_REF_BYTES);
+    }else if(Ok&&Install){
         Ok=xrtValueCount(Packages)&&xrtValueCount(Packages)<=MDO_EXT_PLAN_LIMIT;
         bool RootWanted=Root!=SIZE_MAX?G.Nodes[Root].Wanted:true,RootFound=false;
         for(size_t I=0;Ok&&I<xrtValueCount(Packages);I++){const xvalue* P=xrtValueArrayGet(Packages,I);cstr Id=MdoExtensionText(P,"id",MDO_EXTENSION_REF_BYTES);if(Id&&!strcmp(Id,Ref)){
@@ -148,12 +155,13 @@ bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Resul
         for(size_t I=0;Ok&&I<xrtValueCount(Packages);I++){
             const xvalue* Package=xrtValueArrayGet(Packages,I),*Manifest=xrtValueObjectGet(Package,XRT_STR_LITERAL("manifest"));cstr Id=MdoExtensionText(Package,"id",MDO_EXTENSION_REF_BYTES),Kind=MdoExtensionText(Package,"kind",32),Xid=MdoExtensionText(Package,"xid",32),Hash=MdoExtensionText(Package,"sha256",64);size_t At=MdoGraphFind(&G,Id);
             Ok=Manifest&&MdoExtensionManifest(Manifest,Error,512)&&Id&&Kind&&Xid&&strlen(Xid)==32&&MdoExtensionDirectoryId(Xid)&&Hash&&strlen(Hash)==64&&!strcmp(Id,MdoExtensionText(Manifest,"id",MDO_EXTENSION_REF_BYTES))&&!strcmp(Kind,MdoExtensionText(Manifest,"kind",32));
-            xvalue* Legacy=Ok&&At==SIZE_MAX?MdoExtLegacyStore(Kind,Xid,Id,State,Error):NULL;if(!Legacy&&Error)Error[0]=0;const xvalue* Old=At!=SIZE_MAX?G.Nodes[At].Row:Legacy;const xvalue* Record=xrtValueObjectGet(Old,XRT_STR_LITERAL("installation"));cstr Source=MdoExtensionText(Old,"source",16),OwnerWork=MdoExtensionText(Record,"xid",32),PriorHash=MdoExtensionText(Record,"sha256",64);
+            bool Local=Suite&&xrtValueObjectHas(Package,XRT_STR_LITERAL("suite_archive"));
+            xvalue* Legacy=Ok&&!Local&&At==SIZE_MAX?MdoExtLegacyStore(Kind,Xid,Id,State,Error):NULL;if(!Legacy&&Error)Error[0]=0;const xvalue* Old=At!=SIZE_MAX?G.Nodes[At].Row:Legacy;const xvalue* Record=xrtValueObjectGet(Old,XRT_STR_LITERAL("installation"));cstr Source=MdoExtensionText(Old,"source",16),OwnerWork=MdoExtensionText(Record,"xid",32),PriorHash=MdoExtensionText(Record,"sha256",64);
             if(Ok&&At==SIZE_MAX&&!Legacy)for(size_t J=0;J<G.Count;J++)if(!strcmp(Kind,MdoExtensionText(G.Nodes[J].Row,"kind",32))&&!strcmp(Xid,MdoExtensionText(G.Nodes[J].Row,"directory_id",96))){Ok=false;break;}
-            if(Ok&&Old)Ok=Source&&!strcmp(Source,"store")&&OwnerWork&&!strcmp(OwnerWork,Xid)&&(At==SIZE_MAX||!G.Nodes[At].Duplicate);
+            if(Ok&&Old)Ok=Source&&!strcmp(Source,Local?"manual":"store")&&OwnerWork&&!strcmp(OwnerWork,Xid)&&(At==SIZE_MAX||!G.Nodes[At].Duplicate);
             if(!Ok){MdoExtError(Error,"A required logical ID is owned by another local installation or the store plan is invalid");xrtValueRelease(Legacy);break;}
             xvalue* Item=xrtValueClone(Package);bool Same=Old&&!Legacy&&PriorHash&&!strcmp(PriorHash,Hash)&&MdoExtVerify(Kind,MdoExtensionText(Old,"directory_id",96),State,NULL,Error);
-            bool Wanted=!strcmp(Id,Ref)?RootWanted:RootWanted||MdoGraphBool(Old,"desired_enabled",false);
+            bool Wanted=Suite?true:!strcmp(Id,Ref)?RootWanted:RootWanted||MdoGraphBool(Old,"desired_enabled",false);
             Ok=Item&&xrtValueObjectSetNew(Item,XRT_STR_LITERAL("legacy_replacement"),xrtValueBool(Legacy!=NULL))&&MdoExtPut(Item,"directory_id",Old?MdoExtensionText(Old,"directory_id",96):Xid)&&MdoExtPut(Item,"operation",Same?"flags":"install")&&xrtValueObjectSetNew(Item,XRT_STR_LITERAL("desired_enabled"),xrtValueBool(Wanted))&&xrtValueArrayAppend(Items,Item);xrtValueRelease(Item);if(Old&&At!=SIZE_MAX)Selected[At]=true;xrtValueRelease(Legacy);
         }
     }else if(Ok&&Enable){
@@ -163,7 +171,7 @@ bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Resul
     if(Ok&&Install)MdoExtPlanAffected(&G,Selected);
     for(size_t I=0;Ok&&I<G.Count;I++)if(Selected[I]){
         xvalue* Item=xrtValueClone(G.Nodes[I].Row);
-        if(!Install){Ok=Item&&MdoExtPut(Item,"operation",Remove&&I==Root?"remove":"flags")&&xrtValueObjectSetNew(Item,XRT_STR_LITERAL("desired_enabled"),xrtValueBool(Enable));if(Ok)Ok=xrtValueArrayAppend(Items,Item);}
+        if(!Install&&!Suite){Ok=Item&&MdoExtPut(Item,"operation",Remove&&I==Root?"remove":"flags")&&xrtValueObjectSetNew(Item,XRT_STR_LITERAL("desired_enabled"),xrtValueBool(Enable));if(Ok)Ok=xrtValueArrayAppend(Items,Item);}
         if(Ok)Ok=Item&&xrtValueArrayAppend(Affected,Item);
         xrtValueRelease(Item);
     }
@@ -178,6 +186,13 @@ bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Resul
         xvalue* Item=xrtValueArrayGet(Items,I);cstr Kind=MdoExtensionText(Item,"kind",32),Directory=MdoExtensionText(Item,"directory_id",96);char* Path=MdoExtensionDirectoryPath(Kind,Directory);bool Present=false;xfileinfo Info;char Digest[65]="";MdoExtTree Tree={0};
         cstr Identity=MdoExtensionText(Item,"id",MDO_EXTENSION_REF_BYTES);char* Location=xrtFormat("physical/%s/%s",Kind,Directory);Ok=Identity&&Location&&!xrtValueObjectHas(Unique,xrtStrView(Identity))&&!xrtValueObjectHas(Unique,xrtStrView(Location))&&xrtValueObjectSetNew(Unique,xrtStrView(Identity),xrtValueBool(true))&&xrtValueObjectSetNew(Unique,xrtStrView(Location),xrtValueBool(true));xrtFree(Location);
         Ok=Ok&&Path&&MdoExtStat(Path,&Present,&Info)&&(!Present||(Info.Type==XFILE_TYPE_DIRECTORY&&MdoExtCollect(Path,&Tree,NULL,Error)&&MdoExtFingerprint(Path,&Tree,Digest,NULL)))&&MdoExtPut(Item,"expected_revision",Digest)&&xrtValueObjectSetNew(Item,XRT_STR_LITERAL("old_exists"),xrtValueBool(Present));MdoExtTreeUnit(&Tree);xrtFree(Path);
+        if(Ok&&Suite&&Present){
+            char* Key=MdoExtKey(Kind,Directory);const xvalue* Prior=Key?xrtValueObjectGet(State,xrtStrView(Key)):NULL;
+            cstr Previous=MdoExtensionText(Prior,"directory_digest",64);
+            if((!strcmp(MdoExtensionText(Item,"operation",16),"remove")||xrtValueObjectHas(Item,XRT_STR_LITERAL("manifest")))&&
+                (!Previous||strcmp(Previous,Digest)))Ok=MdoExtError(Error,"Suite member was edited locally; preserve or restore it before replacing or removing");
+            xrtFree(Key);
+        }
     }
     /* Candidate rows use actual installed metadata for reuse and pinned store
      * manifests for replacements. Unrelated invalid drafts remain editable. */
@@ -186,7 +201,7 @@ bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Resul
     for(size_t I=0;Ok&&I<xrtValueCount(Items);I++){
         const xvalue* Item=xrtValueArrayGet(Items,I);cstr Op=MdoExtensionText(Item,"operation",16);if(!strcmp(Op,"remove"))continue;
         size_t At=MdoGraphFind(&G,MdoExtensionText(Item,"id",MDO_EXTENSION_REF_BYTES));const xvalue* Meta=!strcmp(Op,"install")?xrtValueObjectGet(Item,XRT_STR_LITERAL("manifest")):(At!=SIZE_MAX?G.Nodes[At].Row:NULL);xvalue* Row=Meta?xrtValueClone(Meta):NULL;bool Wanted=MdoGraphBool(Item,"desired_enabled",false);
-        Ok=Row&&MdoExtPut(Row,"directory_id",MdoExtensionText(Item,"directory_id",96))&&MdoExtPut(Row,"source",Install&&xrtValueObjectHas(Item,XRT_STR_LITERAL("manifest"))?"store":MdoExtensionText(Item,"source",16))&&xrtValueObjectSetNew(Row,XRT_STR_LITERAL("desired_enabled"),xrtValueBool(Wanted))&&xrtValueObjectSetNew(Row,XRT_STR_LITERAL("platform_supported"),xrtValueBool(MdoExtensionSupportsPlatform(Meta,MdoExtensionRuntimePlatform())))&&xrtValueArrayAppend(Candidate,Row);xrtValueRelease(Row);
+        Ok=Row&&MdoExtPut(Row,"directory_id",MdoExtensionText(Item,"directory_id",96))&&MdoExtPut(Row,"source",Install&&xrtValueObjectHas(Item,XRT_STR_LITERAL("manifest"))?(Suite&&xrtValueObjectHas(Item,XRT_STR_LITERAL("suite_archive"))?"manual":"store"):MdoExtensionText(Item,"source",16))&&xrtValueObjectSetNew(Row,XRT_STR_LITERAL("desired_enabled"),xrtValueBool(Wanted))&&xrtValueObjectSetNew(Row,XRT_STR_LITERAL("platform_supported"),xrtValueBool(MdoExtensionSupportsPlatform(Meta,MdoExtensionRuntimePlatform())))&&xrtValueArrayAppend(Candidate,Row);xrtValueRelease(Row);
     }
     MdoExtensionGraph Next={0};bool HasNext=Ok&&MdoGraphInit(&Next,Candidate,Error);Ok=HasNext&&MdoGraphEvaluate(&Next,Error);
     for(size_t I=0;Ok&&I<Next.Count;I++){
@@ -194,7 +209,7 @@ bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Resul
         if(Next.Nodes[I].Wanted&&!Next.Nodes[I].Ready&&(Changed||(Old!=SIZE_MAX&&MdoGraphBool(G.Nodes[Old].Row,"effective_enabled",false))))for(size_t J=0;Ok&&J<xrtValueCount(Next.Nodes[I].Issues);J++)if(!MdoGraphBool(xrtValueArrayGet(Next.Nodes[I].Issues,J),"optional",false))Ok=xrtValueArrayAppend(Issues,xrtValueArrayGet(Next.Nodes[I].Issues,J));
     }
     char* Task=Ok?xrtXidMakeString():NULL;char* Path=Task?xrtFormat(MDO_EXT_PLANS "/%s.json",Task):NULL;char Revision[65];
-    Ok=Ok&&Task&&Path&&MdoExtPut(Plan,"id",Task)&&MdoExtPut(Plan,"action",Action)&&MdoExtPut(Plan,"root",Ref)&&MdoExtPut(Plan,"state_hash",StateHash)&&xrtValueObjectSetNew(Plan,XRT_STR_LITERAL("created"),xrtValueUInt((uint64)(MdoUtcUs()/1000000)))&&xrtValueObjectSet(Plan,XRT_STR_LITERAL("items"),Items)&&xrtValueObjectSet(Plan,XRT_STR_LITERAL("affected"),Affected)&&xrtValueObjectSet(Plan,XRT_STR_LITERAL("issues"),Issues)&&xrtValueObjectSetNew(Plan,XRT_STR_LITERAL("ready"),xrtValueBool(xrtValueCount(Issues)==0))&&MdoExtValueHash(Plan,Revision)&&MdoExtPut(Plan,"revision",Revision)&&MdoExtEnsure(MDO_EXT_PLANS)&&MdoExtSaveJson(Path,Plan,MDO_EXT_PLAN_BYTES);
+    Ok=Ok&&(!Suite||(MdoExtPut(Plan,"suite",Suite)&&xrtValueObjectSetNew(Plan,XRT_STR_LITERAL("suite_count"),xrtValueUInt(xrtValueCount(Packages)))))&&Task&&Path&&MdoExtPut(Plan,"id",Task)&&MdoExtPut(Plan,"action",Action)&&MdoExtPut(Plan,"root",Ref)&&MdoExtPut(Plan,"state_hash",StateHash)&&xrtValueObjectSetNew(Plan,XRT_STR_LITERAL("created"),xrtValueUInt((uint64)(MdoUtcUs()/1000000)))&&xrtValueObjectSet(Plan,XRT_STR_LITERAL("items"),Items)&&xrtValueObjectSet(Plan,XRT_STR_LITERAL("affected"),Affected)&&xrtValueObjectSet(Plan,XRT_STR_LITERAL("issues"),Issues)&&xrtValueObjectSetNew(Plan,XRT_STR_LITERAL("ready"),xrtValueBool(xrtValueCount(Issues)==0))&&MdoExtValueHash(Plan,Revision)&&MdoExtPut(Plan,"revision",Revision)&&MdoExtEnsure(MDO_EXT_PLANS)&&MdoExtSaveJson(Path,Plan,MDO_EXT_PLAN_BYTES);
     if(Ok)*Result=xrtValueClone(Plan);
     if(!Ok&&Error&&!Error[0])MdoExtError(Error,"Cannot build the complete dependency operation plan within its 128-item resource limit");
     if(HasNext)MdoGraphUnit(&Next);
@@ -253,6 +268,8 @@ bool MdoExtensionsRebaseUnrelatedPlan(xvalue* Plan,char Error[512]){
     return Ok;
 }
 bool MdoExtensionsApplyGroup(const xvalue* Plan,const xvalue* Downloads,bool Trust,xcancel* Cancel,MdoExtensionReload Reload,void* Data,xvalue** Result,char Error[512]){
+    uint64 SuiteCount=0;MdoExtGroupNumber(Plan,"suite_count",&SuiteCount);
+    cstr Suite=MdoExtensionText(Plan,"suite",64);bool Detach=Suite&&!strcmp(MdoExtensionText(Plan,"action",16),"remove");
     *Result=NULL;if(Error)Error[0]=0;cstr PlanId=MdoExtensionText(Plan,"id",32),Revision=MdoExtensionText(Plan,"revision",64);const xvalue* PlanItems=xrtValueObjectGet(Plan,XRT_STR_LITERAL("items"));
     if(!PlanId||strlen(PlanId)!=32||!MdoExtensionDirectoryId(PlanId)||!Revision||!MdoExtPlanLive(Plan)||!MdoGraphBool(Plan,"ready",false)||!xrtValueCount(PlanItems)||xrtValueCount(PlanItems)>MDO_EXT_PLAN_LIMIT)return MdoExtError(Error,"Inspect a complete, unblocked dependency plan before applying it");
     xrtMutexLock(MdoExtLock);xvalue* Receipt=MdoExtGroupReceipt(PlanId);if(Receipt){bool Same=MdoExtensionText(Receipt,"revision",64)&&!strcmp(Revision,MdoExtensionText(Receipt,"revision",64));if(Same)*Result=Receipt;else xrtValueRelease(Receipt);xrtMutexUnlock(MdoExtLock);return Same||MdoExtError(Error,"The plan receipt belongs to another revision");}xrtClearError();
@@ -272,17 +289,21 @@ bool MdoExtensionsApplyGroup(const xvalue* Plan,const xvalue* Downloads,bool Tru
             if(!strcmp(Kind,"external-tools"))Ok=MdoExtError(Error,"Android external programs require the full APK");
 #endif
             const xvalue* D=MdoExtGroupDownload(Downloads,Ref),*Credits=xrtValueObjectGet(D,XRT_STR_LITERAL("credits"));cstr Archive=MdoExtensionText(D,"archive",4096),Pinned=MdoExtensionText(Item,"sha256",64),Version=MdoExtensionText(Item,"version_id",32),Work=MdoExtensionText(Item,"xid",32);
-            Ok=Ok&&Archive&&MdoExtensionRelativePath(Archive)&&Credits&&MdoExtensionPresentation(Credits,Error,512)&&Pinned&&MdoExtensionText(Credits,"source",16)&&!strcmp(MdoExtensionText(Credits,"source",16),"store")&&Version&&Work&&MdoExtensionText(Credits,"version_id",32)&&!strcmp(Version,MdoExtensionText(Credits,"version_id",32))&&MdoExtensionText(Credits,"xid",32)&&!strcmp(Work,MdoExtensionText(Credits,"xid",32));
+            cstr Local=Suite?MdoExtensionText(Item,"suite_archive",4096):NULL;
+            if(Local){Archive=Local;Credits=xrtValueObjectGet(Item,XRT_STR_LITERAL("manifest"));}
+            else Ok=Ok&&Archive&&MdoExtensionRelativePath(Archive)&&Credits&&MdoExtensionPresentation(Credits,Error,512)&&Pinned&&MdoExtensionText(Credits,"source",16)&&!strcmp(MdoExtensionText(Credits,"source",16),"store")&&Version&&Work&&MdoExtensionText(Credits,"version_id",32)&&!strcmp(Version,MdoExtensionText(Credits,"version_id",32))&&MdoExtensionText(Credits,"xid",32)&&!strcmp(Work,MdoExtensionText(Credits,"xid",32));
             xfile Input=Ok?MdoHomeOpenRead(Archive):NULL;MdoZip Z={0};xvalue* Meta=Input&&MdoZipOpen(&Z,Input)?MdoExtensionZipManifest(&Z,Cancel):NULL;char Actual[65],MetadataHash[65],PinnedMetadataHash[65],DirectoryHash[65];uint64 Bytes=0;
-            Ok=Ok&&Meta&&!strcmp(Kind,MdoExtensionText(Meta,"kind",32))&&!strcmp(Ref,MdoExtensionText(Meta,"id",MDO_EXTENSION_REF_BYTES))&&MdoExtIdentityLocked(Kind,Directory,Meta,Credits,Error)&&MdoExtensionSupportsPlatform(Meta,MdoExtensionRuntimePlatform())&&(!MdoExtRequiresTrust(Meta)||Trust)&&
+            Ok=Ok&&Meta&&!strcmp(Kind,MdoExtensionText(Meta,"kind",32))&&!strcmp(Ref,MdoExtensionText(Meta,"id",MDO_EXTENSION_REF_BYTES))&&MdoExtIdentityLocked(Kind,Directory,Meta,Local?NULL:Credits,Error)&&MdoExtensionSupportsPlatform(Meta,MdoExtensionRuntimePlatform())&&(!MdoExtRequiresTrust(Meta)||Trust)&&
                 MdoExtValueHash(Meta,MetadataHash)&&MdoExtValueHash(xrtValueObjectGet(Item,XRT_STR_LITERAL("manifest")),PinnedMetadataHash)&&!strcmp(MetadataHash,PinnedMetadataHash)&&MdoExtFileDigest(Input,Cancel,Actual,&Bytes)&&!strcmp(Actual,Pinned)&&MdoExtEnsure(Part)&&MdoExtExtractZip(&Z,Incoming,Cancel,Error)&&MdoExtDeclaredFiles(Incoming,Meta,Error);
             MdoExtTree Tree={0};if(Ok)Ok=MdoExtCollect(Incoming,&Tree,Cancel,Error)&&MdoExtFingerprint(Incoming,&Tree,DirectoryHash,Cancel);MdoExtTreeUnit(&Tree);
             char Recheck[65];uint64 Current=0;if(Ok)Ok=MdoExtFileDigest(Input,Cancel,Recheck,&Current)&&Current==Bytes&&!strcmp(Recheck,Actual);
-            xvalue* Record=xrtValueObject();Ok=Ok&&Record&&MdoExtPut(Record,"source","store")&&MdoExtPut(Record,"kind",Kind)&&MdoExtPut(Record,"id",Directory)&&MdoExtPut(Record,"logical_id",Ref)&&MdoExtPut(Record,"sha256",Actual)&&MdoExtPut(Record,"directory_digest",DirectoryHash)&&xrtValueObjectSetNew(Record,XRT_STR_LITERAL("enabled"),xrtValueBool(Wanted));
-            const cstr Fields[]={"owner","submitter","author","copyright","license","xid","version_id","version","serial","sort_order","tags"};for(size_t F=0;Ok&&F<sizeof(Fields)/sizeof(*Fields);F++){const xvalue* V=xrtValueObjectGet(Credits,xrtStrView(Fields[F]));if(V)Ok=xrtValueObjectSet(Record,xrtStrView(Fields[F]),V);}
+            xvalue* Record=xrtValueObject();Ok=Ok&&Record&&MdoExtPut(Record,"source",Local?"manual":"store")&&MdoExtPut(Record,"kind",Kind)&&MdoExtPut(Record,"id",Directory)&&MdoExtPut(Record,"logical_id",Ref)&&MdoExtPut(Record,"sha256",Actual)&&MdoExtPut(Record,"directory_digest",DirectoryHash)&&xrtValueObjectSetNew(Record,XRT_STR_LITERAL("enabled"),xrtValueBool(Wanted));
+            const cstr Fields[]={"owner","submitter","author","copyright","license","xid","version_id","version","serial","sort_order","tags"};for(size_t F=0;Ok&&F<sizeof(Fields)/sizeof(*Fields);F++){if(Local&&(!strcmp(Fields[F],"owner")||!strcmp(Fields[F],"submitter")||!strcmp(Fields[F],"xid")||!strcmp(Fields[F],"version_id")||!strcmp(Fields[F],"serial")))continue;const xvalue* V=xrtValueObjectGet(Credits,xrtStrView(Fields[F]));if(V)Ok=xrtValueObjectSet(Record,xrtStrView(Fields[F]),V);}
+            if(Ok&&Local)Ok=MdoExtPut(Record,"xid",Work);
             Ok=Ok&&xrtValueObjectSet(After,xrtStrView(Key),Record)&&MdoExtPut(Item,"new_digest",DirectoryHash);xrtValueRelease(Record);xrtValueRelease(Meta);MdoZipClose(&Z);xrtClose(Input);
         }else if(Ok&&!strcmp(Op,"remove")){Ok=Old;if(Ok)xrtValueObjectRemove(After,xrtStrView(Key));}
         else if(Ok)Ok=Old&&MdoExtPlanFlag(After,Existing,Wanted);
+        if(Ok)Ok=MdoSuiteRecord(After,Before,Key,Suite,Detach||I<SuiteCount,Detach,Old);
         xrtValueRelease(Existing);xrtFree(Key);xrtFree(Root);xrtFree(Part);xrtFree(Incoming);
     }
     if(Ok)Ok=MdoExtGroupPlugins(Items,Base,Before,Error);

@@ -20,6 +20,7 @@ static bool MdoExtServiceApplyPlanAttempt(const xvalue* Input,xcancel* Cancel,xv
     MdoExtensionTaskUse** Uses=Ok?xrtCalloc(Count,sizeof(*Uses)):NULL;xvalue* Downloads=xrtValueArray(),*Tasks=xrtValueArray();Ok=Ok&&Uses&&Downloads&&Tasks;
     for(size_t I=0;Ok&&I<Count;I++){
         const xvalue* Item=xrtValueArrayGet(Items,I);cstr Op=MdoExtensionText(Item,"operation",16);if(strcmp(Op,"install"))continue;
+        if(MdoExtensionText(Plan,"suite",64)&&MdoExtensionText(Item,"suite_archive",4096))continue;
         xvalue* Task=NULL;Ok=MdoExtServiceDownloadAttempt(MdoExtensionText(Item,"kind",32),MdoExtensionText(Item,"version_id",32),Cancel,&Task,Retries,Error);cstr TaskId=MdoExtensionText(Task,"id",32);
         if(Ok)Ok=TaskId&&xrtValueArrayAppendNew(Tasks,xrtValueString(xrtStrView(TaskId)));
         if(Ok)Uses[I]=MdoExtensionTaskUseBegin(TaskId,false,Cancel,Error);

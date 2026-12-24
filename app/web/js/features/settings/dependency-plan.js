@@ -9,11 +9,13 @@ import { extensionTrustCheck } from "./extension-trust.js";
 export const dependencyActionLabel = item => item.operation === "remove" ? uiText("store.uninstall", {}, "卸载") : item.operation === "install" ? item.old_exists ? uiText("extensionBrowser.update", {}, "更新") : uiText("extensionBrowser.install", {}, "安装") : item.desired_enabled ? uiText("ui.dependencyPlan.enableKeepEnabled", {}, "启用 / 保持启用") : uiText("resource.disable", {}, "停用");
 export function dependencyPlanSummary(plan,{compact=false}={}) {
   const root=element("div",{className:"dependency-plan"});
+  if(plan.suite)root.append(element("strong",{text:plan.suite}),element("p",{className:"extension-help",text:plan.action==="remove"?uiMessage("suite.retained", {}, "只移除标为卸载的组件，其他应用或套件依赖的组件会保留。"):uiMessage("suite.source", {}, "本地文件由套件提供。请先核对来源并确认你信任其中的代码。")}));
   if(!compact)root.append(element("p",{text:uiMessage("ui.dependencyPlan.theseExtensionsShareOneOperationPlanSharedDependenciesAre", {}, "以下扩展属于同一操作计划。共享依赖只处理一次；更新失败会恢复整组目录和启用状态。" )}));
   for(const item of plan.items||[])root.append(element("article",{className:"extension-dependency"},[
     element("strong",{text:item.name||item.manifest?.name||item.id}),...(!compact?[element("code",{text:item.id})]:[]),
     ...(compact&&(item.submitter||item.manifest?.author)?[element("small",{text:item.submitter||item.manifest.author})]:[]),
-    element("span",{text:dependencyActionLabel(item)}),...(item.version?[element("small",{text:uiMessage("ui.dependencyPlan.versionValue1", { value1: item.version }, "版本 {value1}")})]:[]),
+    ...(plan.suite&&item.suite_archive?[element("small",{text:item.suite_archive})]:[]),
+    element("span",{text:plan.suite&&plan.action==="remove"&&item.operation!=="remove"?uiText("suite.keep", {}, "保留"):dependencyActionLabel(item)}),...(item.version?[element("small",{text:uiMessage("ui.dependencyPlan.versionValue1", { value1: item.version }, "版本 {value1}")})]:[]),
   ]));
   for(const issue of plan.issues||[])root.append(element("p",{className:"extension-error",text:`${issue.chain?.join(" → ")||issue.id||""}：${issue.message||issue.code}`}));
   if(plan.items?.some(item=>item.kind==="mcp"))root.append(element("p",{className:"extension-help",text:uiMessage("mcpActivation.installConsent", {}, "安装并启用即允许运行默认 MCP 程序或连接默认服务，并自动发现工具。仅缺少参数或需要账号授权时才需继续配置；高级权限方案不会自动启用。")}));

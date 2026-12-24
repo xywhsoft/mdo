@@ -37,6 +37,8 @@ xvalue* MdoExtensionsProjectDecisions(const xvalue* Providers,cstr Workspace,cha
  * providers or runtime configuration are temporarily unavailable. */
 bool MdoExtensionsRememberDesired(cstr Kind,cstr Directory,bool Enabled,char Error[512]);
 /* Packages/Downloads are host-verified store records, never HTTP input. */
+xvalue* MdoExtensionsSuites(char Error[512]);
+bool MdoExtensionsSuitePlan(const xvalue* Input,xcancel* Cancel,xvalue** Result,char Error[512]);
 bool MdoExtensionsPlan(const xvalue* Input,const xvalue* Packages,xvalue** Result,char Error[512]);
 xvalue* MdoExtensionsPlanRead(cstr Id,cstr Revision,char Error[512]);
 xvalue* MdoExtensionsPlanReceipt(cstr Id,cstr Revision,char Error[512]);

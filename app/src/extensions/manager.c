@@ -911,6 +911,7 @@ bool MdoExtensionsEdit(cstr Kind,cstr Id,cstr Action,cstr Path,cstr Target,const
 #include "bindings.inc.c"
 #include "directory_save.inc.c"
 
+#include "../../include/mdo/extension_service.h"
 #include "group.inc.c"
 
 #include "settings.inc.c"

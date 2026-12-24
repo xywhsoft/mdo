@@ -25,7 +25,9 @@ static bool EcoHandleInput(MdoApiContext* C,xvalue* Input){
   bool Trust=false;Ok=xrtValueGetBool(xrtValueObjectGet(Input,XRT_STR_LITERAL("trust_code")),&Trust)&&Trust&&MdoExtensionsMutationBegin();
   if(Ok){Ok=MdoExtensionsMigrateBuiltins(Error)&&MdoModuleManagerReload()&&MdoSkillManagerReload();MdoExtensionsMutationEnd();}
   if(Ok)Out=MdoExtensionsSnapshot(Error);else if(!Error[0])snprintf(Error,sizeof(Error),"Confirm restoration from the current application's builtin archives; another extension operation may be running");
- }else if(Action&&!strcmp(Action,"install_plan"))Ok=MdoExtensionServicePlan(Input,C->SendCancel,&Out,Error);
+ }else if(Action&&!strcmp(Action,"suites")){Out=MdoExtensionsSuites(Error);Ok=Out!=NULL;}
+ else if(Action&&!strcmp(Action,"suite_plan"))Ok=MdoExtensionsSuitePlan(Input,C->SendCancel,&Out,Error);
+ else if(Action&&!strcmp(Action,"install_plan"))Ok=MdoExtensionServicePlan(Input,C->SendCancel,&Out,Error);
  else if(Action&&!strcmp(Action,"update_batch"))Ok=MdoExtensionServiceUpdateBatch(Input,C->SendCancel,&Out,Error);
  else if(Action&&!strcmp(Action,"dependency_plan")){xvalue* Request=xrtValueClone(Input);cstr Operation=MdoExtensionText(Input,"operation",16);Ok=Request&&Operation&&MdoApiValueSetString(Request,"action",Operation)&&MdoExtensionsPlan(Request,NULL,&Out,Error);xrtValueRelease(Request);}
  else if(Action&&!strcmp(Action,"apply_plan")){xvalue* Plan=MdoExtensionsPlanRead(MdoExtensionText(Input,"plan_id",32),MdoExtensionText(Input,"revision",64),Error);cstr Operation=MdoExtensionText(Plan,"action",16);if(Operation)Ok=!strcmp(Operation,"install")?MdoExtensionServiceApplyPlan(Input,C->SendCancel,&Out,Error):MdoExtensionsApplyPlan(Input,NULL,C->SendCancel,&Out,Error);xrtValueRelease(Plan);}

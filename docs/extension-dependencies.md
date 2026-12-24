@@ -150,3 +150,23 @@ node --test tests/test_extension_dependencies_ui.mjs tests/test_platform_directo
 ```
 
 跨库部署顺序和实际验收范围见[部署说明](ecosystem-deployment.md)。
+
+## 扩展套件
+
+套件是安装清单，没有独立的执行权限。解压发行包到当前 Home，得到 `suites/<id>/suite.json` 及同级的普通扩展 ZIP。进入外部工具的在线商店，点击“扩展套件”。离线包使用相同的预览、信任确认、摘要复核、事务恢复和运行时重载流程。本地包按 manual 登记，不能冒充商店作品。清单中的摘要用于发现传输错误，安装前仍需信任套件来源。
+
+```json
+{
+  "id": "sample.office",
+  "name": "文档处理",
+  "components": [
+    {"id":"external-tool:mdo.python","name":"Python","prerequisite":true},
+    {"id":"external-tool:sample.docs","name":"文档工具","archive":"docs.zip","sha256":"<64 位小写十六进制>"},
+    {"id":"skill:sample.word","name":"Word","optional":true,"archive":"word.zip","sha256":"<64 位小写十六进制>"}
+  ]
+}
+```
+
+- 一个套件最多 32 个组件。无 archive 的组件按逻辑 ID 向商店解析当前平台的安装计划。已启用的 prerequisite 直接复用。组件仍须在自己的 extension.json 声明依赖、平台和版本约束。每个必需的本地 ZIP 都要列入清单。禁止任意下载地址。
+- POST /api/v1/ecosystem 的 suites 列出套件及已安装组件。suite_plan 接收 suite、可选的 selected ID 数组。省略时全选，空数组只装必选项。重复安装可添加组件，取消勾选不会卸载。uninstall 为 true 时按登记信息预览卸载，即使源目录已移走也可操作。确认沿用 apply_plan 和 discard_plan。
+- 共享组件去重，同一 ID 的不同来源或摘要冲突会阻止安装。仅移除由该套件安装且无其他使用者的组件。已有安装、其他套件和独立扩展依赖的组件保留。本地文件有改动时须先自行备份处理。关闭应用后可以移走套件源目录，已安装的扩展仍在各自目录运行。
