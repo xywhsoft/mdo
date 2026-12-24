@@ -27,6 +27,9 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn('<main class="workspace"', self.index)
         self.assertNotIn('id="inspector"', self.index)
         self.assertIn('<dialog class="app-dialog tasks-dialog"', self.index)
+        self.assertNotIn('id="open-task-center"', self.index)
+        self.assertNotIn("js/features/tasks/task-center.js", self.scripts)
+        self.assertIn('id="reset-sidebar-layout"', self.index)
         self.assertIn('id="timeline" aria-live="polite"', self.index)
         self.assertIn('id="composer"', self.index)
         self.assertIn('import("/js/main.js")', self.index)
@@ -47,7 +50,12 @@ class FrontendContractTests(unittest.TestCase):
         self.assertFalse((ROOT / "package.json").exists())
         self.assertFalse((WEB / "package.json").exists())
         combined = "\n".join(self.scripts.values())
-        self.assertNotIn("node_modules", combined)
+        # A matcher for user project paths may name dependency directories.
+        # Reject a dependency tree or a literal module/asset reference in the
+        # shipped UI, including dynamic imports and HTML links.
+        self.assertFalse(any(path.is_dir() for path in WEB.rglob("node_modules")))
+        self.assertNotRegex(self.index + "\n" + combined,
+                            r"""(?i)node_modules(?:[/\\]|["'`])""")
         self.assertNotIn("webpack", combined.lower())
         self.assertNotIn("vite", combined.lower())
 
