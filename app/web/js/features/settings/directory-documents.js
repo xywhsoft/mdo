@@ -1,12 +1,13 @@
 import { t as uiText } from "../../i18n.js";
 import { api } from "../../api/client.js";
 import { changeWithDependencyPlan } from "./dependency-plan.js";
+import { portableId } from "./extension-formats.js";
 
 export const directoryPath = (kind,id) => `/extensions/${kind}/${encodeURIComponent(id)}`;
 const prefixes={agents:"agent",subagents:"subagent",tools:"tool",skills:"skill",mcp:"mcp",commands:"command","external-tools":"external-tool",plugins:"plugin",knowledge:"knowledge"};
 export function extensionRef(value,kind){if(typeof value!=="string"||value.length>160)return false;const [type,name,...rest]=value.split(":");return !rest.length&&type===prefixes[kind]&&name?.length<=128&&/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(name);}
 export function directoryId(value,max=96) {
-  return typeof value==="string" && value.length<=max && /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(value) && !value.endsWith(".") && !value.includes("..") && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
+  return portableId(value, max);
 }
 export const directoryEntries = {agents:"agent.md",subagents:"agent.md",tools:"tool.c",commands:"command.c",skills:"SKILL.md",mcp:"mcp.json",knowledge:"knowledge.json","external-tools":"tool.json",plugins:"plugin.json"};
 export function directoryManifest(kind,id,fields={}) {

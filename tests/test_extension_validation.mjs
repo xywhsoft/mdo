@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateExtensionId, requiredExtensionFields, validateExtensionForm, parseExtensionJson } from
+import { portableId } from "../app/web/js/features/settings/extension-formats.js";
+import { directoryId } from "../app/web/js/features/settings/directory-documents.js";
+import { requiredExtensionFields, validateExtensionForm, parseExtensionJson } from
   "../app/web/js/features/settings/extension-validation.js";
 
 const rejected = (action, key, field) => assert.throws(action, error =>
@@ -22,11 +24,15 @@ test("default Agent instructions and Skill bodies remain optional; commands requ
   assert.doesNotThrow(() => validateExtensionForm("commands", { source: "C source" }));
   rejected(() => validateExtensionForm("commands", { source: " " }), "fieldRequired", "source");
 });
-test("C commands can override builtins but cannot use nonportable IDs", () => {
-  assert.doesNotThrow(() => validateExtensionId("commands", "new"));
-  rejected(() => validateExtensionId("agents", "con"), "idInvalid", "extension_id");
-  assert.doesNotThrow(() => validateExtensionId("agents", "new"));
-  assert.doesNotThrow(() => validateExtensionId("commands", "review"));
+test("aliases and directory IDs enforce portable names with their own size limits", () => {
+  for (const check of [portableId, directoryId]) {
+    for (const value of [null, undefined, 42, {}, "con", "AUX.txt", "a..b", "a.", "a/b"])
+      assert.equal(check(value), false);
+    for (const value of ["new", "review", "a".repeat(64)]) assert.equal(check(value), true);
+  }
+  assert.equal(portableId("a".repeat(65)), false);
+  assert.equal(directoryId("a".repeat(96)), true);
+  assert.equal(directoryId("a".repeat(97)), false);
 });
 test("native UTF-8 field limits are measured in bytes rather than character count", () => {
   assert.doesNotThrow(() => validateExtensionForm("agents", { ...agent, name: "中".repeat(85) }));

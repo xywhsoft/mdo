@@ -16,8 +16,9 @@ export function mcpHttpEndpointValid(value) {
   // IPv4 hosts. Accept only the same explicit loopback spellings as the host.
   return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(authority ?? "");
 }
-export function portableId(id) {
-  return /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(id) && !id.endsWith(".") && !id.includes("..") &&
+export function portableId(id, max = 64) {
+  return typeof id === "string" && id.length <= max &&
+    /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(id) && !id.endsWith(".") && !id.includes("..") &&
     !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(id);
 }
 export function splitPrompt(source) {

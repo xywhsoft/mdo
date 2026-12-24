@@ -1,4 +1,4 @@
-import { portableId, mcpHttpEndpointValid } from "./extension-formats.js";
+import { mcpHttpEndpointValid } from "./extension-formats.js";
 
 // Catch common form mistakes before writing. Native validation remains the
 // authority for advanced source metadata, resource paths and transport policy.
@@ -6,9 +6,6 @@ export function extensionFieldError(key, field, args = {}) {
   const error = new Error(key);
   error.extensionValidation = key; error.field = field; error.args = args;
   return error;
-}
-export function validateExtensionId(kind, id) {
-  if (!portableId(id)) throw extensionFieldError("idInvalid", "extension_id");
 }
 export function requiredExtensionFields(kind, transport = "stdio") {
   if (kind === "mcp") return ["name", "description", transport === "stdio" ? "program" : "endpoint"];
