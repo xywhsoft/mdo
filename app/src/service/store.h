@@ -8,6 +8,7 @@
 
 /* The caller supplies a host-owned relative path, never a user path. */
 bool MdoServiceRead(cstr Path, size_t Limit, xvalue** Document);
+bool MdoServiceReadSized(cstr Path, size_t Limit, xvalue** Document, size_t* Size);
 bool MdoServiceWrite(cstr Path, size_t Limit, const xvalue* Document);
 bool MdoServiceRandom(char* Out, size_t Bytes);
 bool MdoServiceDigest(const void* Bytes, size_t Size, char Out[65]);

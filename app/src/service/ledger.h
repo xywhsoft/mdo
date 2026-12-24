@@ -12,6 +12,7 @@ typedef struct MdoServiceTransaction {
     uint32 Required;
     const MdoServicePrincipal* Principal;
     xvalue* Sessions;
+    size_t SessionsBytes;
     xvalue* Intent;
     xvalue* Pending;
     uint64 PendingTotal;

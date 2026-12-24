@@ -3,7 +3,13 @@
 
 bool MdoServiceRead(cstr Path, size_t Limit, xvalue** Document)
 {
+    return MdoServiceReadSized(Path, Limit, Document, NULL);
+}
+
+bool MdoServiceReadSized(cstr Path, size_t Limit, xvalue** Document, size_t* Size)
+{
     *Document = NULL;
+    if (Size) *Size = 0u;
     xfileinfo Stat;
     bool Exists = false;
     if (!MdoHomeExternalStat(Path, &Exists, &Stat)) return false;
@@ -25,7 +31,10 @@ bool MdoServiceRead(cstr Path, size_t Limit, xvalue** Document)
     if (Ok) *Document = xrtJsonRead(xrtStrViewN(Bytes, (size_t)Stat.Size), &Config);
     if (Bytes) xrtSecureZero(Bytes, (size_t)Stat.Size);
     xrtFree(Bytes);
-    if (xrtValueType(*Document) == XVALUE_OBJECT) return true;
+    if (xrtValueType(*Document) == XVALUE_OBJECT) {
+        if (Size) *Size = (size_t)Stat.Size;
+        return true;
+    }
     xrtValueRelease(*Document);
     *Document = NULL;
     return false;

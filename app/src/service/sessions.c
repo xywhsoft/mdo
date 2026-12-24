@@ -19,7 +19,8 @@ static bool MdoServiceSessionsOpen(MdoServiceTransaction* T, MdoOperationFailure
 {
     if (T->Sessions) return true;
     snprintf(T->SessionsPath, sizeof(T->SessionsPath), "service/apps/%s/sessions.json", T->Principal->Application);
-    if (!MdoServiceRead(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, &T->Sessions)) return MdoServiceUnavailable(Failure);
+    if (!MdoServiceReadSized(T->SessionsPath, MDO_SERVICE_SESSIONS_LIMIT, &T->Sessions,
+            &T->SessionsBytes)) return MdoServiceUnavailable(Failure);
     if (!T->Sessions) {
         T->Sessions = xrtValueObject();
         if (!T->Sessions || !SdkPut(T->Sessions, "app_id", T->Principal->Application) ||
@@ -28,6 +29,31 @@ static bool MdoServiceSessionsOpen(MdoServiceTransaction* T, MdoOperationFailure
     cstr App = SdkField(T->Sessions, "app_id");
     return (App && !strcmp(App, T->Principal->Application) && xrtValueType(SdkGet(T->Sessions, "items")) == XVALUE_ARRAY)
         || MdoServiceUnavailable(Failure);
+}
+
+/* Check both quotas before saving an intent or creating a native session.
+ * Allow 4 KiB for the completed row (IDs, escaped external/Agent names,
+ * counters and consent metadata). Only measure escaped excerpts near the
+ * byte limit. The file size is from the same handle as the binding list. */
+static bool MdoServiceCanAddBinding(const MdoServiceTransaction* T,
+    const xvalue* Context, MdoOperationFailure* F)
+{
+    if (xrtValueCount(SdkGet(T->Sessions,"items"))>=8192u)
+        return MdoOperationFail(F,409,"session_limit","Application session limit reached");
+    size_t Need=4096u;
+    if (Context) {
+        xstrview Text;
+        if (!xrtValueGetString(Context,&Text) || Text.Size>16384u) return MdoServiceUnavailable(F);
+        if (T->SessionsBytes+Need+6u*Text.Size+2u<=MDO_SERVICE_SESSIONS_LIMIT) return true;
+        size_t Size=0;
+        char* Json=xrtJsonStringify(Context,false,&Size);
+        if (!Json) return MdoServiceUnavailable(F);
+        xrtSecureZero(Json,Size);
+        xrtFree(Json);
+        Need+=Size;
+    }
+    return T->SessionsBytes+Need<=MDO_SERVICE_SESSIONS_LIMIT ||
+        MdoOperationFail(F,409,"session_limit","Application session storage limit reached");
 }
 
 static xvalue* MdoServiceBinding(MdoServiceTransaction* T, cstr Field, cstr Value)
@@ -229,6 +255,7 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
         return MdoOperationFail(Failure,403,"scope_required","The original execution grant is required");
     if (!MdoServiceAgentAvailable(Agent))
         return MdoOperationFail(Failure,409,"agent_unavailable","The authorized main Agent is not available");
+    if (!Entry && !MdoServiceCanAddBinding(T,NULL,Failure)) return false;
     char NewId[33];
     if (!Id) {
         if (!MdoServiceRandom(NewId,16u)) return false;
@@ -239,8 +266,6 @@ bool MdoServiceSelectSession(MdoServiceTransaction* T, const xvalue* Input,
     }
     if (!Entry) {
         xvalue* Items = xrtValueObjectGet(T->Sessions, XRT_STR_LITERAL("items"));
-        if (xrtValueCount(Items)>=8192u)
-            return MdoOperationFail(Failure, 409, "session_limit", "Application session limit reached");
         if (!xrtValueArrayAppendNew(Items, xrtValueObject())) return false;
         Entry = xrtValueArrayGet(Items, xrtValueCount(Items)-1u);
         if (!Entry || !SdkPut(Entry, "session_id", Id) || (External && !SdkPut(Entry, "external_id", External)) ||

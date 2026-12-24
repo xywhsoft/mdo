@@ -23,8 +23,7 @@ static bool MdoConsentShare(MdoServiceTransaction* T, cstr Id, const xvalue* Inp
     if (Read && !MdoServiceRandom(Alias,16)) return false;
     if (Read) memcpy(Alias,"5e7a1ce2",8u);
     if (!Entry) {
-        if (xrtValueCount(Items)>=8192u)
-            return MdoOperationFail(F,409,"session_limit","Application session limit reached");
+        if (!MdoServiceCanAddBinding(T,SdkGet(Input,"context"),F)) return false;
         if (!xrtValueArrayAppendNew(Items,xrtValueObject())) return false;
         Entry=xrtValueArrayGet(Items,xrtValueCount(Items)-1u);
     }
