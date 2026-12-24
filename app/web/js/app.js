@@ -1825,6 +1825,7 @@ export async function boot() {
     run = observeRun(run);
     if (!run || terminalState(run) || activeRun?.id !== run.id) { runPollReads.cancel(); missingRunReads.cancel(); }
     if (resolvesRunStopError(composerErrorState?.error, run)) hideComposerError();
+    if (run?.id && composerErrorState?.error?.invalidPollFor === run.id) hideComposerError();
     const previousRun = activeRun;
     const wasActive = Boolean(previousRun);
     const previousStorageWait = runStorageWaitKey(activeRun);
@@ -2273,6 +2274,11 @@ export async function boot() {
         }
         if (isTransientReadError(error)) {
           if (stillPollingRun()) scheduleRunPoll(Math.min(delay * 2, 15_000));
+        } else if (!responseApplied && error?.code === "invalid_response") {
+          // A malformed read cannot release this run or admit a second submission.
+          error.invalidPollFor = runId;
+          showComposerError(error);
+          scheduleRunPoll(Math.min(delay * 2, 15_000));
         } else {
           setRun(null);
           showComposerError(error);
@@ -2283,7 +2289,15 @@ export async function boot() {
 
   function monitorRun(run) {
     if (!run || terminalState(run)) { setRun(run); return; }
-    if (activeRun?.id === run.id && runMonitor) return;
+    if (activeRun?.id === run.id && runMonitor) {
+      // An outstanding detail poll owns the timer, not the displayed state.
+      if (run.state !== activeRun.state || run.execution_state !== activeRun.execution_state ||
+          run.storage_wait !== activeRun.storage_wait || run.cancel_requested !== activeRun.cancel_requested ||
+          run.finishing !== activeRun.finishing || run.user_stopped !== activeRun.user_stopped ||
+          run.continue_revision !== activeRun.continue_revision || run.agent_run_id !== activeRun.agent_run_id)
+        setRun(run);
+      return;
+    }
     setRun(run);
     scheduleRunPoll(300);
   }

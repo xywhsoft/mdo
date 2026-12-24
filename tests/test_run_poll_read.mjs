@@ -91,7 +91,7 @@ test("the real run API adapter aborts fetch when its bounded wait expires", asyn
 // Exercise the application's actual fallback scheduler, not a second copy of
 // its algorithm. Only browser/services are fixtures; the function is unchanged.
 const app = await readFile(new URL("../app/web/js/app.js", import.meta.url), "utf8");
-const scheduler = app.slice(app.indexOf("  function scheduleRunPoll("), app.indexOf("  function monitorRun("));
+const scheduler = app.slice(app.indexOf("  function scheduleRunPoll("), app.indexOf("  async function maybeCancelPriorityRun("));
 function schedulerFixture(read) {
   const c = clock(), applied = [], errors = [];
   const poll = createRunPollRead({ createRecovery: c.createRecovery, read });
@@ -128,10 +128,34 @@ test("the real fallback scheduler releases a hanging GET and backs off quietly",
 });
 
 test("the real scheduler never adopts a wrong-session run response", async () => {
-  const f = schedulerFixture(async () => ({ ...complete, session_id: "other" }));
+  let reads = 0;
+  const f = schedulerFixture(async () => ++reads === 1 ? { ...complete, session_id: "other" } : complete);
   f.schedule(300); await f.c.step();
   assert.equal(f.applied.some(run => run?.session_id === "other"), false);
   assert.equal(f.errors.length, 1); assert.equal(f.errors[0].code, "invalid_response");
+  assert.equal(f.context.activeRun?.id, active.id);
+  await f.c.step();
+  assert.equal(f.applied.at(-1)?.terminal, true);
+  assert.equal(f.c.timers.size, 0);
+});
+
+test("a list refresh updates the composer during fallback backoff without restarting its timer", async () => {
+  const f = schedulerFixture(async () => complete);
+  f.schedule(15000);
+  const original = f.context.runMonitor;
+  for (const fields of [{ execution_state: "waiting_network" }, { storage_wait: "io" },
+    { cancel_requested: true }, { finishing: true }]) {
+    const next = { ...active, ...fields };
+    f.context.monitorRun(next);
+    assert.deepEqual(f.context.activeRun, next);
+    const renders = f.applied.length;
+    f.context.monitorRun({ ...next });
+    assert.equal(f.applied.length, renders);
+    assert.equal(f.context.runMonitor, original);
+  }
+  await f.c.step();
+  assert.equal(f.c.now(), 15000);
+  assert.equal(f.applied.at(-1)?.terminal, true);
 });
 
 test("explicit lifecycle cancellation is silent in the real scheduler", async () => {
