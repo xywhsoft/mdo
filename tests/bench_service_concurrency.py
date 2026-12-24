@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import re
 from threading import Lock
 from time import perf_counter, sleep
 
@@ -22,6 +23,8 @@ class Delayed(Model):
             model.active += 1
             model.peak = max(model.active, model.peak)
         try:
+            if model.gated:
+                assert self.release.wait(90), "model gate not released"
             sleep(0.5)
             super().do_POST()
         finally:
@@ -46,8 +49,26 @@ def measure(label, workers, count, operation):
     return [row[1] for row in rows]
 
 
-def check(host, count):
-    with isolated(host, handler=Delayed) as f:
+def profile_writes(f):
+    # Probe only the disposable app copy. No paths, request data or secrets.
+    path = f.base / "src/storage/home.c"
+    source = path.read_text(encoding="utf-8")
+    start = source.index("bool MdoHomeAtomicWrite(")
+    end = source.index("\n}", start)
+    body = source[start:end]
+    lock = "xrtMutexLock(g_MdoHome.Lock);"
+    unlock = "xrtMutexUnlock(g_MdoHome.Lock);"
+    assert body.count(lock) == body.count(unlock) == 1
+    body = body.replace(lock, "uint64 T0=MdoMonotonicUs(); " + lock + " uint64 T1=MdoMonotonicUs();")
+    body = body.replace(unlock, "uint64 T2=MdoMonotonicUs(); " + unlock + r'''
+    fprintf(stderr,"atomic_us=%llu,%llu\n",(unsigned long long)(T1-T0),(unsigned long long)(T2-T1));
+    ''')
+    path.write_text(source[:start] + body + source[end:], encoding="utf-8")
+
+
+def check(host, count, profile, gated, clients):
+    with isolated(host, handler=Delayed, prepare=profile_writes if profile else None) as f:
+        f.model.gated = gated
         port = free_port()
         keys = []
         for i in range(4):
@@ -57,20 +78,28 @@ def check(host, count):
         change(f, "configure", enabled=True, port=port)
         read = lambda i: http(port, keys[i % len(keys)])
         read(0)
-        for clients in (1, 8, 24):
-            measure("me", clients, 240, read)
+        for readers in (1, 8, 24):
+            measure("me", readers, 240, read)
         started = perf_counter()
+        offset = (f.base / "host.log").stat().st_size
         def start(i):
             return submit(port, keys[i % len(keys)], f"submit-{i}",
                           dict(input=f"fixture {i}", external_id=f"independent-{i}"))
-        runs = measure("submit", 12, count, start)
+        runs = measure("submit", clients, count, start)
         assert len({r["run_id"] for r in runs}) == len({r["session_id"] for r in runs}) == count
         def query(i):
             j = i % count
             result = task(port, keys[j % len(keys)], runs[j]["run_id"])
             assert result["session_id"] == runs[j]["session_id"]
             return result
-        measure("read_under_load", 16, count * 4, query)
+        if gated:
+            until(lambda: f.model.active >= min(8, count), seconds=20)
+        states = measure("read_under_load", 16, count * 4, query)
+        if gated:
+            assert f.model.peak == min(8, count), f.model.peak
+            assert not any(row["terminal"] for row in states)
+            print(json.dumps(dict(held=f.model.active, statuses=sorted({r["status"] for r in states}))))
+            f.model.release.set()
         def finish(i):
             def done():
                 view = query(i)
@@ -80,6 +109,11 @@ def check(host, count):
             assert data["usage"]["model_calls"] == 1
         measure("drain", 8, count, finish)
         assert len(f.model.calls) == count and f.child.poll() is None
+        if profile:
+            rows = re.findall(rb"atomic_us=(\d+),(\d+)", (f.base / "host.log").read_bytes()[offset:])
+            assert rows
+            print(json.dumps(dict(writes=len(rows), wait_s=sum(int(a) for a, _ in rows) / 1e6,
+                                  held_s=sum(int(b) for _, b in rows) / 1e6)))
         print(json.dumps(dict(model_calls=len(f.model.calls), peak=f.model.peak,
                               elapsed_s=round(perf_counter() - started, 2))), flush=True)
         measure("me_after", 1, 120, read)
@@ -89,5 +123,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=32)
+    parser.add_argument("--profile-writes", action="store_true")
+    parser.add_argument("--hold", action="store_true", help="hold replies until the default eight slots are occupied")
+    parser.add_argument("--clients", type=int, default=12)
     args = parser.parse_args()
-    check(args.host, args.jobs)
+    check(args.host, args.jobs, args.profile_writes, args.hold, args.clients)
