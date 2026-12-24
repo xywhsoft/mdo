@@ -96,12 +96,15 @@ bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn)
         if (!MdoTurnLedgerPath(Project,Session,Path) || !MdoHomeExternalStat(Path,&Exists,&Info)) return false;
         if (!Exists) return true; /* Old sessions without a persisted budget. */
     }
-    if (Info.Type != XFILE_TYPE_FILE || !(Info.Available & XFILE_INFO_SIZE) ||
-        !Info.Size || Info.Size >= sizeof(Bytes)) return false;
+    if (Info.Type != XFILE_TYPE_FILE) return false;
+    /* The checkpoint may be replaced between the path check and open.
+     * Bound the read by the generation we actually opened. */
     xfile File = MdoHomeOpenRead(Path);
     if (!File) return false;
-    bool Read = xrtReadFull(File, Bytes, (size_t)Info.Size, NULL);
-    xrtClose(File);
+    bool Read = xrtFileStat(File, &Info) && Info.Type == XFILE_TYPE_FILE &&
+        (Info.Available & XFILE_INFO_SIZE) && Info.Size && Info.Size < sizeof(Bytes) &&
+        xrtReadFull(File, Bytes, (size_t)Info.Size, NULL);
+    if (!xrtClose(File)) Read = false;
     if (!Read) return false;
     xvalue* Data = xrtJsonParse(xrtStrViewN(Bytes, (size_t)Info.Size));
     bool Ok=MdoTurnDecode(Data,Turn);
