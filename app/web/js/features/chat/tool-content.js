@@ -1,6 +1,6 @@
 import { setUiText as writeUiText, uiMessage, t } from "../../i18n.js";
 
-import { openMarkdownFile } from "./markdown-assets.js";
+import { openWorkbenchFile } from "./markdown-assets.js";
 import { subscribeTarget, targetState } from "../../api/target.js";
 import { element, toast, errorMessage } from "../../utils/dom.js";
 import { copyText } from "../../utils/clipboard.js";
@@ -223,7 +223,7 @@ export function toolSectionNode(label, item, part, owner, actionRef, cache, onCo
         const controller = new AbortController();
         const unsubscribe = subscribeTarget(state => { if (state.selected !== device) controller.abort(); });
         open.disabled = true;
-        try { await openMarkdownFile(address, owner, { signal: controller.signal }); }
+        try { await openWorkbenchFile(address, owner, { signal: controller.signal }); }
         catch (error) {
           if (!controller.signal.aborted && open.isConnected) {
             note.hidden = false;

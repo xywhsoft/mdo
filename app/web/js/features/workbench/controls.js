@@ -19,7 +19,7 @@ export function iconButton(name, label, execute, onError = console.error) {
   node.onclick = () => Promise.resolve().then(execute).catch(onError); return node;
 }
 /** One menu implementation for native-content overlays, keyboard and touch. */
-export function popupMenu(trigger, items, { signal, onError = console.error } = {}) {
+export function popupMenu(trigger, items, { signal, onError = console.error, manual = false, point, heading, onClose } = {}) {
   let menu = null, opener = null;
   trigger.setAttribute("aria-haspopup", "menu"); trigger.setAttribute("aria-expanded", "false");
   const close = (restore = false) => {
@@ -28,14 +28,16 @@ export function popupMenu(trigger, items, { signal, onError = console.error } = 
     document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", keydown, true);
     window.removeEventListener("resize", reposition); window.removeEventListener("scroll", onScroll, true);
     window.visualViewport?.removeEventListener("resize", reposition); window.visualViewport?.removeEventListener("scroll", reposition);
-    if (restore && opener?.isConnected) opener.focus();
+    if (restore && opener?.isConnected) opener.focus({ preventScroll: true });
+    onClose?.();
   };
   const outside = event => { if (!menu?.contains(event.target) && !trigger.contains(event.target)) close(); };
   const reposition = () => {
     if (!menu) return;
-    positionAnchoredMenu(menu, trigger);
+    if (point) positionAnchoredMenu(menu, { getBoundingClientRect: () => point }, { align: "start" });
+    else positionAnchoredMenu(menu, trigger);
   };
-  const onScroll = event => { if (!menu?.contains(event.target)) reposition(); };
+  const onScroll = event => { if (!menu?.contains(event.target)) point ? close() : reposition(); };
   const keydown = event => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (event.key === "Tab") { close(); return; }
@@ -49,13 +51,17 @@ export function popupMenu(trigger, items, { signal, onError = console.error } = 
     if (menu) { close(true); return; }
     if (signal?.aborted) return;
     opener = trigger; menu = element("div", "wb-menu"); menu.setAttribute("role", "menu");
+    if (manual) menu.classList.add("wb-file-menu");
+    if (heading) menu.append(element("div", "wb-menu-heading", heading));
     writeUiAttribute(menu, "aria-label", trigger.getAttribute("aria-label") || uiMessage("extensionBrowser.more", {}, "更多操作"));
     for (const item of typeof items === "function" ? items() : items) {
+      if (item.divider) menu.append(element("hr", "wb-menu-divider"));
       const node = element("button", "wb-menu-item", item.label); node.type = "button"; node.disabled = Boolean(item.disabled);
       writeUiAttribute(node, "aria-label", item.label);
       node.setAttribute("role", item.checked === undefined ? "menuitem" : "menuitemcheckbox");
       if (item.checked !== undefined) node.setAttribute("aria-checked", String(item.checked));
       if (item.icon) node.prepend(icon(item.icon));
+      if (item.hint) node.append(element("span", "wb-menu-hint", item.hint));
       node.onclick = () => { close(true); Promise.resolve().then(item.execute).catch(onError); };
       menu.append(node);
     }
@@ -65,7 +71,7 @@ export function popupMenu(trigger, items, { signal, onError = console.error } = 
     window.visualViewport?.addEventListener("resize", reposition); window.visualViewport?.addEventListener("scroll", reposition);
     menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
   };
-  trigger.addEventListener("click", open);
+  if (!manual) trigger.addEventListener("click", open);
   const dispose = () => { close(); trigger.removeEventListener("click", open); signal?.removeEventListener("abort", dispose); };
-  signal?.addEventListener("abort", dispose, { once: true }); return { close, dispose };
+  signal?.addEventListener("abort", dispose, { once: true }); return { open, close, dispose };
 }

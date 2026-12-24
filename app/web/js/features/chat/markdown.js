@@ -3,6 +3,8 @@ import { t } from "../../i18n.js";
 import { copyText } from "../../utils/clipboard.js";
 import { sourceTokens } from "../workbench/source-view.js";
 import { parseMarkdown } from "./markdown-transport.js";
+import { bindFileMenu, fileReference, sessionFiles, openReference } from "../workbench/file-references.js";
+import { filePaths } from "./file-paths.js";
 import { markdownAddress, markdownResourceUrl, markdownImage, openMarkdownFile, nativeExternalLink } from "./markdown-assets.js";
 
 // Entity decoding is restricted to individual character references, never markup.
@@ -54,9 +56,38 @@ export function renderMarkdownNodes(nodes, { previous, owner, signal, onLayout, 
   const takeImage = reusable(previous, "[data-md-image-key]", node => node.dataset.mdImageKey);
   const takeCode = reusable(previous, "[data-md-code]", node => node.dataset.mdCode);
   const headings = new Map(); let count = 0;
-  function build(node, depth = 0, inLink = false) {
+  let files, remaining = 384;
+  function attach(link, address) {
+    files ??= sessionFiles(owner);
+    const ref = fileReference(address.path, files, signal, "conversation");
+    bindFileMenu(link, ref);
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      if (signal?.aborted || document.getSelection?.()?.isCollapsed === false) return;
+      if (!onOpenFile) return void openReference(ref);
+      openMarkdownFile(address, owner, { signal, onOpenFile }).catch(error => { if (error.name !== "AbortError") toast(errorMessage(error), "error"); });
+    });
+  }
+  function textNode(text, inLink, inline) {
+    if (inLink || !remaining || !owner?.projectId || !owner?.sessionId || !/[.\\/]/.test(text)) return document.createTextNode(text);
+    let start = 0, fragment;
+    for (const part of filePaths(text, inline)) {
+      fragment ??= document.createDocumentFragment();
+      if (start < part.start) fragment.append(document.createTextNode(text.slice(start, part.start)));
+      const link = element("a", { className: "md-file-path", text: text.slice(part.start, part.end),
+        attrs: { role: "link", tabindex: "0", title: part.address.path } });
+      attach(link, part.address);
+      link.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); link.click(); } });
+      fragment.append(link); start = part.end;
+      if (!--remaining) break;
+    }
+    if (!fragment) return document.createTextNode(text);
+    if (start < text.length) fragment.append(document.createTextNode(text.slice(start)));
+    return fragment;
+  }
+  function build(node, depth = 0, inLink = false, inline = false) {
     if (!node || ++count > 32768 || depth > 96) throw new Error("Invalid Markdown node budget");
-    if (node.t === "text" || node.t === "entity") return document.createTextNode(node.t === "entity" ? decodeMarkdownEntities(node.s) : String(node.s || ""));
+    if (node.t === "text" || node.t === "entity") return textNode(node.t === "entity" ? decodeMarkdownEntities(node.s) : String(node.s || ""), inLink, inline);
     if (node.t === "codeblock") return codeBlock(node, takeCode);
     if (node.t === "img") {
       const url = decodeMarkdownEntities(node.url), alt = textOf(node.c), title = decodeMarkdownEntities(node.title);
@@ -72,10 +103,7 @@ export function renderMarkdownNodes(nodes, { previous, owner, signal, onLayout, 
         ...(address.kind === "web" ? { target: "_blank", rel: "noopener noreferrer" } : {}) } : {} });
       for (const child of node.c || []) link.append(build(child, depth + 1, true));
       if (address?.kind === "web") link.addEventListener("click", event => nativeExternalLink(event, address.url));
-      if (address?.kind === "file" && href) link.addEventListener("click", event => {
-        event.preventDefault(); if (signal?.aborted) return;
-        openMarkdownFile(address, owner, { signal, onOpenFile }).catch(error => { if (error.name !== "AbortError") toast(errorMessage(error), "error"); });
-      });
+      if (address?.kind === "file" && href) attach(link, address);
       if (address?.kind === "anchor") link.addEventListener("click", event => {
         event.preventDefault(); let key; try { key = decodeURIComponent(address.url); } catch { return; }
         headings.get(key)?.scrollIntoView({ block: "start" });
@@ -88,7 +116,7 @@ export function renderMarkdownNodes(nodes, { previous, owner, signal, onLayout, 
     if ((node.t === "ol" || node.t === "ul") && node.tight) result.classList.add("md-tight-list");
     if ((node.t === "th" || node.t === "td") && ["left", "center", "right"].includes(node.align)) result.style.textAlign = node.align;
     if (node.t === "li" && ["checked", "unchecked"].includes(node.task)) result.append(element("input", { attrs: { type: "checkbox", disabled: "", ...(node.task === "checked" ? { checked: "" } : {}) } }));
-    for (const child of node.c || []) result.append(build(child, depth + 1, inLink));
+    for (const child of node.c || []) result.append(build(child, depth + 1, inLink, tag === "code"));
     if (node.t === "heading") {
       const id = textOf(node.c).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s+/g, "-");
       if (!headings.has(id)) headings.set(id, result);

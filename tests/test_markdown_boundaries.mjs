@@ -8,14 +8,45 @@ globalThis.sessionStorage = { getItem: key => key === "mdo.target.v1" ? JSON.str
 const { markdownAddress, markdownResourceUrl } = await import("../app/web/js/features/chat/markdown-assets.js");
 const { isTargetImagePath } = await import("../app/web/js/api/target-image.js");
 const { parseMarkdown } = await import("../app/web/js/features/chat/markdown-transport.js");
+const { filePaths } = await import("../app/web/js/features/chat/file-paths.js");
+const { fileAction, fileReference, fileMenuItems, changeReference } = await import("../app/web/js/features/workbench/file-references.js");
 
 test("Markdown native file addresses preserve Unicode, spaces and line navigation", () => {
   assert.deepEqual(markdownAddress("./中文%20file.txt#L3-L6"), { kind: "file", path: "./中文 file.txt", line: 3 });
   assert.deepEqual(markdownAddress("D:\\工作区\\file.c:12:4"), { kind: "file", path: "D:/工作区/file.c", line: 12 });
   assert.deepEqual(markdownAddress("file:///D:/work/a%20b.c:7"), { kind: "file", path: "D:/work/a b.c", line: 7 });
   assert.deepEqual(markdownAddress("/tmp/a.txt:2"), { kind: "file", path: "/tmp/a.txt", line: 2 });
+  assert.deepEqual(markdownAddress("index.js:9:2"), { kind: "file", path: "index.js", line: 9 });
   assert.equal(markdownAddress("#中文标题").kind, "anchor");
   assert.equal(markdownAddress("//example.com/a").url, "https://example.com/a");
+});
+
+test("implicit paths keep original labels, remove locations and skip commands, URLs and invalid paths", () => {
+  const text = '请看 src/main.c:23:2、"D:\\有 空格\\文件.md#L2-L4"，再看 /home/user/100%ok.ts。';
+  const hits = [...filePaths(text)];
+  assert.deepEqual(hits.map(h => [h.address.path, h.address.line]), [
+    ["src/main.c", 23], ["D:/有 空格/文件.md", 2], ["/home/user/100%ok.ts", 1],
+  ]);
+  assert.equal(text.slice(hits[1].start, hits[1].end), "D:\\有 空格\\文件.md#L2-L4");
+  assert.equal([...filePaths("../my dir/name.h:3", true)][0].address.path, "../my dir/name.h");
+  for (const value of ["https://example.com/file.txt", "example.com/a.txt", "//server/share/code.c",
+    "javascript:alert(1)", "foo.bar", "v1.2.3", "a/b", "src/x.c:0", "C:\\foo\\*.txt", "a".repeat(8000)+".c"])
+    assert.deepEqual([...filePaths(value)], [], value);
+  for (const value of ["git status", "git diff foo.md", "cat src/foo.c", "node app.js"])
+    assert.deepEqual([...filePaths(value, true)], []);
+});
+
+test("remote view mode never invokes a file action, including after a device change", async () => {
+  const sdk = { call() { assert.fail("read-only or stale operation sent"); } };
+  const ref = fileReference("C:/docs/report.md", sdk);
+  assert.equal(ref.target.mode, "view");
+  assert.deepEqual(fileMenuItems(ref).map(i => Boolean(i.disabled)), [true, true, true, false]);
+  for (const action of ["open", "reveal", "edit"]) await assert.rejects(fileAction(ref, action), /fileMenu.readOnly/);
+  await assert.rejects(fileAction({ ...ref, target: null }), { name: "AbortError" });
+  const state = { repository: "C:/repo/" };
+  assert.equal(changeReference(state, { path: "b.txt", old_path: "a.txt", status: "R" }, sdk).path, "C:/repo/b.txt");
+  assert.equal(changeReference(state, { path: "b.txt", status: "D", worktree_recreated: true }, sdk).deleted, false);
+  assert.equal(changeReference(state, { path: "@external/hash/f", external: true }, sdk).space, "external");
 });
 
 test("executable, encoded, network-file and invalid image addresses are rejected", () => {

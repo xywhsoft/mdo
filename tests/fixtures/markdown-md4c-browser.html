@@ -1,5 +1,6 @@
 <!doctype html><html lang="zh-CN" data-theme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>md4c chat rendering</title><link rel="stylesheet" href="/app/web/css/app.css">
+<link rel="stylesheet" href="/app/web/css/workbench.css">
 <style>body{margin:18px}.conversation{height:76vh;max-width:820px;margin:auto;overflow:auto}#timeline{padding:0}#result{max-height:130px;overflow:auto;white-space:pre-wrap;font-size:10px}#scratch{max-width:100%}</style>
 <div class="conversation"><p id="welcome"></p><ol id="timeline"></ol></div><button id="bottom" hidden>↓</button>
 <div id="scratch"></div><pre id="result">Preparing</pre><div id="toast-region"></div>
@@ -10,17 +11,31 @@ import {createResourceStore} from '/app/web/js/state/store.js';
 import {createMarkdownRenderer} from '/app/web/js/features/chat/markdown.js';
 import {createImagePreview} from '/app/web/js/features/chat/image-preview.js';
 import {loadLocale,t} from '/app/web/js/i18n.js';
+import {api} from '/app/web/js/api/client.js';
 const checks={},errors=[],out=document.querySelector('#result'),timeline=document.querySelector('#timeline');
 window.addEventListener('error',event=>errors.push(event.message));
 const paint=async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);};
 async function wait(check){for(let i=0;i<180;i++){if(check())return;await new Promise(resolve=>setTimeout(resolve,10));}throw new Error('DOM condition timed out');}
 try{
  const locale=new URLSearchParams(location.search).get('locale')||'zh-CN';await loadLocale(locale);
- const owner=await (await fetch('/__qa/info')).json(),opened=[];globalThis.mdo={ui:{openFile:data=>opened.push(data)}};
+ await api.get('/project-purge-intent');
+ const owner=await (await fetch('/__qa/info')).json(),opened=[],inspections=[];
+ const fetchRaw=window.fetch.bind(window);
+ window.fetch=async (url,options)=>{
+   if(String(url).includes('/application/call')&&options?.body){
+     const {method,params}=JSON.parse(options.body);
+     if(method==='files.action'){
+       if(params.action==='inspect')inspections.push(params);
+       else {opened.push(params);return Response.json({ok:true,data:{}});}
+     }
+   }
+   return fetchRaw(url,options);
+ };
  let id=0;const e=(kind,extra={})=>({event_id:++id,kind,run_id:1,agent_turn:1,agent_depth:0,time:id*1000000,...extra});
  const bad=location.origin+'/__qa/retry.png?key='+crypto.randomUUID();
  let source=['##### 丰富 Markdown 回复','[**带括号链接**](https://example.invalid/a_(b) "说明") 与 [引用][ref]， https://example.invalid/docs',
   `![中文图片](./中文%20图片.png "本地工作区")`,`![绝对路径](${encodeURI(owner.image)})`,
+  '请看 "中文 file.txt:3:5" 和 `中文 file.txt#L2`，还有 src/main.c。',
   `[定位到第三行](<${owner.file}:3>)`,`![加载失败可重试](${bad})`,
   '- 一级\n  - [x] 二级任务','a | b\n--- | :---:\n1 | 2',
   '~~~javascript\nconst answer = "<script>";\n~~~','3. 第三项\n4. 第四项','first  \nsecond &amp; third',
@@ -45,8 +60,29 @@ try{
  await wait(()=>!images[2].closest('.md-image').querySelector('.md-image-retry').hidden);
  const retry=images[2].closest('.md-image').querySelector('.md-image-retry');retry.click();await wait(()=>images[2].naturalWidth>0);
  checks.imageRetry=images[2].naturalWidth>0&&retry.hidden;
- const file=timeline.querySelector('a[href*="mode=file"]');file.click();await wait(()=>opened.length===1);
- checks.fileJump=opened[0].path.replaceAll('\\','/')===owner.file&&opened[0].line===3;
+ const file=timeline.querySelector('a[href*="mode=file"]');
+ checks.noRenderProbe=!inspections.length&&timeline.querySelectorAll('.md-file-path').length===3;
+ file.click();await wait(()=>opened.length===1);
+ checks.fileJump=opened[0].path.replaceAll('\\','/')===owner.file&&opened[0].action==='open'&&!!opened[0].revision;
+ const refs=timeline.querySelectorAll('.md-file-path'),menu=()=>document.querySelector('.wb-file-menu');
+ const rightClick=node=>node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:innerWidth-5,clientY:innerHeight-10}));
+ rightClick(refs[0]);await wait(menu);
+ const rect=menu().getBoundingClientRect();
+ checks.menu=rect.left>=0&&rect.right<=innerWidth&&rect.bottom<=innerHeight&&
+  [...menu().querySelectorAll('button')].map(node=>node.ariaLabel).join('|')===
+  ['fileMenu.open','fileMenu.edit','fileMenu.reveal','ui.filesView.copyPath'].map(key=>t(key)).join('|');
+ menu().querySelectorAll('button')[1].click();await wait(()=>opened.length===2);
+ checks.edit=opened[1].action==='edit'&&opened[1].path==='中文 file.txt'&&opened[1].space==='conversation'&&!!opened[1].revision;
+ refs[1].dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}));await wait(menu);
+ document.dispatchEvent(new KeyboardEvent('keydown',{key:'End'}));
+ checks.keys=document.activeElement===menu().querySelector('button:last-child');
+ document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+ checks.escape=!menu()&&document.activeElement===refs[1];
+ const selection=getSelection();selection.selectAllChildren(refs[0]);
+ checks.selection=rightClick(refs[0]);selection.removeAllRanges();
+ refs[1].dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',isPrimary:true,clientX:100,clientY:200,bubbles:true}));
+ await wait(menu);refs[1].click();menu().querySelectorAll('button')[2].click();await wait(()=>opened.length===3);
+ checks.longPress=opened[2].action==='reveal'&&opened[2].path==='中文 file.txt';
  images[0].closest('button').click();await wait(()=>document.querySelector('#preview').open);checks.preview=true;
  const code=timeline.querySelector('.md-codeblock'),copy=code.querySelector('button'),pre=code.querySelector('pre');
  pre.scrollLeft=12;const originalScroll=pre.scrollLeft;copy.focus();

@@ -6,12 +6,12 @@
     await wait(() => globalThis.mdo?.ui?.openFile);
     out = document.createElement("pre"); out.id = "result"; out.hidden = true; document.body.append(out);
     const owner = await (await fetch("/__qa/info")).json();
-    const { openMarkdownFile, markdownAddress } = await import("/js/features/chat/markdown-assets.js");
-    await openMarkdownFile(markdownAddress(owner.file + ":3"), owner);
+    const { openWorkbenchFile, markdownAddress } = await import("/js/features/chat/markdown-assets.js");
+    await openWorkbenchFile(markdownAddress(owner.file + ":3"), owner);
     await wait(() => [...document.querySelectorAll('.wb-source-line[data-line="3"]')].some(node => node.classList.contains("wb-source-selected")));
     checks.selectedThirdLine = [...document.querySelectorAll('.wb-source-line[data-line="3"]')].some(node => node.textContent.includes("third"));
     const count = document.querySelectorAll('.wb-tab').length;
-    await openMarkdownFile(markdownAddress(owner.file + "#L2"), owner);
+    await openWorkbenchFile(markdownAddress(owner.file + "#L2"), owner);
     await wait(() => [...document.querySelectorAll('.wb-source-line[data-line="2"]')].some(node => node.classList.contains("wb-source-selected")));
     checks.reusesFileTab = document.querySelectorAll('.wb-tab').length === count;
     checks.noErrors = errors.length === 0;

@@ -2,9 +2,14 @@ import { t } from "../../i18n.js";
 import { element, errorMessage, toast } from "../../utils/dom.js";
 import { targetFetch } from "../../api/target.js";
 import { bindTargetImage } from "../../api/target-image.js";
-import { createApplicationClient } from "../../api/application.js";
+import { fileAction, fileReference, sessionFiles } from "../workbench/file-references.js";
 import { callDisplayService } from "./markdown-transport.js";
 
+function hasNonFileScheme(value, image) {
+  if (/^[a-z]:[\\/]/i.test(value)) return false;
+  if (!image && /^[\w-]+\.[\w.-]+:\d+(?::\d+)?$/.test(value)) return false;
+  return /^[a-z][a-z\d+.-]*:/i.test(value);
+}
 export function markdownAddress(input, image = false) {
   let value = String(input || "").trim();
   if (!value || /[\x00-\x1f\x7f]/.test(value)) return null;
@@ -19,11 +24,11 @@ export function markdownAddress(input, image = false) {
     try { const url = new URL(value); if (url.hostname && url.hostname !== "localhost") return null;
       value = decodeURIComponent(url.pathname).replace(/^\/([a-z]:\/)/i, "$1"); } catch { return null; }
   } else {
-    if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^[a-z]:[\\/]/i.test(value)) return null;
+    if (hasNonFileScheme(value, image)) return null;
     try { value = decodeURIComponent(value); } catch { return null; }
   }
   value = value.replaceAll("\\", "/");
-  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^[a-z]:\//i.test(value)) return null;
+  if (hasNonFileScheme(value, image)) return null;
   if (!value || value.startsWith("//") || /[\x00-\x1f\x7f]/.test(value) || value.length > 1024) return null;
   let line = 1;
   const suffix = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(value);
@@ -36,19 +41,21 @@ export function markdownResourceUrl(owner, path, mode = "image") {
   return `/api/v1/projects/${encodeURIComponent(owner.projectId)}/sessions/${encodeURIComponent(owner.sessionId)}` +
     `/markdown-resource?path=${encodeURIComponent(path)}&mode=${mode}`;
 }
+export function openWorkbenchFile(address, owner, options) {
+  return openMarkdownFile(address, owner, { ...options, onOpenFile: data => {
+    if (!globalThis.mdo?.ui?.openFile) throw new Error(t("markdown.fileUnavailable"));
+    return globalThis.mdo.ui.openFile(data, sessionFiles(owner));
+  } });
+}
 export async function openMarkdownFile(address, owner, { signal, onOpenFile } = {}) {
   const path = markdownResourceUrl(owner, address.path, "file");
   if (!path) throw new Error(t("markdown.fileUnavailable"));
+  if (!onOpenFile) return fileAction(fileReference(address.path, sessionFiles(owner), signal, "conversation"));
   const response = await targetFetch(path, { signal, cache: "no-store" });
   const body = await response.json();
   if (!response.ok || !body.ok) throw new Error(body.error?.message || t("markdown.fileUnavailable"));
   if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
-  const open = onOpenFile || ((data) => {
-    const client = createApplicationClient(() => ({ project: owner.projectId, session: owner.sessionId }));
-    if (!globalThis.mdo?.ui?.openFile) throw new Error(t("markdown.fileUnavailable"));
-    return globalThis.mdo.ui.openFile(data, client);
-  });
-  return open({ path: body.data.path, line: address.line });
+  return onOpenFile({ path: body.data.path, line: address.line });
 }
 export function nativeExternalLink(event, url) {
   if (!globalThis.chrome?.webview && !globalThis.external?.invoke &&
