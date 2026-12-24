@@ -30,6 +30,13 @@ class RepairModel(BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": None, "tool_calls": [{
                 "id": f"command-{len(self.calls)}", "type": "function",
                 "function": {"name": tool, "arguments": json.dumps(args)}}]}
+        if self.hold:
+            self.started.set()
+            self.release.wait(12)
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "after-revoke", "type": "function",
+                "function": {"name": "exec", "arguments": json.dumps({
+                    "argv": [sys.executable, "-c", "open('unexpected.txt','w').close()"]})}}]}
         raw = json.dumps({"id": "service-agent", "model": body["model"],
             "choices": [{"index": 0, "message": message,
                          "finish_reason": "tool_calls" if "tool_calls" in message else "stop"}],
@@ -37,8 +44,13 @@ class RepairModel(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.end_headers()
+            self.wfile.write(raw)
+        except ConnectionError:
+            # Cancelling the outstanding provider request can close this socket.
+            if not self.hold or not self.release.is_set():
+                raise
 
 
 def roles(f):
@@ -121,6 +133,17 @@ def check(host):
             "exec", "read", "edit", "write", "ask", "ls", "grep", "glob"}
         assert "SERVICE-ROLE-reviewer" not in json.dumps(f.model.calls[-1]["messages"])
         submit(port, key, "removed", dict(session_id=sid, input="No more."), 403)
+        # Revoke the grant after dispatch but before the model returns its command.
+        f.model.hold = True
+        kid = http(port, key)["key_id"]
+        pending = submit(port, key, "suspend", dict(input="Pending command.", agent_id="mdo.default"))
+        assert f.model.started.wait(8)
+        try:
+            change(f, "revoke_key", key_id=kid)
+        finally:
+            f.model.release.set()
+        assert finished(port, limited, pending["run_id"])["status"] == "cancelled"
+        assert not (workspace / "unexpected.txt").exists()
         print("PASS selected role, build/test, restart, scope, read-only, conflicts, revoke and replay")
 
 
