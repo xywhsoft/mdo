@@ -22,6 +22,25 @@ class DisconnectOnce(LongReply):
 
 
 def inject(f):
+    # Emulate atomic replacement between the path lookup and opening the
+    # actual handle, without scheduling-dependent races or production hooks.
+    store = f.base / "src/service/store.c"
+    source = store.read_text(encoding="utf-8")
+    anchor = "MdoHomeOpenRead(Path)"
+    assert source.count(anchor) == 1
+    source = source.replace(anchor, "OpenSnapshot(Path)")
+    store.write_text(source.replace("bool MdoServiceRead(", r'''
+static xfile OpenSnapshot(cstr Path)
+{
+    bool swap=false;
+    if (strstr(Path,"/result.json") &&
+        MdoHomeExternalStat("service/swap",&swap,NULL) && swap) {
+        const char next[]="{\"status\":\"succeeded\",\"terminal\":true,\"reason\":\"snapshot\"}";
+        if (!MdoHomeAtomicWrite(Path,next,sizeof(next)-1,false)) return NULL;
+    }
+    return MdoHomeOpenRead(Path);
+}
+bool MdoServiceRead('''), encoding="utf-8")
     for file, anchor, name in [
         ("store.c", "    size_t Size = 0u;\n    char* Json = xrtJsonStringify", "result.json"),
         ("result_retry.inc.c", "    return MdoHomeAtomicWrite(Path,Text,Bytes,false);", "output.txt"),
@@ -69,7 +88,10 @@ def check(host):
             last = http(port, key, done["output"]["href"] + "?offset=" + str(first["next_offset"]))
             assert first["text"] + last["text"] == LongReply.text
             assert len(f.model.calls) == i and f.model.attempts == i + 1
-        print("PASS one model reconnect, terminal and artifact storage retry without re-execution")
+        (f.home / "service/swap").touch()
+        assert task(port, key, run)["reason"] == "snapshot"
+        assert len(f.model.calls) == 2
+        print("PASS reconnect, storage retry and snapshot replacement without re-execution")
 
 
 if __name__ == "__main__":

@@ -8,11 +8,16 @@ bool MdoServiceRead(cstr Path, size_t Limit, xvalue** Document)
     bool Exists = false;
     if (!MdoHomeExternalStat(Path, &Exists, &Stat)) return false;
     if (!Exists) return true;
-    if (Stat.Type != XFILE_TYPE_FILE || !Stat.Size || Stat.Size > Limit) return false;
-    char* Bytes = xrtMalloc((size_t)Stat.Size);
-    xfile File = Bytes ? MdoHomeOpenRead(Path) : NULL;
-    bool Ok = File && xrtReadFull(File, Bytes, (size_t)Stat.Size, NULL);
-    if (File && !xrtClose(File)) Ok = false;
+    if (Stat.Type != XFILE_TYPE_FILE) return false;
+    /* The writer may publish a different generation after the path check.
+     * Size, limit and bytes must describe the same open file. */
+    xfile File = MdoHomeOpenRead(Path);
+    if (!File) return false;
+    bool Ok = xrtFileStat(File, &Stat) && Stat.Type == XFILE_TYPE_FILE &&
+        (Stat.Available & XFILE_INFO_SIZE) && Stat.Size && Stat.Size <= Limit;
+    char* Bytes = Ok ? xrtMalloc((size_t)Stat.Size) : NULL;
+    Ok = Bytes && xrtReadFull(File, Bytes, (size_t)Stat.Size, NULL);
+    if (!xrtClose(File)) Ok = false;
     xjsonreadconfig Config;
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = Limit;
