@@ -4895,6 +4895,9 @@ def run_probe(host: Path) -> None:
                     "data"]["items"][0]
                 assert unproven["start_claimed"] is True and "run_id" not in \
                     unproven, unproven
+                pending = json.loads(request(port, "GET", queue_path + "/" + bound_id)[2])["data"]
+                assert pending["state"] == "starting" and pending["phase"] == "unconfirmed" and \
+                    not pending["executed"] and "input_event_id" not in pending, pending
                 receipt_file.write_text(json.dumps({
                     "schema_version": 3, "id": bound_id,
                     "state": "starting", "run_id": bound_run_id,
@@ -4907,6 +4910,10 @@ def run_probe(host: Path) -> None:
                 receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
                 assert receipt == {"schema_version": 1, "id": bound_id,
                                    "run_id": bound_run_id}, receipt
+                confirmed = json.loads(request(port, "GET", queue_path + "/" + bound_id)[2])["data"]
+                assert confirmed["state"] == "accepted" and confirmed["executed"] and \
+                    confirmed["input_event_id"] == proven_starts[0]["event_id"], confirmed
+                assert json.loads(receipt_file.read_bytes())["schema_version"] == 5
                 status, _, body = queue_request("POST", run_path, {
                     "prompt": "bound queue run", "queue_item_id": bound_id,
                 })

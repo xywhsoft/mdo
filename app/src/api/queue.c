@@ -231,6 +231,11 @@ static bool MdoQueueReceiptLoad(const char* ProjectId,
     return Ok;
 }
 
+static bool MdoQueueReceiptAccepted(const MdoQueueReceipt* Receipt)
+{
+    return Receipt->Schema == 1u || Receipt->Schema == 5u;
+}
+
 static bool MdoQueueReceiptReadEx(const char* ProjectId,
     const char* SessionId, const char* Id, bool* Exists,
     char RunId[MDO_RUN_ID_CAPACITY], char PreparedRunId[MDO_RUN_ID_CAPACITY], uint64* AgentRunId)
@@ -240,7 +245,7 @@ static bool MdoQueueReceiptReadEx(const char* ProjectId,
     if (PreparedRunId) PreparedRunId[0] = '\0';
     if (AgentRunId) *AgentRunId = 0u;
     if (!MdoQueueReceiptLoad(ProjectId, SessionId, Id, Exists, &Receipt)) return false;
-    if (Receipt.Schema == 1u || Receipt.Schema == 5u) memcpy(RunId, Receipt.RunId, MDO_RUN_ID_CAPACITY);
+    if (MdoQueueReceiptAccepted(&Receipt)) memcpy(RunId, Receipt.RunId, MDO_RUN_ID_CAPACITY);
     if (Receipt.Schema == 3u || Receipt.Schema == 4u) {
         if (PreparedRunId) memcpy(PreparedRunId, Receipt.RunId, MDO_RUN_ID_CAPACITY);
         if (AgentRunId) *AgentRunId = Receipt.AgentRunId;
@@ -299,43 +304,39 @@ static bool MdoQueueLookupInput(cstr Project, cstr Session, cstr Id, uint64* Eve
     return MdoSessionsInternalQueueInput(Project, Session, Id, EventId, AgentRun, &Scan->Cursor);
 }
 
-static bool MdoQueueInputAnchor(const char* Project, const char* Session, const char* Id, uint64* EventId)
+/* Resolve one snapshot under the queue lock. A prepared receipt needs the
+ * same Agent run as the durable start event, even for status-only reads. */
+static bool MdoQueueReceiptResolve(cstr Project, cstr Session, cstr Id, bool* Exists,
+    MdoQueueReceipt* Receipt, bool NeedAnchor)
 {
-    bool Exists; MdoQueueReceipt Receipt;
-    *EventId = 0u;
-    if (!MdoQueueReceiptLoad(Project, Session, Id, &Exists, &Receipt)) return false;
-    if (!Exists || Receipt.Schema == 2u || Receipt.Schema == 4u) return true;
-    if (Receipt.Schema == 5u) { *EventId = Receipt.InputEventId; return true; }
-    uint64 AgentRun;
-    if (!MdoQueueLookupInput(Project, Session, Id, EventId, &AgentRun)) return false;
-    if (*EventId && Receipt.Schema == 1u) {
-        char Path[MDO_SESSION_PATH_CAPACITY], Json[MDO_QUEUE_RECEIPT_FILE_MAX];
-        int n = snprintf(Json, sizeof(Json),
-            "{\"schema_version\":5,\"id\":\"%s\",\"run_id\":\"%s\",\"input_event_id\":%llu,\"agent_run_id\":%llu}",
-            Id, Receipt.RunId, (unsigned long long)*EventId, (unsigned long long)AgentRun);
-        if (!MdoQueueReceiptPath(Path, Project, Session, Id) || n <= 0 || (size_t)n >= sizeof(Json) ||
-            !MdoHomeAtomicWrite(Path, Json, (size_t)n, false)) return false;
+    if (!MdoQueueReceiptLoad(Project, Session, Id, Exists, Receipt)) return false;
+    if (Receipt->Schema != 3u && !(NeedAnchor && Receipt->Schema == 1u)) return true;
+    uint64 Input, AgentRun;
+    if (!MdoQueueLookupInput(Project, Session, Id, &Input, &AgentRun)) return false;
+    if (!Input || (Receipt->Schema == 3u && Receipt->AgentRunId != AgentRun)) return true;
+    if (!NeedAnchor) {
+        if (!MdoQueueReceiptWrite(Project, Session, Id, Receipt->RunId)) return false;
+        Receipt->Schema = 1u;
+        return true;
     }
+    char Path[MDO_SESSION_PATH_CAPACITY], Json[MDO_QUEUE_RECEIPT_FILE_MAX];
+    int n = snprintf(Json, sizeof(Json),
+        "{\"schema_version\":5,\"id\":\"%s\",\"run_id\":\"%s\",\"input_event_id\":%llu,\"agent_run_id\":%llu}",
+        Id, Receipt->RunId, (unsigned long long)Input, (unsigned long long)AgentRun);
+    if (!MdoQueueReceiptPath(Path, Project, Session, Id) || n <= 0 || (size_t)n >= sizeof(Json) ||
+        !MdoHomeAtomicWrite(Path, Json, (size_t)n, false)) return false;
+    Receipt->Schema = 5u;
+    Receipt->InputEventId = Input;
+    Receipt->AgentRunId = AgentRun;
     return true;
 }
 
-/* Only a matching, durable main-Agent start event can promote a prepared
- * receipt. Missing or trimmed evidence remains an explicit review state. */
-static bool MdoQueueReceiptResolve(const char* ProjectId,
-    const char* SessionId, const char* Id, bool* Exists,
-    char RunId[MDO_RUN_ID_CAPACITY])
+static bool MdoQueueInputAnchor(cstr Project, cstr Session, cstr Id, uint64* EventId)
 {
-    char PreparedRunId[MDO_RUN_ID_CAPACITY];
-    uint64 AgentRunId;
-    uint64 EventId, FoundRun;
-    if ( !MdoQueueReceiptReadEx(ProjectId, SessionId, Id, Exists,
-            RunId, PreparedRunId, &AgentRunId) ) return false;
-    if ( !*Exists || PreparedRunId[0] == '\0' || !AgentRunId ) return true;
-    if (!MdoQueueLookupInput(ProjectId, SessionId, Id, &EventId, &FoundRun)) return false;
-    if (!EventId || FoundRun != AgentRunId) return true;
-    if ( !MdoQueueReceiptWrite(ProjectId, SessionId, Id,
-            PreparedRunId) ) return false;
-    memcpy(RunId, PreparedRunId, MDO_RUN_ID_CAPACITY);
+    bool Exists; MdoQueueReceipt Receipt;
+    *EventId = 0u;
+    if (!MdoQueueReceiptResolve(Project, Session, Id, &Exists, &Receipt, true)) return false;
+    *EventId = Receipt.InputEventId;
     return true;
 }
 
@@ -450,14 +451,13 @@ static bool MdoQueueLoad(const char* Path, MdoQueue* Queue)
 static bool MdoQueueResolveItem(cstr Project, cstr Session, MdoQueueItem* Item, bool* Consumed)
 {
     bool ReceiptExists, Cancelled = false;
-    char ReceiptRunId[MDO_RUN_ID_CAPACITY];
+    MdoQueueReceipt Receipt;
     *Consumed = false;
     if (!MdoQueueCancelled(Project, Session, Item->Id, &Cancelled) ||
-        !MdoQueueReceiptResolve(Project, Session, Item->Id, &ReceiptExists, ReceiptRunId)) return false;
-    if (!Cancelled) return MdoQueueReceiptApply(Item, ReceiptExists, ReceiptRunId);
-    uint64 Input = 0u;
-    if (!MdoQueueInputAnchor(Project, Session, Item->Id, &Input)) return false;
-    if (Input) *Consumed = true;
+        !MdoQueueReceiptResolve(Project, Session, Item->Id, &ReceiptExists, &Receipt, Cancelled)) return false;
+    if (!Cancelled) return MdoQueueReceiptApply(Item, ReceiptExists,
+        MdoQueueReceiptAccepted(&Receipt) ? Receipt.RunId : "");
+    if (Receipt.InputEventId) *Consumed = true;
     else {
         if (Item->State != MDO_QUEUE_EDITING) Item->State = MDO_QUEUE_CANCELLED;
         Item->HoldForEdit = false;

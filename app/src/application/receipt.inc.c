@@ -5,16 +5,13 @@ bool MdoReadSubmissionReceipt(cstr Project, cstr Session, cstr Id,
 {
     memset(Receipt, 0, sizeof(*Receipt));
     bool Exists = false, Cancelled = false, Ok;
-    char Run[MDO_RUN_ID_CAPACITY] = {0}, Reserved[MDO_RUN_ID_CAPACITY] = {0};
+    MdoQueueReceipt Saved;
     uint64 Anchor = 0u;
-    uint64 Input = 0u;
     bool Retained = false;
     xrtMutexLock(g_MdoQueueLock);
     Ok = MdoQueueCancelled(Project, Session, Id, &Cancelled) &&
-        MdoQueueReceiptResolve(Project, Session, Id, &Exists, Run) &&
-        MdoQueueReceiptReadEx(Project, Session, Id, &Exists, Run, Reserved, NULL) &&
+        MdoQueueReceiptResolve(Project, Session, Id, &Exists, &Saved, true) &&
         (!Cancelled || MdoQueueCancellationAnchor(Project, Session, Id, &Anchor));
-    if (Ok) Ok = MdoQueueInputAnchor(Project, Session, Id, &Input);
     if (Ok && Cancelled) {
         char Path[MDO_SESSION_PATH_CAPACITY]; MdoQueue Queue;
         Ok = MdoQueueRunPath(Path, Project, Session) && MdoQueueRead(Path, Project, Session, &Queue);
@@ -25,11 +22,12 @@ bool MdoReadSubmissionReceipt(cstr Project, cstr Session, cstr Id,
         "The message status could not be read");
     if (!Exists && !Cancelled) return MdoOperationFail(Failure, 404u,
         "queue_receipt_not_found", "The queue receipt does not exist");
-    const char* Identity = Run[0] ? Run : Reserved;
+    const char* Identity = Saved.RunId;
     MdoRunInfo Info = {0}; Info.Size = sizeof(Info);
     bool Live = Identity[0] && MdoRunGetInfo(Identity, &Info) &&
-        !strcmp(Info.ProjectId, Project) && !strcmp(Info.SessionId, Session);
-    bool Executed = Input != 0u;
+        !strcmp(Info.ProjectId, Project) && !strcmp(Info.SessionId, Session) &&
+        (Saved.Schema != 3u || Saved.AgentRunId == Info.AgentRunId);
+    bool Executed = Saved.InputEventId != 0u;
     bool Terminal = Live ? Info.Terminal : Cancelled;
     const char* Phase = Live && Info.Terminal && !Executed && !Info.CancelRequested ? "unconfirmed" : Live ? (Info.Terminal ?
         (Info.State == XWORK_RUN_SUCCEEDED ? "completed" :
@@ -37,12 +35,13 @@ bool MdoReadSubmissionReceipt(cstr Project, cstr Session, cstr Id,
         (Cancelled || Info.CancelRequested ? "stopping" : Executed ? "running" : "preparing")) :
         Cancelled ? "cancelled" : Executed ? "accepted" : "unconfirmed";
     snprintf(Receipt->RunId, sizeof(Receipt->RunId), "%s", Identity);
-    Receipt->State = Cancelled && Terminal && !Executed ? "cancelled" : Run[0] ? "accepted" : "starting";
+    Receipt->State = Cancelled && Terminal && !Executed ? "cancelled" :
+        MdoQueueReceiptAccepted(&Saved) ? "accepted" : "starting";
     Receipt->Phase = Phase;
     Receipt->Terminal = Terminal;
     Receipt->CancelRequested = Cancelled || (Live && Info.CancelRequested);
     Receipt->Anchor = Anchor;
-    Receipt->Input = Input;
+    Receipt->Input = Saved.InputEventId;
     Receipt->Cancelled = Cancelled;
     Receipt->Retained = Retained;
     return true;
