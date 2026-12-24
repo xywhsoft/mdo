@@ -889,7 +889,8 @@ static xllm_result MdoAgentsComplete(void* UserData,
         .WaitForRecovery = RetainRecovery && (Root || Request->pCancel || Request->uDeadline != MDO_DEADLINE_NEVER),
         .BeginAttempt = MdoTokenReserve, .EndAttempt = MdoTokenSettle,
         .RejectedWithoutDelivery = Deferred ? &Rejected : NULL,
-        .Delegate = !Root, .DeferRejected = Deferred, .RetryFromTimer = FromTimer};
+        .Delegate = !Root, .DeferRejected = Deferred, .RetryFromTimer = FromTimer,
+        .WaitForTransport = ServiceRun};
     Recovery.TrackWait = Observer.WaitForRecovery || ServiceRun;
     Recovery.Delegate = !Root;
     if (RetainRecovery && Instance && Instance->Agent == Owner->RootAgent)

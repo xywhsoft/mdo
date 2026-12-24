@@ -650,6 +650,12 @@ static xllm_result MdoModelsComplete(xllm_client* Client, const xllm_request* Re
         /* A background task cannot resolve an account prompt or a long
          * recovery timer on its own. Hand its failure back to the parent. */
         if (Observer && Observer->Delegate && (ExternalWait || Exhausted)) break;
+        /* Keep the durable timer handoff above for explicit rejections.
+         * A transport loss after a tool step can only retry this request,
+         * never the entire turn. Service jobs have no interactive route UI. */
+        if (Observer && Observer->WaitForTransport && Restartable && Retryable &&
+            (MdoModelsTransient(Kind) || Interrupted || Resource))
+            Retain = Reconnect = true;
         if(!Retryable&&!ExternalWait)break;
         /* Allow the bounded compatibility probe for an opaque provider
          * response, but never keep retrying an unclassified error forever. */

@@ -89,6 +89,7 @@ typedef struct MdoModelRetryObserver {
     bool DeferRejected; /* durable interactive turn, no hard deadline */
     bool Delegate; /* surface blocked child tasks to their parent */
     bool RetryFromTimer; /* don't repeat the original burst of retries */
+    bool WaitForTransport; /* service jobs can reconnect without waiting on interactive config */
     /* One reservation per transport attempt, including retries of a draft. */
     bool (*BeginAttempt)(void*, xllm_request*, bool Retry, xllm_error*);
     void (*EndAttempt)(void*, const xllm_response*, const xllm_error*);
