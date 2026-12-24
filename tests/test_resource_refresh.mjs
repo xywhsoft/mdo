@@ -6,7 +6,7 @@ import { createResourceRefresh } from "../app/web/js/features/shell/resource-ref
 import { createResourceStore } from "../app/web/js/state/store.js";
 import { isTransientReadError } from "../app/web/js/api/read-recovery.js";
 import { runAwaitingRelease } from "../app/web/js/features/chat/run-finishing.js";
-import { goalStateKey } from "../app/web/js/features/chat/goals.js";
+import { createGoals, goalStateKey } from "../app/web/js/features/chat/goals.js";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function clock() {
@@ -91,13 +91,13 @@ test("a quiet live channel probes only exhausted transient dock reads, then stop
   const end = app.indexOf('  document.addEventListener("visibilitychange"', begin);
   assert(begin > 0 && end > begin);
   const requests = [], document = { hidden: false };
-  const state = { runs: "ready", approvals: 403, asks: 503, todo: "ready" };
+  const state = { runs: "ready", approvals: 403, asks: 503, todo: "ready", recovery: "ready" };
   const store = name => ({ get: () => typeof state[name] === "string" ?
     { status: state[name] } : { status: "error", error: { status: state[name] } } });
   let tick, paused = false;
   vm.runInNewContext(app.slice(begin, end), {
     window: { setInterval(fn, ms) { assert.equal(ms, 30000); tick = fn; } },
-    document, refreshRelativeTimes() {}, isTransientReadError,
+    document, refreshRelativeTimes() {}, isTransientReadError, activeRun: null, recoveryStore: store("recovery"),
     purgeRecovery: { isPaused: () => paused },
     runsStore: store("runs"), approvalsStore: store("approvals"), asksStore: store("asks"), todoStore: store("todo"),
     resourceRefresh: { request: names => requests.push([...names]) },
@@ -128,7 +128,7 @@ test("actual live-change wiring refreshes runs and queue while a task request ha
     liveConnection:{isConnected:()=>true},
     loadRuns:()=>reads.push(["runs",completed]),refreshSelectedQueue:()=>reads.push(["queue",completed]),
     loadTasks:()=>new Promise(()=>{}),loadApprovals(){},refreshSelectedAsks(){},loadRecovery(){},
-    loadSessions(){},goals:{refresh(){}},sessionMetadataSync:{refresh(){}},refreshSelectedTask(){}});
+    loadSessions(){},goals:{refresh(){},deferRefresh:()=>false},sessionMetadataSync:{refresh(){}},refreshSelectedTask(){}});
   new vm.Script(app.slice(begin,end)).runInContext(context);
   context.scheduleLiveRefresh();await c.tick();completed=true;
   context.scheduleLiveRefresh();await c.tick();
@@ -139,7 +139,9 @@ const fallback=app.slice(app.indexOf("  function scheduleRunsRefresh()"),app.ind
 function fallbackFixture() {
   const c=clock(),requests=[];
   const context=vm.createContext({window:{setTimeout:c.setTimer,clearTimeout:c.clearTimer},
-    document:{hidden:false},runsTimer:0,activeRun:null,
+    document:{hidden:false},runsTimer:0,activeRun:null,stoppedRecoveryOwner:null,
+    recoveryStore:{get:()=>({data:{}})},
+    recoveryMatchesWorkspace:(owner,selected)=>owner.project_id===selected.projectId && owner.session_id===selected.sessionId,
     navigation:{get:()=>({projectId:"p",sessionId:"s"})},
     runsStore:{get:()=>({status:"ready",data:{active_runs:1}})},
     promptQueue:{hasUnsettled:()=>false},liveConnection:{isConnected:()=>true},
@@ -166,6 +168,99 @@ test("the selected run also checks for missed input requests, then goes idle", a
   f.context.activeRun = null;
   f.context.scheduleRunsRefresh();
   assert.equal(f.c.timers.size, 0);
+});
+test("an accepted continuation bridges the gap between two runs without replaying a command", async () => {
+  const f = fallbackFixture();
+  f.context.runsStore.get = () => ({ data: { active_runs: 0 } });
+  const stopped = { project_id: "p", session_id: "s", continue_pending: true };
+  f.context.stoppedRecoveryOwner = stopped;
+  f.context.scheduleRunsRefresh();
+  await f.c.tick();
+  assert.deepEqual(f.requests, [["runs", "queue", "queueCapacity", "recovery"]]);
+  f.context.stoppedRecoveryOwner = null;
+  f.context.recoveryStore.get = () => ({data:stopped});
+  await f.c.tick();
+  assert.equal(f.requests.length, 2);
+  f.context.navigation.get = () => ({projectId:"p",sessionId:"another"});
+  f.context.scheduleRunsRefresh();
+  assert.equal(f.c.timers.size, 0);
+});
+
+test("goal changes during selection get a trailing read and stale reads cannot follow a route change", async context => {
+  const before = globalThis.document;
+  globalThis.document = { getElementById: () => new EventTarget() };
+  const c = clock(), pending = [];
+  context.mock.method(globalThis, "fetch", (path, options) => {
+    assert.equal(options.method, "GET");
+    return new Promise(resolve => pending.push({path, signal:options.signal, finish:data =>
+      resolve(Response.json({ok:true, data}))}));
+  });
+  try {
+    const goals = createGoals({ canWrite: () => true });
+    const scheduler = createResourceRefresh({...c, stores:{goals}, operations:{goals:goals.refresh}});
+    goals.select("p", "s");
+    scheduler.request(); await c.tick();
+    assert.equal(pending.length, 1);
+    pending[0].finish({status:"none"}); await flush(); await c.tick();
+    assert.equal(pending.length, 2);
+    pending[1].finish({status:"paused",resume_pending:true}); await flush();
+    assert.equal(goals.active(), true);
+    goals.select("p", "t"); scheduler.request(); await c.tick();
+    goals.select("p", "u"); await flush();
+    assert.equal(pending[2].signal.aborted, true);
+    pending[2].finish({status:"active"}); pending[3].finish({status:"none"});
+    await flush(); await c.tick();
+    assert.equal(pending.length, 4);
+    assert.equal(goals.current("p","u").status, "none");
+    assert.equal(goals.active(), false);
+  } finally { globalThis.document = before; }
+});
+
+test("running tasks shorten the idle check without postponing it, and a full batch wakes only the detail", async () => {
+  const c = clock(), requests = [];
+  const begin = app.indexOf("  function scheduleTaskRefresh()");
+  const end = app.indexOf("  function scheduleRunsRefresh()", begin);
+  let detail = {}, publish;
+  const ctx = { window:{setTimeout:c.setTimer, clearTimeout:c.clearTimer}, document:{hidden:false},
+    tasksTimer:0, tasksDelay:0, liveConnection:{isConnected:()=>true},
+    tasksStore:{get:()=>({data:{items:[]}}),subscribe:fn=>fn()},
+    taskDetailStore:{get:()=>detail, subscribe:fn=>{publish=fn;}},
+    resourceRefresh:{request:names=>requests.push([...names])} };
+  vm.runInNewContext(app.slice(begin,end),ctx);
+  assert.equal(c.timers.get(ctx.tasksTimer).delay, 30000);
+  detail = {status:"ready",data:{detail:{terminal:true},output:{complete:false,more:true}}};
+  publish(detail);
+  assert.deepEqual(requests,[["task"]]);
+  const timer = ctx.tasksTimer;
+  assert.equal(c.timers.get(timer).delay,2500);
+  ctx.scheduleTaskRefresh(); assert.equal(ctx.tasksTimer,timer);
+  await c.tick(); assert.deepEqual(requests[1],["tasks","task"]);
+  ctx.document.hidden=true; ctx.scheduleTaskRefresh(); assert.equal(c.timers.size,0);
+});
+
+test("a stalled goal GET releases the lane, retries and ignores the original late reply", async context => {
+  const before = globalThis.document;
+  globalThis.document = { getElementById: () => new EventTarget() };
+  const c = clock();
+  context.mock.method(globalThis,"setTimeout",c.setTimer);
+  context.mock.method(globalThis,"clearTimeout",c.clearTimer);
+  let late, calls = 0;
+  context.mock.method(globalThis, "fetch", (_path, opts) => {
+    assert.equal(opts.method, "GET");
+    if (++calls === 1) return new Promise(resolve => { late = resolve; });
+    return Response.json({ok:true, data:{status:"active"}});
+  });
+  try {
+    const goals = createGoals({canWrite:()=>true});
+    goals.select("p","s"); await flush();
+    assert.equal([...c.timers.values()][0].delay, 8000);
+    await c.tick(); await c.tick();
+    assert.equal(calls, 2);
+    assert.equal(goals.active(), true);
+    late(Response.json({ok:true, data:{status:"complete"}})); await flush();
+    assert.equal(goals.active(), true);
+    assert.equal(c.timers.size, 0);
+  } finally { globalThis.document = before; }
 });
 
 test("returning to the foreground reconciles the timeline, plan and all independent lanes", () => {

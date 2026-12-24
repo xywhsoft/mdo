@@ -3548,8 +3548,12 @@ export async function boot() {
   function scheduleRunsRefresh() {
     const snapshot = runsStore.get();
     const selected = navigation.get();
+    // Continue is durable before the next run exists. During that interval
+    // active_runs can be zero, even with no queued prompts or active goal.
+    const continuing = () => !activeRun && [stoppedRecoveryOwner, recoveryStore.get().data]
+      .some(owner => owner?.continue_pending && recoveryMatchesWorkspace(owner, navigation.get()));
     const outstanding = Number(snapshot.data?.active_runs ?? 0) > 0 || Boolean(activeRun) ||
-      (resourceRefresh && goals.active()) ||
+      continuing() || (resourceRefresh && goals.active()) ||
       promptQueue.hasUnsettled(selected.projectId, selected.sessionId) || submissionController?.hasCapacityWaits() ||
       (selected.view === "workspace" && selected.sessionId &&
         draftStore?.submission(`${selected.projectId}/${selected.sessionId}`)?.state === "prepared");
@@ -3563,6 +3567,7 @@ export async function boot() {
       // peripheral reads. Each lane still permits only one in-flight GET.
       const names = ["runs", "queue", "queueCapacity"];
       if (goals.active()) names.push("goals");
+      if (continuing()) names.push("recovery");
       if (activeRun && liveConnection.isConnected()) names.push("asks", "approvals");
       resourceRefresh?.request(names);
       scheduleRunsRefresh();
@@ -3599,7 +3604,7 @@ export async function boot() {
   resourceRefresh = createResourceRefresh({
     enabled: () => !document.hidden,
     stores: { runs: runsStore, tasks: tasksStore, task: taskDetailStore, sessions: sessionsStore,
-      approvals: approvalsStore, asks: asksStore, recovery: recoveryStore },
+      approvals: approvalsStore, asks: asksStore, recovery: recoveryStore, goals },
     operations: {
       async runs() {
         const focusStop = document.activeElement === send;
@@ -3685,6 +3690,7 @@ export async function boot() {
   approvalsStore.subscribe(scheduleApprovalRefresh);
   asksStore.subscribe(scheduleApprovalRefresh);
   recoveryStore.subscribe(scheduleApprovalRefresh);
+  recoveryStore.subscribe(scheduleRunsRefresh);
   window.setInterval(() => {
     if (document.hidden) return;
     refreshRelativeTimes();
@@ -3696,6 +3702,7 @@ export async function boot() {
       return state.status === "error" && isTransientReadError(state.error);
     };
     const reads = { runs: runsStore, approvals: approvalsStore, asks: asksStore };
+    if (!activeRun) reads.recovery = recoveryStore;
     const names = Object.keys(reads).filter(name => failed(reads[name]));
     if (names.length) resourceRefresh.request(names);
     if (failed(todoStore) || todoStore.get().error?.code === "todo_not_synced") void refreshSelectedTodo();

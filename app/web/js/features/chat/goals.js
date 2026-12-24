@@ -1,4 +1,5 @@
 import { api, resourceId } from "../../api/client.js";
+import { createRequestRecovery } from "../../api/request-recovery.js";
 import { setUiText, subscribeLocale, t } from "../../i18n.js";
 import { errorMessage } from "../../utils/dom.js";
 import { modelWaitKey } from "./model-retry.js";
@@ -70,15 +71,22 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
   function load() {
     if (!path || saving) return Promise.resolve(snapshot);
     if (reader) return reader.promise;
-    const controller = new AbortController();
-    const owner = { controller, promise: null };
+    const recovery = createRequestRecovery();
+    const owner = { recovery, promise: null, refresh: null };
     const current = version;
-    owner.promise = api.get(path, { signal: controller.signal }).then(result => {
+    const selected = path;
+    owner.promise = recovery.request(signal => api.get(selected, { signal })).then(result => {
       if (version !== current || reader !== owner) return null;
       snapshot = result;
       render();
       return snapshot;
-    }).finally(() => { if (reader === owner) reader = null; });
+    }).finally(() => {
+      recovery.dispose();
+      if (reader === owner) {
+        reader = null;
+        owner.refresh?.();
+      }
+    });
     reader = owner;
     return owner.promise;
   }
@@ -91,7 +99,7 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
     ++version;
     path = selected;
     target = device;
-    reader?.controller.abort();
+    reader?.recovery.dispose();
     reader = snapshot = editSnapshot = null;
     saving = false;
     if (dialog.open) dialog.close();
@@ -107,7 +115,7 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
     if (baseline && baseline.data.generation !== latest.data.generation)
       throw new Error(t("goal.changed"));
     const selected = path;
-    reader?.controller.abort();
+    reader?.recovery.dispose();
     reader = null;
     saving = true;
     render();
@@ -186,7 +194,7 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
       const owner = version;
       const baseline = snapshot;
       // Stop can commit while an earlier read still reports an active goal.
-      reader?.controller.abort();
+      reader?.recovery.dispose();
       reader = null;
       const latest = await load();
       if (owner !== version || !latest) throw new Error(t("goal.changed"));
@@ -203,7 +211,12 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
         throw error;
       }
     },
-    active: () => snapshot?.data.status === "active",
+    active: () => snapshot?.data.status === "active" || Boolean(snapshot?.data.resume_pending),
+    deferRefresh(refresh) {
+      if (!reader) return false;
+      reader.refresh = refresh;
+      return true;
+    },
     refresh: () => load().catch(() => {}),
     async command(raw, scope) {
       const text = raw.trim();
