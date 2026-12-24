@@ -488,6 +488,9 @@ select:focus-visible,
 .session-menu-divider { height: 1px; background: var(--border); margin: 4px 5px; }
 .session-menu button:has(> .icon) { justify-content: flex-start; gap: 9px; }
 .sidebar-live-count { min-width: 24px; height: 22px; padding: 0 5px; border: none; border-radius: 6px; color: var(--ink); background: var(--surface-hover); cursor: pointer; }
+.sidebar-selection { position: sticky; top: 0; z-index: 4; background: var(--surface); padding: 5px 3px 9px; }
+.sidebar-selection [data-tone="danger"] { color: var(--danger); }
+.sidebar-selection button:disabled { opacity: .45; cursor: default; }
 .sidebar-pick-total { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-check { display: grid; place-items: center; flex: 0 0 14px; height: 14px; border: 1px solid var(--muted); border-radius: 4px; }
 .session-item[aria-pressed=true] { background: var(--surface-active); }

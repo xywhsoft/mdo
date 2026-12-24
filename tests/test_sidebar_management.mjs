@@ -24,6 +24,8 @@ test("live session menu offers stop, never clear or regular trash, and read-only
   const live = names({run:{id:"a"}});
   assert(live.includes("progress") && live.includes("stop") && live.includes("stopTrash"));
   for (const name of ["clear","trash","archive","truncate","send_device","handoff","import_json"]) assert(!live.includes(name));
+  assert(live.includes("historyFork") && live.includes("export") && !live.includes("export_json"));
+  assert(names({}).includes("export_json"));
   assert(!names({run:{cancel_requested:true}}).includes("stopTrash"));
   assert(!names({}).includes("archive"));
   assert(!names({writable:false,run:{}}).includes("stop"));

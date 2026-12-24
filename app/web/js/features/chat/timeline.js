@@ -13,7 +13,8 @@ import { createMarkdownRenderer } from "./markdown.js";
 import { artifactPreviewNode } from "./artifact-preview.js";
 
 import { labelImageName } from "./image-names.js";
-import { toolCallSummary, toolSectionNode } from "./tool-content.js";
+import { toolCallSummary, toolFileTarget, toolSectionNode } from "./tool-content.js";
+import { createFileEvidence } from "./reply-files.js";
 import { interruptedToolNotice } from "./tool-recovery.js";
 import { conversationGroups, conversationProcessSummary } from "./conversation-history.js";
 import { insertConversationNotices } from "./conversation-notices.js";
@@ -883,7 +884,7 @@ function timelineActionsNode(item, handlers, projectId, sessionId, writable) {
       actions.append(commandButton(t("timeline.fork", {}, "分叉"),
         t("timeline.forkTurn", {}, "从本轮对话结束处分叉会话"), "branch", `${item.key}/fork`,
         handlers, sessionKey, () => handlers.onFork(item.forkThroughSequence, owner)));
-    if (wholeTurn && handlers.onTruncate && Number.isSafeInteger(item.forkThroughSequence) && item.forkThroughSequence > 0)
+    if (wholeTurn && handlers.onTruncate && item.canTruncate)
       actions.append(commandButton(t("action.truncate"), t("side.truncate"), "trash", `${item.key}/truncate`,
         handlers, sessionKey, () => handlers.onTruncate(item.forkThroughSequence, owner)));
     const retryPrompt = item.retryPrompt;
@@ -1052,7 +1053,8 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
       return;
     }
     body.append(handlers.markdown.render(text, { key: JSON.stringify([projectId, sessionId, item.key]),
-      owner: { projectId, sessionId }, itemKey: item.key, final: item.state !== "running" }));
+      owner: { projectId, sessionId, turn: item.runEpoch, member: source?.member || "" },
+      itemKey: item.key, final: item.state !== "running" }));
     for (const [index, button] of [...body.querySelectorAll(".md-code-head button")].entries())
       button.dataset.timelineAction = `${item.key}/code-${index}`;
     for (const [index, link] of [...body.querySelectorAll("a")].entries())
@@ -1173,7 +1175,9 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
   let destroyed = false;
   const manualProcesses = new Set();
   const scroller = container.closest(".conversation");
+  const fileEvidence = createFileEvidence(toolFileTarget);
   const markdown = createMarkdownRenderer({
+    referenceContext: owner => fileEvidence(owner, projection?.items || [], changes.snapshot(owner)),
     onLayout() { if (!destroyed && followTail && !searchQuery) scroller.scrollTop = scroller.scrollHeight; },
     decorate(root, entry) {
       for (const [index, button] of [...root.querySelectorAll(".md-code-head button")].entries())
@@ -1423,9 +1427,14 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       const session = sessionStore?.get().data;
       const writable = !sessionStore || (session?.status === "active" &&
         session.project_id === data?.projectId && session.id === data?.sessionId);
-      for (const item of visible)
-        entries.push({ item, writable: writable && (item.kind !== "user" || canEditMessages() &&
-          (!item.turnState || ["done", "failed", "cancelled"].includes(item.turnState))) });
+      const editable = writable && canEditMessages();
+      for (const item of visible) {
+        const canTruncate = editable && item.kind === "turn-actions" &&
+          Number.isSafeInteger(item.forkThroughSequence) && item.forkThroughSequence > 0;
+        entries.push({ item: canTruncate ? { ...item, canTruncate } : item,
+          writable: item.kind === "user" ? editable &&
+            (!item.turnState || ["done", "failed", "cancelled"].includes(item.turnState)) : writable });
+      }
     }
     reconcileRows(entries, data?.projectId, data?.sessionId);
     streamScroll.restore(container);

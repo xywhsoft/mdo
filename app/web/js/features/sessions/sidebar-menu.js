@@ -41,7 +41,8 @@ export function installSidebarGestures(container, open) {
   function cancel() { clearTimeout(longPress?.timer); longPress = null; }
   function trigger(event, touch) {
     const target = event.target;
-    if (!target.closest || target.closest("input, textarea, [contenteditable=true]")) return;
+    if (!target.closest || !container.contains(target) || target.closest("input, textarea, [contenteditable=true]")) return;
+    if (touch && target.closest("[data-sidebar-drag], .sidebar-rename, [aria-pressed]")) return;
     if (!open(target, event.clientX, event.clientY)) return;
     if (touch) swallow = { x: event.clientX, y: event.clientY, until: Date.now() + 750 };
     event.preventDefault(); event.stopPropagation();

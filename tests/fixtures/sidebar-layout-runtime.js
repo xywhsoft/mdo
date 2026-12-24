@@ -148,6 +148,27 @@
       focus("section:projects").click();
       await wait(() => session(one) && !session(two) && focus("project:beta")?.getAttribute("aria-expanded") === "false", "back from archive");
       reports.emptyBin = true;
+      const live = () => row(`s:beta/${query.get("busy")}`);
+      const running = await wait(() => document.querySelector(".sidebar-live-count:not([hidden])"), "running count");
+      running.click();
+      await wait(live, "find hidden live session");
+      right(live().querySelector(".session-item"));
+      check(!document.querySelector("[data-session-action=trash]") && location.hash === initial, "no immediate trash during run");
+      (await control('#sidebar-session-menu [data-session-action="stopTrash"]')).click();
+      await wait(() => document.querySelector("#session-action-dialog").open, "confirm stop first");
+      document.querySelector("#confirm-session-action").click();
+      const error = document.querySelector("#session-action-error");
+      await wait(() => !document.querySelector("#session-action-dialog").open || !error.hidden, "stop then move", 24000);
+      check(error.hidden && location.hash === initial, "background stop and trash: " + error.textContent);
+      await wait(() => !live(), "left running filter");
+      await options("side.bin");
+      await wait(live, "stopped in bin");
+      const undo = await wait(() => [...document.querySelectorAll(".sidebar-undo button")].at(-1), "undo stopped task");
+      undo.click();
+      await wait(() => !live(), "restore stopped session");
+      focus("section:projects").click();
+      check(focus("project:beta").getAttribute("aria-expanded") === "false" && location.hash === initial, "stop preserves layout and selection");
+      reports.backgroundStopTrash = true;
       check(document.documentElement.scrollWidth <= innerWidth, "no horizontal overflow"); check(!errors.length, JSON.stringify(errors));
       output.textContent = JSON.stringify({ passed: true, reports });
     } catch (error) { output.textContent = JSON.stringify({ passed: false, reports, error: String(error.stack), errors, toasts }); }

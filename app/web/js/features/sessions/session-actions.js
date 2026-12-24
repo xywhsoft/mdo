@@ -28,7 +28,9 @@ export function sessionActionItems(session, { run, sidebar = false, writable = t
       item(run ? "historyFork" : "fork", run ? "side.historyFork" : "action.fork", "branch", null, "share"));
     if (!run) actions.push(item("send_device", "transfer.title", "monitor"));
   }
-  actions.push(item("export", "action.export", "file"), item("export_json", "action.exportJson", "code"));
+  actions.push(item("export", "action.export", "file"));
+  // A portable checkpoint requires an idle model ledger.
+  if (!run) actions.push(item("export_json", "action.exportJson", "code"));
   if (sidebar && writable) actions.push(item("multi", "side.multi", "review", null, "selection"));
   if (!sidebar) actions.push(item("tasks", "action.tasks", "terminal", null, "tasks"));
   if (writable && !run) actions.push(item("clear", "action.clear", "trash", "danger", "advanced"));

@@ -86,9 +86,12 @@ def check(host, browser, width, packed=None):
             assert json.loads(layout.read_text(encoding="utf-8")) == legacy
             call("PUT", "/sidebar-layout", first, 409)
             assert json.loads(layout.read_text(encoding="utf-8")) == legacy
+            # The fixture profile points only at a closed loopback port. Keep a
+            # retrying task in another project throughout the sidebar checks.
+            live = call("POST", "/projects/beta/sessions/" + ids[2] + "/runs", {"prompt": "local retry test"}, 202)
             shot = ROOT / f".build/sidebar-ui/{'packed-' if packed else ''}{width}.png"; shot.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="sidebar-browser-") as profile:
-                query = urlencode(dict(one=ids[0], two=ids[1], free=ids[3], old=old, workspace=str(workspace / "gamma")))
+                query = urlencode(dict(one=ids[0], two=ids[1], free=ids[3], old=old, busy=ids[2], workspace=str(workspace / "gamma")))
                 url = f"http://127.0.0.1:{port}/?{query}#/projects/alpha/new"
                 result = subprocess.run(["node", str(ROOT / "tests/queue_browser_driver.mjs"), str(browser), profile, url,
                     str(width), str(shot), str(ROOT / "tests/fixtures/sidebar-layout-runtime.js")],
@@ -99,6 +102,8 @@ def check(host, browser, width, packed=None):
                 assert report["passed"], report
             assert call("GET", f"/projects/alpha/sessions/{ids[0]}")["project_id"] == "alpha"
             assert call("GET", f"/projects/default/sessions/{ids[3]}")["project_id"] == "default"
+            assert call("GET", "/runs/" + live["id"])["terminal"]
+            assert call("GET", "/projects/beta/sessions/" + ids[2])["status"] == "active"
             assert call("GET", "/projects/default/sessions/" + old)["status"] == "archived"
             assert call("GET", "/projects/alpha/sessions/" + ids[0])["title"] == "Renamed alpha"
             call("GET", "/projects/alpha/sessions/" + ids[1], expected=404)

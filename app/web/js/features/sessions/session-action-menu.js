@@ -36,6 +36,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
       row.project_id === session.project_id && row.session_id === session.id);
     const actions = session ? sessionActionItems(session, { run, writable: writable() }) : [];
     button.disabled = !actions.length;
+    if (!actions.length) close();
     // Polling can change session metadata while the user reads this menu.
     // Only replace its DOM when the visible action set or session changes.
     const contentKey = session ? JSON.stringify([session.project_id, session.id, run?.id,
@@ -78,6 +79,7 @@ export function createSessionActionMenu({ control, button, menu, navigation,
     if (!currentSession()) return;
     const wasHidden = menu.hidden;
     render();
+    if (button.disabled) return;
     menu.hidden = false;
     button.setAttribute("aria-expanded", "true");
     if (wasHidden) menu.scrollTop = 0;

@@ -2,6 +2,7 @@ import { setUiText as writeUiText, uiMessage, currentLocale, subscribeLocale, t 
 
 import { element, clear, formatRelativeTime, errorMessage, isImeKey, toast } from "../../utils/dom.js";
 
+import { subscribeTarget } from "../../api/target.js";
 import { sessionActionItems } from "./session-actions.js";
 import { mountIcons } from "../../components/icons.js";
 import { recentSessions, sidebarGroups, sidebarWindow, matchingSessions, sessionActivity } from "./sidebar-tree.js";
@@ -179,12 +180,14 @@ export function createSessionList({ container, count, filter, searchButton, stor
     // and scroll intact while another task finishes.
     const counter = container.querySelector(".sidebar-live-count");
     if (counter) {
-      const total = activities.size;
-      counter.hidden = !total; counter.textContent = String(total);
+      const total = buckets().running.length;
+      counter.hidden = multi || !total; counter.textContent = String(total);
       counter.title = `${t("side.running")} · ${total}`;
       counter.setAttribute("aria-label", counter.title);
     }
     const outcomes = sessionRunOutcomes(latestRuns, state.data?.items ?? []);
+    const live = new Map(latestRuns.filter(row => row.terminal === false)
+      .map(row => [`${row.project_id}/${row.session_id}`, row]));
     const selected = navigation.get();
     const selectedKey = selected.view === "workspace" && selected.sessionId
       ? `${selected.projectId}/${selected.sessionId}` : "";
@@ -201,7 +204,11 @@ export function createSessionList({ container, count, filter, searchButton, stor
       else row.removeAttribute("data-unread");
       const indicator = button.querySelector(".session-item-activity");
       const activityLabel = activityText(activity);
-      button.title = [button.dataset.summary, activityLabel].filter(Boolean).join("\n");
+      const run = live.get(key);
+      const progress = Number.isSafeInteger(run?.model_calls) && Number.isSafeInteger(run.tool_calls)
+        ? t("side.runStats", { calls: run.model_calls, tools: run.tool_calls }) : "";
+      const hint = [button.dataset.summary, activityLabel, progress].filter(Boolean).join("\n");
+      if (button.title !== hint) button.title = hint;
       const dot = button.querySelector(".session-run-indicator");
       dot.className = `session-run-indicator${activity ? ` is-${activityKind(activity)}` : ""}`;
       if (activityLabel) dot.setAttribute("title", activityLabel);
@@ -232,7 +239,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
       openMenu = "";
       render();
       const current = currentSession(sessionKey(session));
-      if (!current) return;
+      if (!current || current.status !== session.status) return;
       if (action.name === "multi") { togglePick(sessionKey(current)); return; }
       if (action.name === "rename") { startRename(sessionKey(current)); return; }
       if (action.name === "progress") { onSelect(current, event); return; }
@@ -250,7 +257,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
     for (const item of actions) {
       if (item.name === "export_json") continue;
       if (item.section && result.length) result.push(divider());
-      if (item.name === "export") result.push(menuPage(t("side.export"), "download",
+      if (item.name === "export" && exports.length > 1) result.push(menuPage(t("side.export"), "download",
         () => exports.map(action => menuAction(action, session))));
       else if (item.name === "clear") result.push(menuPage(t("side.advanced"), "settings", () => [menuAction(item, session)]));
       else result.push(menuAction(item, session));
@@ -497,7 +504,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
         "data-sidebar-key": `s:${key}`,
       } }, [button, menu.button]);
       if (rename?.key === key) { button.hidden = true; row.prepend(renameInput(rename)); }
-      if (multi) menu.button.hidden = true;
+      if (multi || (session.status !== "active" && !writable())) menu.button.hidden = true;
       target.append(row);
       menu.mount();
       const targetFocus = requestedFocus?.key === key ? requestedFocus : retainedFocus?.key === key ? retainedFocus : null;
@@ -536,7 +543,12 @@ export function createSessionList({ container, count, filter, searchButton, stor
       const selected = items.filter(item => picked.has(sessionKey(item)));
       const all = items.length > 0 && items.length === selected.length;
       const title = element("span", { className: "sidebar-pick-total", text: t("side.selected", { count: selected.length }) });
-      const heading = container.querySelector(".project-list-heading");
+      // Keep section toggles available even if the project tree was collapsed.
+      const heading = toolbar;
+      heading.className = "session-group-heading sidebar-selection";
+      heading.setAttribute("aria-label", t("side.multi"));
+      for (const control of container.querySelectorAll(".session-group-new, .session-group-manage, .sidebar-live-count, .sidebar-drag-handle"))
+        control.hidden = true;
       const button = (label, glyph, run) => actionButton(t(label), glyph, label, run, "session-group-manage");
       heading.replaceChildren(button(all ? "side.selectNone" : "side.selectAll", "review", () => {
         picked.clear(); if (!all) for (const session of items) picked.add(sessionKey(session)); render();
@@ -703,6 +715,18 @@ export function createSessionList({ container, count, filter, searchButton, stor
   }
 
   organizer = createSidebarOrganizer({ container, store: layoutStore, render });
+  let owner;
+  const unsubscribeTarget = subscribeTarget(target => {
+    const next = JSON.stringify([target.selected, target.runtimeChanged]);
+    if (owner && next !== owner) {
+      leaveSelection(); rename = checkpoint = lastClick = menuPoint = focusRequest = null;
+      quick = query = openMenu = previousSelection = "";
+      filter.value = status = "active"; limits.clear(); collapsed.clear();
+      latestRuns = []; activities.clear(); unread.clear();
+      container.scrollTop = 0; render();
+    }
+    owner = next;
+  });
   const unsubscribeStore = store.subscribe((next) => {
     state = next;
     const key = storeContentKey(next);
@@ -783,10 +807,12 @@ export function createSessionList({ container, count, filter, searchButton, stor
     }
   }
   const removeGestures = installSidebarGestures(container, (target, x, y) => {
-    if (multi || rename || target.closest("[data-sidebar-drag]")) return false;
+    if (multi || rename) return true;
     const key = target.closest(".session-item-row")?.dataset.sidebarKey.slice(2) ||
       target.closest(".session-project-heading")?.querySelector(".session-group-manage")?.dataset.sessionKey || "list:options";
     if (!sidebarFocus("list-options")) return false;
+    const item = target.closest(".session-item-row") && currentSession(key);
+    if (item && item.status !== "active" && !writable()) return true;
     menuPoint = { key, x, y }; openMenu = key; focusRequest = { key, index: 0 }; render();
     return true;
   });
@@ -847,7 +873,9 @@ export function createSessionList({ container, count, filter, searchButton, stor
   function onDismissKeyDown(event) {
     const menu = currentMenu();
     if (!menu) {
-      if (event.key === "Escape" && !document.querySelector("dialog[open]") && (multi || quick || status !== "active")) {
+      if (event.key === "Escape" && !event.defaultPrevented && !isImeKey(event) &&
+          (event.target === document.body || container.contains(event.target)) &&
+          !document.querySelector("dialog[open]") && (multi || quick || status !== "active")) {
         event.preventDefault();
         if (multi) { leaveSelection(); render(); } else changeScope("active");
       }
@@ -914,6 +942,7 @@ export function createSessionList({ container, count, filter, searchButton, stor
     showActive() { changeScope("active"); },
     destroy() {
       removeGestures(); layoutStore.destroy(); organizer.destroy();
+      unsubscribeTarget();
       unsubscribeStore();
       unsubscribeProjects();
       unsubscribeNavigation();

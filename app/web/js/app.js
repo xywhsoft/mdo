@@ -3246,7 +3246,7 @@ export async function boot() {
     const [title, description, confirm] = sessionActionDialogCopy(
       pendingSessionAction.action, pendingSessionAction.session);
     writeUiText(actionTitle, title);
-    writeUiText(actionDescription, description);
+    writeUiText(actionDescription, pendingSessionAction.forkOnly ? t("side.forkTip") : description);
     writeUiText(actionConfirm, confirm);
   }
   subscribeLocale(() => { if (actionDialog.open) syncSessionActionCopy(); });
@@ -3284,8 +3284,15 @@ export async function boot() {
       if (!current.terminal) continue;
       const latest = await readSession(session.project_id, session.id);
       check();
-      if (latest.status !== "active" || (runsStore.get().data?.items ?? []).some(item =>
-        item.project_id === session.project_id && item.session_id === session.id && !item.terminal && item.id !== run.id))
+      // Session activity is saved after the run ends, so comparing its
+      // timestamp with ended_at would reject a normal cancellation.
+      await loadRuns({ retry: true });
+      check();
+      const snapshot = runsStore.get();
+      if (latest.status !== "active" || snapshot.status !== "ready" || !snapshot.data?.items ||
+          snapshot.data.items.some(item => item.project_id === session.project_id &&
+            item.session_id === session.id && item.id !== run.id &&
+            (!item.terminal || item.created_at >= current.created_at)))
         throw new Error(t("side.stale"));
       return latest;
     }
@@ -3342,10 +3349,9 @@ export async function boot() {
   async function handleSessionAction(action, session, detail) {
     if (action === "stop") return stopSidebarRun(session, detail);
     if (action === "renameInline") return applySessionAction("rename", session, detail);
-    if (action === "historyFork") {
-      navigation.select(session.project_id, session.id); closeDrawers();
-      toast(t("side.forkTip")); return;
-    }
+    // The server pins the pre-run fork boundary. Keep the active conversation
+    // selected while the user reviews that boundary in the existing dialog.
+    if (action === "historyFork") action = "fork";
     if (action === "handoff") {
       handoffRead?.abort();
       const reader = handoffRead = new AbortController();
@@ -3382,9 +3388,9 @@ export async function boot() {
     if (action === "fork" || action === "truncate")
       history = await sessionHistoryRead.read(session, { fork: action === "fork" });
     if (owner !== sidebarOwner()) return;
-    if (action === "truncate" && (!Number.isSafeInteger(detail) || detail <= 0 || detail >= history.last_sequence))
+    if (action === "truncate" && (session.revision !== history.revision || !Number.isSafeInteger(detail) || detail <= 0 || detail >= history.last_sequence))
       throw new Error(t("side.stale"));
-    pendingSessionAction = { action, owner, boundary: detail, run: action === "stopTrash" ? detail : null, session: history ? { ...session, etag: history.etag, revision: history.revision } : session };
+    pendingSessionAction = { action, owner, forkOnly: history?.fork_only, boundary: detail, run: action === "stopTrash" ? detail : null, session: history ? { ...session, etag: history.etag, revision: history.revision } : session };
     const hasTitle = action === "rename" || action === "fork";
     const hasSequence = action === "fork";
     syncSessionActionCopy();
