@@ -3,6 +3,38 @@ import test from "node:test";
 import { TestElement, testDocument } from "./helpers/extension-dom.mjs";
 import { createPromptQueue } from "../app/web/js/features/chat/prompt-queue.js";
 
+test("out-of-order removals cannot skip a revision or suppress the newer full snapshot", async context => {
+  globalThis.document = testDocument();
+  globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+  const container = new TestElement("div");
+  container.ownerDocument = document;
+  document.body.append(container);
+  const session = ["default", "one"];
+  const queue = createPromptQueue({ container, isRunActive: () => false,
+    navigation: { get: () => ({projectId:session[0],sessionId:session[1]}), subscribe() {} } });
+  const row = letter => ({ id: letter.repeat(32), text: letter, attachments: [], state: "pending", priority: false });
+  const remove = (letter, revision) => ({ previous_revision: revision - 1, revision,
+    action: {id: "f".repeat(32), kind: "remove", item: row(letter).id, before: ""},
+    remaining_items: 10, managed: true });
+  const response = (revision, items) => Response.json({ok:true, data:{ revision, items, managed:true }});
+  let finish, calls = 0;
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    assert.equal(options.method, "GET");
+    return ++calls === 1 ? response(1, [row("a"), row("b")]) : new Promise(resolve => { finish = resolve; });
+  });
+  await queue.select(...session);
+  queue.applyDelta(remove("b", 3));
+  assert.equal(queue.snapshot(...session).revision, 1);
+  queue.applyDelta(remove("a", 2));
+  assert.equal(queue.snapshot(...session).revision, 2);
+  await new Promise(resolve => setImmediate(resolve));
+  finish(response(3, []));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(queue.snapshot(...session).revision, 3);
+  assert.equal(queue.snapshot(...session).items.length, 0);
+  assert.equal(calls, 2);
+});
+
 test("native worker progress is not an uncertain write; paused or unmanaged dispatch still requires review", async context => {
   globalThis.document = testDocument();
   globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });

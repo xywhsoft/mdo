@@ -163,10 +163,18 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       return;
     }
     if (current.revision >= delta.revision) return;
+    // Never attest to a revision whose predecessors are missing. Applying
+    // the last removal alone would also make its delayed predecessor look old.
+    const items = queues.get(key);
+    const changed = current.revision === delta.previous_revision && items
+      ? applyQueueEdit(items, delta.action) : items;
+    if (changed === items) {
+      void resyncQueue(key);
+      return;
+    }
     update(key, { data: { ...current,
-      items: applyQueueEdit(queues.get(key), delta.action), revision: delta.revision,
+      items: changed, revision: delta.revision,
       managed: delta.managed, remaining_items: delta.remaining_items, remaining_text_bytes: undefined } }, true);
-    if (current.revision !== delta.previous_revision) void resyncQueue(key);
   }
 
   async function resyncQueue(key) {
@@ -252,7 +260,10 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const request = (async () => {
       const response = await transport.readQueue(key);
       if (transport.stamp() !== origin) throw new DOMException("Queue target changed", "AbortError");
-      if ((versions.get(key) ?? 0) === version) {
+      const known = metadata.get(key)?.revision;
+      const received = response.data?.revision;
+      if ((versions.get(key) ?? 0) === version ||
+          (Number.isSafeInteger(known) && Number.isSafeInteger(received) && received > known)) {
         update(key, response);
         unusedImages.remember(key, response.data?.discard_images);
       }
