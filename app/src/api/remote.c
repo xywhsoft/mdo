@@ -7,10 +7,11 @@ bool MdoApiRemoteRoute(MdoApiContext* Context)
     if (Context->Request->head->MethodCode == XHTTP_METHOD_GET)
         return MdoApiReplySuccessTake(Context,200u,MdoRemoteSnapshot(),NULL);
     MdoApiJsonBody body;
-    MdoApiBodyStatus status = MdoApiJsonBodyRead(Context,&body);
+    bool password = xrtStrEqual(Context->Target.Path,XRT_STR_LITERAL("/api/v1/connector/password"));
+    MdoApiBodyStatus status = password ? MdoApiJsonBodyReadBounded(Context,&body,8192u) : MdoApiJsonBodyRead(Context,&body);
     if (status != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context,status);
     bool valid = xrtValueType(body.Value) == XVALUE_OBJECT;
-    if (xrtStrEqual(Context->Target.Path,XRT_STR_LITERAL("/api/v1/connector/password"))) {
+    if (password) {
         cstr error = valid ? MdoRemotePasswordChange(body.Value) : "password_invalid";
         MdoAccountSecretValueRelease(body.Value); body.Value = NULL;
         MdoApiJsonBodyUnit(&body);

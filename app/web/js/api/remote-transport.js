@@ -60,7 +60,7 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
   let connectReject = null, connectTimer = 0;
   let prompting = null, grant = null, pending = null, grantTimer = 0;
   function forget() {
-    clearTimer(grantTimer); grant?.key.fill(0); grant = null;
+    clearTimer(grantTimer); grantTimer = 0; grant?.key.fill(0); grant = null;
   }
   let direct = null, directReady = false, directTimer = 0, rendezvous = null, probing = null;
   const send = (value, route = connection) => {
@@ -105,7 +105,7 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
     prompting?.abort(); prompting = null;
     pending?.grant.key.fill(0); pending = null;
     if (error.code === "remote_revoked" || error.code?.startsWith("remote_password")) forget();
-    else if (hello && grant) grantTimer = setTimer(forget, 60000);
+    else if (grant && !grantTimer) grantTimer = setTimer(forget, 60000);
     const old = connection; connection = null; hello = null; generation++;
     const oldDirect = direct; direct = null; directReady = false; clearTimer(directTimer); oldDirect?.close();
     probing?.finish(false); probing = null;
@@ -395,7 +395,13 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
       await probeDirect(lan, relay, token);
   }
   return {
-    fetch: fetchTarget, liveSocket, close() { forget(); disconnect(); },
+    fetch: fetchTarget, liveSocket,
+    close() {
+      if (grant && hello) {
+        try { send({ type: "password_end" }); } catch { /* Local erasure is unconditional. */ }
+      }
+      forget(); disconnect();
+    },
     state: () => hello, uncertain: () => [...uncertain.values()],
     queryReceipt(meta) {
       if (!hello || requests.has(meta.id) || !ID.test(meta.id) || !ID.test(meta.runtime_id) || meta.client_id !== client || !integer(meta.sequence) || !meta.sequence)
@@ -408,6 +414,7 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
     },
     connect({ origin, ticket, deviceId, mode = "control", owner }) {
       if (connection) { forget(); disconnect(); }
+      if (grant && grant.generation !== ticket?.controller_generation) forget();
       return new Promise((resolve, rejectPromise) => {
         connectReject = rejectPromise; let relayReady = false, relayPeer = "";
         let challenged = "", verified = false, authUntil = 0;
@@ -467,7 +474,7 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
                 if (challenged && !verified) {
                   if (!pending || value.type !== "password_ok" || value.signature !== pending.expected)
                     return disconnect(remoteError("remote_password_failed", uiText("devices.password.failed")));
-                  grant = pending.grant; pending = null; verified = true;
+                  grant = pending.grant; grant.generation = ticket.controller_generation; pending = null; verified = true;
                   return;
                 }
                 if (verified && value.runtime_id !== challenged)

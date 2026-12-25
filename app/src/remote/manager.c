@@ -39,7 +39,7 @@ typedef struct MdoRemoteManager {
     MdoRemoteJob Pending;
     xvalue* Devices;
     xvalue* Ticket;
-    uint64 DevicesMember, TicketMember, TicketExpires;
+    uint64 DevicesMember, TicketMember, TicketExpires, TicketGeneration;
     uint64 Serial, Epoch, Revision;
     char JobId[33];
     char InstallProof[65];
@@ -124,7 +124,7 @@ static void MdoRemoteTicketClearLocked(void)
 {
     MdoAccountSecretValueRelease(g_MdoRemote.Ticket);
     g_MdoRemote.Ticket = NULL;
-    g_MdoRemote.TicketMember = g_MdoRemote.TicketExpires = 0u;
+    g_MdoRemote.TicketMember = g_MdoRemote.TicketExpires = g_MdoRemote.TicketGeneration = 0u;
 }
 static bool MdoRemoteCurrentLocked(uint64 Serial, const MdoAccountLease* Lease)
 {
@@ -272,7 +272,8 @@ xvalue* MdoRemoteSnapshot(void)
     bool signed_in = MdoAccountAcquireService(NULL,&account);
     xrtMutexLock(g_MdoRemote.Lock);
     if (g_MdoRemote.Ticket && (MdoDeadlineExpired(g_MdoRemote.TicketExpires) ||
-        !signed_in || account.MemberId != g_MdoRemote.TicketMember)) MdoRemoteTicketClearLocked();
+        !signed_in || account.MemberId != g_MdoRemote.TicketMember ||
+        account.Generation != g_MdoRemote.TicketGeneration)) MdoRemoteTicketClearLocked();
     xvalue *value = xrtValueObject(), *job = xrtValueObject();
     bool ok = value && job && MdoAccountSetBool(value,"allow_remote",g_MdoRemote.Config.AllowRemote) &&
         MdoAccountSetBool(value,"password_required",g_MdoRemote.Config.PasswordRef[0]!=0) &&
@@ -313,9 +314,11 @@ xvalue* MdoRemoteTicketTake(cstr JobId)
     xrtMutexLock(g_MdoRemote.Lock);
     if (live && !g_MdoRemote.Stopping && !strcmp(JobId,g_MdoRemote.JobId) &&
         !strcmp(g_MdoRemote.JobState,"done") && lease.MemberId == g_MdoRemote.TicketMember &&
-        !xrtCancelRequested(lease.Cancel) && !MdoDeadlineExpired(g_MdoRemote.TicketExpires)) {
+        !xrtCancelRequested(lease.Cancel) && !MdoDeadlineExpired(g_MdoRemote.TicketExpires) &&
+        lease.Generation == g_MdoRemote.TicketGeneration && g_MdoRemote.Ticket &&
+        MdoAccountSetUInt(g_MdoRemote.Ticket,"controller_generation",lease.Generation)) {
         ticket = g_MdoRemote.Ticket; g_MdoRemote.Ticket = NULL;
-        g_MdoRemote.TicketMember = g_MdoRemote.TicketExpires = 0u;
+        g_MdoRemote.TicketMember = g_MdoRemote.TicketExpires = g_MdoRemote.TicketGeneration = 0u;
     }
     xrtMutexUnlock(g_MdoRemote.Lock);
     MdoAccountRelease(&lease);
@@ -405,6 +408,7 @@ done:
         } else if (ok && Job->Action >= MDO_REMOTE_CONTROL) {
             MdoRemoteTicketClearLocked(); g_MdoRemote.Ticket = result; result = NULL;
             g_MdoRemote.TicketMember = lease.MemberId;
+            g_MdoRemote.TicketGeneration = lease.Generation;
             /* Service tickets are <=60 s; this shorter local consume window
              * prevents exposing stale credentials from an abandoned tab. */
             g_MdoRemote.TicketExpires = MdoDeadlineAfterUs(20000000u);
@@ -476,6 +480,15 @@ typedef struct MdoRemoteConnectionContext {
     MdoDirectRudp* Rudp;
 #endif
 } MdoRemoteConnectionContext;
+static void MdoRemotePeerClosed(MdoRemoteConnectionContext* Context,cstr Peer)
+{
+    if (Context->Gate) MdoAuthClose(Context->Gate,Peer);
+    MdoLanPeerClose(Context->Lan,Peer);
+#if defined(XS_USE_XRUDP)
+    MdoDirectRudpPeerClose(Context->Rudp,Peer);
+#endif
+    MdoRemoteBridgePeerClose(Context->Bridge,Peer);
+}
 static bool MdoRemoteConnectionMessage(bool Binary, xbytesview Message, void* Data)
 {
     MdoRemoteConnectionContext* context = Data;
@@ -491,6 +504,18 @@ static bool MdoRemoteConnectionMessage(bool Binary, xbytesview Message, void* Da
             if (!pending->Open) return bytes[20]!=1u || MdoAuthInput(context->Gate,pending,context->Socket,
                 context->Bridge,context->Id,context->Cancel,
                 (xbytesview){bytes+MDO_REMOTE_RELAY_HEADER,Message.Size-MDO_REMOTE_RELAY_HEADER});
+            static const char end[]="{\"type\":\"password_end\"}";
+            if (bytes[20]==1u && Message.Size==MDO_REMOTE_RELAY_HEADER+sizeof(end)-1u &&
+                !memcmp(bytes+MDO_REMOTE_RELAY_HEADER,end,sizeof(end)-1u)) {
+                for (size_t i=0;i<MDO_AUTH_GRANTS;i++) {
+                    MdoAuthGrant* grant=&context->Gate->Grants[i];
+                    if (!strcmp(grant->Peer,peer)) xrtSecureZero(grant,sizeof(*grant));
+                }
+                MdoRemotePeerClosed(context,peer);
+                xvalue* ack=xrtValueObject();
+                bool sent=ack && MdoAccountSetString(ack,"type","password_ended") && MdoAuthEmit(context->Socket,peer,ack);
+                xrtValueRelease(ack); return sent;
+            }
         }
 #if defined(XS_USE_XRUDP)
         bool Handled=false;
@@ -525,12 +550,7 @@ static bool MdoRemoteConnectionMessage(bool Binary, xbytesview Message, void* Da
             context->Id,MdoRemoteBridgeRuntime(context->Bridge)) :
             MdoRemoteBridgePeerOpen(context->Bridge,peer,!strcmp(mode,"view"),context->Cancel);
     } else if (ok && !strcmp(type,"peer_close")) {
-        if (context->Gate) MdoAuthClose(context->Gate,peer);
-        MdoLanPeerClose(context->Lan,peer);
-#if defined(XS_USE_XRUDP)
-        MdoDirectRudpPeerClose(context->Rudp,peer);
-#endif
-        MdoRemoteBridgePeerClose(context->Bridge,peer);
+        MdoRemotePeerClosed(context,peer);
     }
     xrtValueRelease(notice); return ok;
 }
@@ -559,7 +579,7 @@ static int32 MdoRemoteConnectionWorker(void* Data)
     MdoAuthGate gate={0};
     bool legacy_ticket=false;
     char bridge_device[33] = ""; uint64 bridge_member = 0u;
-    uint64 background = 0u, next_background = 0u;
+    uint64 background = 0u, next_background = 0u, next_prune = 0u;
     for (;;) {
         xrtMutexLock(g_MdoRemote.Lock);
         while (!g_MdoRemote.Stopping && !xrtCancelRequested(g_MdoRemote.Stop) && !g_MdoRemote.Config.AllowRemote) {
@@ -645,6 +665,10 @@ static int32 MdoRemoteConnectionWorker(void* Data)
 #endif
             MdoRemoteBridgePumpRouted(bridge,MdoRemoteConnectionEmit,&context)) {
             MdoRemoteBackgroundRenew(&background,&next_background);
+            if (context.Gate && MdoMonotonicUs()>=next_prune) {
+                (void)MdoAuthLookup(&gate,NULL);
+                next_prune=MdoDeadlineAfterUs(1000000u);
+            }
             retry = 0u; xrtSleep(5u);
         }
         close_code = MdoRemoteSocketCloseCode(socket);
@@ -668,6 +692,7 @@ closed:
             g_MdoRemote.Status = status; MdoRemoteChangedLocked();
         }
         g_MdoRemote.ConnectionCancel = NULL;
+        if (!current || off) xrtSecureZero(&gate,sizeof(gate));
         bool keep_background = g_MdoRemote.Config.AllowRemote && !g_MdoRemote.Stopping;
         xrtMutexUnlock(g_MdoRemote.Lock);
         if (!keep_background) { xsBackgroundLeaseRelease(background); background = next_background = 0u; }
