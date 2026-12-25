@@ -3,7 +3,6 @@
 #include <string.h>
 #include <xsbase.h>
 #include <xwork.h>
-#include <xllm-executor.h>
 
 static int Owners;
 static bool Retain(void* Data) { (void)Data; ++Owners; return true; }
@@ -32,9 +31,9 @@ static xwork_result Grow(void* Data, const xwork_tool_context* Context,
 }
 static void Run(bool ListFirst) {
     xllm_session_config SessionConfig; xwork_agent_config Config; xwork_error Error;
-    xwork_tool_definition Tool = {0}; xllm_executor Executor = {0};
+    xwork_tool_definition Tool = {0}; xwork_executor Executor = {0};
     xllm_request Request; xllm_tool_call Call = {0};
-    xllm_executor_ctx Context = {0}; xllm_executor_result Result = {0};
+    xwork_executor_ctx Context = {0}; xwork_executor_result Result = {0};
     xllmSessionConfigInit(&SessionConfig);
     xllm_session* Session = xllmSessionCreate(&SessionConfig, NULL);
     xworkAgentConfigInit(&Config); Config.pSession = Session;

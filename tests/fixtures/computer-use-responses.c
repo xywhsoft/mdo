@@ -12,8 +12,11 @@ static void EmitSchemas(void) {
     Tool.sName="open_arguments";Tool.sDescription="Preserve an open argument map";
     Tool.sParametersJson="{\"type\":\"object\",\"properties\":{\"args\":{\"type\":\"object\",\"additionalProperties\":true}}}";
     Tool.bStrict=false;xllmRequestAddTool(&Request,Tool.sName,Tool.sDescription,Tool.sParametersJson,Tool.bStrict);
-    Tool.sName="closed_arguments";Tool.sDescription="Preserve explicit strict mode";
+    Tool.sName="missing_required";Tool.sDescription="Preserve an incomplete schema without strict mode";
     Tool.sParametersJson="{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";
+    Tool.bStrict=true;xllmRequestAddTool(&Request,Tool.sName,Tool.sDescription,Tool.sParametersJson,Tool.bStrict);
+    Tool.sName="closed_arguments";Tool.sDescription="Preserve explicit strict mode";
+    Tool.sParametersJson="{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}";
     Tool.bStrict=true;xllmRequestAddTool(&Request,Tool.sName,Tool.sDescription,Tool.sParametersJson,Tool.bStrict);
     char* Json=xllmClientBuildRequestJson(Client,&Request,&Error);
     if(!Json){printf("schema_error=%s\n",Error.sMessage);exit(4);}

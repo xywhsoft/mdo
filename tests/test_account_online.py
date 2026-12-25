@@ -30,8 +30,8 @@ static xwork_permission_decision OnlinePermission(void* data,const xwork_permiss
 static int32 OnlineSearchWork(void* unused) {
     (void)unused;
     xwork_error error={0}; xwork_agent_definition_config dc; xwork_agent_options options;
-    xllm_session_config sc; xllm_executor executor={0}; xllm_executor_ctx context={0};
-    xllm_executor_result result={0}; xllm_tool_call call={0}; xvalue* output=NULL;
+    xllm_session_config sc; xwork_executor executor={0}; xwork_executor_ctx context={0};
+    xwork_executor_result result={0}; xllm_tool_call call={0}; xvalue* output=NULL;
     xworkAgentDefinitionConfigInit(&dc); dc.sId="online.search.test";
     dc.bRegisterBuiltinTools=false; dc.bAutoSaveSession=false; dc.bRequireVerificationAfterWrite=false;
     xwork_agent_definition* definition=xworkAgentDefinitionCreate(&dc,&error);

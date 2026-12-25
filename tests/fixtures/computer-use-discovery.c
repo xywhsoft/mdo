@@ -3,7 +3,6 @@
 #include <string.h>
 #include <xsbase.h>
 #include <xwork.h>
-#include <xllm-executor.h>
 void ServiceInit(XS_HostInfo* Host){
  (void)Host;xwork_error Error;xwork_runtime_config RC;xworkRuntimeConfigInit(&RC);
  xwork_runtime* Runtime=xworkRuntimeCreate(&RC,&Error);xwork_mcp_server_config MCP;xworkMcpServerConfigInit(&MCP);
@@ -13,7 +12,7 @@ void ServiceInit(XS_HostInfo* Host){
  xwork_agent_definition* Definition=xworkAgentDefinitionCreate(&DC,&Error);xllm_session_config SC;xllmSessionConfigInit(&SC);xllm_session* Session=xllmSessionCreate(&SC,NULL);
  xwork_agent_options AO;xworkAgentOptionsInit(&AO);AO.pSession=Session;AO.sWorkspaceRoot=".";
  xwork_agent* Agent=Definition&&Session?xworkAgentCreateWithRuntime(Runtime,Definition,&AO,&Error):NULL;
- xllm_executor Executor={0};xllm_executor_ctx Context={0};xllm_executor_result Result={0};xllm_tool_call Call={0};
+ xwork_executor Executor={0};xwork_executor_ctx Context={0};xwork_executor_result Result={0};xllm_tool_call Call={0};
  if(!Agent||!xworkAgentRegisterMcpDiscoveryTools(Agent,&Error)||!xworkExecutorBind(&Executor,Agent,&Error))exit(3);
  Call.sId="discovery";Call.sName="tools";Call.sArgumentsJson="{\"server\":\"utf8-peer\",\"limit\":100}";
  bool Ok=Executor.pExecute(Executor.pUserData,&Call,&Context,&Result)&&Result.bSuccess&&Result.sContent&&xrtUtf8Valid(xrtStrView(Result.sContent),NULL)&&strstr(Result.sContent,"tool=two")&&strstr(Result.sContent,"tool=three")&&strstr(Result.sContent,"tool=four");

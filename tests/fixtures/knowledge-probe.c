@@ -1,7 +1,7 @@
 /* Test-only route in a copied app. No provider/model connection is made. */
 static bool KnowledgeProbeCall(xwork_agent* Agent,cstr Name,cstr Arguments,xvalue* Data,cstr Key)
 {
-    xllm_executor Executor={0};xllm_executor_ctx Context={0};xllm_executor_result Result={0};xllm_tool_call Call={0};xwork_error Error;
+    xwork_executor Executor={0};xwork_executor_ctx Context={0};xwork_executor_result Result={0};xllm_tool_call Call={0};xwork_error Error;
     if(!xworkExecutorBind(&Executor,Agent,&Error))return false;
     Context.uRound=1;Context.uDeadline=MdoDeadlineAfterUs(5000000);Call.sId=(char*)"knowledge-probe";Call.sName=(char*)Name;Call.sArgumentsJson=(char*)Arguments;
     bool Ran=Executor.pExecute&&Executor.pExecute(Executor.pUserData,&Call,&Context,&Result);bool Ok=Ran&&MdoApiValueSetBool(Data,Key,Result.bSuccess);
