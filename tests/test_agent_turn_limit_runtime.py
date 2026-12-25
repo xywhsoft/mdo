@@ -19,9 +19,10 @@ PROBE = r'''
 #define ServiceInit MdoProductServiceInit
 #include "generated/mdo_unity.c"
 #undef ServiceInit
+#include "model-peer.h"
 static unsigned Failed;
 #define CHECK(X) do{if(!(X)){++Failed;printf("FAIL line %u: %s\n",__LINE__,#X);fflush(stdout);}}while(0)
-typedef struct TurnTest {unsigned Root,Child,Depth,Target;bool Delegate,ChildDone,ChildSuccess;} TurnTest;
+typedef struct TurnTest {unsigned Root,Child,Depth,Target;bool Delegate,ChildDone,ChildSuccess;uint64 Reserved,Expected;} TurnTest;
 static bool Observe(void* Data,const xwork_event* Event){
     if(Event->eKind==XWORK_EVENT_MODEL_START)((TurnTest*)Data)->Depth=Event->uAgentDepth;
     if(Event->eKind==XWORK_EVENT_AGENT_DONE&&Event->uAgentDepth){
@@ -29,6 +30,13 @@ static bool Observe(void* Data,const xwork_event* Event){
     }
     return true;
 }
+static bool RecordBudget(void* Data,const xwork_model_view* View,xllm_error* Error){
+    (void)Error;TurnTest* S=((FixtureEndpoint*)Data)->Data;
+    S->Reserved+=View->uDemandTokens+View->uMaxOutputTokens;
+    S->Expected+=View->uDemandTokens;
+    return true;
+}
+MDO_TEST_PEER(Model)
 static xllm_result Model(void* Data,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Out,xllm_error* Error){
     (void)Request;(void)Callbacks;TurnTest* S=Data;unsigned Call=S->Depth?++S->Child:++S->Root;
     bool Delegate=S->Delegate&&!S->Depth&&Call==1;
@@ -48,7 +56,13 @@ static xllm_result Model(void* Data,const xllm_request* Request,const xllm_strea
         R->pToolCalls[0].sId=strdup(Id);R->pToolCalls[0].sName=strdup(Delegate?"agent":"read");
         R->pToolCalls[0].sArgumentsJson=strdup(Delegate?"{\"name\":\"subagent.general\",\"prompt\":\"Complete the offline child fixture\",\"background\":false}":Arguments);
     }
+    S->Expected+=xllmEstimateOutputTokens(R);
     *Out=R;xllmErrorInit(Error);return XLLM_RESULT_OK;
+}
+static bool AcquireBudget(void* Data,const xwork_model_attempt* Attempt,xwork_model_route* Route,xllm_error* Error){
+    if (!AcquireModel(Data,Attempt,Route,Error))return false;
+    Route->OnReady=RecordBudget;
+    return true;
 }
 static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* Role,unsigned ExpectedRoot,unsigned ExpectedChild,xwork_result Expected,unsigned Budget,unsigned TokenBudget){
     char Document[256];snprintf(Document,sizeof(Document),"{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":%u,\"max_task_model_calls\":%u,\"max_task_tokens\":%u,\"memory\":false,\"web_search\":false}}}",Global,Budget,TokenBudget);
@@ -60,7 +74,7 @@ static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* 
     Options.WorkspaceRoot=Workspace;Options.AgentId=Role;Options.ModelId="history-fixture";
     Options.ProjectId="default";Options.PermissionProfile="full-access";
     TurnTest S={0};S.Target=Target;S.Delegate=Delegate;
-    Options.OnModelComplete=Model;Options.ModelUserData=&S;Options.OnEvent=Observe;Options.EventUserData=&S;
+    Options.OnAcquireModel=AcquireBudget;Options.ModelUserData=&S;Options.OnEvent=Observe;Options.EventUserData=&S;
     xwork_error E;MdoAgentSession* Session=MdoAgentSessionCreateWithRuntime(MdoBootstrapRuntime(),&Options,&E);
     CHECK(Session!=NULL);if(!Session){printf("session_error=%s\n",E.sMessage);xrtFree(Workspace);return;}
     if(Delegate){
@@ -84,7 +98,8 @@ static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* 
     CHECK(MdoAgentRunGetInfo(Active,&Usage));
     CHECK(Usage.TurnCallLimit==Budget&&Usage.TurnCalls==ExpectedRoot+ExpectedChild);
     CHECK(Usage.TurnTokenLimit==TokenBudget);
-    if(Target==24)CHECK(Usage.TurnTokens>0&&Usage.TurnEstimatedTokens==Usage.TurnTokens);
+    if(Target==24)CHECK(Usage.TurnTokens==S.Expected&&Usage.TurnTokens>0&&Usage.TurnTokens<S.Reserved&&
+        Usage.TurnEstimatedTokens==Usage.TurnTokens);
     else CHECK(Usage.TurnTokens==44u*S.Root+(Target==7?1999956u:44u)*S.Child&&!Usage.TurnEstimatedTokens);
     if(Delegate){
         if(ExpectedChild==Target)CHECK(S.ChildDone&&S.ChildSuccess);
@@ -140,6 +155,7 @@ def main():
         (role/'agent.md').write_text('---\nname: Limited\nmode: primary\ntools: [read]\nruntime: {"max_turns":3}\n---\nComplete the offline task.',encoding='utf-8')
         workspace=base/'workspace';workspace.mkdir();(workspace/'marker.txt').write_text(''.join(f'page {n}\n' for n in range(300)),encoding='utf-8')
         with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+        shutil.copy2(ROOT/'tests/fixtures/model-peer.h',probe.parent/'model-peer.h')
         probe.write_text(PROBE,encoding='utf-8')
         config.write_text(json.dumps({'engine':{'workers':1},'services':[{'enabled':True,'class':'http','name':'turn-limit','ip':'127.0.0.1','port':port,
             'host_default':{'enabled':True,'path':'web','devlang':'c','devfile':'generated/agent_turn_limit_test.c'}}]}),encoding='utf-8')
@@ -150,7 +166,8 @@ def main():
                     env={**os.environ,'MDO_HOME':str(home),'USERPROFILE':str(base),'MDO_TURN_TEST_WORKSPACE':str(workspace)},creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             deadline=time.monotonic()+120
             while process.poll() is None and time.monotonic()<deadline:
-                if 'probe_done=1' in log.read_text(encoding='utf-8',errors='replace'):break
+                snapshot=log.read_text(encoding='utf-8',errors='replace')
+                if 'probe_done=1' in snapshot or 'error:' in snapshot:break
                 time.sleep(.1)
             output=log.read_text(encoding='utf-8',errors='replace')
             assert 'turn_failed=0' in output and 'probe_done=1' in output,output[-9000:]

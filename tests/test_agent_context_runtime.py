@@ -1,4 +1,4 @@
-"""Execute configurable sources, history projection and model-call limits offline."""
+"""Execute configurable sources, append-only history and model-call limits offline."""
 from __future__ import annotations
 import argparse
 import json
@@ -10,7 +10,6 @@ ROLE = {
     "schema": "mdo.agent.v1", "name": "Context fixture", "prompt": "CONFIG-ROLE",
     "tools": ["read"], "runtime": {"max_model_calls": 4},
     "model_options": {"temperature": 0.4, "top_p": 0.8, "parallel_tool_calls": False},
-    "history": {"mode": "current", "include_summary": False, "tool_result_max_bytes": 8},
     "context": {"memory.global": False, "memory.project": False, "knowledge": False,
                 "skills.discovery": False, "external_tools": False, "user_instructions": False,
                 "custom.once": {"file": "once.txt", "refresh": "run"},
@@ -19,6 +18,7 @@ ROLE = {
 }
 PROBE = r'''
 static unsigned BudgetCalls;
+MDO_TEST_PEER(BudgetComplete)
 static xllm_result BudgetComplete(void* Data,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Out,xllm_error* Error){
     (void)Data;(void)Request;(void)Callbacks;(void)Error;++BudgetCalls;
     if(BudgetCalls>1){*Out=Response("budget-next-run-complete");return XLLM_RESULT_OK;}
@@ -26,9 +26,10 @@ static xllm_result BudgetComplete(void* Data,const xllm_request* Request,const x
     R->pToolCalls[0].sId=strdup("budget-read");R->pToolCalls[0].sName=strdup("read");R->pToolCalls[0].sArgumentsJson=strdup("{\"path\":\"context-data.txt\"}");R->eFinish=XLLM_FINISH_TOOL_CALLS;*Out=R;return XLLM_RESULT_OK;
 }
 static unsigned ConfigCalls;static bool ConfigProjection=true,ConfigRefresh=true;
+MDO_TEST_PEER(ConfigComplete)
 static xllm_result ConfigComplete(void* Data,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Out,xllm_error* Error){
     (void)Data;(void)Callbacks;(void)Error;++ConfigCalls;
-    bool Once1=false,Once2=false,Live1=false,Live2=false,Old=false,Shortened=false;
+    bool Once1=false,Once2=false,Live1=false,Live2=false,Old=false,Whole=false;
     bool Project1=false,Project2=false;
     for(size_t I=0;I<Request->iMessageCount;I++){
         cstr Text=Request->pMessages[I].sContent;if(!Text)continue;
@@ -37,11 +38,12 @@ static xllm_result ConfigComplete(void* Data,const xllm_request* Request,const x
         Project1|=strstr(Text,"PROJECT-V1")!=NULL;Project2|=strstr(Text,"PROJECT-V2")!=NULL;
         ConfigRefresh &= !strstr(Text,"HIDDEN-GLOBAL");
         Old|=strstr(Text,"FIRST-CONFIG-TASK")!=NULL;
-        Shortened|=Request->pMessages[I].eRole==XLLM_ROLE_TOOL && !strncmp(Text,"status: ",8) && strstr(Text,"shortened by this role")!=NULL;
+        Whole|=Request->pMessages[I].eRole==XLLM_ROLE_TOOL && !strncmp(Text,"status: ",8) && strstr(Text,"A meaningful tool result")!=NULL;
     }
     ConfigProjection &= Request->iToolCount==1 && !strcmp(Request->pTools[0].sName,"read") &&
         Request->bHasTemperature && Request->fTemperature==0.4 && Request->bHasTopP && !Request->bParallelToolCalls;
     ConfigRefresh &= ConfigCalls==1 ? Project1&&!Project2 : !Project1&&Project2;
+    printf("config_run=%u once=%d%d live=%d%d project=%d%d old=%d whole=%d projection=%d\n",ConfigCalls,Once1,Once2,Live1,Live2,Project1,Project2,Old,Whole,ConfigProjection);
     if(ConfigCalls==1){
         ConfigRefresh &= Once1&&!Once2&&Live1&&!Live2;
         MdoHomeAtomicWrite("agents/context-fixture/once.txt","ONCE-V2",7,false);MdoHomeAtomicWrite("agents/context-fixture/live.txt","LIVE-V2",7,false);
@@ -49,7 +51,7 @@ static xllm_result ConfigComplete(void* Data,const xllm_request* Request,const x
         xllm_response* R=Response("");R->pToolCalls=calloc(1,sizeof(*R->pToolCalls));R->iToolCallCount=1;
         R->pToolCalls[0].sId=strdup("context-read");R->pToolCalls[0].sName=strdup("read");R->pToolCalls[0].sArgumentsJson=strdup("{\"path\":\"context-data.txt\"}");R->eFinish=XLLM_FINISH_TOOL_CALLS;*Out=R;
     }else{
-        ConfigRefresh &= ConfigCalls==2 ? Once1&&!Once2&&!Live1&&Live2&&Shortened : !Once1&&Once2&&!Live1&&Live2&&!Old;
+        ConfigRefresh &= ConfigCalls==2 ? Once1&&!Once2&&Live1&&Live2&&Whole : !Once1&&Once2&&Live1&&Live2&&Old&&Whole;
         *Out=Response("context-complete");
     }
     return *Out?XLLM_RESULT_OK:XLLM_RESULT_ERROR;
@@ -61,7 +63,7 @@ static void ConfigProbe(xwork_runtime* Runtime){
     xrtFree(Metadata);xrtValueRelease(Filter);
     MdoAgentSessionOptions Options;MdoAgentSessionOptionsInit(&Options);xwork_error Error;
     Options.AgentId="agent.context-fixture";Options.ProjectId="default";Options.ProductSessionId="context-probe";
-    Options.WorkspaceRoot=".";Options.PermissionProfile="full-access";Options.OnModelComplete=ConfigComplete;
+    Options.WorkspaceRoot=".";Options.PermissionProfile="full-access";Options.OnAcquireModel=AcquireConfigComplete;
     MdoAgentSession* Session=MdoAgentSessionCreateWithRuntime(Runtime,&Options,&Error);
     if(!Session){printf("context_error=create:%s\n",Error.sMessage);return;}
     for(unsigned I=0;I<2;I++){
@@ -73,7 +75,7 @@ static void ConfigProbe(xwork_runtime* Runtime){
     }
     printf("context_checks=calls:%u projection:%d refresh:%d\n",ConfigCalls,ConfigProjection,ConfigRefresh);
     MdoAgentSessionRelease(Session);
-    Options.AgentId="agent.budget-fixture";Options.OnModelComplete=BudgetComplete;
+    Options.AgentId="agent.budget-fixture";Options.OnAcquireModel=AcquireBudgetComplete;
     Session=MdoAgentSessionCreateWithRuntime(Runtime,&Options,&Error);
     if(!Session){printf("context_error=budget-create:%s\n",Error.sMessage);return;}
     bool BudgetOk=true;
@@ -81,6 +83,7 @@ static void ConfigProbe(xwork_runtime* Runtime){
         MdoAgentRunOptions RunOptions;MdoAgentRunOptionsInit(&RunOptions);RunOptions.Prompt="Bounded request";RunOptions.Resume=I!=0;
         MdoAgentRun* Run=MdoAgentRunCreate(Session,&RunOptions,&Error);xwork_run_result Result={0};
         xwork_result Status=Run&&MdoAgentRunStart(Run,&Error)?MdoAgentRunWait(Run,MdoDeadlineAfterUs(5000000),&Result,&Error):XWORK_RESULT_ERROR;
+        printf("budget_run=%u status=%d error=%s\n",I,Status,Error.sMessage);
         BudgetOk &= I?Status==XWORK_RESULT_OK:Status==XWORK_RESULT_LIMIT&&strstr(Error.sMessage,"model-call budget")!=NULL;
         xworkRunResultUnit(&Result);MdoAgentRunDestroy(Run);
     }
@@ -155,7 +158,7 @@ def main() -> int:
         assert "oversize_checks=1 calls:2" in output, output
         assert "selection_checks=1" in output, output
         assert "permission_checks=1" in output, output
-    print("Agent context: per-source refresh, disabled files, model options, history/tool projection and repeated runs PASS")
+    print("Agent context: per-source refresh, disabled files, model options, immutable tool results and repeated runs PASS")
     return 0
 
 if __name__ == "__main__":

@@ -20,40 +20,26 @@ static mdo_result Event(void* Data,mdo_agent_phase Phase,const mdo_agent_context
         char* Next=xrtFormat("%s BINDING-V1",Text.Data);bool Ok=Next&&mdoAgentSetContextText(Context,"system",Next);xrtFree(Next);
         if(!Ok)return MDO_RESULT_ERROR;
     }
-    if(Phase==MDO_AGENT_BEFORE_REQUEST){
+    if(Phase==MDO_AGENT_BEFORE_TOOL){
         xstrview Owner;
         if(!xrtValueGetString(xrtValueObjectGet(mdoAgentState(Context),xrtStrView("instance_owner")),&Owner) ||
            !xrtStrEqual(Owner,xrtStrView(Context->AgentId))){snprintf(Error,Capacity,"role instance state leaked across parent/child");return MDO_RESULT_ERROR;}
-        xwork_agent_extension_context* Native=mdoAgentNative(Context);
-        Native->pRequest->bHasTemperature=true;Native->pRequest->fTemperature=0.25;
-    }
-    if(Phase==MDO_AGENT_BEFORE_TOOL){
-        xwork_agent_extension_context* Native=mdoAgentNative(Context);
-        if(Native->pToolEvent && !strcmp(Native->pToolEvent->sToolName,"read")){
+        const xwork_hook_event* Tool=mdoAgentToolEvent(Context);
+        if(Tool && !strcmp(Tool->sToolName,"read")){
             snprintf(Error,Capacity,"role_fixture_read_denied");return MDO_RESULT_ERROR;
         }
     }
-    if(Phase==MDO_AGENT_AFTER_TOOL){
-        xwork_agent_extension_context* Native=mdoAgentNative(Context);
-        if(Native->pToolEvent && !strcmp(Native->pToolEvent->sToolName,"agent") &&
-           !xworkToolOutputSet(Native->pToolOutput,true,"replaced delegation result"))return MDO_RESULT_ERROR;
-    }
-    if(Phase==MDO_AGENT_AFTER_DELEGATE){
-        xwork_agent_extension_context* Native=mdoAgentNative(Context);
-        if(Native->pToolEvent && Native->pToolEvent->sOutput && !strcmp(Native->pToolEvent->sOutput,"replaced delegation result"))
-            Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,"program-after-delegate-current=1");
+    if(Phase==MDO_AGENT_AFTER_TOOL || Phase==MDO_AGENT_AFTER_DELEGATE){
+        const xwork_hook_event* Tool=mdoAgentToolEvent(Context);
+        if(Tool && !strcmp(Tool->sToolName,"agent") && Tool->sOutput && Tool->bSuccess)
+            Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,
+                Phase==MDO_AGENT_AFTER_TOOL?"program-tool-delivered=1":"program-after-delegate-current=1");
     }
     if(Phase==MDO_AGENT_INSTANCE_RELEASE && Host && Host->Core)
         Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,"program-instance-released");
     return MDO_RESULT_OK;
 }
-static mdo_result Drive(void* Data,const mdo_agent_context_v1* Context,char* Error,size_t Capacity){
-    (void)Data;xwork_error NativeError;xworkErrorInit(&NativeError);
-    mdo_result Result=mdoAgentRunDefault(Context,&NativeError);
-    if(Result!=MDO_RESULT_OK && Capacity)snprintf(Error,Capacity,"%s",NativeError.sMessage);
-    return Result;
-}
-static const mdo_agent_program_v1 Program={MDO_V1_HEADER(mdo_agent_program_v1),Event,Drive};
+static const mdo_agent_program_v1 Program={MDO_V1_HEADER(mdo_agent_program_v1),Event};
 static const char* MainTools[]={"agent"};
 static const char* ChildTools[]={"read","write"};
 static const mdo_agent_v1 Main={.Size=sizeof(mdo_agent_v1),.AbiVersion=MDO_MODULE_ABI_VERSION,
@@ -77,6 +63,7 @@ MAIN = '''---
 schema: mdo.agent.v1
 name: Coordinator
 code: true
+model_options: {"temperature":0.25}
 read_only: true
 allow_delegation: true
 tools: [agent]
@@ -89,6 +76,7 @@ CHILD = '''---
 schema: mdo.agent.v1
 name: Worker
 code: true
+model_options: {"temperature":0.25}
 tools: [read,write]
 runtime: {"context_tokens":16384,"input_tokens":12000,"output_tokens":4096}
 context: {"memory.global":false,"memory.project":false,"external_tools":false,"skills.discovery":false,"knowledge":false}
@@ -103,6 +91,7 @@ static xllm_response* ModTool(const char* Id,const char* Name,const char* Args){
     R->pToolCalls[0].sId=strdup(Id);R->pToolCalls[0].sName=strdup(Name);R->pToolCalls[0].sArgumentsJson=strdup(Args);
     R->eFinish=XLLM_FINISH_TOOL_CALLS;return R;
 }
+MDO_TEST_PEER(ModComplete)
 static xllm_result ModComplete(void* Data,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** ResponseOut,xllm_error* Error){
     (void)Data;(void)Callbacks;(void)Error;bool Child=false;
     for(size_t I=0;I<Request->iMessageCount;I++){
@@ -113,6 +102,7 @@ static xllm_result ModComplete(void* Data,const xllm_request* Request,const xllm
         if(Text&&strstr(Text,"role=agent.mod-main"))ModSawUserContext=true;
     }
     if(Child){
+        if(!Request->bHasTemperature || Request->fTemperature!=0.25)return XLLM_RESULT_ERROR;
         ++ModChildCalls;bool Write=false;for(size_t I=0;I<Request->iToolCount;I++)if(!strcmp(Request->pTools[I].sName,"write"))Write=true;
         ModSawIndependentTools=Write && Request->iToolCount==2;
         ModSawChildBudget=Request->uMaxOutputTokens==4096;
@@ -130,7 +120,7 @@ static xllm_result ModComplete(void* Data,const xllm_request* Request,const xllm
 static void ModProbe(xwork_runtime* Runtime){
     MdoAgentSessionOptions Options;MdoAgentSessionOptionsInit(&Options);xwork_error Error;
     Options.AgentId="agent.mod-main";Options.ProjectId="default";Options.ProductSessionId="role-program-probe";
-    Options.WorkspaceRoot=".";Options.PermissionProfile="full-access";Options.OnModelComplete=ModComplete;
+    Options.WorkspaceRoot=".";Options.PermissionProfile="full-access";Options.OnAcquireModel=AcquireModComplete;
     MdoAgentSession* Session=MdoAgentSessionCreateWithRuntime(Runtime,&Options,&Error);
     if(!Session){printf("mod_error=create:%s\n",Error.sMessage);return;}
     /* A reload must not replace the callback generation retained by Session. */
@@ -196,7 +186,7 @@ def main() -> int:
         assert "mod_result=0:mod-complete" in output, output
         assert "mod_checks=main:2 child:3 hook:1 tools:1 budget:1 user:1" in output, output
         assert "mod_hook_reason=1" in output, output
-        assert "program-after-delegate-current=1" in output, output
+        assert "program-after-delegate-current=1" in output and "program-tool-delivered=1" in output, output
         assert "mod_inspect=1" in output and "mod_file=1" in output, output
         assert "mod_error=" not in output and "program-instance-released" in output, output
     print("C/config role programs: delegated write, independent budgets, hooks, inspection and reload pinning PASS")

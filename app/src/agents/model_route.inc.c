@@ -12,7 +12,8 @@ typedef struct MdoAgentModelLease {
 static bool MdoAgentsRouteError(xllm_error* Error, cstr Code, cstr Message)
 {
     xllmErrorInit(Error);
-    Error->eCode=XLLM_ERROR_HOOK;
+    Error->eCode=(!strcmp(Code,"mdo_task_call_limit") || !strcmp(Code,"mdo_task_token_limit"))
+        ? XLLM_ERROR_LIMIT : XLLM_ERROR_HOOK;
     snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"%s",Code);
     snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",Message);
     return false;
@@ -100,12 +101,25 @@ static bool MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error*
     return Ok;
 }
 
+static bool MdoAgentsAllowRetry(void* Data, const xllm_error* Error)
+{
+    MdoAgentModelLease* Lease=Data;
+    cstr Kind=MdoModelErrorKind(Error);
+    cstr Action=MdoModelRecoveryAction(Kind);
+    /* HTTP 429 also carries permanent account refusals. Keep the decision
+     * about transient transport failures and incomplete drafts in xwork. */
+    if (!strcmp(Action,"check_allowance") || !strcmp(Action,"check_account") ||
+        !strcmp(Action,"check_request") || !strcmp(Kind,"daily_request_limit") ||
+        !strcmp(Kind,"global_daily_request_limit")) return false;
+    return !Lease->Provider.AllowRetry || Lease->Provider.AllowRetry(Lease->Provider.pLease,Error);
+}
+
 static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
-    const xllm_usage* Usage, const xllm_error* Error)
+    const xllm_usage* Usage, uint64_t EstimatedOutput, const xllm_error* Error)
 {
     MdoAgentModelLease* Lease=Data;
     MdoAgentOwner* Owner=Lease->Owner;
-    if (Lease->Provider.Release) Lease->Provider.Release(Lease->Provider.pLease,Result,Usage,Error);
+    if (Lease->Provider.Release) Lease->Provider.Release(Lease->Provider.pLease,Result,Usage,EstimatedOutput,Error);
     if (Lease->Reserved) {
         uint64 Reserved=MdoTokenSum(Lease->Input,Lease->Output), Used=0, Estimated=0;
         if (Usage) {
@@ -114,7 +128,7 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
                 if (Usage->uReported & XLLM_USAGE_INPUT) Used=Usage->uInputTokens;
                 else Estimated=Lease->Input;
                 if (Usage->uReported & XLLM_USAGE_OUTPUT) Used=MdoTokenSum(Used,Usage->uOutputTokens);
-                else Estimated=MdoTokenSum(Estimated,Lease->Output);
+                else Estimated=MdoTokenSum(Estimated,EstimatedOutput);
                 Used=MdoTokenSum(Used,Estimated);
             }
         } else if (Error && (Error->tDiagnostics.bModelDataDelivered ||
@@ -235,6 +249,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Route->pLease=Lease;
     Route->Release=MdoAgentsReleaseModel;
     Route->OnReady=MdoAgentsAdmit;
+    Route->AllowRetry=MdoAgentsAllowRetry;
     if (Route->IncludeTool || (Instance && xrtValueCount(Instance->RevokedTools)))
         Route->IncludeTool=MdoAgentsIncludeTool;
     if (!Route->sModel) Route->sModel=WireModel;

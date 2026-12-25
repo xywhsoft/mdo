@@ -31,6 +31,7 @@ static void ShutdownLeaseCheckpoint(void);
 #include "generated/mdo_unity.c"
 #undef ServiceInit
 #undef ServiceUnit
+#include "model-peer.h"
 static bool UpdateRequired,UpdatePending;
 bool MdoUpdateBlocked(void) { return UpdateRequired; }
 bool MdoUpdateInstalling(void) { return UpdatePending; }
@@ -98,6 +99,7 @@ static xllm_response *Response(const char *text) {
     return response;
 }
 
+MDO_TEST_PEER(Complete)
 static xllm_result Complete(void *data, const xllm_request *request,
     const xllm_stream_callbacks *callbacks, xllm_response **response,
     xllm_error *error) {
@@ -123,6 +125,7 @@ typedef struct CancelProbe {
     bool Immediate;
 } CancelProbe;
 
+MDO_TEST_PEER(CancelComplete)
 static xllm_result CancelComplete(void *data, const xllm_request *request,
     const xllm_stream_callbacks *callbacks, xllm_response **response,
     xllm_error *error) {
@@ -173,7 +176,7 @@ static bool ExecutorCancellationProbe(xwork_runtime *runtime) {
     xrtAtomic32Init(&probe.Release, 0u);
     MdoScheduleExecutorOptionsInit(&executor);
     executor.Automatic = false;
-    executor.OnModelComplete = CancelComplete;
+    executor.OnAcquireModel=AcquireCancelComplete;
     executor.ModelUserData = &probe;
     if (!MdoScheduleExecutorInit(runtime, &executor, &error) ||
         !MdoScheduleExecutorCancelTask(UINT64_MAX, &handled, &error) || handled ||
@@ -287,7 +290,7 @@ static bool ExecutorOwnerLeaseProbe(xwork_runtime *runtime) {
     MdoAgentSessionOptionsInit(&options);
     options.ProjectId = "project-alpha";
     options.WorkspaceRoot = ".";
-    options.OnModelComplete = Complete;
+    options.OnAcquireModel=AcquireComplete;
     options.ModelUserData = &owner;
     options.OwnerUserData = &owner;
     options.OnOwnerRetain = OwnerRetain;
@@ -308,7 +311,7 @@ static bool ExecutorOwnerLeaseProbe(xwork_runtime *runtime) {
 
     MdoScheduleExecutorOptionsInit(&executor);
     executor.Automatic = false;
-    executor.OnModelComplete = Complete;
+    executor.OnAcquireModel=AcquireComplete;
     executor.ModelUserData = &owner;
     executor.OwnerUserData = &owner;
     executor.OnOwnerRetain = OwnerRetain;
@@ -403,7 +406,7 @@ static bool ExecutorDefaultWorkspaceProbe(xwork_runtime *runtime) {
     create.StartAt = start;
     MdoScheduleExecutorOptionsInit(&executor);
     executor.Automatic = false;
-    executor.OnModelComplete = Complete;
+    executor.OnAcquireModel=AcquireComplete;
     executor.ModelUserData = &owner;
     if (!MdoScheduleCreate(&create, NULL, &error) ||
         !MdoScheduleExecutorInit(runtime, &executor, &error) ||
@@ -426,6 +429,7 @@ done:
 }
 
 static unsigned FailureCalls;
+MDO_TEST_PEER(FailureComplete)
 static xllm_result FailureComplete(void *data, const xllm_request *request,
     const xllm_stream_callbacks *callbacks, xllm_response **response, xllm_error *error) {
     (void)data; (void)request; (void)callbacks;
@@ -455,7 +459,7 @@ static bool ExecutorErrorHistoryProbe(xwork_runtime *runtime) {
     create.StartAt = now; create.WorkspaceRoot = ".";
     if (!MdoScheduleCreate(&create, NULL, &error)) return false;
     MdoScheduleExecutorOptionsInit(&options);
-    options.Automatic = false; options.OnModelComplete = FailureComplete;
+    options.Automatic = false; options.OnAcquireModel=AcquireFailureComplete;
     if (!MdoScheduleExecutorInit(runtime, &options, &error) ||
         !MdoScheduleExecutorPump(now, &started, &completed, &error)) return false;
     for (i = 0u; i < 200u && completed == 0u; ++i) {
@@ -557,7 +561,7 @@ void ServiceInit(XS_HostInfo *host) {
     }
     MdoScheduleExecutorOptionsInit(&executor_options);
     executor_options.Automatic = false;
-    executor_options.OnModelComplete = Complete;
+    executor_options.OnAcquireModel=AcquireComplete;
     executor_options.ModelUserData = &owner;
     executor_options.OwnerUserData = &owner;
     executor_options.OnOwnerRetain = OwnerRetain;
@@ -699,6 +703,7 @@ def write_site(site: Path, memory_enabled: bool = True) -> None:
     update = site / 'src/update/manager.c'
     text = update.read_text(encoding='utf-8').replace('bool MdoUpdateBlocked(void)', 'bool FixtureProductUpdateBlocked(void)').replace('bool MdoUpdateInstalling(void)', 'bool FixtureProductUpdateInstalling(void)')
     update.write_text(text,encoding='utf-8')
+    shutil.copy2(ROOT / "tests/fixtures/model-peer.h",site / "model-peer.h")
     (site / "probe.c").write_text(PROBE_SOURCE, encoding="utf-8")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

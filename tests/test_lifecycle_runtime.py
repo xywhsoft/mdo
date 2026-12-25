@@ -26,9 +26,9 @@ static mdo_result Lifecycle(void* Data,mdo_agent_phase Phase,const mdo_agent_con
   }
  }
  if(Phase==MDO_AGENT_RUN_FINISHED){
-  xwork_agent_extension_context* Native=mdoAgentNative(C);
-  if(!C->OutcomeAvailable||C->Outcome!=MDO_RESULT_OK||!Native||!Native->pResult||!Native->pResult->sFinalText){snprintf(Error,Capacity,"finish_not_materialized");return MDO_RESULT_ERROR;}
-  snprintf(Line,sizeof(Line),"LIFECYCLE-V1 finished:%s:%s",C->AgentId,Native->pResult->sFinalText);Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,Line);
+  const xwork_event* Event=mdoAgentEvent(C);
+  if(!C->OutcomeAvailable||C->Outcome!=MDO_RESULT_OK||!Event||Event->eKind!=XWORK_EVENT_AGENT_DONE||!Event->bSuccess||!Event->uRunId){snprintf(Error,Capacity,"finish_not_materialized");return MDO_RESULT_ERROR;}
+  snprintf(Line,sizeof(Line),"LIFECYCLE-V1 finished:%s:success",C->AgentId);Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,Line);
  }
  if(Phase==MDO_AGENT_DELEGATE_FINISHED){
   snprintf(Line,sizeof(Line),"lifecycle-child-actually-finished:%s:%d",C->AgentId,C->OutcomeAvailable);Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,Line);
@@ -48,16 +48,16 @@ static mdo_result Observe(void* U,mdo_agent_phase P,const mdo_agent_context_v1* 
  (void)U;(void)P;(void)C;Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,"lifecycle-observer-error-isolated");snprintf(E,N,"optional_observer_error");return MDO_RESULT_ERROR;
 }
 static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1* R,void** D,char* E,size_t N){
- (void)D;Host=H;mdo_lifecycle_v1 L={sizeof(L),1,"observer",NULL,0,true,MDO_AGENT_PHASE_BIT(MDO_AGENT_BEFORE_REQUEST),NULL,Observe};
+ (void)D;Host=H;mdo_lifecycle_v1 L={sizeof(L),MDO_MODULE_ABI_VERSION,"observer",NULL,0,true,MDO_AGENT_PHASE_BIT(MDO_AGENT_RUN_PREPARE),NULL,Observe};
  return mdoRegisterLifecycle(R,&L,E,N);
 }
 MDO_EXPORT const mdo_module_v1* mdoModuleEntry(void){
- static const mdo_module_v1 M={sizeof(M),1,"life.observer","Observer","Lifecycle only module","1",MDO_CAPABILITY_LOG,0,0,Register,0};return &M;
+ static const mdo_module_v1 M={sizeof(M),MDO_MODULE_ABI_VERSION,"life.observer","Observer","Lifecycle only module","1",MDO_CAPABILITY_LOG,0,0,Register,0};return &M;
 }'''
 
 EXTRA=r'''
 static void LifeExtra(xwork_runtime* Runtime){
- MdoAgentSessionOptions Options;MdoAgentSessionOptionsInit(&Options);Options.AgentId="agent.life-config";Options.ProjectId="default";Options.ProductSessionId="lifecycle-config";Options.WorkspaceRoot=".";Options.OnModelComplete=ModComplete;
+ MdoAgentSessionOptions Options;MdoAgentSessionOptionsInit(&Options);Options.AgentId="agent.life-config";Options.ProjectId="default";Options.ProductSessionId="lifecycle-config";Options.WorkspaceRoot=".";Options.OnAcquireModel=AcquireModComplete;
  xwork_error E;MdoAgentSession* S=MdoAgentSessionCreateWithRuntime(Runtime,&Options,&E);
  MdoAgentRunOptions O;MdoAgentRunOptionsInit(&O);O.Prompt="Config lifecycle";
  MdoAgentRun* R=S?MdoAgentRunCreate(S,&O,&E):NULL;xwork_run_result Result={0};
@@ -82,13 +82,13 @@ def main():
         for name in ('agent.h','sdk.h','lifecycle.h'):
             shutil.copy2(fixture.ROOT/'include/mdo'/name,site/'generated/module-sdk/mdo'/name)
         module=roles.MODULE.replace('#include "mdo/agent.h"','#include "mdo/agent.h"\n#include "mdo/lifecycle.h"')
-        module=module.replace('    (void)Data;xwork_error NativeError;','    static unsigned DriverAttempts;if(!strcmp(Context->AgentId,"agent.mod-main")&&DriverAttempts++==0){snprintf(Error,Capacity,"fixture temporary driver dependency");return MDO_RESULT_RETRY_SAFE;}\n    (void)Data;xwork_error NativeError;',1)
-        module=module.replace('    if(Phase==MDO_AGENT_BEFORE_TOOL){','    if(Phase==MDO_AGENT_BEFORE_TOOL){\n        static unsigned ToolAttempts;xwork_agent_extension_context* T=mdoAgentNative(Context);\n        if(T->pToolEvent&&!strcmp(T->pToolEvent->sToolName,"write")&&ToolAttempts++==0){Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,"safe-tool-callback-retry");return MDO_RESULT_RETRY_SAFE;}',1)
+        module=module.replace('    if(Phase==MDO_AGENT_CONTEXT){','    static unsigned Attempts;if(Phase==MDO_AGENT_RUN_PREPARE&&!strcmp(Context->AgentId,"agent.mod-main")&&Attempts++==0){Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,"safe-prepare-retry");return MDO_RESULT_RETRY_SAFE;}\n    if(Phase==MDO_AGENT_CONTEXT){',1)
+        module=module.replace('    if(Phase==MDO_AGENT_BEFORE_TOOL){','    if(Phase==MDO_AGENT_BEFORE_TOOL){\n        static unsigned ToolAttempts;const xwork_hook_event* T=mdoAgentToolEvent(Context);\n        if(T&&!strcmp(T->sToolName,"write")&&ToolAttempts++==0){Host->Core->Log(Host->Core->Context,MDO_LOG_INFO,"safe-tool-callback-retry");return MDO_RESULT_RETRY_SAFE;}',1)
         module=module.replace('static mdo_result Register(',LIFECYCLE+'\nstatic mdo_result Register(')
         module=module.replace('(void)Data;Host=H;mdo_result Result=',
-            '(void)Data;Host=H;mdo_lifecycle_v1 L={sizeof(L),1,"global",NULL,10,false,MDO_AGENT_PHASES_ALL,NULL,Lifecycle};if(mdoRegisterLifecycle(R,&L,Error,Capacity)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;mdo_result Result=')
+            '(void)Data;Host=H;mdo_lifecycle_v1 L={sizeof(L),MDO_MODULE_ABI_VERSION,"global",NULL,10,false,MDO_AGENT_PHASES_ALL,NULL,Lifecycle};if(mdoRegisterLifecycle(R,&L,Error,Capacity)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;mdo_result Result=')
         probe=roles.PROBE.replace('    char* At=Old?', '    char* Version=Old?strstr(Old,"LIFECYCLE-V1"):NULL;if(Version)Version[11]=\'2\';\n    char* At=Old?')
-        probe=probe.replace('    printf("mod_result=', '    printf("driver_recovery_clean=%u\\n",Error.eCode==XWORK_ERROR_NONE);\n    printf("mod_result=')
+        probe=probe.replace('    printf("mod_result=', '    printf("prepare_recovery_clean=%u\\n",Error.eCode==XWORK_ERROR_NONE);\n    printf("mod_result=')
         main_profile=roles.MAIN
         if args.background:
             # Reuse the caller stack after session creation. Resolved profile
@@ -97,7 +97,7 @@ def main():
             probe=probe.replace('    if(!Session){','    ReuseSelectionStack();\n    if(!Session){')
             module=module.replace('.Flags=MDO_AGENT_SUBAGENT,','.Flags=MDO_AGENT_SUBAGENT|MDO_AGENT_ALLOW_BACKGROUND,')
             module=module.replace('.Id="subagent.mod-child",','.Id="subagent.mod-child",.ReasoningEffort="medium",')
-            module=module.replace('static mdo_result Register(', 'static const mdo_agent_v1 Extra={.Size=sizeof(Extra),.AbiVersion=1,.Id="subagent.roster-low",.Name="Low reasoning",.Description="Roster ownership regression",.SystemPrompt="LOW",.ReasoningEffort="low",.Flags=MDO_AGENT_SUBAGENT,.AllowedEffects=MDO_TOOL_EFFECT_READ};\nstatic mdo_result Register(')
+            module=module.replace('static mdo_result Register(', 'static const mdo_agent_v1 Extra={.Size=sizeof(Extra),.AbiVersion=MDO_MODULE_ABI_VERSION,.Id="subagent.roster-low",.Name="Low reasoning",.Description="Roster ownership regression",.SystemPrompt="LOW",.ReasoningEffort="low",.Flags=MDO_AGENT_SUBAGENT,.AllowedEffects=MDO_TOOL_EFFECT_READ};\nstatic mdo_result Register(')
             module=module.replace('(void)Data;Host=H;', '(void)Data;Host=H;if(R->AddAgent(R->Context,&Extra,Error,Capacity)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;')
             main_profile=main_profile.replace('"allow":["mod-child"]','"allow":["mod-child","roster-low"]')
             check=r'''xwork_subagent_catalog* Roster=xworkAgentSubagentCatalogSnapshot(Session->Agent);unsigned RosterMask=0;
@@ -121,7 +121,7 @@ def main():
         main_path,main_code=next((p,t) for p,t in files if p=='agents/mod-main/agent.c')
         observer_callback=OBSERVER[OBSERVER.index('static mdo_result Observe('):OBSERVER.index('static mdo_result Register(')]
         main_code=main_code.replace('static mdo_result Register(',observer_callback+'\nstatic mdo_result Register(')
-        main_code=main_code.replace('(void)Data;Host=H;', '(void)Data;Host=H;mdo_lifecycle_v1 Observer={sizeof(Observer),1,"observer",NULL,0,true,MDO_AGENT_PHASE_BIT(MDO_AGENT_BEFORE_REQUEST),NULL,Observe};if(mdoRegisterLifecycle(R,&Observer,Error,Capacity)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;')
+        main_code=main_code.replace('(void)Data;Host=H;', '(void)Data;Host=H;mdo_lifecycle_v1 Observer={sizeof(Observer),MDO_MODULE_ABI_VERSION,"observer",NULL,0,true,MDO_AGENT_PHASE_BIT(MDO_AGENT_RUN_PREPARE),NULL,Observe};if(mdoRegisterLifecycle(R,&Observer,Error,Capacity)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;')
         files=[(p,main_code if p==main_path else t) for p,t in files]
         for identity in ('life-config','life-denied','life-wait'):
             files += roles.role_files('agents',identity,'---\nschema: mdo.agent.v1\nname: Config lifecycle\ntools: none\n---\nConfig lifecycle role')
@@ -132,17 +132,21 @@ def main():
         output=fixture.run_probe(args.host.resolve(),site,Path(tmp)/'home')
         assert output.count('safe-callback-retry')==2,output
         assert 'life_cancel_result=-2' in output,output
-        assert 'driver_recovery_clean=1' in output,output
+        assert 'prepare_recovery_clean=1' in output,output
+        assert output.count("safe-prepare-retry")==1,output
         assert output.count('safe-tool-callback-retry')==1,output
         assert 'mod_result=0:mod-complete' in output,output
-        assert 'LIFECYCLE-V1 finished:agent.mod-main:mod-complete' in output,output
-        assert 'LIFECYCLE-V1 finished:subagent.mod-child:child-complete' in output,output
-        assert 'LIFECYCLE-V2 finished:agent.life-config:mod-complete' in output,output
+        assert 'LIFECYCLE-V1 finished:agent.mod-main:success' in output,output
+        assert 'LIFECYCLE-V1 finished:subagent.mod-child:success' in output,output
+        assert 'LIFECYCLE-V2 finished:agent.life-config:success' in output,output
         assert 'lifecycle-child-actually-finished:subagent.mod-child:1' in output,output
         if args.background:
             assert 'life_roster_reasoning=3' in output,output
             assert 'life_background_wait=0' in output,output
-            assert output.index('finished:agent.mod-main:')<output.index('finished:subagent.mod-child:'),output
+            # Parent can continue concurrently. Its final answer waits for exactly one report.
+            assert output.index('finished:subagent.mod-child:')<output.index('finished:agent.mod-main:'),output
+            assert output.count('LIFECYCLE-V1 finished:subagent.mod-child:')==1 and 'life_background_result=child-complete' in output,output
+            assert 'mod_checks=main:3 child:3' in output,output
         assert 'lifecycle-observer-error-isolated' in output,output
         assert 'life_config_result=0' in output and 'lifecycle-failed:agent.life-denied:1' in output,output
         assert 'lifecycle_prepare_denied' in output and 'life_extra_error=' not in output,output

@@ -91,10 +91,10 @@ typedef struct MdoModelLease {
 } MdoModelLease;
 
 static void MdoModelLeaseRelease(void* Data, xllm_result Result,
-    const xllm_usage* Usage, const xllm_error* Error)
+    const xllm_usage* Usage, uint64_t EstimatedOutput, const xllm_error* Error)
 {
     MdoModelLease* Lease = Data;
-    (void)Result; (void)Usage;
+    (void)Result; (void)Usage; (void)EstimatedOutput;
     xllmClientDestroy(Lease->Owned);
     MdoHeadersRelease(&Lease->Headers);
     if (Lease->Local) g_MdoModelsLocal.End(Lease->Local);
@@ -217,6 +217,6 @@ xllm_result MdoModelGenerate(const MdoModelCatalog* Catalog, xllm_client* Borrow
         Result=xllmClientComplete(Route.pClient,&View,Callbacks,Response,Error);
     } else if (Error->eCode==XLLM_ERROR_CANCELLED) Result=XLLM_RESULT_CANCELLED;
     else if (Error->eCode==XLLM_ERROR_TIMEOUT) Result=XLLM_RESULT_TIMEOUT;
-    if (Route.Release) Route.Release(Route.pLease,Result,*Response?&(*Response)->tUsage:NULL,Error);
+    if (Route.Release) Route.Release(Route.pLease,Result,*Response?&(*Response)->tUsage:NULL,0u,Error);
     return Result;
 }

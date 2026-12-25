@@ -201,23 +201,15 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
     char* User=System?MdoAgentsContextRender(Plan,"user",Error):NULL;
     xllm_error ModelError;
     bool Ok=System && User && xllmSessionSetSystemPrompt(Native->pSession,System,&ModelError);
-    if(Ok && User[0]) {
-        /* Keep user-role contributions separate from the pinned instructions.
-         * Honor the latest durable contribution across resumes and restarts. */
-        char* Note=xrtFormat("<role_context>\n%s\n</role_context>",User);
-        bool Same=false;
-        for(size_t i=xllmSessionEntryCount(Native->pSession);Note && i;){
-            xllm_session_entry_view Entry={0};Entry.iSize=sizeof(Entry);
-            if(!xllmSessionEntryAt(Native->pSession,--i,&Entry)){Ok=false;break;}
-            const xllm_message* M=Entry.pMessage;
-            if(!(Entry.uFlags&XLLM_SESSION_ENTRY_SYNTHETIC) || !M || M->eRole!=XLLM_ROLE_USER ||
-               !M->sContent || strncmp(M->sContent,"<role_context>\n",15))continue;
-            Same=!strcmp(M->sContent,Note);
-            break;
+    if(Ok) {
+        /* RUN_PREPARE precedes xwork's recovery check. A synthetic user
+         * contribution must wait until the real turn has been admitted. */
+        xrtFree(Instance->PendingRoleContext);
+        Instance->PendingRoleContext=User[0]?xrtFormat("<role_context>\n%s\n</role_context>",User):NULL;
+        if (User[0] && !Instance->PendingRoleContext) {
+            MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot prepare role context");
+            Ok=false;
         }
-        if(Ok && !Same)Ok=Note && xllmSessionAddText(Native->pSession,xllmSessionCurrentTurn(Native->pSession),
-            XLLM_ROLE_USER,Note,XLLM_SESSION_ENTRY_SYNTHETIC);
-        xrtFree(Note);
     }
     if(Ok){
         memcpy(Instance->MemoryIndexes,Next,sizeof(Next));
@@ -225,6 +217,30 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
         xrtMutexLock(Owner->InstanceLock);xvalue* Old=Instance->Plan;Instance->Plan=Plan;Plan=NULL;xrtMutexUnlock(Owner->InstanceLock);xrtValueRelease(Old);
     } else if(Error && Error->eCode==XWORK_ERROR_NONE)MdoAgentsModelError(Error,&ModelError,"cannot apply the role context plan");
     xrtFree(System);xrtFree(User);xrtValueRelease(SourcePlan);xrtValueRelease(Plan);return Ok;
+}
+static bool MdoAgentsAppendRoleContext(MdoAgentInstance* Instance,xllm_session* Session,xwork_error* Error)
+{
+    char* Note=Instance->PendingRoleContext;
+    if (!Note) return true;
+    bool Same=false;
+    for (size_t i=xllmSessionEntryCount(Session);i;) {
+        xllm_session_entry_view Entry={0};Entry.iSize=sizeof(Entry);
+        if (!xllmSessionEntryAt(Session,--i,&Entry)) goto failed;
+        const xllm_message* M=Entry.pMessage;
+        if (!Entry.bActive || !(Entry.uFlags&XLLM_SESSION_ENTRY_SYNTHETIC) ||
+            !M || M->eRole!=XLLM_ROLE_USER || !M->sContent ||
+            strncmp(M->sContent,"<role_context>\n",15)) continue;
+        Same=!strcmp(M->sContent,Note);
+        break;
+    }
+    if (!Same && !xllmSessionAddText(Session,xllmSessionCurrentTurn(Session),
+            XLLM_ROLE_USER,Note,XLLM_SESSION_ENTRY_SYNTHETIC)) goto failed;
+    xrtFree(Note);
+    Instance->PendingRoleContext=NULL;
+    return true;
+failed:
+    MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"cannot append role context to the active turn");
+    return false;
 }
 #include "mcp_pins.inc.c"
 
@@ -548,7 +564,8 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         }
         if(!MdoAgentsApplyPendingModel(Owner,Instance,Native->pSession,Error))return XWORK_RESULT_ERROR;
         if(!MdoAgentsRefreshRevocations(Owner,Instance,Error))return XWORK_RESULT_ERROR;
-        return MdoAgentsRefreshContext(Owner,Instance,Native,false,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
+        return MdoAgentsRefreshContext(Owner,Instance,Native,false,Error) &&
+            MdoAgentsAppendRoleContext(Instance,Native->pSession,Error) ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RELEASE){
         (void)MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_INSTANCE_RELEASE,Error);
@@ -557,7 +574,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(*At)*At=Instance->Next;
         xrtMutexUnlock(Owner->InstanceLock);
         MdoModuleAgentUnbindContext(Native->pAgent);
-        xrtValueRelease(Instance->ExtensionSettings);xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->Plan);xrtValueRelease(Instance->SourcePlan);xrtValueRelease(Instance->State);xrtValueRelease(Instance->RequestPreview);xrtValueRelease(Instance->RevokedTools);xrtFree(Instance->LegacyPrompt);xrtFree(Instance);
+        xrtValueRelease(Instance->ExtensionSettings);xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->Plan);xrtValueRelease(Instance->SourcePlan);xrtFree(Instance->PendingRoleContext);xrtValueRelease(Instance->State);xrtValueRelease(Instance->RequestPreview);xrtValueRelease(Instance->RevokedTools);xrtFree(Instance->LegacyPrompt);xrtFree(Instance);
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN_PREPARE)return MdoAgentsLifecyclePrepare(Owner,Instance,Native,Error);

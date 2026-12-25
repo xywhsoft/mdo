@@ -164,10 +164,10 @@ static bool FixtureExchange(void* Data,const xllm_exchange_request* Wire,
     return Ok;
 }
 
-static void FixtureRelease(void* Data,xllm_result Result,const xllm_usage* Usage,const xllm_error* Error)
+static void FixtureRelease(void* Data,xllm_result Result,const xllm_usage* Usage,uint64_t EstimatedOutput,const xllm_error* Error)
 {
     FixtureEndpoint* Peer=Data;
-    (void)Result;(void)Usage;(void)Error;
+    (void)Result;(void)Usage;(void)EstimatedOutput;(void)Error;
     xllmClientDestroy(Peer->Client);
     free(Peer);
 }

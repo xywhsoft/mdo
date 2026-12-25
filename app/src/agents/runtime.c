@@ -110,6 +110,7 @@ typedef struct MdoAgentInstance {
     xvalue* Configuration;
     xvalue* ExtensionSettings;
     xvalue* Plan;
+    char* PendingRoleContext;
     xvalue* SourcePlan;
     xvalue* State;
     xvalue* RequestPreview;
@@ -508,7 +509,7 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     if ( Previous > 1u ) return;
     if ( Previous == 0u ) abort();
     MdoModuleAgentIdentityEnd(Owner,0);
-    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
+    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtFree(I->PendingRoleContext);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
     if(Owner->ReviewLock)xrtMutexDestroy(Owner->ReviewLock);
     if(Owner->InstanceLock)xrtMutexDestroy(Owner->InstanceLock);
     if(Owner->LifecycleLock)xrtMutexDestroy(Owner->LifecycleLock);
@@ -1782,8 +1783,9 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     DefinitionConfig.uCommandTimeoutMs = AgentInfo.TimeoutMilliseconds;
     DefinitionConfig.uMaxAgentTurns = MdoAgentEffectiveTurnLimit(Settings.MaxTurns, AgentInfo.MaxTurns);
     DefinitionConfig.uConsecutiveFailureLimit = MDO_TOOL_FAILURE_BACKOFF_START;
-    DefinitionConfig.uCompletionVerificationRetries = MdoRecoveryRetryLimit();
-    DefinitionConfig.uCompactionQualityRetries = MdoRecoveryRetryLimit();
+    DefinitionConfig.uModelRetries = MdoRecoveryRetryLimit();
+    DefinitionConfig.uCompletionVerificationRetries = DefinitionConfig.uModelRetries;
+    DefinitionConfig.uCompactionQualityRetries = DefinitionConfig.uModelRetries;
     DefinitionConfig.uMaxParallelTools = Settings.MaxParallelTools;
     /* Four full read pages still fit below the aggregate tool-result cap. */
     Owner->ReadBatchWidth = Settings.MaxParallelTools > 4u ? 4u : Settings.MaxParallelTools;
