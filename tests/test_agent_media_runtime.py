@@ -1,4 +1,4 @@
-"""Bounded media projection and interrupted image-tool recovery, offline."""
+"""Immutable media history and interrupted image-tool recovery, offline."""
 from __future__ import annotations
 
 import argparse
@@ -16,42 +16,91 @@ static bool MediaSave(xllm_session* S,cstr Path,xllm_error* E){char* Native=MdoH
 static xllm_session* MediaLoad(cstr Path,xllm_error* E){char* Native=MdoHomeExternalPath(Path);xllm_session* S=Native?xllmSessionLoad(Native,E):NULL;xrtFree(Native);return S;}
 static bool MediaExists(cstr Path){xfile F=MdoHomeOpenRead(Path);bool Exists=F!=NULL;xrtClose(F);xrtClearError();return Exists;}
 static unsigned Failures, Calls;
-static bool ExpectImage;
+static xllm_request Expected;
 #define CHECK(expr, name) do { bool ok=!!(expr); printf("%s=%u\n",name,ok); if(!ok)++Failures; } while(0)
 
-static xllm_result Complete(void* data, const xllm_request* request,
-    const xllm_stream_callbacks* callbacks, xllm_response** response,
-    xllm_error* error)
+static bool SameImage(const xllm_part* Part,cstr Url)
 {
-    xllm_model_profile profile;
-    size_t i,j,images=0,notices=0;
-    bool paired=false;
-    (void)data; (void)callbacks;
+    if (!Url) return false;
+    if (Part->sSourceUrl && *Part->sSourceUrl) return !strcmp(Url,Part->sSourceUrl);
+    char* B64=xrtBase64EncodeNew(Part->pData,Part->iDataSize,NULL);
+    char* ExpectedUrl=B64?xrtFormat("data:%s;base64,%s",Part->sMediaType,B64):NULL;
+    bool Ok=ExpectedUrl && !strcmp(Url,ExpectedUrl);
+    xrtFree(ExpectedUrl);xrtFree(B64);
+    return Ok;
+}
+
+/* Compare every serialized image and its call binding, including after a
+ * restart. The expected view is owned independently of the recovered session. */
+static bool MediaExchange(void* Data,const xllm_exchange_request* Wire,
+    xllm_exchange_response* Response,xllm_error* Error)
+{
+    (void)Data;(void)Error;
     ++Calls;
-    for(i=0;i<request->iMessageCount;i++) {
-        const xllm_message* m=&request->pMessages[i];
-        for(j=0;j<m->iPartCount;j++) if(m->pParts[j].eKind==XLLM_PART_IMAGE)++images;
-        if(m->sContent && strstr(m->sContent,"This model cannot view images")) {
-            ++notices; paired=m->eRole==XLLM_ROLE_TOOL && m->sToolCallId;
+    xvalue* Body=xrtJsonParse(xrtStrViewN(Wire->sBody,Wire->iBodySize));
+    xvalue* Messages=FixtureField(Body,"messages");
+    size_t mi=0,pi=0,seen=0;
+    CHECK(Body && Messages && FixtureString(Body,"model") &&
+          !strcmp(FixtureString(Body,"model"),"media-vision"),"vision_route");
+    for(size_t i=0;i<xrtValueCount(Messages);++i){
+        xvalue* Message=xrtValueArrayGet(Messages,i);
+        xvalue* Content=FixtureField(Message,"content");
+        if(!xrtValueIs(Content,XVALUE_ARRAY))continue;
+        for(size_t j=0;j<xrtValueCount(Content);++j){
+            xvalue* Piece=xrtValueArrayGet(Content,j);
+            xvalue* Image=FixtureField(Piece,"image_url");
+            if(!Image)continue;
+            ++seen;
+            const xllm_part* Part=NULL;
+            while(mi<Expected.iMessageCount){
+                const xllm_message* M=&Expected.pMessages[mi];
+                while(pi<M->iPartCount && M->pParts[pi].eKind!=XLLM_PART_IMAGE)++pi;
+                if(pi<M->iPartCount){
+                    Part=&M->pParts[pi++];
+                    if(M->eRole==XLLM_ROLE_TOOL){
+                        cstr Id=FixtureString(Message,"tool_call_id");
+                        cstr Role=FixtureString(Message,"role");
+                        CHECK(Id && Role && !strcmp(Role,"tool") && M->sToolCallId &&
+                              !strcmp(Id,M->sToolCallId),"wire_tool_pair");
+                    }
+                    break;
+                }
+                ++mi;pi=0;
+            }
+            CHECK(Part && SameImage(Part,FixtureString(Image,"url")),"wire_original_image");
         }
     }
-    CHECK(ExpectImage ? images>0 && notices==0 : images==0 && notices>0 && paired,
-        "callback_media");
-    xllmModelProfileInit(&profile);
-    profile.sId=request->sModel; profile.sModel=request->sModel;
-    profile.eProvider=XLLM_PROVIDER_OPENAI_RESPONSES;
-    profile.uCapabilities=511u|(ExpectImage?XLLM_CAP_IMAGE_IN:0u);
-    profile.eWindowMode=XLLM_WINDOW_SHARED_CONTEXT;
-    profile.uContextWindowTokens=1000000u;profile.uMaxInputTokens=1000000u;
-    profile.uMaxOutputTokens=131072u;
-    CHECK(xllmModelProfileValidateRequest(&profile,request,error),"callback_valid");
-    *response=(xllm_response*)calloc(1,sizeof(**response));
-    if(!*response)return XLLM_RESULT_ERROR;
-    (*response)->sContent=(char*)malloc(9u);
-    if(!(*response)->sContent){xllmResponseDestroy(*response);*response=NULL;return XLLM_RESULT_ERROR;}
-    memcpy((*response)->sContent,"media-ok",9u);
-    (*response)->eFinish=XLLM_FINISH_STOP;(*response)->uHttpStatus=200u;
-    return XLLM_RESULT_OK;
+    size_t count=0;
+    for(size_t i=0;i<Expected.iMessageCount;++i)
+        for(size_t j=0;j<Expected.pMessages[i].iPartCount;++j)
+            if(Expected.pMessages[i].pParts[j].eKind==XLLM_PART_IMAGE)++count;
+    CHECK(seen && seen==count,"wire_image_count");
+    xrtValueRelease(Body);
+    xllm_response Reply={0};
+    Reply.sContent="media-ok";Reply.sModel="media-vision";
+    return FixtureEncode(&Reply,Response);
+}
+
+static void MediaRelease(void* Data,xllm_result Status,const xllm_usage* Usage,
+    uint64_t Estimate,const xllm_error* Error)
+{
+    (void)Status;(void)Usage;(void)Estimate;(void)Error;
+    xllmClientDestroy(Data);
+}
+
+static bool MediaAcquire(void* Data,const xwork_model_attempt* Attempt,
+    xwork_model_route* Route,xllm_error* Error)
+{
+    xllm_client_config Config;
+    xllmClientConfigInit(&Config);
+    Config.eProvider=XLLM_PROVIDER_OPENAI_COMPAT;
+    Config.sApiKey="offline";Config.sBaseUrl="http://127.0.0.1:1/v1";
+    Config.sModel=Attempt->sModel;Config.uMaxOutputTokens=131072;
+    Config.OnExchange=MediaExchange;Config.pExchangeData=Data;
+    Route->pClient=xllmClientCreate(&Config,Error);
+    Route->pLease=Route->pClient;Route->Release=MediaRelease;
+    Route->bAllowOptionalControls=true;
+    return Route->pClient!=NULL;
 }
 
 static xllm_session* Fixture(void)
@@ -75,73 +124,45 @@ static xllm_session* Fixture(void)
        !xllmSessionBeginModelCall(session,&error) ||
        !xllmSessionAddAssistantResponse(session,turn,&response) ||
        !xllmSessionAddToolResultWithImage(session,turn,call.sId,
-           "image.png: PNG result",bytes,sizeof(bytes),"image/png")) {
+           "image.png: PNG result",bytes,sizeof(bytes),"image/png",NULL)) {
         xllmSessionDestroy(session);return NULL;
     }
     return session;
 }
 
-static void Projection(xllm_session* session, const char* label)
+static void CheckProfiles(xllm_session* session,const char* label)
 {
-    xllm_request request,storage,view;const xllm_request* projected;
-    xllm_model_profile profile; xllm_error error;
-    xllm_response* response=NULL;
-    MdoAgentOwner owner={0}; MdoAgentRoute routes[2]={{0}};
-    const xllm_message* last;
-    xcancel* cancel=xrtCancelCreate();
-    xllmRequestInit(&request);
-    CHECK(xllmSessionBuildRequest(session,&request,&error),"render");
-    if(!request.iMessageCount)return;
-    last=NULL;
-    {size_t i;for(i=0;i<request.iMessageCount;i++)
-        if(MdoAgentsMessageHasImage(&request.pMessages[i]))last=&request.pMessages[i];}
-    CHECK(last!=NULL,"image_present");
-    if(!last){xllmRequestUnit(&request);xrtCancelDestroy(cancel);return;}
-    owner.Models=MdoModelCatalogSnapshot();owner.Routes=routes;owner.RouteCount=2u;
-    owner.ExternalComplete=Complete;
-    routes[0].ModelId="ornith-1.5-35b";routes[0].WireModel="ornith-1.5-35b";
-    routes[1].ModelId="media-vision";routes[1].WireModel="media-vision";
-    routes[0].Protocol=routes[1].Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;
-    routes[0].ReasoningEffort=routes[1].ReasoningEffort="medium";
-    request.pCancel=cancel;request.uDeadline=MdoDeadlineAfterUs(5000000u);
-    request.pStablePrefixOwner=session;request.uStablePrefixStamp=7u;
-    request.iStableMessages=request.iMessageCount;
-    CHECK(MdoModelCatalogProfile(owner.Models,routes[0].ModelId,routes[0].Protocol,&profile,&error),"profile");
-    CHECK(MdoAgentsProjectImages(&request,&profile,&storage,&view,&projected,&error) &&
-        projected!=&request && projected->pCancel==cancel &&
-        projected->uDeadline==request.uDeadline && !projected->pStablePrefixOwner &&
-        !projected->iStableMessages && projected->iMessageCount==request.iMessageCount &&
-        projected->pMessages[0].sContent==request.pMessages[0].sContent &&
-        projected->pTools==request.pTools,"borrowed_scope_and_cache");
-    if(projected!=&request) {
-        const xllm_message* text=&projected->pMessages[last-request.pMessages];
-        CHECK(text->sContent && strstr(text->sContent,"image/png") &&
-            !text->iPartCount && text->sToolCallId && last->sToolCallId &&
-            !strcmp(text->sToolCallId,last->sToolCallId),"tool_pair_and_text_shape");
-        if(!strcmp(label,"fixture"))CHECK(strstr(text->sContent,"image.png: PNG result"),"tool_description_retained");
+    MdoModelCatalog* models=MdoModelCatalogSnapshot();
+    xllm_model_profile text,vision;
+    xllm_error error;
+    xllmRequestInit(&Expected);
+    CHECK(xllmSessionBuildRequest(session,&Expected,&error),"render");
+    CHECK(MdoModelCatalogProfile(models,"ornith-1.5-35b",MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS,&text,&error),"text_profile");
+    CHECK(MdoModelCatalogProfile(models,"media-vision",MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS,&vision,&error),"vision_profile");
+    CHECK(!(text.uCapabilities&XLLM_CAP_IMAGE_IN) && (vision.uCapabilities&XLLM_CAP_IMAGE_IN),"image_capabilities");
+    CHECK(xllmRequestSetModel(&Expected,text.sModel) &&
+          !xllmModelProfileValidateRequest(&text,&Expected,&error) &&
+          error.eCode==XLLM_ERROR_INVALID_ARGUMENT,"tool_image_rejected");
+    CHECK(xllmRequestSetModel(&Expected,vision.sModel) &&
+          xllmModelProfileValidateRequest(&vision,&Expected,&error),"vision_accepts_history");
+    if(!strcmp(label,"fixture") && Expected.iMessageCount){
+        const xllm_message* m=&Expected.pMessages[Expected.iMessageCount-1];
+        CHECK(m->eRole==XLLM_ROLE_TOOL && m->iPartCount==2 && m->pParts[0].sText &&
+              !strcmp(m->pParts[0].sText,"image.png: PNG result"),"tool_description_retained");
     }
-    xllmRequestUnit(&storage);
-    CHECK(MdoAgentsMessageHasImage(last),"ledger_untouched");
-    CHECK(xllmRequestSetModel(&request,"ornith-1.5-35b"),"text_model");
-    ExpectImage=false;
-    CHECK(MdoAgentsComplete(&owner,&request,NULL,&response,&error)==XLLM_RESULT_OK,"text_route");
-    xllmResponseDestroy(response);response=NULL;
-    CHECK(xllmRequestSetModel(&request,"media-vision"),"vision_model");
-    ExpectImage=true;
-    CHECK(MdoAgentsComplete(&owner,&request,NULL,&response,&error)==XLLM_RESULT_OK,"vision_route");
-    xllmResponseDestroy(response);response=NULL;
-    CHECK(MdoAgentsMessageHasImage(last),"switch_preserves_image");
-    CHECK(xllmRequestSetModel(&request,"ornith-1.5-35b"),"reject_model");
-    {
-        xllm_message message; xllm_part part={0};unsigned before=Calls;
-        xllmMessageInit(&message,XLLM_ROLE_USER);
-        part.eKind=XLLM_PART_IMAGE;part.sSourceUrl="https://example.invalid/user.png";
-        CHECK(xllmMessageAddPart(&message,&part) && xllmRequestAddMessage(&request,&message),"user_fixture");
-        xllmMessageUnit(&message);
-        CHECK(MdoAgentsComplete(&owner,&request,NULL,&response,&error)==XLLM_RESULT_ERROR &&
-            Calls==before && !response && !strcmp(MdoModelErrorKind(&error),"profile_image_unsupported"),"user_image_rejected");
-    }
-    MdoModelCatalogRelease(owner.Models);xllmRequestUnit(&request);xrtCancelDestroy(cancel);
+    xllm_request request;
+    xllm_message message;
+    xllm_part part={0};
+    xllmRequestInit(&request);xllmMessageInit(&message,XLLM_ROLE_USER);
+    part.eKind=XLLM_PART_IMAGE;part.sSourceUrl="https://example.invalid/user.png";
+    CHECK(xllmMessageAddPart(&message,&part) && xllmRequestAddMessage(&request,&message),"user_fixture");
+    CHECK(xllmRequestSetModel(&request,text.sModel) &&
+          !xllmModelProfileValidateRequest(&text,&request,&error) &&
+          error.eCode==XLLM_ERROR_INVALID_ARGUMENT,"user_image_rejected");
+    CHECK(xllmRequestSetModel(&request,vision.sModel) &&
+          xllmModelProfileValidateRequest(&vision,&request,&error),"vision_accepts_user");
+    xllmMessageUnit(&message);xllmRequestUnit(&request);
+    MdoModelCatalogRelease(models);
 }
 
 static void Resume(xwork_runtime* runtime, const char* path, const char* label)
@@ -153,13 +174,13 @@ static void Resume(xwork_runtime* runtime, const char* path, const char* label)
     xllm_error model_error;
     char journal[128];
     MdoAgentSessionOptionsInit(&options);options.WorkspaceRoot=".";
-    options.SessionPath=path;options.Recover=true;options.OnModelComplete=Complete;
+    options.SessionPath=path;options.Recover=true;options.ModelId="media-vision";options.OnAcquireModel=MediaAcquire;
     snprintf(journal,sizeof(journal),"%s.journal",path);options.JournalPath=journal;
     options.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;
     session=MdoAgentSessionCreateWithRuntime(runtime,&options,&error);
     CHECK(session!=NULL,"resume_session");
-    if(!session){printf("resume_error=%s\n",error.sMessage);return;}
-    ExpectImage=false;MdoAgentRunOptionsInit(&run_options);run_options.Resume=true;
+    if(!session){printf("resume_error=%s\n",error.sMessage);xllmRequestUnit(&Expected);return;}
+    MdoAgentRunOptionsInit(&run_options);run_options.Resume=true;
     run=MdoAgentRunCreate(session,&run_options,&error);
     CHECK(run && MdoAgentRunStart(run,&error) &&
         MdoAgentRunWait(run,MdoDeadlineAfterUs(5000000u),&result,&error)==XWORK_RESULT_OK &&
@@ -174,10 +195,33 @@ static void Resume(xwork_runtime* runtime, const char* path, const char* label)
         xllm_request request;size_t i,images=0;
         xllmRequestInit(&request);
         CHECK(xllmSessionBuildRequest(loaded,&request,&model_error),"checkpoint_render");
-        for(i=0;i<request.iMessageCount;i++)if(MdoAgentsMessageHasImage(&request.pMessages[i]))++images;
-        CHECK(images>0,"checkpoint_keeps_original_image");
+        /* The host installs its system instructions when the raw library
+         * checkpoint first enters an agent session. Compare the retained
+         * conversation in order, independent of that leading instruction. */
+        size_t original=0;
+        while(original<Expected.iMessageCount && Expected.pMessages[original].eRole==XLLM_ROLE_SYSTEM)++original;
+        for(i=0;i<request.iMessageCount && request.pMessages[i].eRole==XLLM_ROLE_SYSTEM;i++){}
+        for(;original<Expected.iMessageCount && i<request.iMessageCount;++original,++i){
+            const xllm_message* m=&request.pMessages[i];
+            const xllm_message* source=&Expected.pMessages[original];
+            CHECK(m->eRole==source->eRole && m->iPartCount==source->iPartCount,"checkpoint_order");
+            if(source->sToolCallId)CHECK(m->sToolCallId && !strcmp(m->sToolCallId,source->sToolCallId),"checkpoint_pair");
+            for(size_t j=0;j<m->iPartCount && j<source->iPartCount;j++){
+                const xllm_part* p=&m->pParts[j];
+                const xllm_part* orig=&source->pParts[j];
+                CHECK(p->eKind==orig->eKind,"checkpoint_part_kind");
+                if(orig->eKind!=XLLM_PART_IMAGE)continue;
+                ++images;
+                CHECK(orig->iDataSize==p->iDataSize &&
+                      (!p->iDataSize || !memcmp(orig->pData,p->pData,p->iDataSize)) &&
+                      (!orig->sSourceUrl || (p->sSourceUrl && !strcmp(orig->sSourceUrl,p->sSourceUrl))),"checkpoint_image_bytes");
+            }
+        }
+        CHECK(images && original==Expected.iMessageCount && i+1==request.iMessageCount &&
+              request.pMessages[i].eRole==XLLM_ROLE_ASSISTANT,"checkpoint_keeps_original_image");
         xllmRequestUnit(&request);xllmSessionDestroy(loaded);
     }
+    xllmRequestUnit(&Expected);
     printf("resume_label=%s\n",label);
 }
 
@@ -193,7 +237,7 @@ void ServiceInit(XS_HostInfo* host)
     CHECK(runtime && MdoMemoryManagerInit(runtime) && MdoModuleManagerInit(runtime),"runtime");
     session=Fixture();CHECK(session!=NULL,"fixture");
     if(session){
-        Projection(session,"fixture");
+        CheckProfiles(session,"fixture");
         CHECK(MediaSave(session,"fixture.json",&model_error),"fixture_save");
         xllmSessionDestroy(session);session=NULL;
         Resume(runtime,"fixture.json","fixture");
@@ -206,7 +250,7 @@ void ServiceInit(XS_HostInfo* host)
             CHECK(failed && MediaSave(failed,"snapshot-copy.json",&model_error),"failed_prefix_copy");
             xllmSessionDestroy(session);session=failed;
         }
-        if(session){Projection(session,"actual");xllmSessionDestroy(session);session=NULL;}
+        if(session){CheckProfiles(session,"actual");xllmSessionDestroy(session);session=NULL;}
         Resume(runtime,"snapshot-copy.json","actual");
     }
     MdoModuleManagerUnit();MdoMemoryManagerUnit();MdoSkillManagerUnit();
@@ -255,7 +299,7 @@ def main() -> int:
             assert "resume_label=actual" in output, output
     if original is not None:
         assert hashlib.sha256(args.snapshot.read_bytes()).digest() == hashlib.sha256(original).digest()
-    print("Agent media projection, model switch, explicit image rejection and offline resume: PASS")
+    print("Immutable agent media, model switch, explicit image rejection and offline resume: PASS")
     return 0
 
 
