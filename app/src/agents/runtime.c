@@ -114,7 +114,6 @@ typedef struct MdoAgentInstance {
     xvalue* SourcePlan;
     xvalue* State;
     xvalue* RequestPreview;
-    char* LegacyPrompt;
     MdoMemoryIndexStamp MemoryIndexes[2];
     unsigned MemoryChanges;
     uint64 ModelCalls;
@@ -508,7 +507,7 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     if ( Previous > 1u ) return;
     if ( Previous == 0u ) abort();
     MdoModuleAgentIdentityEnd(Owner,0);
-    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtFree(I->PendingRoleContext);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I->LegacyPrompt);xrtFree(I);}
+    while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtFree(I->PendingRoleContext);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I);}
     if(Owner->ReviewLock)xrtMutexDestroy(Owner->ReviewLock);
     if(Owner->InstanceLock)xrtMutexDestroy(Owner->InstanceLock);
     if(Owner->LifecycleLock)xrtMutexDestroy(Owner->LifecycleLock);
@@ -1385,9 +1384,6 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     uint32 MaxOutput;
     bool ValidApproval;
     char* Prompt = NULL;
-    char* Instructions = NULL;
-    char* MemoryPrompt = NULL;
-    size_t MemoryPromptBytes = 0u;
     uint64 MemoryGeneration = 0u;
     char* DefaultArtifacts = NULL;
     char* DefaultWorkspace = NULL;
@@ -1532,8 +1528,8 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     Owner->DelegationApproval=MdoAgentsApproval(Options->PermissionProfile && Options->PermissionProfile[0]?Options->PermissionProfile:Settings.PermissionProfile,false,&GlobalValid);
     if(!GlobalValid)goto fail;
     xvalue* RoleConfig=AgentInfo.ConfigurationJson?xrtJsonParse(xrtStrView(AgentInfo.ConfigurationJson)):NULL;
-    bool StructuredRole=AgentInfo.HasProgram || MdoAgentConfigText(RoleConfig,"schema") || MdoAgentConfigGet(RoleConfig,"context");
-    Owner->IndependentDelegation=StructuredRole || MdoAgentConfigGet(RoleConfig,"delegation");
+    Owner->IndependentDelegation=AgentInfo.HasProgram || MdoAgentConfigText(RoleConfig,"schema") ||
+        MdoAgentConfigGet(RoleConfig,"context") || MdoAgentConfigGet(RoleConfig,"delegation");
     Owner->DelegationEffects=Owner->IndependentDelegation?MDO_TOOL_EFFECT_ALL:AgentInfo.AllowedEffects;
     uint64 DelegationEffects=Owner->DelegationEffects;
     if(!MdoAgentConfigNumber(MdoAgentConfigGet(RoleConfig,"delegation"),"allowed_effects",DelegationEffects,MDO_TOOL_EFFECT_ALL,&DelegationEffects)){xrtValueRelease(RoleConfig);goto fail;}
@@ -1632,7 +1628,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     } else if(Options->Recover && Options->PreserveRecoveryLedger){
         Prompt=xrtStrDup(xllmSessionGetSystemPrompt(Owner->LlmSession));
         if(!Prompt){MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot retain the recovered system context");goto fail;}
-    } else if(StructuredRole){
+    } else {
         MdoAgentInstance Draft={0};xwork_agent_extension_context Native={0};xvalue* Plan=NULL;
         Draft.Definition=AgentInfo;Draft.Configuration=AgentInfo.ConfigurationJson?xrtJsonParse(xrtStrView(AgentInfo.ConfigurationJson)):xrtValueObject();
         bool Collected=Draft.Configuration && MdoAgentsContextCollect(Owner,&Draft,&AgentInfo,&Native,&Plan,Error);
@@ -1642,66 +1638,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         if(Options->Recover && !xllmSessionSetSystemPrompt(Owner->LlmSession,Prompt,&ModelError)){
             MdoAgentsModelError(Error,&ModelError,"cannot restore the role context");goto fail;
         }
-    } else {
-    {
-        const char* RecoveredPrompt = Options->Recover ?
-            xllmSessionGetSystemPrompt(Owner->LlmSession) : NULL;
-        if ( RecoveredPrompt != NULL ) {
-            Prompt = xrtStrDup(RecoveredPrompt);
-            if ( Prompt == NULL ) {
-                MdoAgentsError(Error, XWORK_ERROR_OUT_OF_MEMORY,
-                    "cannot restore the Agent system prompt");
-                goto fail;
-            }
-        } else {
-            static const char InstructionsHeader[] =
-                "\n\n<user_instructions>\n";
-            static const char InstructionsFooter[] =
-                "\n</user_instructions>";
-            Prompt = MdoAgentsComposePrompt(&AgentInfo, Owner->Skills, Error);
-            if ( Prompt == NULL ) goto fail;
-            Instructions = MdoConfigAgentInstructions();
-            if ( Instructions == NULL ) {
-                MdoAgentsError(Error, XWORK_ERROR_CONTEXT,
-                    "effective Agent instructions are unavailable");
-                goto fail;
-            }
-            if ( Instructions[0] != '\0' &&
-                 (!MdoAgentsAppendPrompt(&Prompt, InstructionsHeader,
-                    sizeof(InstructionsHeader) - 1u, Error) ||
-                  !MdoAgentsAppendPrompt(&Prompt, Instructions,
-                    strlen(Instructions), Error) ||
-                  !MdoAgentsAppendPrompt(&Prompt, InstructionsFooter,
-                    sizeof(InstructionsFooter) - 1u, Error)) ) goto fail;
-        }
     }
-    if ( !MdoAgentsReplyLanguage(&Prompt, Error) || !MdoToolPrompt(&Prompt) ||
-         !MdoSkillCatalogAppendPrompt(MdoAgentsToolSelected(&AgentInfo,"skill") ? Owner->Skills : NULL, &Prompt) || !MdoKnowledgeAppendPromptForWorkspace(&Prompt,Owner->Workspace) ) goto fail;
-    /* Memory is a dynamic context section. Keep the recovered Agent/Skill/user
-     * instructions, but refresh memory paths and indices when a run is admitted.
-     * Remove the old structured-memory section as well during the transition. */
-    {
-        static const char* Starts[] = { "\n\n<file_memory>\n",
-            "\n\nMEMORY_REFERENCE_DATA_JSONL_BEGIN\n", "\n\n<file_access>\n" };
-        static const char* Ends[] = { "</file_memory>\n",
-            "MEMORY_REFERENCE_DATA_JSONL_END\n", "</file_access>\n" };
-        size_t i;
-        for ( i = 0u; i < 3u; ++i ) {
-            char* Begin = strstr(Prompt, Starts[i]);
-            if ( Begin != NULL ) {
-                char* End = strstr(Begin, Ends[i]);
-                if ( End != NULL ) memmove(Begin, End + strlen(Ends[i]),
-                    strlen(End + strlen(Ends[i])) + 1u);
-            }
-        }
-        if ( Settings.MemoryEnabled ) {
-            MemoryPrompt = MdoMemoryBuildPrompt(Options->ProjectId,
-                &MemoryPromptBytes, &MemoryGeneration, Error);
-            if ( MemoryPrompt == NULL || !MdoAgentsAppendPrompt(&Prompt,
-                    MemoryPrompt, MemoryPromptBytes, Error) ) goto fail;
-        }
-    }
-    } /* legacy prompt assembly */
     Permission = Options->PermissionProfile != NULL &&
         Options->PermissionProfile[0] != '\0' ? Options->PermissionProfile :
         (AgentInfo.PermissionProfile != NULL &&
@@ -1727,20 +1664,6 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         MdoAgentsError(Error, XWORK_ERROR_POLICY,
             "Agent permission profile is unknown");
         goto fail;
-    }
-    if(!Service && !StructuredRole && !(Options->Recover && Options->PreserveRecoveryLedger)){
-        const char* FileAccess =
-            "\n\n<file_access>\nThe user can change permissions while a task is running. "
-            "In full access mode, use read directly for user-specified native paths outside the workspace; "
-            "ordinary OS permissions still apply. In ask or read-only mode, file tools are confined "
-            "to the workspace and explicit host-mounted @alias/ directories. Tool policy is authoritative. "
-            "Read pages include continuation offsets."
-            MDO_RESULT_READ_GUIDANCE MDO_REPLY_PATH_GUIDANCE "\n</file_access>\n";
-        if ( !MdoAgentsAppendPrompt(&Prompt, FileAccess, strlen(FileAccess), Error) ) goto fail;
-        if ( Options->Recover && !xllmSessionSetSystemPrompt(Owner->LlmSession, Prompt, &ModelError) ) {
-            MdoAgentsModelError(Error, &ModelError, "cannot refresh file access and memory context");
-            goto fail;
-        }
     }
     Owner->ServiceConfirm=Execute && Approval==XWORK_APPROVAL_CALLBACK;
     if ( (!Service && Options->UseRunPermissionScope) || Owner->ServiceConfirm ) {
@@ -1983,8 +1906,6 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     Session->SkillCount = AgentInfo.SkillCount;
     xworkAgentDefinitionRelease(Definition);
     xrtFree(Prompt);
-    xrtFree(Instructions);
-    xrtFree(MemoryPrompt);
     xrtFree(DefaultArtifacts);
     xrtFree(DefaultWorkspace);
     xrtFree(NativeSnapshot);
@@ -1995,8 +1916,6 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
 fail:
     xworkAgentDefinitionRelease(Definition);
     xrtFree(Prompt);
-    xrtFree(Instructions);
-    xrtFree(MemoryPrompt);
     xrtFree(DefaultArtifacts);
     xrtFree(DefaultWorkspace);
     xrtFree(NativeSnapshot);

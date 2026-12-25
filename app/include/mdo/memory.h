@@ -122,7 +122,6 @@ str MdoMemoryBuildGlobalPrompt(xwork_error* Error);
 str MdoMemoryBuildProjectPrompt(const char*,xwork_error*);
 /* Live refresh is read-only, including when a memory directory disappears. */
 bool MdoMemoryIndexStat(const char* ProjectId, bool* Exists, xfileinfo* Info);
-str MdoMemoryRefreshPrompt(const char* ProjectId, xwork_error* Error);
 str MdoMemoryBuildPrompt(const char* ProjectId, size_t* Bytes,
     uint64* Generation, xwork_error* Error);
 

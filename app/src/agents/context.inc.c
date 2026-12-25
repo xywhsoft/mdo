@@ -149,10 +149,8 @@ static unsigned MdoAgentsCheckIndexes(MdoAgentOwner* Owner,MdoAgentInstance* Ins
     unsigned Changes=0;
     for(unsigned I=0;I<2;I++){
         if(I && !Owner->ProductProject[0])continue;
-        if(!Instance->LegacyPrompt){
-            const xvalue* Spec=MdoAgentsSourceSpec(Instance->Configuration,I?"memory.project":"memory.global");
-            if(!MdoAgentsSourceEnabled(Spec,true) || MdoAgentConfigText(Spec,"file"))continue;
-        }
+        const xvalue* Spec=MdoAgentsSourceSpec(Instance->Configuration,I?"memory.project":"memory.global");
+        if(!MdoAgentsSourceEnabled(Spec,true) || MdoAgentConfigText(Spec,"file"))continue;
         MdoMemoryIndexStamp* Old=Instance->MemoryIndexes+I;
         MdoMemoryIndexStamp* New=Next+I;
         New->Known=MdoMemoryIndexStat(I?Owner->ProductProject:NULL,&New->Exists,&New->Info);
@@ -164,35 +162,6 @@ static unsigned MdoAgentsCheckIndexes(MdoAgentOwner* Owner,MdoAgentInstance* Ins
             Changes|=1u<<I;
     }
     return Changes;
-}
-
-/* In a legacy role only the generated memory section is live. Anchor the
- * end to the next owned section, not a closing tag inside a Markdown note. */
-static bool MdoAgentsRefreshLegacyMemory(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_error* Error)
-{
-    char* Prompt=Instance->LegacyPrompt;
-    char* Start=strstr(Prompt,"\n\n<file_memory>\nMemory indexes below are already loaded.");
-    if(!Start)Start=strstr(Prompt,"\n\n<file_memory>\nPersistent memory uses normal ");
-    if(!Start)return true;
-    static const char Access[]="\n\n<file_access>\n";
-    const char* Closing="</file_memory>\n";
-    const char* End=NULL;
-    for(const char* P=Start;(P=strstr(P,Closing))!=NULL;){
-        P+=strlen(Closing);
-        if(!*P || !strncmp(P,Access,sizeof(Access)-1))End=P;
-    }
-    if(!End)return true;
-    char* Fresh=MdoMemoryRefreshPrompt(Owner->ProductProject,Error);
-    if(!Fresh)return false;
-    if(strlen(Fresh)==(size_t)(End-Start) && !memcmp(Fresh,Start,(size_t)(End-Start))){
-        xrtFree(Fresh);return true;
-    }
-    char* Prefix=xrtStrDupN(Prompt,(size_t)(Start-Prompt));
-    char* Joined=Prefix?xrtFormat("%s%s%s",Prefix,Fresh,End):NULL;
-    xrtFree(Fresh);xrtFree(Prefix);
-    if(!Joined){MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot refresh memory indexes");return false;}
-    Instance->LegacyPrompt=Joined;xrtFree(Prompt);
-    return true;
 }
 
 static bool MdoAgentsFrozenSource(MdoAgentInstance* Instance,xvalue* Plan,cstr Id,const xvalue* Spec,bool* Frozen)
@@ -225,15 +194,6 @@ static bool MdoAgentsContextCollect(MdoAgentOwner* Owner,MdoAgentInstance* Insta
         xrtValueObjectSet(Plan,XRT_STR_LITERAL("variables"),Variables) && xrtValueObjectSet(Plan,XRT_STR_LITERAL("sources"),Sources);
     xrtValueRelease(Variables);xrtValueRelease(Sources);
     if(!Ok)goto done;
-    if(Instance->LegacyPrompt){
-        Ok=MdoAgentsPlanSource(Plan,"system",xrtStrDup(Instance->LegacyPrompt),NULL,0,true,"recovered-legacy-context",Error);
-        const xvalue* Spec=MdoAgentsSourceSpec(Instance->Configuration,"mcp.instructions");
-        bool Enabled=MdoAgentsSourceEnabled(Spec,MdoAgentsMcpAvailable(Definition,Native));
-        char* Text=Enabled?MdoMcpRolePrompt(Owner->Workspace,NULL,0,false,Error):xrtStrDup("");
-        if(Ok)Ok=MdoAgentsPlanSource(Plan,"mcp.instructions",Text,Spec,1200,Enabled,"mcp.instructions",Error);else xrtFree(Text);
-        if(Ok)Ok=MdoAgentsPluginSource(Owner,Instance,Native,Plan,Error);
-        goto done;
-    }
     static const char* Ids[]={"system","skills.preload","user_instructions","reply_language","environment","external_tools",
         "skills.discovery","knowledge","memory.global","memory.project","file_access","project_rules","mcp.instructions"};
     MdoConfigAgentSettings Settings={0};Settings.Size=sizeof(Settings);

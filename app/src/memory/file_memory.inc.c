@@ -477,10 +477,8 @@ done:
 
 str MdoMemoryBuildPrompt(const char* ProjectId,size_t* Bytes,uint64* Generation,xwork_error* Error)
 {return MdoMemoryBuildPromptMode(ProjectId,Bytes,Generation,true,Error);}
-str MdoMemoryRefreshPrompt(const char* ProjectId,xwork_error* Error)
-{return MdoMemoryBuildPromptMode(ProjectId,NULL,NULL,false,Error);}
 str MdoMemoryBuildGlobalPrompt(xwork_error* Error)
-{return MdoMemoryRefreshPrompt(NULL,Error);}
+{return MdoMemoryBuildPromptMode(NULL,NULL,NULL,false,Error);}
 
 str MdoMemoryBuildProjectPrompt(const char* ProjectId,xwork_error* Error)
 {

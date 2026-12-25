@@ -21,23 +21,6 @@ static bool MdoAgentsApplyMcpSelection(MdoAgentOwner* Owner,xwork_agent* Agent,c
     else if(Ok&&Agent==Owner->RootAgent&&!Definition->HasProgram)Ok=MdoMcpConfigureAgent(Agent,Owner->Workspace,Error);
     xrtValueRelease(Config);return Ok;
 }
-static char* MdoAgentsLegacyPrompt(cstr Previous)
-{
-    char* Text=Previous?xrtStrDup(Previous):NULL;
-    if(Text){
-        const char* Prefix="<mdo_mcp_capabilities>\nThe following enabled MCP services";
-        const char* Closing="</mdo_mcp_capabilities>";char* Start;
-        /* Other context sources can follow the live block. Remove complete
-         * owned blocks wherever they occur, including copies from old opens. */
-        while((Start=strstr(Text,Prefix))!=NULL){
-            char* End=strstr(Start+strlen(Prefix),Closing);if(!End)break;
-            End+=strlen(Closing);
-            if(!*End)while(Start>Text&&(Start[-1]=='\n'||Start[-1]=='\r'))Start--;
-            memmove(Start,End,strlen(End)+1);
-        }
-    }
-    return Text;
-}
 static MdoAgentInstance* MdoAgentsInstance(MdoAgentOwner* Owner,xwork_agent_extension_context* Native,xwork_error* Error)
 {
     if(!Native->sDefinitionId)return NULL;
@@ -54,17 +37,7 @@ static MdoAgentInstance* MdoAgentsInstance(MdoAgentOwner* Owner,xwork_agent_exte
         Instance->State=xrtValueObject();
         char SettingsError[512]={0};
         Instance->ExtensionSettings=MdoModuleAgentSettings(Native->pAgent,0,0,Instance->Definition.ExtensionId,SettingsError);
-        /* Preserve recovered pre-v1 pinned contexts, while all new v1 roles
-         * rebuild from their independently addressable sources. */
-        if(!xrtValueCount(MdoAgentConfigGet(MdoAgentConfigGet(Instance->ExtensionSettings,"$mdo"),"templates")) &&
-            !Instance->Definition.HasProgram && !MdoAgentConfigGet(Instance->Configuration,"schema") &&
-            !MdoAgentConfigGet(Instance->Configuration,"context") && Native->pAgent==Owner->RootAgent){
-            cstr Previous=xllmSessionGetSystemPrompt(Native->pSession);
-            Instance->LegacyPrompt=MdoAgentsLegacyPrompt(Previous);
-            /* The base context remains pinned. Replace our last live MCP
-             * block on recovery, so restarts cannot accumulate stale copies. */
-        }
-        if(!Instance->Configuration||!Instance->State||!Instance->ExtensionSettings){xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->State);xrtValueRelease(Instance->ExtensionSettings);xrtFree(Instance->LegacyPrompt);xrtFree(Instance);Instance=NULL;if(SettingsError[0])MdoAgentsError(Error,XWORK_ERROR_CONTEXT,SettingsError);}
+        if(!Instance->Configuration||!Instance->State||!Instance->ExtensionSettings){xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->State);xrtValueRelease(Instance->ExtensionSettings);xrtFree(Instance);Instance=NULL;if(SettingsError[0])MdoAgentsError(Error,XWORK_ERROR_CONTEXT,SettingsError);}
     }
     if(Instance){Instance->Next=Owner->Instances;Owner->Instances=Instance;}
     xrtMutexUnlock(Owner->InstanceLock);
@@ -188,8 +161,6 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
     MdoMemoryIndexStamp Next[2]={0};
     Instance->MemoryChanges=MdoAgentsCheckIndexes(Owner,Instance,Next);
     if(!Refresh && !Instance->MemoryChanges)return true;
-    if(Instance->MemoryChanges && Instance->LegacyPrompt &&
-       !MdoAgentsRefreshLegacyMemory(Owner,Instance,Error))return false;
     xvalue* Plan=NULL;
     if(Force){xrtValueRelease(Instance->SourcePlan);Instance->SourcePlan=NULL;}
     if(!MdoAgentsContextCollect(Owner,Instance,&Instance->Definition,Native,&Plan,Error))return false;
@@ -569,7 +540,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         if(*At)*At=Instance->Next;
         xrtMutexUnlock(Owner->InstanceLock);
         MdoModuleAgentUnbindContext(Native->pAgent);
-        xrtValueRelease(Instance->ExtensionSettings);xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->Plan);xrtValueRelease(Instance->SourcePlan);xrtFree(Instance->PendingRoleContext);xrtValueRelease(Instance->State);xrtValueRelease(Instance->RequestPreview);xrtValueRelease(Instance->RevokedTools);xrtFree(Instance->LegacyPrompt);xrtFree(Instance);
+        xrtValueRelease(Instance->ExtensionSettings);xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->Plan);xrtValueRelease(Instance->SourcePlan);xrtFree(Instance->PendingRoleContext);xrtValueRelease(Instance->State);xrtValueRelease(Instance->RequestPreview);xrtValueRelease(Instance->RevokedTools);xrtFree(Instance);
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN_PREPARE)return MdoAgentsLifecyclePrepare(Owner,Instance,Native,Error);

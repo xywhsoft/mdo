@@ -48,7 +48,10 @@ class MemoryContractTests(unittest.TestCase):
         self.assertIn("bool MemoryEnabled;", config_header)
         self.assertIn("const char* ProjectId;", agent_header)
         self.assertIn("uint64 MemoryGeneration;", agent_header)
-        self.assertIn("MdoMemoryBuildPrompt(Options->ProjectId", agent_source)
+        sources = (ROOT / "app/src/agents/context.inc.c").read_text(encoding="utf-8")
+        self.assertIn("MdoMemoryBuildGlobalPrompt(Error)", sources)
+        self.assertIn("MdoMemoryBuildProjectPrompt(Owner->ProductProject,Error)", sources)
+        self.assertIn("MdoAgentsContextCollect(Owner,&Draft", agent_source)
         self.assertIn("MdoMemoryConfigureFileTools(Session->Agent", agent_source)
         for name in ("memory_search", "memory_write", "memory_delete"):
             self.assertNotIn(name, memory_source)
