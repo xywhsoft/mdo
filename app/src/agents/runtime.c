@@ -2146,7 +2146,7 @@ bool MdoAgentRecoverySnapshotToken(const xwork_recovery_snapshot* Snapshot,
     bool ResumeRequired, uint64 LastSequence, const char* HistoryEpoch,
     char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY])
 {
-    static const char Domain[] = "mdo-recovery-view-v3";
+    static const char Domain[] = "mdo-recovery-view-v4";
     static const char Hex[] = "0123456789abcdef";
     xsha256 Hash;
     uint8 Digest[XRT_SHA256_SIZE];
@@ -2163,14 +2163,16 @@ bool MdoAgentRecoverySnapshotToken(const xwork_recovery_snapshot* Snapshot,
          !MdoAgentRecoveryHashUInt64(&Hash, (uint64)Count) ) return false;
     for ( Index = 0u; Index < Count; ++Index ) {
         xwork_recovery_call_info Info;
-        uint8 Flags[2];
+        uint8 Flags[3];
         memset(&Info, 0, sizeof(Info));
         Info.uSize = sizeof(Info);
         Info.uAbiVersion = XWORK_ABI_VERSION;
         if ( !xworkRecoverySnapshotAt(Snapshot, Index, &Info) ) return false;
         Flags[0] = Info.bToolAvailable ? 1u : 0u;
         Flags[1] = Info.bAutomaticRetrySafe ? 1u : 0u;
+        Flags[2] = Info.bResultSaved ? 1u : 0u;
         if ( !MdoAgentRecoveryHashUInt64(&Hash, Info.uTurn) ||
+             !MdoAgentRecoveryHashString(&Hash, Info.sExecutionId) ||
              !MdoAgentRecoveryHashString(&Hash, Info.sToolCallId) ||
              !MdoAgentRecoveryHashString(&Hash, Info.sToolName) ||
              !MdoAgentRecoveryHashString(&Hash, Info.sArgumentsJson) ||

@@ -8,6 +8,7 @@ function bindingKey(data) {
 }
 
 export function defaultRecoveryAction(item) {
+  if (item?.tool_available === true && item.result_saved === true) return "restore";
   return item?.tool_available === true && item.automatic_retry_safe === true
     ? "retry" : "record_uncertain";
 }

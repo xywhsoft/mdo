@@ -120,6 +120,8 @@ static bool MdoApiRecoveryItemValue(const xwork_recovery_call_info* Info,
         MdoApiValueSetUInt(Item, "catalog_generation",
             Info->uCatalogGeneration) &&
         MdoApiValueSetString(Item, "tool_call_id", Info->sToolCallId) &&
+        MdoApiValueSetString(Item, "execution_id", Info->sExecutionId) &&
+        MdoApiValueSetBool(Item, "result_saved", Info->bResultSaved) &&
         MdoApiValueSetString(Item, "tool", Info->sToolName) &&
         MdoApiValueSetString(Item, "arguments_json", Info->sArgumentsJson) &&
         MdoApiValueSetUInt(Item, "effect_mask", Info->uEffects) &&
@@ -159,7 +161,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* V
         size_t ArgumentSize;
         Ok = MdoRecoveryCall(View, Index, &Info);
         if ( !Ok ) break;
-        AllRead = AllRead && Info.bToolAvailable && Info.bAutomaticRetrySafe;
+        AllRead = AllRead && Info.bToolAvailable && (Info.bResultSaved || Info.bAutomaticRetrySafe);
         CallIdSize = strlen(Info.sToolCallId);
         ToolSize = strlen(Info.sToolName);
         ArgumentSize = strlen(Info.sArgumentsJson);
@@ -275,40 +277,6 @@ bool MdoApiSessionRecoveryRoute(MdoApiContext* Context)
     return Result;
 }
 
-static bool MdoApiRecoveryDecision(const xvalue* Value,
-    xwork_recovery_decision* Decision,
-    char CallId[MDO_API_RECOVERY_CALL_ID_CAPACITY])
-{
-    const xvalue* IdValue;
-    const xvalue* ActionValue;
-    xstrview Id;
-    xstrview Action;
-    if ( Value == NULL || xrtValueType(Value) != XVALUE_OBJECT ||
-         xrtValueCount(Value) != 2u ) return false;
-    IdValue = xrtValueObjectGet(Value, XRT_STR_LITERAL("tool_call_id"));
-    ActionValue = xrtValueObjectGet(Value, XRT_STR_LITERAL("action"));
-    if ( IdValue == NULL || ActionValue == NULL ||
-         xrtValueType(IdValue) != XVALUE_STRING ||
-         xrtValueType(ActionValue) != XVALUE_STRING ||
-         !xrtValueGetString(IdValue, &Id) ||
-         !xrtValueGetString(ActionValue, &Action) || Id.Size == 0u ||
-         Id.Size >= MDO_API_RECOVERY_CALL_ID_CAPACITY ||
-         memchr(Id.Data, 0, Id.Size) != NULL ||
-         !xrtUtf8Valid(Id, NULL) ) return false;
-    memcpy(CallId, Id.Data, Id.Size);
-    CallId[Id.Size] = '\0';
-    xworkRecoveryDecisionInit(Decision);
-    Decision->sToolCallId = CallId;
-    if ( Action.Size == sizeof("retry") - 1u &&
-         memcmp(Action.Data, "retry", Action.Size) == 0 )
-        Decision->eAction = XWORK_RECOVERY_RETRY;
-    else if ( Action.Size == sizeof("record_uncertain") - 1u &&
-              memcmp(Action.Data, "record_uncertain", Action.Size) == 0 )
-        Decision->eAction = XWORK_RECOVERY_RECORD_UNCERTAIN;
-    else return false;
-    return true;
-}
-
 static bool MdoApiRecoveryToken(const xvalue* Object,
     char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY])
 {
@@ -345,8 +313,6 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
 {
     char Project[MDO_PROJECT_ID_CAPACITY];
     char SessionId[MDO_SESSION_ID_CAPACITY];
-    char CallIds[MDO_API_RECOVERY_CALL_MAX]
-        [MDO_API_RECOVERY_CALL_ID_CAPACITY];
     xwork_recovery_decision Decisions[MDO_API_RECOVERY_CALL_MAX];
     xwork_resume_options ResumeOptions;
     MdoRunStartOptions Options;
@@ -400,10 +366,9 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
     Valid = Valid && Count <= MDO_API_RECOVERY_CALL_MAX;
     for ( Index = 0u; Valid && Index < Count; ++Index ) {
         size_t Previous;
-        Valid = MdoApiRecoveryDecision(xrtValueArrayGet(DecisionValues,
-            Index), &Decisions[Index], CallIds[Index]);
+        Valid = MdoRecoveryReadDecision(xrtValueArrayGet(DecisionValues, Index), &Decisions[Index]);
         for ( Previous = 0u; Valid && Previous < Index; ++Previous ) {
-            if ( strcmp(CallIds[Index], CallIds[Previous]) == 0 )
+            if ( strcmp(Decisions[Index].sToolCallId, Decisions[Previous].sToolCallId) == 0 )
                 Valid = false;
         }
     }
@@ -411,7 +376,7 @@ bool MdoApiSessionResumeRoute(MdoApiContext* Context)
         MdoApiJsonBodyUnit(&Body);
         return MdoApiReplyError(Context, 422u,
             "recovery_resume_invalid",
-            "Resume requires a recovery token and unique retry or uncertainty decisions",
+            "Resume requires a recovery token and unique decisions with tool and execution IDs",
             NULL);
     }
     xworkResumeOptionsInit(&ResumeOptions);

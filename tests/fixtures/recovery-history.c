@@ -28,6 +28,8 @@ static bool RecoveryHistoryEvent(void* User, const xwork_event* Event)
  * Only this fixture's disposable Home is touched, after its run has drained. */
 #include "recovery-crash-tail.h"
 
+#include "model-peer.h"
+MDO_TEST_PEER(RecoveryHistoryModel)
 static xllm_result RecoveryHistoryModel(void* User, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
@@ -98,7 +100,7 @@ void ServiceInit(XS_HostInfo* Host)
     Create.Agent.AgentId = "mdo.default"; Create.Agent.ModelId = "ornith-1.5-35b";
     Create.Agent.Protocol = MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;
     Create.Agent.ReasoningEffort = "medium"; Create.Agent.PermissionProfile = "full-access";
-    Create.Agent.OnModelComplete = RecoveryHistoryModel;
+    Create.Agent.OnAcquireModel = AcquireRecoveryHistoryModel;
     Create.Agent.OnEvent = RecoveryHistoryEvent;
     g_RecoveryHistorySession = MdoSessionCreate(&Create, &Error);
     if (g_RecoveryHistorySession) (void)RecoveryHistoryInterrupt();
@@ -106,7 +108,7 @@ void ServiceInit(XS_HostInfo* Host)
     g_RecoveryHistorySession = NULL;
     /* Runtime callbacks are not durable session identity. Normal HTTP resumes
      * reopen the session using the manager's fixture-only model callback. */
-    g_MdoRuns.Options.OnModelComplete = RecoveryHistoryModel;
+    g_MdoRuns.Options.OnAcquireModel = AcquireRecoveryHistoryModel;
     g_MdoRuns.Options.OnEvent = RecoveryHistoryEvent;
 }
 
@@ -137,7 +139,7 @@ XS_RequestResult RequestProc(XS_HttpReq* Request)
     if (Clear || xrtStrEqual(Request->head->Method, XRT_STR_LITERAL("DELETE")) ||
         xrtStrEqual(Request->head->Method, XRT_STR_LITERAL("PATCH"))) {
         MdoSessionRuntimeOptionsInit(&Runtime);
-        Runtime.OnModelComplete = RecoveryHistoryModel;
+        Runtime.OnAcquireModel = AcquireRecoveryHistoryModel;
         Runtime.OnEvent = RecoveryHistoryEvent;
         g_RecoveryHistorySession = MdoSessionOpen("default", "history-recovery", &Runtime, &Error);
         Ok = g_RecoveryHistorySession != NULL;

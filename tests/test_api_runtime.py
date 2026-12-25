@@ -3932,7 +3932,7 @@ def run_probe(host: Path) -> None:
                     ask_recovery_base + "/resume",
                     body=json.dumps({
                         "recovery_token": ask_recovery["recovery_token"],
-                        "decisions": [{"tool_call_id": "recovery-ask-call", "action": "retry"}],
+                        "decisions": [{"tool_call_id": "recovery-ask-call", "execution_id": pending_ask["execution_id"], "action": "retry"}],
                     }).encode(), headers=resume_headers)
                 assert status == 202, (status, body)
                 ask_recovered_run = json.loads(body)["data"]

@@ -109,7 +109,7 @@ def check(host: Path, tool: str) -> dict:
                 assert restored["automatic_resume"] is False
             resumed, _ = call("POST", path + "/resume", {
                 "recovery_token": restored["recovery_token"], "client_resume_id": "d" * 32,
-                "decisions": [{"tool_call_id": restored["items"][0]["tool_call_id"], "action": "retry"}]}, 202)
+                "decisions": [{"tool_call_id": restored["items"][0]["tool_call_id"], "execution_id": restored["items"][0]["execution_id"], "action": "retry"}]}, 202)
             result = until(lambda: value if (value := call("GET", "/api/v1/runs/" + resumed["id"])[0])["terminal"] else None)
             assert result["state"] == "succeeded", result
             assert not call("GET", path + "/recovery")[0]["resume_required"]

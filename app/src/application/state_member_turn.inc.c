@@ -206,7 +206,10 @@ bool MdoApplicationMemberTurnFinish(MdoApplicationMemberTurn* T,xwork_result Sta
     SdkPut(Outcome,"outcome",State);SdkPut(Outcome,"message_id",SdkField(T->Message,"message_id"));SdkPut(Outcome,"error",Status==XWORK_RESULT_OK?"":Error.sMessage);SdkPutUInt(Outcome,"error_code",Error.eCode);
     if(Recovery&&T->Session){xwork_recovery_snapshot* Pending=MdoAgentSessionRecoverySnapshot(T->Session,&Check);xvalue* Calls=xrtValueArray();
         for(size_t I=0;Pending&&I<xworkRecoverySnapshotCount(Pending)&&I<64;I++){xwork_recovery_call_info Call;xworkRecoveryCallInfoInit(&Call);if(xworkRecoverySnapshotAt(Pending,I,&Call)){
-            xvalue* V=xrtValueObject();SdkPut(V,"tool_call_id",Call.sToolCallId);SdkPut(V,"tool",Call.sToolName);SdkPutUInt(V,"effect_mask",Call.uEffects);xrtValueObjectSetNew(V,XRT_STR_LITERAL("automatic_retry_safe"),xrtValueBool(Call.bAutomaticRetrySafe));xrtValueArrayAppendNew(Calls,V);}}
+            xvalue* V=xrtValueObject();SdkPut(V,"tool_call_id",Call.sToolCallId);SdkPut(V,"tool",Call.sToolName);
+            SdkPut(V,"execution_id",Call.sExecutionId);
+            xrtValueObjectSetNew(V,XRT_STR_LITERAL("result_saved"),xrtValueBool(Call.bResultSaved));
+            SdkPutUInt(V,"effect_mask",Call.uEffects);xrtValueObjectSetNew(V,XRT_STR_LITERAL("automatic_retry_safe"),xrtValueBool(Call.bAutomaticRetrySafe));xrtValueArrayAppendNew(Calls,V);}}
         xworkRecoverySnapshotRelease(Pending);xrtValueObjectSetNew(Outcome,XRT_STR_LITERAL("pending_tools"),Calls);}
     cstr Text=Result&&Result->sFinalText?Result->sFinalText:"";size_t Bytes=strlen(Text),Keep=Bytes>8192?8192:Bytes;while(Keep<Bytes&&Keep&&(Text[Keep]&0xc0)==0x80)Keep--;
     xrtValueObjectSetNew(Outcome,XRT_STR_LITERAL("text"),xrtValueString(xrtStrViewN(Text,Keep)));xrtValueObjectSetNew(Outcome,XRT_STR_LITERAL("text_truncated"),xrtValueBool(Bytes>Keep));

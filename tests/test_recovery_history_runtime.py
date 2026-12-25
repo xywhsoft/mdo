@@ -15,6 +15,7 @@ def prepare_fixture(base: Path):
     site = base / "site"; home = base / "home"; workspace = base / "workspace"
     workspace.mkdir(); (workspace / "input.txt").write_text("One safe read", encoding="utf-8")
     shutil.copytree(ROOT / "app", site)
+    shutil.copy2(ROOT / "tests/fixtures/model-peer.h", site / "model-peer.h")
     shutil.copy2(ROOT / "tests/fixtures/recovery-history.c", site / "recovery-history.c")
     shutil.copy2(ROOT / "tests/fixtures/recovery-crash-tail.h", site / "recovery-crash-tail.h")
     # Exercise a filesystem without a stable file ID in the copied reader.
@@ -57,7 +58,7 @@ def run(host: Path, output: Path | None = None) -> None:
             status, reply = request(port, "POST", recovery_path.removesuffix("recovery") + "resume", {
                 "recovery_token": data["recovery_token"],
                 "client_resume_id": f"{resumes:032x}",
-                "decisions": [{"tool_call_id": data["items"][0]["tool_call_id"], "action": "retry"}]})
+                "decisions": [{"tool_call_id": data["items"][0]["tool_call_id"], "execution_id": data["items"][0]["execution_id"], "action": "retry"}]})
             assert status == 202, reply
             run_id = reply["data"]["id"]
             def completed():
@@ -78,6 +79,8 @@ def run(host: Path, output: Path | None = None) -> None:
                 assert data["items"][0]["turn"] > 0, data
                 assert len(data["history_epoch"]) == 64, data
                 assert inspect()["history_epoch"] == data["history_epoch"]
+                item = data["items"][0]
+                assert len(item["execution_id"]) == 64 and not item["result_saved"], item
                 if action == "DELETE":
                     # Native admission must reject the old token, not merely
                     # rely on the page to discard its older reviewed choices.
@@ -87,9 +90,19 @@ def run(host: Path, output: Path | None = None) -> None:
                     before = files()
                     status, reply = request(port, "POST", recovery_path.removesuffix("recovery") + "resume", {
                         "recovery_token": samples[-2]["recovery_token"],
-                        "decisions": [{"tool_call_id": data["items"][0]["tool_call_id"], "action": "retry"}]})
+                        "decisions": [{"tool_call_id": data["items"][0]["tool_call_id"], "execution_id": data["items"][0]["execution_id"], "action": "retry"}]})
                     assert status == 409 and reply["error"]["code"] == "recovery_state_conflict", reply
                     assert files() == before
+                    for execution, decision, expected in [
+                        (samples[-2]["items"][0]["execution_id"], "retry", 409),
+                        (item["execution_id"], "restore", 409),
+                        ("invalid", "retry", 422),
+                    ]:
+                        status, reply = request(port, "POST", recovery_path.removesuffix("recovery") + "resume", {
+                            "recovery_token": data["recovery_token"],
+                            "decisions": [{"tool_call_id": item["tool_call_id"],
+                                           "execution_id": execution, "action": decision}]})
+                        assert status == expected and files() == before, (status, reply)
                 resume(data)
             assert len({data["history_epoch"] for data in samples}) == 3
             assert samples[1]["items"][0]["turn"] == samples[2]["items"][0]["turn"] == 1

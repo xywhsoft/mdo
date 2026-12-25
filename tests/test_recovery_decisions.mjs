@@ -5,6 +5,15 @@ import { createRecoveryDecisions, recoveryMatchesWorkspace } from "../app/web/js
 const pending = (session="a", token="a") => ({ project_id:"default",session_id:session,
   recovery_token:token.repeat(64),resume_required:true,items:[{tool_call_id:"same-id",tool_available:true}] });
 
+test("a saved result can only be restored or explicitly marked uncertain", () => {
+  for (const available of [false, true]) {
+    const state = createRecoveryDecisions(), data = pending();
+    Object.assign(data.items[0], {result_saved: true, tool_available: available, automatic_retry_safe: true});
+    state.select(data);
+    assert.equal(state.begin(data).choices.get("same-id"), available ? "restore" : "record_uncertain");
+  }
+});
+
 test("refresh uses current descriptors even without a token change", () => {
   const state = createRecoveryDecisions(), a = pending();
   a.items[0].automatic_retry_safe = true;

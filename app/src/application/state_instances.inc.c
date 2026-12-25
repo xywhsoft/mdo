@@ -1,3 +1,4 @@
+#include "recovery.h"
 #include "../../include/mdo/bootstrap.h"
 #include "../../include/mdo/agents.h"
 #include "../../include/mdo/sessions.h"
@@ -51,9 +52,10 @@ static bool SdkMemberResumeOptions(const xvalue* P,xwork_resume_options* O,xwork
     if(A&&(xrtValueType(A)!=XVALUE_ARRAY||xrtValueCount(A)>64))return MdoApplicationError(E,"sdk_instance_arguments","Supply at most 64 explicit recovery decisions","instance",400,false);
     O->pDecisions=Decisions;O->iDecisionCount=xrtValueCount(A);
     for(size_t I=0;I<O->iDecisionCount;I++){
-        const xvalue* V=xrtValueArrayGet(A,I);cstr Id=SdkField(V,"tool_call_id"),Action=SdkField(V,"action");
-        if(!Id||!Id[0]||strlen(Id)>256||!Action||(strcmp(Action,"retry")&&strcmp(Action,"record_uncertain")))return MdoApplicationError(E,"sdk_instance_arguments","Each recovery decision needs a tool_call_id and retry/record_uncertain action","instance",400,false);
-        xworkRecoveryDecisionInit(&Decisions[I]);Decisions[I].sToolCallId=Id;Decisions[I].eAction=!strcmp(Action,"retry")?XWORK_RECOVERY_RETRY:XWORK_RECOVERY_RECORD_UNCERTAIN;
+        if (!MdoRecoveryReadDecision(xrtValueArrayGet(A,I),&Decisions[I]))
+            return MdoApplicationError(E,"sdk_instance_arguments",
+                "Each recovery decision needs tool_call_id, execution_id and a restore, retry or record_uncertain action",
+                "instance",400,false);
     }return true;
 }
 #include "state_member_turn.inc.c"

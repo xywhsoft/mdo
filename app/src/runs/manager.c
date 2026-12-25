@@ -323,8 +323,10 @@ static bool MdoRunsRecoveryTokenValid(MdoAgentSession* Agent,
             "durable session has no interrupted run to resume");
         return false;
     }
+    bool Matches = Options->RecoveryToken && !strcmp(CurrentToken, Options->RecoveryToken) &&
+        xworkRecoverySnapshotValidate(Snapshot, Options->ResumeOptions, Error);
     xworkRecoverySnapshotRelease(Snapshot);
-    if ( Options->RecoveryToken == NULL || strcmp(CurrentToken, Options->RecoveryToken) != 0 ) {
+    if (!Matches) {
         MdoRunsError(Error, XWORK_ERROR_POLICY,
             "recovery state changed after it was inspected");
         return false;

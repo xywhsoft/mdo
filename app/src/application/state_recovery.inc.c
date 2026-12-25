@@ -53,6 +53,8 @@ unlock:
         size_t Bytes=Call.sArgumentsJson?strlen(Call.sArgumentsJson):0;
         if(Bytes>16384||Total>131072-Bytes){Ok=false;break;}Total+=Bytes;
         xvalue* V=xrtValueObject();SdkPut(V,"tool_call_id",Call.sToolCallId);SdkPut(V,"tool",Call.sToolName);
+        SdkPut(V,"execution_id",Call.sExecutionId);
+        xrtValueObjectSetNew(V,XRT_STR_LITERAL("result_saved"),xrtValueBool(Call.bResultSaved));
         SdkPut(V,"arguments_json",Call.sArgumentsJson);SdkPutUInt(V,"effect_mask",Call.uEffects);
         xrtValueObjectSetNew(V,XRT_STR_LITERAL("available"),xrtValueBool(Call.bToolAvailable));
         xrtValueObjectSetNew(V,XRT_STR_LITERAL("automatic_retry_safe"),xrtValueBool(Call.bAutomaticRetrySafe));xrtValueArrayAppendNew(Items,V);

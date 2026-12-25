@@ -62,6 +62,29 @@ static bool MdoRecoveryInspectHistory(MdoRecoveryView* View)
     return Started && ((!Done && !Failed) || PersistenceFailed);
 }
 
+bool MdoRecoveryReadDecision(const xvalue* Value, xwork_recovery_decision* Decision)
+{
+    xstrview Id, Execution, Action;
+    if (!Value || !Decision || xrtValueType(Value)!=XVALUE_OBJECT || xrtValueCount(Value)!=3u ||
+        !xrtValueGetString(xrtValueObjectGet(Value,XRT_STR_LITERAL("tool_call_id")),&Id) ||
+        !Id.Size || Id.Size>256u || memchr(Id.Data,0,Id.Size) || !xrtUtf8Valid(Id,NULL) ||
+        !xrtValueGetString(xrtValueObjectGet(Value,XRT_STR_LITERAL("execution_id")),&Execution) ||
+        Execution.Size!=sizeof(Decision->sExecutionId)-1u ||
+        !xrtValueGetString(xrtValueObjectGet(Value,XRT_STR_LITERAL("action")),&Action)) return false;
+    for (size_t i=0;i<Execution.Size;i++) {
+        char C=Execution.Data[i];
+        if (!((C>='0' && C<='9') || (C>='a' && C<='f'))) return false;
+    }
+    xworkRecoveryDecisionInit(Decision);
+    Decision->sToolCallId=Id.Data;
+    memcpy(Decision->sExecutionId,Execution.Data,Execution.Size);
+    if (xrtStrEqual(Action,XRT_STR_LITERAL("retry"))) Decision->eAction=XWORK_RECOVERY_RETRY;
+    else if (xrtStrEqual(Action,XRT_STR_LITERAL("restore"))) Decision->eAction=XWORK_RECOVERY_RESTORE;
+    else if (xrtStrEqual(Action,XRT_STR_LITERAL("record_uncertain"))) Decision->eAction=XWORK_RECOVERY_RECORD_UNCERTAIN;
+    else return false;
+    return true;
+}
+
 bool MdoRecoveryCall(const MdoRecoveryView* View, size_t Index, xwork_recovery_call_info* Info)
 {
     memset(Info, 0, sizeof(*Info));
@@ -105,7 +128,9 @@ bool MdoRecoveryPlan(const MdoRecoveryView* View, xwork_recovery_decision* Decis
         if (!MdoRecoveryCall(View, i, &Info)) return false;
         xworkRecoveryDecisionInit(&Decisions[i]);
         Decisions[i].sToolCallId = Info.sToolCallId;
-        Decisions[i].eAction = Info.bToolAvailable && Info.bAutomaticRetrySafe ?
+        memcpy(Decisions[i].sExecutionId,Info.sExecutionId,sizeof(Info.sExecutionId));
+        Decisions[i].eAction = Info.bResultSaved ? XWORK_RECOVERY_RESTORE :
+            Info.bToolAvailable && Info.bAutomaticRetrySafe ?
             XWORK_RECOVERY_RETRY : XWORK_RECOVERY_RECORD_UNCERTAIN;
     }
     xworkResumeOptionsInit(Resume);

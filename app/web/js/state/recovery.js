@@ -85,13 +85,15 @@ export async function resumeRecovery(data, choices, options = {}) {
     throw new TypeError(uiErrorText("error.detail.resumeCorrelationIdIsInvalid", {}, "resume correlation ID is invalid"));
   const decisions = (data?.items ?? []).map((item) => {
     const action = choices.get(String(item.tool_call_id));
-    if (!new Set(["retry", "record_uncertain"]).has(action)) {
+    if (!/^[0-9a-f]{64}$/.test(item.execution_id) ||
+        !new Set(["retry", "restore", "record_uncertain"]).has(action) ||
+        (action === "restore" && !item.result_saved)) {
       throw new TypeError(uiErrorText("error.detail.everyPendingCallNeedsARecoveryDecision", {}, "every pending call needs a recovery decision"));
     }
-    if (action === "retry" && !item.tool_available) {
+    if (action !== "record_uncertain" && !item.tool_available) {
       throw new TypeError(uiErrorText("error.detail.anUnavailableToolCannotBeRetried", {}, "an unavailable tool cannot be retried"));
     }
-    return { tool_call_id: String(item.tool_call_id), action };
+    return { tool_call_id: String(item.tool_call_id), execution_id: item.execution_id, action };
   });
   return withSessionRuntime(project, session, async () => {
     if (options.signal?.aborted) throw new DOMException("Recovery cancelled", "AbortError");

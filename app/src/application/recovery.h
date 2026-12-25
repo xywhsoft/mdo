@@ -24,6 +24,8 @@ bool MdoRecoveryRetryable(const xwork_error* Error);
 void MdoRecoveryUnit(MdoRecoveryView* View);
 bool MdoRecoveryPlan(const MdoRecoveryView* View, xwork_recovery_decision* Decisions,
     size_t Capacity, xwork_resume_options* Resume);
+/* sToolCallId borrows from Value until xwork clones the resume options. */
+bool MdoRecoveryReadDecision(const xvalue* Value, xwork_recovery_decision* Decision);
 bool MdoRecoveryCall(const MdoRecoveryView* View, size_t Index, xwork_recovery_call_info* Info);
 
 /* Keep explicit, scheduled and instance recoveries distinct from new input.

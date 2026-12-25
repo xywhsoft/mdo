@@ -602,7 +602,7 @@ def check(host):
                     assert pending["tool"] == "exec", pending
                     call("POST", uncertain + "/resume", {
                         "recovery_token": recovery["recovery_token"],
-                        "decisions": [{"tool_call_id": pending["tool_call_id"], "action": "record_uncertain"}],
+                        "decisions": [{"tool_call_id": pending["tool_call_id"], "execution_id": pending["execution_id"], "action": "record_uncertain"}],
                     }, 202)
                     charged = wait_for(lambda: state(uncertain, "budget_limited"), "Lost resumed tool budget")
                     assert len(calls) == before + 2 and charged["tokens"] == 30, charged
