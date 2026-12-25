@@ -11,8 +11,8 @@ static void MdoAgentsProgressTrack(MdoAgentOwner* Owner, const xwork_event* Even
             Owner->ProgressRunId = Event->uRunId;
             Owner->LiveTurns = Owner->LiveModels = Owner->LiveTools = Owner->LiveCompactions = 0u;
         } else if (Owner->ProgressRunId == Event->uRunId) {
-            if (Event->eKind == XWORK_EVENT_TOOL_DONE) ++Owner->LiveTools;
-            else ++Owner->LiveCompactions;
+            if (Event->eKind == XWORK_EVENT_COMPACTION_DONE) ++Owner->LiveCompactions;
+            else if (!Event->bRestored) ++Owner->LiveTools;
         }
         xrtMutexUnlock(Owner->InstanceLock);
     }

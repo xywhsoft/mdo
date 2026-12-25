@@ -5,7 +5,8 @@ typedef struct MdoAgentModelLease {
     MdoAgentInstance* Instance;
     xwork_model_route Provider;
     char* Extra;
-    bool Root, Summary, Retry, Reserved, Online, TimerAttempt;
+    xwork_model_attempt_kind Kind;
+    bool Root, Summary, Reserved, Online, TimerAttempt, Exchanged;
     uint64 Input, Output;
 } MdoAgentModelLease;
 
@@ -60,12 +61,13 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         if (!Preview) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return XWORK_MODEL_REFUSE; }
         MdoAgentsMeasureCatalog(Owner,Instance,View,&Estimate,false);
     }
-    uint32 RetryLimit=Lease->Retry ? MdoRecoveryRetryLimit() : 0;
+    bool Retry=Lease->Kind!=XWORK_MODEL_INITIAL;
+    uint32 RetryLimit=Retry ? MdoRecoveryRetryLimit() : 0;
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn=&Owner->Turn;
     uint64 Total=MdoTokenSum(View->uDemandTokens,View->uMaxOutputTokens);
     xwork_model_admission Decision=XWORK_MODEL_REFUSE;
-    if (Lease->Retry && !MdoTurnCanRetry(Turn,RetryLimit)) {
+    if (Retry && !MdoTurnCanRetry(Turn,RetryLimit)) {
         MdoAgentsRouteError(Error,"retry_limit","Automatic retries exhausted for this turn.");
         Error->eCode=XLLM_ERROR_LIMIT;
     } else if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
@@ -77,7 +79,7 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         MdoTurnRecovery Next=*Turn;
         Next.Calls=Owner->TaskCalls;
         if (Next.Calls<UINT32_MAX) ++Next.Calls;
-        if (Lease->Retry && Next.Retries<UINT32_MAX) ++Next.Retries;
+        if (Retry && Next.Retries<UINT32_MAX) ++Next.Retries;
         Next.Limit=Owner->TaskCallLimit;
         Next.Tokens=MdoTokenSum(Next.Tokens,Total);
         Next.TokenLimit=Owner->TaskTokenLimit;
@@ -94,8 +96,6 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
                 Lease->TimerAttempt=Owner->RetryFromTimer;
                 Owner->RetryFromTimer=false;
                 Owner->RejectedWithoutDelivery=false;
-                ++Owner->LiveModels;
-                if (!Lease->Summary && !Lease->Retry) ++Owner->LiveTurns;
             }
             if (Instance && !Lease->Summary) {
                 ++Instance->ModelCalls;
@@ -118,6 +118,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     xwork_model_failure* Failure)
 {
     MdoAgentModelLease* Lease=Data;
+    Lease->Exchanged=Exchanged;
     cstr Kind=MdoModelErrorKind(Error);
     cstr Action=MdoModelRecoveryAction(Kind);
     snprintf(Failure->sCategory,sizeof(Failure->sCategory),"%s",Kind);
@@ -169,6 +170,12 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
                    Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE)) Used=Estimated=Reserved;
         xrtMutexLock(Owner->InstanceLock);
         MdoTurnRecovery* Turn=&Owner->Turn;
+        /* Admission reserves the budget up front. Only settled attempts belong
+         * in the live workbench counts. A cancelled start may have no exchange. */
+        if (Lease->Root && (Usage || Lease->Exchanged || (Error && Error->tDiagnostics.uAttemptCount))) {
+            ++Owner->LiveModels;
+            if (!Lease->Summary && Lease->Kind!=XWORK_MODEL_RETRY) ++Owner->LiveTurns;
+        }
         Turn->Tokens=MdoTokenSum(Turn->Tokens>=Reserved?Turn->Tokens-Reserved:0,Used);
         Turn->EstimatedTokens=MdoTokenSum(Turn->EstimatedTokens,Estimated);
         if (Usage) {
@@ -196,7 +203,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Lease->Owner=Owner;
     Lease->Root=Attempt->pAgent==Owner->RootAgent;
     Lease->Summary=Attempt->ePurpose==XWORK_MODEL_SUMMARY;
-    Lease->Retry=Attempt->eKind!=XWORK_MODEL_INITIAL;
+    Lease->Kind=Attempt->eKind;
     Route->Release=MdoAgentsReleaseModel;
     Route->OnFailure=MdoAgentsModelFailure;
     Route->pLease=Lease;

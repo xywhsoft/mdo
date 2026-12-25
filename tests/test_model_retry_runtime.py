@@ -112,6 +112,13 @@ void ServiceInit(XS_HostInfo* Host)
             Error=E.tModelError;Attempts=R.uModelCalls;Retries=R.uModelRetries;Tools=R.uToolCalls;
             if(Result==XWORK_RESULT_OK && (!R.sFinalText||strcmp(R.sFinalText,"recovered")))
                 printf("bad_final=%s\n",name);
+            MdoAgentRunInfo Progress={0}; Progress.Size=sizeof(Progress);
+            if(!Active || !MdoAgentRunGetInfo(Active,&Progress) ||
+               Progress.ModelCalls!=Attempts || Progress.ToolCalls!=Tools ||
+               (Result==XWORK_RESULT_OK && Progress.AgentTurns!=R.uAgentTurns))
+                printf("progress_mismatch=%s live:%llu/%llu final:%llu/%llu\n",name,
+                    (unsigned long long)Progress.ModelCalls,(unsigned long long)Progress.AgentTurns,
+                    (unsigned long long)Attempts,(unsigned long long)R.uAgentTurns);
             xllm_session* Ledger=Session->Owner->LlmSession;
             unsigned corrections=0;
             for(size_t j=0;j<xllmSessionEntryCount(Ledger);j++){
@@ -408,6 +415,7 @@ def main():
                         assert {**call,"messages":before}==first,name
                     else:
                         assert call==first, (name, [k for k in call if call[k]!=first.get(k)])
+            assert 'progress_mismatch=' not in output, [line for line in output.splitlines() if 'progress_mismatch' in line]
             assert 'daily_message=accurate' in output
             for marker in ('response_attempts_mismatch','request_mutated','draft_persisted','bad_final','bad_correction'):
                 assert marker not in output,marker
