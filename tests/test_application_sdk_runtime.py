@@ -62,7 +62,7 @@ static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1*
  H->Application->Api->Values->Release(Catalog);
  mdo_service_v1 S={sizeof(S),1,"qa.echo","SDK echo","{}","{}",MDO_TOOL_EFFECT_READ,NULL,Echo};
  mdo_hook_v1 HookSpec={sizeof(HookSpec),1,"qa.before","service.before",0,true,NULL,Hook};
- mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=1;T.Id="qa.context";T.Name="SDK context";T.Description="SDK context test";T.ParametersJson="{\"type\":\"object\",\"additionalProperties\":false}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;
+ mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=MDO_MODULE_ABI_VERSION;T.Id="qa.context";T.Name="SDK context";T.Description="SDK context test";T.ParametersJson="{\"type\":\"object\",\"additionalProperties\":false}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;
  if(R->AddTool(R->Context,&T,Error,N)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;
  if(R->AddService(R->Context,&S,Error,N)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;
  S.Id="qa.exclusive";S.Execute=Exclusive;
@@ -110,7 +110,7 @@ def main():
   example=(ROOT/'examples/application-sdk/application-module.c').read_text(encoding='utf-8')
   adapter=MODULE[MODULE.index('static mdo_result Tool('):MODULE.index('static mdo_result Register(')]
   example=example.replace('static mdo_result Register(',adapter+'\nstatic mdo_result Register(')
-  example=example.replace('    return R->AddService(', '    mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=1;T.Id="qa.example-context";T.Name="Example context";T.Description="Example adapter";T.ParametersJson="{\\"type\\":\\"object\\"}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;\n    if(R->AddTool(R->Context,&T,Error,Capacity)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;\n    return R->AddService(')
+  example=example.replace('    return R->AddService(', '    mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=MDO_MODULE_ABI_VERSION;T.Id="qa.example-context";T.Name="Example context";T.Description="Example adapter";T.ParametersJson="{\\"type\\":\\"object\\"}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;\n    if(R->AddTool(R->Context,&T,Error,Capacity)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;\n    return R->AddService(')
   authored_extension(home,'tools','application-example','tool.c',example)
   with (base/'host.log').open('wb') as log:
    child=subprocess.Popen([*command,'--home',str(home)],cwd=base,env=dict(os.environ,USE_WEBVIEW='0'),stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))

@@ -15,13 +15,14 @@ SCOPE_MODULE=r'''
 #include "mdo/mailbox.h"
 #include <stdio.h>
 static MdoApprovalScope* Scope;
-static mdo_result Worker(void* U,const mdo_agent_context_v1* C,char* Error,size_t N){
+static mdo_result Worker(void* U,mdo_agent_phase Phase,const mdo_agent_context_v1* C,char* Error,size_t N){
+ if(Phase!=MDO_AGENT_RUN_PREPARE)return MDO_RESULT_OK;
  const mdo_sdk_context_v1* S=C->Application;const mdo_values_v1* V=S->Api->Values;xvalue* P=V->Parse("{\"id\":\"from-c-worker\",\"title\":\"Created from the C member\"}"),*R=NULL;mdo_error_v1 E={0};
  mdo_result Code=mdoWorkCreate(S,P,&R,&E);V->Release(P);V->Release(R);if(Code!=MDO_RESULT_OK)return Code;
- xwork_error X;Code=mdoAgentRunDefault(C,&X);if(Code!=MDO_RESULT_OK)snprintf(Error,N,"%s",X.sMessage);return Code;
+ return MDO_RESULT_OK;
 }
-static const mdo_agent_program_v1 Program={sizeof(Program),1,NULL,Worker};
-static const mdo_agent_v1 Role={.Size=sizeof(mdo_agent_v1),.AbiVersion=1,.Id="subagent.c-worker",.Name="C worker",.Description="Member implemented with public C SDK",.Model="qa-local-model",.SystemPrompt="C worker reply briefly.",.AllowedEffects=MDO_TOOL_EFFECT_ALL,.Flags=MDO_AGENT_SUBAGENT|MDO_AGENT_READ_ONLY,.Program=&Program};
+static const mdo_agent_program_v1 Program={MDO_V1_HEADER(mdo_agent_program_v1),Worker};
+static const mdo_agent_v1 Role={.Size=sizeof(mdo_agent_v1),.AbiVersion=MDO_MODULE_ABI_VERSION,.Id="subagent.c-worker",.Name="C worker",.Description="Member implemented with public C SDK",.Model="qa-local-model",.SystemPrompt="C worker reply briefly.",.AllowedEffects=MDO_TOOL_EFFECT_ALL,.Flags=MDO_AGENT_SUBAGENT|MDO_AGENT_READ_ONLY,.Program=&Program};
 static mdo_result Tool(void* U,const mdo_tool_context_v1* C,const char* Args,mdo_result_writer_v1* W,char* Error,size_t N){
  const mdo_sdk_context_v1* S=C->Application;const mdo_values_v1* V=S->Api->Values;xvalue* R=NULL;mdo_error_v1 E={0};
  xvalue* P=V->Parse("{\"mailbox\":\"team\",\"message_id\":\"member-active\",\"body\":\"ready\"}");mdo_result Code=mdoMailboxSend(S,P,&R,&E);V->Release(P);V->Release(R);R=NULL;if(Code!=MDO_RESULT_OK)return Code;
@@ -41,11 +42,11 @@ static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1*
  return R->AddAgent(R->Context,&Role,E,N);
 #else
  mdo_service_v1 S={sizeof(S),1,"qa.scope","Scope test","{}","{}",MDO_TOOL_EFFECT_READ,NULL,Call};if(R->AddService(R->Context,&S,E,N)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;
- mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=1;T.Id="qa.context";T.Name="Member context";T.Description="Read current context";T.ParametersJson="{\"type\":\"object\"}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;
+ mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=MDO_MODULE_ABI_VERSION;T.Id="qa.context";T.Name="Member context";T.Description="Read current context";T.ParametersJson="{\"type\":\"object\"}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;
  return R->AddTool(R->Context,&T,E,N);
 #endif
 }
-MDO_EXPORT const mdo_module_v1* mdoModuleEntry(void){static const mdo_module_v1 M={sizeof(M),1,
+MDO_EXPORT const mdo_module_v1* mdoModuleEntry(void){static const mdo_module_v1 M={sizeof(M),MDO_MODULE_ABI_VERSION,
 #ifdef MEMBER_ROLE_ONLY
  "qa.worker",
 #else

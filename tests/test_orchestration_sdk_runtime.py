@@ -37,13 +37,13 @@ static mdo_result Tool(void* U,const mdo_tool_context_v1* C,const char* P,mdo_re
 }
 static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1* R,void** D,char* E,size_t N){
  (void)H;(void)D;mdo_service_v1 S={sizeof(S),1,"qa.trace","Trace fixture","{}","{}",MDO_TOOL_EFFECT_READ,NULL,Capture};
- mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=1;T.Id="qa.orchestration-context";T.Name="SDK context";T.Description="Read execution context";T.ParametersJson="{\"type\":\"object\"}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;
+ mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=MDO_MODULE_ABI_VERSION;T.Id="qa.orchestration-context";T.Name="SDK context";T.Description="Read execution context";T.ParametersJson="{\"type\":\"object\"}";T.Effects=MDO_TOOL_EFFECT_READ;T.MaxResultBytes=8192;T.Execute=Tool;
  if(R->AddTool(R->Context,&T,E,N)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;
  if(R->AddService(R->Context,&S,E,N)!=MDO_RESULT_OK)return MDO_RESULT_ERROR;
  S.Id="qa.child";return R->AddService(R->Context,&S,E,N);
 }
 MDO_EXPORT const mdo_module_v1* mdoModuleEntry(void){
- static const mdo_module_v1 M={sizeof(M),1,"qa.orchestration","Orchestration QA","QA","1",MDO_CAPABILITY_ALL,NULL,0,Register,NULL};return &M;
+ static const mdo_module_v1 M={sizeof(M),MDO_MODULE_ABI_VERSION,"qa.orchestration","Orchestration QA","QA","1",MDO_CAPABILITY_ALL,NULL,0,Register,NULL};return &M;
 }'''
 
 
