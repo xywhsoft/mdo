@@ -24,6 +24,7 @@ from test_packed_home_lease import ROOT, site, start, stop, wait_bootstrap, rele
 class Provider(BaseHTTPRequestHandler):
     requests: list[dict] = []
     fail_next = False
+    release_failure = threading.Event()
     replay_next = False
     lock = threading.Lock()
 
@@ -38,6 +39,10 @@ class Provider(BaseHTTPRequestHandler):
             type(self).fail_next = False
             replay = self.replay_next
             type(self).replay_next = False
+        # Synchronize the stop with the outstanding request. An immediate
+        # 400 can finish before DELETE and is a different terminal outcome.
+        if rejected:
+            assert self.release_failure.wait(10), "stop did not release the held request"
         rejected |= any(item.get('role') == 'assistant' and
                         item.get('type') == 'message' and
                         isinstance(item.get('content'), str)
@@ -65,8 +70,12 @@ class Provider(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            if not rejected:
+                raise
 
 
 def api(port, method, path, data=None, etag=None):
@@ -144,11 +153,14 @@ def run(packed: Path, session_copy: Path | None):
                     while len(Provider.requests) <= before:
                         assert time.monotonic() < deadline
                         time.sleep(.02)
-                    # Repairable request rejection retains the task. Stop it
-                    # deliberately to exercise durable manual continuation.
+                    # Stop before the server returns its rejection. The
+                    # pending input must remain recoverable exactly once.
                     active, _ = api(port, 'GET', '/api/v1/runs/' + operation['id'])
                     assert not active['terminal'], active
-                    api(port, 'DELETE', '/api/v1/runs/' + operation['id'])
+                    try:
+                        api(port, 'DELETE', '/api/v1/runs/' + operation['id'])
+                    finally:
+                        Provider.release_failure.set()
                 value = terminal(port, operation)
                 if value['state'] != expected:
                     events = home / 'sessions/default' / session['id'] / 'ui-events.jsonl'
@@ -182,6 +194,7 @@ def run(packed: Path, session_copy: Path | None):
                 stop(process)
                 process = launch()
                 send(path, 'Continue after reopening')
+                Provider.release_failure.clear()
                 Provider.fail_next = True
                 send(path, 'Recover this follow-up', 'cancelled')
                 stop(process)
