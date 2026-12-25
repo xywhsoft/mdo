@@ -68,7 +68,7 @@ def main():
         file = fixture / path; file.parent.mkdir(parents=True, exist_ok=True); file.write_text(text, encoding='utf-8')
     skill = 'skills/0123456789ABCDEFGHJKMNPQRSTVWXYZ/'
     put(skill + 'extension.json', json.dumps({'kind': 'skills', 'id': 'skill:qa.reference', 'name': 'Reference skill', 'alias': 'Catalog-Alias', 'entry': 'instructions.md', 'platforms': ['any']}))
-    put(skill + 'instructions.md', '---\nname: Reference skill\ndescription: Directory skill regression\n---\nUse directory reference ${MDO_SKILL_DIR}\n')
+    put(skill + 'instructions.md', '---\nname: Reference skill\ndescription: Directory skill regression\n---\nUse directory reference ${SKILL_DIR}\n')
     put(skill + '.hidden/reference.txt', 'hidden reference')
     put(skill + 'refs/a/b/c/d/e/f/g/h/i/j/k/l/deep.txt', 'deep reference')
     put('workspace/.claude/skills/foreign-uninstalled/SKILL.md', '---\nname: Foreign\ndescription: Uninstalled\n---\nDo not discover.\n')

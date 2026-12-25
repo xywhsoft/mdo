@@ -22,7 +22,7 @@ static bool QaTool(MdoModuleCatalog* Catalog){
 static bool QaRole(MdoModuleCatalog* Catalog,cstr Id,int64 Expected){
  mdo_agent_context_v1 C={0};C.Size=sizeof(C);C.AbiVersion=MDO_MODULE_ABI_VERSION;C.AgentId=Id;C.WorkspaceRoot="";
  C.ProjectId="";C.SessionId="";C.State=xrtValueObject();xwork_error Error;xworkErrorInit(&Error);
- bool Ok=MdoModuleCatalogAgentDrive(Catalog,Id,&C,&Error)==XWORK_RESULT_OK;int64 N=0;
+ bool Ok=MdoModuleCatalogAgentEvent(Catalog,Id,MDO_AGENT_RUN_PREPARE,&C,NULL,&Error);int64 N=0;
  Ok=Ok&&xrtValueGetInt(xrtValueObjectGet(C.State,XRT_STR_LITERAL("value")),&N)&&N==Expected;xrtValueRelease(C.State);return Ok;
 }
 xvalue* QaProductContract(const xvalue* P,xvfs V){
@@ -35,8 +35,8 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  if(!Ok&&xrtGetError())SdkPut(R,"load_error",xrtErrorMessage(xrtGetError()));
  MdoModuleCatalog* Catalog=Ok?MdoModuleCatalogSnapshot():NULL;
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("tool_executed_with_resource"),xrtValueBool(Ok&&QaTool(Catalog)));
- xrtValueObjectSetNew(R,XRT_STR_LITERAL("agent_driver"),xrtValueBool(Ok&&QaRole(Catalog,"agent.Craftsman",17)));
- xrtValueObjectSetNew(R,XRT_STR_LITERAL("subagent_driver"),xrtValueBool(Ok&&QaRole(Catalog,"subagent.Worker",17)));
+ xrtValueObjectSetNew(R,XRT_STR_LITERAL("agent_event"),xrtValueBool(Ok&&QaRole(Catalog,"agent.Craftsman",17)));
+ xrtValueObjectSetNew(R,XRT_STR_LITERAL("subagent_event"),xrtValueBool(Ok&&QaRole(Catalog,"subagent.Worker",17)));
 
  XS_ServerInfo ApiServer={0};ApiServer.Name="role-alias-fixture";ApiServer.Port=58013;SdkServer=&ApiServer;g_MdoApiInitialized=true;bool Inspected=MdoApiWriteInit()&&MdoConfigInit()&&MdoSkillManagerInit();
  mdo_sdk_context_v1 ApiContext={0};ApiContext.Size=sizeof(ApiContext);ApiContext.Version=MDO_SDK_VERSION;ApiContext.Api=MdoApplicationApi();ApiContext.ExtensionId="role-alias-fixture";ApiContext.Origin=MDO_ORIGIN_USER;mdo_error_v1 ApiError={0};xvalue* Query=SdkParse("{\"path\":{\"kind\":\"agents\",\"id\":\"0123456789ABCDEFGHJKMNPQRSTVWXYZ\"}}"),*Reply=NULL;
@@ -86,8 +86,8 @@ ROLE = r'''
 #include <xsbase.h>
 #include <stdio.h>
 #include "helper.h"
-static mdo_result Drive(void* U,const mdo_agent_context_v1* C,char* Error,size_t Capacity){
- (void)U;xvalue* Current=NULL;mdo_error_v1 Failure={0};
+static mdo_result Observe(void* U,mdo_agent_phase Phase,const mdo_agent_context_v1* C,char* Error,size_t Capacity){
+ (void)U;if(Phase!=MDO_AGENT_RUN_PREPARE)return MDO_RESULT_OK;xvalue* Current=NULL;mdo_error_v1 Failure={0};
  if(mdoCall(C->Application,"extension.current",NULL,&Current,&Failure)!=MDO_RESULT_OK){snprintf(Error,Capacity,"%s",Failure.Message);return MDO_RESULT_ERROR;}
  xstrview Kind={0};bool Ok=xrtValueGetString(xrtValueObjectGet(Current,XRT_STR_LITERAL("kind")),&Kind)&&Kind.Size;
  xrtValueRelease(Current);xrtValueObjectSetNew(C->State,XRT_STR_LITERAL("value"),xrtValueInt(QA_NUMBER));return Ok?MDO_RESULT_OK:MDO_RESULT_ERROR;
@@ -96,7 +96,7 @@ static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1*
  (void)H;(void)D;mdo_agent_v1 A={0};A.Size=sizeof(A);A.AbiVersion=MDO_MODULE_ABI_VERSION;A.Id="ROLE_ID";
  A.Name="Directory role";A.Description="Directory resource role";A.SystemPrompt="Native role prompt";
  A.Flags=ROLE_FLAG;A.AllowedEffects=MDO_TOOL_EFFECT_ALL;A.MaxTurns=8;A.MaxFinalBytes=65536;A.MaxDepth=2;A.TimeoutMilliseconds=30000;
- mdo_agent_program_v1 Program={sizeof(Program),MDO_MODULE_ABI_VERSION,NULL,Drive};A.Program=&Program;
+ mdo_agent_program_v1 Program={sizeof(Program),MDO_MODULE_ABI_VERSION,Observe};A.Program=&Program;
  return R->AddAgent(R->Context,&A,E,N);
 }
 static const mdo_module_v1 Module={MDO_V1_HEADER(mdo_module_v1),"MODULE_ID","Directory role module","Role regression","1",0,NULL,0,Register,NULL,NULL};
@@ -135,7 +135,7 @@ def main():
     add('tools', 'tool-directory', 'fixture', 'tool.c', {'tool.c': tool, 'resource.txt': 'tool resource', 'helper.h': '#define QA_NUMBER 17\n'})
     try:
         result = product(args, fixture, CONTRACT, out / 'result.json')
-        for key in ('loaded', 'role_plan_uses_alias_for_physical_xid', 'tool_executed_with_resource', 'agent_driver', 'subagent_driver', 'inherited_and_own_resource_roots', 'auxiliary_header_reloaded', 'invalid_source_and_abi_keep_catalog', 'whole_role_disable', 'uninstalled_after_runtime_release'):
+        for key in ('loaded', 'role_plan_uses_alias_for_physical_xid', 'tool_executed_with_resource', 'agent_event', 'subagent_event', 'inherited_and_own_resource_roots', 'auxiliary_header_reloaded', 'invalid_source_and_abi_keep_catalog', 'whole_role_disable', 'uninstalled_after_runtime_release'):
             assert result.get(key), (key, result)
         print(json.dumps(result, ensure_ascii=False))
     finally:

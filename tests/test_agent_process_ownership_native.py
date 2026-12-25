@@ -10,14 +10,14 @@ CONTRACT=r'''
 static unsigned QaAcquires,QaReleases;static bool QaDeny;
 static bool QaAcquire(void* User,void** Lease){(void)User;QaAcquires++;if(QaDeny){xrtSetErrorInfo(XERR_STATE,"fixture",1,"fixture resources unavailable");return false;}return MdoAgentsProcessAcquire(NULL,Lease);}
 static void QaRelease(void* User,void* Lease){(void)User;QaReleases++;MdoAgentsProcessRelease(NULL,Lease);}
-static bool QaTool(xllm_executor* Executor,cstr Name,cstr Arguments,xllm_executor_result* Out){static unsigned Serial;char Id[40];snprintf(Id,sizeof(Id),"qa-process-%u",++Serial);xllm_tool_call Call={0};Call.sId=Id;Call.sName=(char*)Name;Call.sArgumentsJson=(char*)Arguments;xllm_executor_ctx C={0};C.uDeadline=XLLM_DEADLINE_NEVER;return Executor->pExecute(Executor->pUserData,&Call,&C,Out);}
+static bool QaTool(xwork_executor* Executor,cstr Name,cstr Arguments,xwork_executor_result* Out){static unsigned Serial;char Id[40];snprintf(Id,sizeof(Id),"qa-process-%u",++Serial);xllm_tool_call Call={0};Call.sId=Id;Call.sName=(char*)Name;Call.sArgumentsJson=(char*)Arguments;xwork_executor_ctx C={0};C.uDeadline=XLLM_DEADLINE_NEVER;return Executor->pExecute(Executor->pUserData,&Call,&C,Out);}
 static void QaFlag(xvalue* R,cstr Key,bool Value){xrtValueObjectSetNew(R,xrtStrView(Key),xrtValueBool(Value));}
 xvalue* QaProductContract(const xvalue* P,xvfs V){
  xvalue* R=xrtValueObject();char Error[512]={0};bool Home=QaProductHome(SdkField(P,"root"),SdkField(P,"app"),V),Ok=Home&&MdoExtensionsInit()&&MdoCliInit(NULL);
  xllm_session_config SC;xllmSessionConfigInit(&SC);xllm_error LE={0};xllm_session* S=xllmSessionCreate(&SC,&LE);xwork_agent_config AC;xworkAgentConfigInit(&AC);AC.pSession=S;AC.sWorkspaceRoot=SdkField(P,"root");AC.sModel="fixture-no-network";AC.bAutoSaveSession=false;AC.bAllowArtifactWrites=true;AC.sArtifactDirectory="artifacts";AC.bRequireVerificationAfterWrite=false;AC.eApprovalMode=XWORK_APPROVAL_AUTO;
- xwork_error E={0};xwork_agent* Agent=Ok&&S?xworkAgentCreate(&AC,&E):NULL;xllm_executor Executor={0};Ok=Ok&&Agent;
+ xwork_error E={0};xwork_agent* Agent=Ok&&S?xworkAgentCreate(&AC,&E):NULL;xwork_executor Executor={0};Ok=Ok&&Agent;
  QaFlag(R,"rejects_unpaired_callbacks",Agent&&!xworkAgentSetProcessOwner(Agent,QaAcquire,NULL,NULL,&E));Ok=Ok&&xworkAgentSetProcessOwner(Agent,QaAcquire,QaRelease,NULL,&E)&&xworkExecutorBind(&Executor,Agent,&E);QaFlag(R,"agent_initialized",Ok);
- xllm_executor_result Out={0};bool Ran=Ok&&QaTool(&Executor,"exec","{\"argv\":[\"cmd.exe\",\"/D\",\"/C\",\"exit 0\"],\"timeout_ms\":5000}",&Out);QaFlag(R,"exec_releases_after_synchronous_tree",Ran&&Out.bSuccess&&QaAcquires==1&&QaReleases==1);
+ xwork_executor_result Out={0};bool Ran=Ok&&QaTool(&Executor,"exec","{\"argv\":[\"cmd.exe\",\"/D\",\"/C\",\"exit 0\"],\"timeout_ms\":5000}",&Out);QaFlag(R,"exec_releases_after_synchronous_tree",Ran&&Out.bSuccess&&QaAcquires==1&&QaReleases==1);
  Ran=Ok&&QaTool(&Executor,"exec","{\"argv\":[\"missing-directory-fixture-program.exe\"],\"timeout_ms\":500}",&Out);QaFlag(R,"failed_exec_releases_owner",Ran&&!Out.bSuccess&&QaAcquires==2&&QaReleases==2);
  Ran=Ok&&QaTool(&Executor,"spawn","{\"argv\":[\"missing-directory-fixture-program.exe\"]}",&Out);QaFlag(R,"failed_spawn_releases_owner",Ran&&!Out.bSuccess&&QaAcquires==3&&QaReleases==3);
  QaDeny=true;Ran=Ok&&QaTool(&Executor,"exec","{\"argv\":[\"cmd.exe\",\"/C\",\"exit 0\"]}",&Out);QaFlag(R,"resource_rejection_starts_no_process",Ran&&!Out.bSuccess&&QaAcquires==4&&QaReleases==3);QaDeny=false;

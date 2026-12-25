@@ -9,7 +9,7 @@ from native_product_runner import product
 ROOT=Path(__file__).resolve().parents[1]
 CONTRACT=r'''
 static void QaRuntimeFlag(xvalue* R,cstr K,bool B){xrtValueObjectSetNew(R,xrtStrView(K),xrtValueBool(B));}
-static bool QaRuntimeTool(xllm_executor* Executor,xllm_executor_result* Result){static unsigned Serial;char Id[32];snprintf(Id,sizeof(Id),"dependency-tool-%u",++Serial);xllm_tool_call Call={0};Call.sId=Id;Call.sName="user.fixture";Call.sArgumentsJson="{}";xllm_executor_ctx C={0};C.uDeadline=XLLM_DEADLINE_NEVER;return Executor->pExecute(Executor->pUserData,&Call,&C,Result);}
+static bool QaRuntimeTool(xwork_executor* Executor,xwork_executor_result* Result){static unsigned Serial;char Id[32];snprintf(Id,sizeof(Id),"dependency-tool-%u",++Serial);xllm_tool_call Call={0};Call.sId=Id;Call.sName="user.fixture";Call.sArgumentsJson="{}";xwork_executor_ctx C={0};C.uDeadline=XLLM_DEADLINE_NEVER;return Executor->pExecute(Executor->pUserData,&Call,&C,Result);}
 xvalue* QaProductContract(const xvalue* Input,xvfs V){
     xvalue* R=xrtValueObject();char Why[512]={0};bool Home=QaProductHome(SdkField(Input,"root"),SdkField(Input,"app"),V),Ok=Home&&MdoExtensionsInit();
     xwork_runtime_config RC;xworkRuntimeConfigInit(&RC);xwork_error E={0};xwork_runtime* Runtime=Ok?xworkRuntimeCreate(&RC,&E):NULL;Ok=Ok&&Runtime&&MdoModuleManagerInit(Runtime);
@@ -23,7 +23,7 @@ xvalue* QaProductContract(const xvalue* Input,xvfs V){
     QaRuntimeFlag(R,"non_model_entry_requires_loaded_tool_provider",MdoExtensionsRuntimeCheck("agent:qa.consumer",Owner.Workspace,"default",NULL,false,Why));
     QaRuntimeFlag(R,"required_capabilities_are_checked_without_model_io",Allowed&&Count==1);
     unsigned* CallbackCount=NULL;for(size_t I=0;Modules&&I<Modules->ToolCount;I++)if(!strcmp(Modules->Tools[I]->Id,"user.fixture"))CallbackCount=tcc_get_symbol(Modules->Tools[I]->Owner->Tcc,"QaFixtureCalls");
-    xllm_executor Executor={0};bool Bound=Allowed&&xworkExecutorBind(&Executor,Agent,&E);xllm_executor_result Output={0};bool Ran=Bound&&QaRuntimeTool(&Executor,&Output);QaRuntimeFlag(R,"ready_native_tool_executes",Ran&&Output.bSuccess&&Output.sContent&&strstr(Output.sContent,"LOCAL TOOL CALLBACK RESULT"));
+    xwork_executor Executor={0};bool Bound=Allowed&&xworkExecutorBind(&Executor,Agent,&E);xwork_executor_result Output={0};bool Ran=Bound&&QaRuntimeTool(&Executor,&Output);QaRuntimeFlag(R,"ready_native_tool_executes",Ran&&Output.bSuccess&&Output.sContent&&strstr(Output.sContent,"LOCAL TOOL CALLBACK RESULT"));
     xvalue* Config=RoleFound?xrtJsonParse(xrtStrView(Role.ConfigurationJson)):NULL;MdoModuleAgentInfo Candidate=Role;char* Text=NULL;
     xvalue* Sources=SdkParse("{\"knowledge\":{\"enabled\":false}}");xrtValueObjectSet(Config,XRT_STR_LITERAL("context"),Sources);xrtValueRelease(Sources);Text=xrtJsonStringify(Config,false,NULL);Candidate.ConfigurationJson=Text;
     QaRuntimeFlag(R,"required_knowledge_cannot_be_hidden_by_context_policy",Allowed&&!MdoAgentsCheckDependencies(&Owner,&Candidate,Agent,&E));xrtFree(Text);xrtValueObjectRemove(Config,XRT_STR_LITERAL("context"));

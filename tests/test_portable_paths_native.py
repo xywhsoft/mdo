@@ -47,8 +47,8 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  xwork_agent_definition_config DC;xworkAgentDefinitionConfigInit(&DC);DC.sId="qa-portable";DC.sModel="fixture-no-network";DC.bRegisterBuiltinTools=true;DC.eApprovalMode=XWORK_APPROVAL_AUTO;
  xwork_agent_definition* Definition=xworkAgentDefinitionCreate(&DC,&WE);xwork_agent_options AO;xworkAgentOptionsInit(&AO);AO.pSession=ModelSession;AO.sWorkspaceRoot=Restored.WorkspaceRoot;
  xwork_agent* Agent=Recovered&&Runtime&&Definition&&ModelSession?xworkAgentCreateWithRuntime(Runtime,Definition,&AO,&WE):NULL;
- xllm_executor Executor={0};xllm_tool_call Call={0};Call.sId="portable-read";Call.sName="read";Call.sArgumentsJson="{\"path\":\"project-file.txt\"}";
- xllm_executor_ctx EC={0};EC.uDeadline=XLLM_DEADLINE_NEVER;xllm_executor_result Output={0};
+ xwork_executor Executor={0};xllm_tool_call Call={0};Call.sId="portable-read";Call.sName="read";Call.sArgumentsJson="{\"path\":\"project-file.txt\"}";
+ xwork_executor_ctx EC={0};EC.uDeadline=XLLM_DEADLINE_NEVER;xwork_executor_result Output={0};
  bool Readable=Agent&&xworkExecutorBind(&Executor,Agent,&WE)&&Executor.pExecute(Executor.pUserData,&Call,&EC,&Output)&&Output.bSuccess&&Output.sContent&&strstr(Output.sContent,"portable workspace");
  QaPathResult(R,"recovered_workspace_opens_and_reads_without_a_model_call",Readable);
  if(Executor.pUserData)xworkExecutorUnbind(&Executor);if(Agent)xworkAgentDestroy(Agent);xworkAgentDefinitionRelease(Definition);if(Runtime)xworkRuntimeRelease(Runtime);if(ModelSession)xllmSessionDestroy(ModelSession);

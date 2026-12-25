@@ -51,9 +51,9 @@ static xwork_permission_decision Policy(void *data, const xwork_permission_reque
 }
 static void Check(xwork_agent *agent, const char *label, const char *tool,
     const char *json, bool success, const char *text, const char *effective) {
-    xllm_executor executor = {0};
-    xllm_executor_ctx context = {0};
-    xllm_executor_result result = {0};
+    xwork_executor executor = {0};
+    xwork_executor_ctx context = {0};
+    xwork_executor_result result = {0};
     xllm_tool_call call = {0};
     xwork_error error;
     bool ok;
@@ -75,8 +75,8 @@ static void Check(xwork_agent *agent, const char *label, const char *tool,
     xworkExecutorUnbind(&executor);
 }
 static void CheckFatal(xwork_agent *agent, const char *mode) {
-    xllm_executor executor = {0}; xllm_executor_ctx context = {0};
-    xllm_executor_result result = {0}; xllm_tool_call call = {0};
+    xwork_executor executor = {0}; xwork_executor_ctx context = {0};
+    xwork_executor_result result = {0}; xllm_tool_call call = {0};
     xwork_error error; char json[80]; bool ok;
     snprintf(json, sizeof(json), "{\"mode\":\"%s\"}", mode);
     call.sId=(char*)"fatal-probe"; call.sName=(char*)"fault"; call.sArgumentsJson=json;
