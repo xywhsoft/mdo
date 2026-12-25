@@ -1,4 +1,4 @@
-# Compact XS base 602ca0aa7258017db0260318d4d867e930a2ecd2
+# Compact XS base 977c51191975f2a54fa27d30f36cff7cb3ec6038
 diff --git a/android/native/MdoBrowserCdpJni.inc.c b/android/native/MdoBrowserCdpJni.inc.c
 new file mode 100644
 index 0000000..fadc95a

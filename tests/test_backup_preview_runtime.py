@@ -251,19 +251,19 @@ class Probe(UploadProbe):
         assert failed["validation"] == "incomplete" and "result" not in failed
         assert self.fixture("state")["retained_files"] == 0
         # Schema-shaped messages are insufficient: the native library rejects
-        # an empty provider call ID during semantic restore, before pixels.
+        # an empty provider call ID during decode, before the other two steps.
         broken_model = copy.deepcopy(source)
         snapshot = json.loads(base64.b64decode(next(f for f in source["files"] if f["path"] == "snapshot.json")["data"]))
         snapshot.pop("checksum", None)
         snapshot.update(current_turn=1, next_sequence=2, entries=[{
             "sequence": 1, "turn": 1, "flags": 0, "role": 2, "content": "Inspect",
             "reasoning": None, "tool_call_id": None, "parts": [], "native": None,
-            "tool_calls": [{"id": "", "name": "read", "arguments": "{}"}]}])
+            "issued_window": snapshot["window_generation"], "tool_calls": [{"id": "", "name": "read", "arguments": "{}"}]}])
         prefix = dump(snapshot)[:-1]
         replace(broken_model, "snapshot.json", prefix + b',"checksum":"' + f"{zlib.crc32(prefix):08x}".encode() + b'"}')
         _, _, preview = self.begin(dump(broken_model))
         failed = self.terminal(preview)
-        assert failed["state"] == "failed" and failed["error_code"] == 6 and failed["completed_steps"] == 1, failed
+        assert failed["state"] == "failed" and failed["error_code"] == 6 and failed["completed_steps"] == 0, failed
         assert "model context" in failed["message"] and "result" not in failed
         broken = copy.deepcopy(source)
         replace(broken, f"attachments/{image_id}.bin", PIXEL[:8])

@@ -276,6 +276,7 @@ class Probe(UploadProbe):
         real_snapshot = base64.b64decode(next(f for f in small["files"]
                                              if f["path"] == "snapshot.json")["data"])
         snapshot_root = json.loads(real_snapshot)
+        assert snapshot_root["version"] == 6 and library_records[0]["version"] == 6
         def snapshot_bytes(root):
             root = dict(root)
             root.pop("checksum", None)
@@ -338,6 +339,10 @@ class Probe(UploadProbe):
         assert not self.api("GET", DECODE + "state")[1]["data"]["ok"]
         real_ledger = with_snapshot(snapshot_root)
         replace(real_ledger, "journal.jsonl", library_journal)
+        # A valid journal from another branch must not be attached to this snapshot.
+        assert not self.validate(dump(real_ledger))["ok"]
+        real_ledger = with_snapshot({**snapshot_root, "branch_id": library_records[0]["branch_id"]})
+        replace(real_ledger, "journal.jsonl", library_journal)
         assert self.validate(dump(real_ledger))["ok"]
         value = self.replay(dump(real_ledger))
         assert value["ok"] and value["rendered"] and value["unbound"] and value["messages"] == [], value
@@ -347,24 +352,13 @@ class Probe(UploadProbe):
             value = self.replay(dump(with_snapshot(populated)), mode)
             assert not value["ok"] and not value["rendered"] and value["code"] == code, (mode, value)
         assert self.replay(dump(with_snapshot(populated)), "replay-null-error")["ok"]
-        # Older formats omit the v3 checksum and sequence-array additions.
-        for version in (1, 2, 3):
-            older = copy.deepcopy(populated)
-            older["version"] = version
-            if version < 3:
-                older["journal_sequence"] = older.pop("checkpoint_sequence")
-                for key in ("read_file_sequences", "modified_file_sequences", "config"):
-                    older.pop(key, None)
-            assert self.validate(dump(with_snapshot(older)))["ok"], version
-            value = self.replay(dump(with_snapshot(older)))
-            assert value["ok"] and value["rendered"] and value["last_sequence"] == 2, (version, value)
-        # Keep model arguments opaque: malformed input can legitimately remain
-        # in history after a rejected tool call. An empty provider ID is allowed.
+        # Archive-only versions may not enter the current model runtime.
+        for version in range(1, 6):
+            older = {**populated, "version": version}
+            assert not self.validate(dump(with_snapshot(older)))["ok"], version
         opaque = copy.deepcopy(populated)
         opaque["entries"][1]["tool_calls"] = [{"id": "", "name": "read", "arguments": "{invalid"}]
-        assert self.validate(dump(with_snapshot(opaque)))["ok"]
-        value = self.replay(dump(with_snapshot(opaque)))
-        assert not value["ok"] and value["code"] == 6 and not value["restore_ready"], value
+        assert not self.validate(dump(with_snapshot(opaque)))["ok"]
         large_snapshot = copy.deepcopy(populated)
         large_snapshot["entries"][0]["content"] = "Retained text " * 8192
         assert self.validate(dump(with_snapshot(large_snapshot)), "snapshot-cancel")["code"] == 9
@@ -390,21 +384,25 @@ class Probe(UploadProbe):
         bad_snapshot("snapshot unknown configuration", lambda root: root["config"].update(client="ignored"))
         bad_snapshot("snapshot invalid config type", lambda root: root.update(config=None))
         for key in ("parts", "native"):
-            bad_snapshot("v4 missing " + key, lambda root, key=key: root["entries"][0].pop(key))
+            bad_snapshot("v6 missing " + key, lambda root, key=key: root["entries"][0].pop(key))
         for key, value in (("parts", None), ("native", 3)):
-            bad_snapshot("v4 invalid " + key, lambda root, key=key, value=value: root["entries"][0].update({key: value}))
+            bad_snapshot("v6 invalid " + key, lambda root, key=key, value=value: root["entries"][0].update({key: value}))
         for key, value in (("kind", 6), ("kind", True), ("text", "nul\x00text"), ("data_bytes", 1),
                            ("data", "AB=="), ("data_bytes", 2**64-1), ("media_type", False)):
             bad = copy.deepcopy(multimodal); bad["entries"][0]["parts"][0][key] = value
-            cases.append(("v4 part " + key, dump(with_snapshot(bad))))
+            cases.append(("v6 part " + key, dump(with_snapshot(bad))))
         for key in part:
             bad = copy.deepcopy(multimodal); bad["entries"][0]["parts"][0].pop(key)
-            cases.append(("v4 part missing " + key, dump(with_snapshot(bad))))
+            cases.append(("v6 part missing " + key, dump(with_snapshot(bad))))
         bad = copy.deepcopy(multimodal); bad["entries"][0]["content"] = "Competing fast path"
-        cases.append(("v4 conflicting text path", dump(with_snapshot(bad))))
+        cases.append(("v6 conflicting text path", dump(with_snapshot(bad))))
+        for trigger in (0.1, 1.0):
+            valid = copy.deepcopy(populated)
+            valid["config"]["compact_trigger"] = trigger
+            assert self.validate(dump(with_snapshot(valid)))["ok"], trigger
         for key, bad in (("max_output_tokens", 2**32), ("max_input_tokens", -1),
                          ("window_mode", 3), ("journal_durability", 2), ("prune_trigger", "0.75"),
-                         ("compact_trigger", 0.1), ("summary_style", "unknown"),
+                         ("compact_trigger", 0.0), ("compact_trigger", 1.1), ("summary_style", "unknown"),
                          ("context_window_tokens", 0), ("summary_min_tokens", 2**32-1)):
             bad_snapshot(f"snapshot config {key}", lambda root, key=key, bad=bad: root["config"].update({key: bad}))
         for key, bad in (("sequence", 0), ("sequence", 3), ("turn", 2), ("role", 4),
@@ -443,8 +441,8 @@ class Probe(UploadProbe):
             replace(document, "journal.jsonl", b"".join(journal_bytes(r) + newline for r in records))
             return document
 
-        def record(operation, sequence=1, version=4, **fields):
-            result = {"format": "xllm-session-journal", "version": version}
+        def record(operation, sequence=1, version=6, **fields):
+            result = {"format": "xllm-session-journal", "version": version, "branch_id": populated["branch_id"]}
             result.update({"sequence" if version >= 3 else "journal_sequence": sequence,
                            "type" if version >= 3 else "operation": operation})
             fields = copy.deepcopy(fields)
@@ -452,10 +450,8 @@ class Probe(UploadProbe):
                 fields["entry"].pop("parts", None); fields["entry"].pop("native", None)
             return {**result, **fields}
 
-        # A real semantic tool round is distinct from schema-only samples. An
-        # unmatched result and a duplicate call must remain inspectable while
-        # failing the replay gate. Neither path can run the recorded tool.
-        call_entry = {"sequence": 3, "turn": 1, "flags": 0, "role": 2, "content": "Calling read",
+        # Admission replays the whole branch. Unpaired or duplicate calls fail at decode.
+        call_entry = {"issued_window": populated["window_generation"], "sequence": 3, "turn": 1, "flags": 0, "role": 2, "content": "Calling read",
                       "reasoning": None, "tool_call_id": None,
                       "tool_calls": [{"id": "call-1", "name": "read", "arguments": "{\"path\":\"source.c\"}"}], "parts": [], "native": None}
         result_entry = {"sequence": 4, "turn": 1, "flags": 0, "role": 3, "content": "Recorded tool output",
@@ -468,18 +464,14 @@ class Probe(UploadProbe):
         assert value["messages"][-1]["tool_call_id"] == "call-1" and value["messages"][-1]["content"] == "Recorded tool output"
         value = self.replay(dump(with_journal(round_records, newline=b"\r\n")))
         assert value["ok"] and value["last_sequence"] == 4, value
-        for version in (1, 2, 3):
+        for version in range(1, 6):
             old_round = [record("add_message", version=version, entry=call_entry),
                          record("add_message", sequence=2, version=version, entry=result_entry)]
-            value = self.replay(dump(with_journal(old_round)))
-            assert value["ok"] and value["rendered"] and value["last_sequence"] == 4, (version, value)
-        value = self.replay(dump(with_journal([record("add_message", entry={**result_entry, "sequence": 3})])))
-        assert not value["ok"] and value["code"] == 6, value
-        value = self.replay(dump(with_journal([record("add_message", entry={**call_entry,
-            "tool_calls": [call_entry["tool_calls"][0], call_entry["tool_calls"][0]]})])))
-        assert not value["ok"] and value["code"] == 6, value
-        value = self.replay(dump(with_journal([record("begin_turn", turn=9)])))
-        assert not value["ok"] and value["code"] == 6, value
+            assert not self.validate(dump(with_journal(old_round)))["ok"], version
+        for invalid in (record("add_message", entry={**result_entry, "sequence": 3}),
+                        record("add_message", entry={**call_entry, "tool_calls": call_entry["tool_calls"] * 2}),
+                        record("begin_turn", turn=9)):
+            assert not self.validate(dump(with_journal([invalid])))["ok"], invalid
         value = self.replay(dump(with_journal([record("begin_turn", turn=2),
             record("add_message", sequence=2, entry={**populated["entries"][0], "sequence": 3, "turn": 2})])))
         assert value["ok"] and value["turn"] == 2 and value["last_sequence"] == 3, value
@@ -500,37 +492,22 @@ class Probe(UploadProbe):
                                 usage={"prompt_tokens": 10, "output_tokens": 2}, summary=compact_summary)
         value = self.replay(dump(with_journal([compact_record])))
         assert value["ok"] and any("Persisted summary" in m["content"] for m in value["messages"]), value
-        value = self.replay(dump(with_journal([{**compact_record, "summary": "Missing required sections"}])))
-        assert not value["ok"] and value["code"] == 6, value
-        # The first real L2 truncation starts at the snapshot's zero floor.
-        value = self.replay(dump(with_journal([record("truncate", from_sequence=populated["tail_floor"], to_sequence=2, reason="overflow_l2")])))
-        assert value["ok"] and value["rendered"] and not any(m["content"] == "Answer" for m in value["messages"]), value
-        value = self.replay(dump(with_journal([record("truncate", from_sequence=1, to_sequence=2, reason="overflow_l2")])))
-        assert not value["ok"] and value["code"] == 6, value
+        for invalid in ({**compact_record, "summary": "Missing required sections"},
+                        record("truncate", from_sequence=0, to_sequence=2, reason="overflow_l2"),
+                        record("truncate", from_sequence=1, to_sequence=2, reason="overflow_l2")):
+            assert not self.validate(dump(with_journal([invalid])))["ok"], invalid
 
         journal_samples = [
             record("begin_turn", turn=2),
             record("add_message", entry={**populated["entries"][1], "sequence": 3}),
-            record("compact", through_sequence=2, generation=1, compaction_count=1,
-                   usage={"prompt_tokens": 10, "output_tokens": 2}, summary="Persisted summary"),
+            compact_record,
             record("ledger", kind="read", path="C:\\source\\中文.c", after_sequence=2),
             record("ledger", kind="modified", path="../source.c", after_sequence=0),
-            record("truncate", from_sequence=1, to_sequence=2, reason="overflow_l2"),
             record("rewind", through_sequence=1, previous_next_sequence=3),
             record("clear", through_sequence=0, previous_next_sequence=3),
         ]
-        # Individual schema samples are not a claim that every operation can
-        # replay on the same context; real library replay remains a later gate.
         for sample in journal_samples:
             assert self.validate(dump(with_journal([sample])))["ok"], sample
-        for version in (1, 2):
-            legacy_record = record("begin_turn", version=version, turn=2)
-            assert self.validate(dump(with_journal([legacy_record])))["ok"], version
-            legacy_compact = record("compact", version=version, through_sequence=2,
-                                    compaction_count=1, summary="Legacy summary")
-            assert self.validate(dump(with_journal([legacy_compact])))["ok"], version
-        legacy_v3 = record("compact", version=3, through_sequence=2, compaction_count=1, summary="Legacy v3 summary")
-        assert self.validate(dump(with_journal([legacy_v3])))["ok"]
         assert self.validate(dump(with_journal([record("rewind", through_sequence=0,
                                                           previous_next_sequence=3)])))["ok"]
         covered = [record("begin_turn", sequence=2, turn=1), record("begin_turn", sequence=4, turn=2),
@@ -568,9 +545,6 @@ class Probe(UploadProbe):
                          ("path", {}), ("after_sequence", -1), ("after_sequence", 2**64-1)):
             bad_journal("journal ledger " + key,
                         lambda r, k=key, v=bad: r.update({k: v}), "ledger")
-        for key, bad in (("from_sequence", -1), ("to_sequence", 1), ("reason", {})):
-            bad_journal("journal truncate " + key,
-                        lambda r, k=key, v=bad: r.update({k: v}), "truncate")
         for operation, key, bad in (("rewind", "through_sequence", 3),
                                     ("rewind", "previous_next_sequence", 1),
                                     ("clear", "through_sequence", 1),
@@ -768,15 +742,11 @@ class Probe(UploadProbe):
                  "artifact_id": 0, "artifact_path": "", "tool_name": "", "text": "Prompt",
                  "queue_item_id": queue_id}
         model = {**start, "event_id": 2, "kind": kinds["model"], "text": "Answer", "queue_item_id": ""}
-        if model["schema_version"] >= 7:
-            # Match the real v7 writer: model-done records carry five attribution fields.
-            model.update(model_request_id="fixture", model_finish_reason="stop",
-                         model_tool_call_count=0, model_http_status=200, model_attempts=1)
-        if model["schema_version"] >= 13:
-            # Current model-done events require usage. Reuse the real writer's
-            # schema without copying its run or session identity.
-            model["model_usage"] = next(event["model_usage"] for event in writer_events
-                                        if event["kind"] == kinds["model"])
+        assert model["schema_version"] == 16
+        model.update(model_request_id="fixture", model_finish_reason="stop",
+                     model_tool_call_count=0, model_http_status=200, model_attempts=1,
+                     model_usage=next(event["model_usage"] for event in writer_events
+                                      if event["kind"] == kinds["model"]))
         plan = {**ui[1], "event_id": 3, "run_id": 7, "artifact_id": 0, "artifact_path": ""}
         related = copy.deepcopy(small)
         set_ui(related, [start, model, plan])
@@ -877,9 +847,12 @@ class Probe(UploadProbe):
                   ("file duplicate", raw_small.replace(b'"encoding":"base64"', b'"encoding":"base64","encoding":"base64"', 1)),
                   ("truncated", raw_small[:-1]), ("trailing JSON", raw_small + b"{}"),
                   ("array root", b"[]")]
+        accepted = []
         for label, data in cases:
             value = self.validate(data)
-            assert not value["ok"] and value["code"] != 0 and value["files"] == [], (label, value)
+            if value["ok"] or not value["code"] or value["files"]:
+                accepted.append(label)
+        assert not accepted, accepted
         assert not self.validate(cases[0][1], "null-error")["ok"]
         # Legacy v2 imports discard retired ratings after validating the raw
         # envelope. The payload is opaque; no rating codec remains in product.
@@ -929,7 +902,7 @@ class Probe(UploadProbe):
         assert value["ok"] and value["unbound"] and value["released"] and not value["restore_ready"], value
         value = self.replay(legacy, "model-history")
         assert value["ok"] and value["matched"] == value["unverified"] == 0, value
-        self.check_model_history(with_snapshot, populated, ui[0], kinds)
+        self.check_model_history(with_snapshot, populated, ui[0], model, kinds, expected_pixel, image_part)
         bad_legacy = legacy.replace(b'"export_schema":1', b'"export_schema":1,"files":[]')
         assert not self.validate(bad_legacy)["ok"]
         version_field = b'"version":' + str(snapshot_root["version"]).encode()
@@ -959,10 +932,9 @@ class Probe(UploadProbe):
             assert value["matched"] == value["unverified"] == value["unprojected"] == 0, value
         return value
 
-    def check_model_history(self, with_snapshot, populated, template, kinds):
-        # Keep the synthetic history cases in their original v6 schema. The
-        # real-writer round trip above separately checks the current schema.
-        template = {**template, "schema_version": 6}
+    def check_model_history(self, with_snapshot, populated, template, model, kinds, pixel, image_part):
+        assert populated["version"] == 6
+        assert template["schema_version"] == 16
         base = with_snapshot(populated)
         base["files"] = [f for f in base["files"] if f["path"] in ("meta.json", "snapshot.json")]
         recount(base)
@@ -970,7 +942,7 @@ class Probe(UploadProbe):
                   "agent_turn": 1, "agent_depth": 0, "user_message_sequence": 1,
                   "tool_name": "", "tool_call_id": "", "artifact_id": 0,
                   "artifact_path": "", "queue_item_id": "", "text": "Question 中文"}
-        answer = {**prompt, "event_id": 2, "kind": kinds["model"], "success": True,
+        answer = {**model, "agent_turn": 1, "agent_depth": 0, "success": True,
                   "user_message_sequence": 0, "text": "Answer"}
         set_ui(base, [prompt, answer])
         value = self.model_history(base)
@@ -1046,7 +1018,7 @@ class Probe(UploadProbe):
 
         tool_model = copy.deepcopy(populated)
         tool_model.update(current_turn=2, next_sequence=5)
-        tool_model["entries"][1].update(content="Inspect", tool_calls=[
+        tool_model["entries"][1].update(content="Inspect", issued_window=populated["window_generation"], tool_calls=[
             {"id": "inspect", "name": "read", "arguments": '{"path":"file.c"}'}])
         tool_model["entries"] += [
             {"sequence": 3, "turn": 1, "flags": 0, "role": 3, "content": "status: success\nmodel framing",
@@ -1056,10 +1028,10 @@ class Probe(UploadProbe):
             doc = with_snapshot(root)
             doc["files"] = [f for f in doc["files"] if f["path"] in ("meta.json", "snapshot.json")]
             return recount(doc)
-        tool_start = {**answer, "event_id": 3, "kind": kinds["tool_start"], "tool_name": "read",
+        tool_start = {**prompt, "user_message_sequence": 0, "event_id": 3, "kind": kinds["tool_start"], "tool_name": "read",
                       "tool_call_id": "inspect", "text": '{"path":"file.c"}'}
         tool_done = {**tool_start, "event_id": 4, "kind": kinds["tool_done"], "text": "inline display"}
-        tool_records = [prompt, {**answer, "text": "Inspect"}, tool_start, tool_done,
+        tool_records = [prompt, {**answer, "text": "Inspect", "model_tool_call_count": 1, "model_finish_reason": "tool_calls"}, tool_start, tool_done,
                         {**answer, "event_id": 5, "agent_turn": 2, "text": "Completed"}]
         doc = tool_document(); set_ui(doc, tool_records)
         value = self.model_history(doc)
@@ -1078,19 +1050,22 @@ class Probe(UploadProbe):
         set_ui(doc, records)
         assert self.model_history(doc)["unverified"] == 0
 
-        # A normal old multimodal snapshot loses its TEXT/IMAGE parts. Positive
-        # binding evidence reports that gap, while a retained conflicting text
-        # cannot hide behind the same binding.
+        # Missing native parts cannot be recreated from an attachment binding.
         image_id = "a" * 32
-        image_model = copy.deepcopy(populated); image_model["version"] = 3
-        image_model["entries"][0]["content"] = None
-        doc = tool_document(image_model); set_ui(doc, [{**prompt, "text": "Prompt with image"}, answer])
-        replace(doc, f"attachments/{image_id}.bin", b"\x89PNG\r\n\x1a\n")
-        replace(doc, f"attachments/{image_id}.json", dump({"schema_version": 1, "id": image_id,
-            "mime_type": "image/png", "size": 8, "created_at": 1}))
-        replace(doc, "attachments/events/1.json", dump({"schema_version": 1, "run_id": 7, "attachments": [image_id]}))
+        image_model = copy.deepcopy(populated)
+        image_model["entries"][0].update(content=None, parts=[text_part("Prompt with image"), image_part])
+        def image_document(root):
+            doc = tool_document(root)
+            set_ui(doc, [{**prompt, "text": "Prompt with image"}, answer])
+            replace(doc, f"attachments/{image_id}.bin", pixel)
+            replace(doc, f"attachments/{image_id}.json", dump({"schema_version": 1, "id": image_id,
+                "mime_type": "image/png", "size": len(pixel), "created_at": 1}))
+            replace(doc, "attachments/events/1.json", dump({"schema_version": 1, "run_id": 7, "attachments": [image_id]}))
+            return doc
+        assert not self.validate(dump(image_document({**image_model, "version": 3})))["ok"]
+        doc = image_document(image_model)
         value = self.model_history(doc)
-        assert value["ok"] and value["matched"] == 2 and value["unverified"] == 1, value
+        assert value["ok"] and value["matched"] == 2 and value["unverified"] == 0, value
         original_snapshot = next(f for f in base["files"] if f["path"] == "snapshot.json")
         replace(doc, "snapshot.json", base64.b64decode(original_snapshot["data"]))
         assert not self.model_history(doc)["ok"]

@@ -68,7 +68,9 @@ class Probe:
     def call(self, method, path, body=None, headers=None, *, chunked=False, token=True):
         headers = dict(headers or {})
         if token and method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/v1/"):
-            headers["X-Mdo-Write-Token"] = self.call("GET", "/api/v1/bootstrap")[1]["x-mdo-write-token"]
+            if not self.write_token:
+                self.write_token = self.call("GET", "/api/v1/bootstrap")[1]["x-mdo-write-token"]
+            headers["X-Mdo-Write-Token"] = self.write_token
         if isinstance(body, dict):
             body = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
@@ -93,6 +95,7 @@ class Probe:
         return value["data"]
 
     def start(self):
+        self.write_token = None
         self.log = (self.base / "xs.log").open("wb")
         self.process = subprocess.Popen([str(self.host), str(self.config)], cwd=self.site,
             env=dict(os.environ, MDO_HOME=str(self.home), MDO_ORNITH_RESPONSES_URL="https://example.invalid/v1",
