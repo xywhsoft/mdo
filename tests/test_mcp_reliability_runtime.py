@@ -15,7 +15,6 @@ PROBE = r'''
 #include <string.h>
 #include <xsbase.h>
 #include <xwork.h>
-#include <xllm-executor.h>
 #include <xllm-time.h>
 static xwork_mcp_client* client;
 static int first_ok;

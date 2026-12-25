@@ -182,9 +182,9 @@ static xwork_permission_decision Permission(void *data,
 
 static bool Execute(xwork_agent *agent, const char *name,
     const char *arguments, char **output) {
-    xllm_executor executor;
-    xllm_executor_ctx context;
-    xllm_executor_result result;
+    xwork_executor executor;
+    xwork_executor_ctx context;
+    xwork_executor_result result;
     xllm_tool_call call;
     xwork_error error;
     bool infrastructure;

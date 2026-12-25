@@ -92,6 +92,7 @@ def run(host,report=None,http_only=False):
                 '#define PROBE_PAGE_ORIGIN '+json.dumps(f'http://127.0.0.1:{server.server_port}')+'\n'
                 '#define ServiceInit ProbeProductInit\n#include "generated/mdo_unity.c"\n#undef ServiceInit\n'
                 '#include "tool-timeout-session.c"\n',encoding='utf-8')
+            shutil.copy2(ROOT/'tests/fixtures/model-peer.h',site/'model-peer.h')
             shutil.copy2(ROOT/'tests/fixtures/tool-timeout-session.c',site/'tool-timeout-session.c')
             (site/'xs.json').write_text(json.dumps({'services':[{'enabled':True,'class':'http','name':'probe',
                 'ip':'127.0.0.1','port':free_port(),'host_default':{'enabled':True,'name':'mdo','path':'web',

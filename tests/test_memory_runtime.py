@@ -168,18 +168,19 @@ static xwork_permission_decision AllowMemory(void *data,
     return XWORK_PERMISSION_ALLOW;
 }
 
-static void MemoryEvent(void *data, const xwork_event *event) {
+static bool MemoryEvent(void *data, const xwork_event *event) {
     (void)data;
     if (event->eKind == XWORK_EVENT_TOOL_DONE || event->eKind == XWORK_EVENT_ERROR)
         printf("memory_event=%d %s\n", (int)event->eKind,
             event->sText ? event->sText : "null");
+    return true;
 }
 
 static bool ExecuteMemoryContaining(xwork_agent *agent, const char *name,
     const char *arguments, bool expect_success, const char *expected) {
-    xllm_executor executor;
-    xllm_executor_ctx context;
-    xllm_executor_result result;
+    xwork_executor executor;
+    xwork_executor_ctx context;
+    xwork_executor_result result;
     xllm_tool_call call;
     xwork_error error;
     bool infrastructure;
@@ -200,9 +201,10 @@ static bool ExecuteMemoryContaining(xwork_agent *agent, const char *name,
     printf("tool_%s=infra:%d success:%d text:%s\n", name,
         infrastructure ? 1 : 0, result.bSuccess ? 1 : 0,
         result.sContent != NULL ? result.sContent : "null");
-    xworkExecutorUnbind(&executor);
-    return infrastructure && result.bSuccess == expect_success &&
+    bool match = infrastructure && result.bSuccess == expect_success &&
         (!expected || (result.sContent && strstr(result.sContent, expected)));
+    xworkExecutorUnbind(&executor);
+    return match;
 }
 
 static bool ExecuteMemory(xwork_agent *agent, const char *name,
@@ -372,6 +374,9 @@ void ServiceInit(XS_HostInfo *host) {
 
     xworkAgentDefinitionConfigInit(&definition_config);
     definition_config.sId = "memory.probe.agent";
+    definition_config.ReadRecovery.GlobalAlias = "memory-global";
+    definition_config.ReadRecovery.ProjectAlias = "memory-project";
+    definition_config.ReadRecovery.Index = "MEMORY.md";
     definition_config.eApprovalMode = XWORK_APPROVAL_CALLBACK;
     definition_config.bRegisterBuiltinTools = true;
     definition = xworkAgentDefinitionCreate(&definition_config, &error);

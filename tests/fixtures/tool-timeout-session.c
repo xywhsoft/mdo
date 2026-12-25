@@ -42,6 +42,8 @@ static bool ProbeEvent(void* Data, const xwork_event* Event)
         ProbeStopThread = xrtThreadCreate(ProbeStop, ProbeCancel, 0u);
     return true;
 }
+#include "model-peer.h"
+MDO_TEST_PEER(ProbeModel)
 static xllm_result ProbeModel(void* Data, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Output, xllm_error* Error)
 {
@@ -108,7 +110,7 @@ void ServiceInit(XS_HostInfo* Host)
         Create.Agent.WorkspaceRoot=PROBE_WORKSPACE; Create.Agent.AgentId="mdo.default";
         Create.Agent.ModelId="ornith-1.5-35b"; Create.Agent.Protocol=MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;
         Create.Agent.ReasoningEffort="medium"; Create.Agent.PermissionProfile="full-access";
-        Create.Agent.OnModelComplete=ProbeModel; Create.Agent.OnEvent=ProbeEvent;
+        Create.Agent.OnAcquireModel=AcquireProbeModel; Create.Agent.OnEvent=ProbeEvent;
         Session=MdoSessionCreate(&Create,&Error); Agent=Session?MdoSessionAgentRef(Session):NULL;
         MdoAgentRunOptionsInit(&Options); Options.Prompt=ProbeNames[ProbeMode]; Options.Cancel=ProbeCancel;
         if (ProbeMode==7u) Options.Deadline=MdoDeadlineAfterUs(100000u);

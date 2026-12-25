@@ -32,6 +32,8 @@ static char* CopyText(const char* text)
     return copy;
 }
 
+#include "model-peer.h"
+MDO_TEST_PEER(MockModel)
 static xllm_result MockModel(void* data, const xllm_request* request,
     const xllm_stream_callbacks* callbacks, xllm_response** response, xllm_error* error)
 {
@@ -89,7 +91,7 @@ void ServiceInit(XS_HostInfo* host)
     xworkAgentDefinitionConfigInit(&definition_config);
     definition_config.sId = "probe.artifact-publication";
     definition_config.bAutoSaveSession = false;
-    definition_config.iMaxInlineToolBytes = 256u;
+    definition_config.ResultLimits.MaxBytes = 256u;
     definition = xworkAgentDefinitionCreate(&definition_config, &error);
     xllmSessionConfigInit(&session_config);
     session = xllmSessionCreate(&session_config, NULL);
@@ -97,7 +99,7 @@ void ServiceInit(XS_HostInfo* host)
     options.pSession = session;
     options.sWorkspaceRoot = WORKSPACE;
     options.sArtifactDirectory = "artifacts";
-    options.OnModelComplete = MockModel;
+    options.OnAcquireModel = AcquireMockModel;
     if (runtime && definition && session)
         agent = xworkAgentCreateWithRuntime(runtime, definition, &options, &error);
     xworkRunConfigInit(&run_config);
@@ -141,7 +143,8 @@ def run(host: Path) -> None:
         workspace.mkdir()
         (site / "web/index.html").write_text("artifact publication probe", encoding="utf-8")
         (site / "probe.c").write_text(
-            "#define WORKSPACE " + json.dumps(str(workspace.resolve())) + "\n" + SOURCE,
+            "#define WORKSPACE " + json.dumps(str(workspace.resolve())) + "\n" + SOURCE.replace('#include "model-peer.h"',
+                (ROOT/"tests/fixtures/model-peer.h").read_text(encoding="utf-8")),
             encoding="utf-8")
         (site / "xs.json").write_text(json.dumps({"engine": {"workers": 1},
             "services": [{"enabled": True, "class": "http", "name": "artifact-probe",
