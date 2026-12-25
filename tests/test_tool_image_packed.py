@@ -134,7 +134,14 @@ def check(packed: Path, vision: bool) -> None:
             assert interrupted["state"] == "failed" and len(Model.requests) == 2, (interrupted, len(Model.requests))
             ledger = home / "sessions/default" / sid
             images = saved_images(ledger)
-            assert len(images) == (2 if vision else 1)
+            assert len(images) == (1 if vision else 0), images
+            # Only valid, originally delivered images enter the model ledger.
+            # Suppressed captured bytes are still in the private receipt.
+            receipts = [json.loads(p.read_bytes()[32:]) for p in home.rglob("*.receipt")]
+            captured = [base64.b64decode(r["image"]) for r in receipts if r.get("image")]
+            assert image in captured and (not vision or malformed in captured), len(receipts)
+            assert sum(bool(r["attach"]) for r in receipts) == int(vision)
+            (workspace / "image.png").write_text("changed after crash", encoding="utf-8")
             assert all(any(part["kind"] == 0 for part in entry["parts"]) for entry in images)
             stop(process)
             process = start(second_site, packed, home, env)
@@ -148,6 +155,7 @@ def check(packed: Path, vision: bool) -> None:
             assert status == 202, document
             final = wait_run(second_port, document["data"]["id"])
             assert final["state"] == "succeeded" and len(Model.requests) == 3, (final, len(Model.requests))
+            assert Model.requests[1]["messages"] == Model.requests[2]["messages"]
             for payload in Model.requests[1:]:
                 tools = {message["tool_call_id"]: message["content"]
                          for message in payload["messages"] if message["role"] == "tool"}
@@ -181,8 +189,10 @@ def check(packed: Path, vision: bool) -> None:
                     tools = {message["tool_call_id"]: message["content"]
                              for message in payload["messages"] if message["role"] == "tool"}
                     earlier = tools["packed-image-call"]
-                    assert isinstance(earlier, str) and "image.png" in earlier
-                    assert Model.image_reference in earlier and "Earlier tool image omitted" in earlier
+                    assert earlier == valid
+                    assert Model.image_reference in json.dumps(earlier) and "image.png" in json.dumps(earlier)
+                    prefix = Model.requests[1]["messages"]
+                    assert payload["messages"][:len(prefix)] == prefix
                     user_images = [part["image_url"]["url"] for entry in payload["messages"]
                                    if entry["role"] == "user" and isinstance(entry["content"], list)
                                    for part in entry["content"] if part["type"] == "image_url"]
@@ -190,10 +200,10 @@ def check(packed: Path, vision: bool) -> None:
                 recalled = next(message["content"] for message in Model.requests[4]["messages"]
                                 if message.get("tool_call_id") == "packed-archive-read")
                 assert any(part.get("image_url", {}).get("url") == url for part in recalled)
-                assert isinstance(tools["packed-archive-read"], str) and Model.image_reference in tools["packed-archive-read"]
+                assert tools["packed-archive-read"] == recalled and Model.image_reference in json.dumps(recalled)
                 assert isinstance(tools["packed-notes"], str) and "A text-only tool result." in tools["packed-notes"]
                 retained = saved_images(ledger)
-                assert retained[:2] == images, "explicit reread changed earlier saved images"
+                assert retained[:len(images)] == images, "explicit reread changed earlier saved images"
         finally:
             stop(process);model.shutdown();model.server_close();worker.join(timeout=3)
             release_packed_copies(first_site / packed.name, second_site / packed.name)
