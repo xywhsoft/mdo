@@ -5497,7 +5497,7 @@ def run_unconfigured_model_probe(host: Path) -> None:
                     "capabilities": ["text-input", "text-output", "streaming"],
                     "window": {"mode": "shared-context", "context_tokens": 32000,
                         "max_input_tokens": 30000, "max_output_tokens": 2000,
-                        "output_reserve_tokens": 1000, "summary_tokens": 500},
+                        "output_reserve_tokens": 1000},
                     "reasoning_efforts": ["none", "medium"],
                     "default_reasoning_effort": "medium", "attachments": [],
                 })

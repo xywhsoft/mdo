@@ -122,7 +122,7 @@ def check(host,packed=False,work_root=None,environment_credential=False):
                 if policy=='recommended':candidate['output_budget']={'mode':policy,'tokens':131072}
                 elif policy=='custom':candidate['output_budget']={'mode':policy,'tokens':expected}
                 else:
-                    candidate.pop('output_budget');candidate['window'].update(max_output_tokens=2048,output_reserve_tokens=1024,summary_tokens=512)
+                    candidate.pop('output_budget');candidate['window'].update(max_output_tokens=2048,output_reserve_tokens=1024)
                 saved['items']=[candidate if m['id']==candidate['id'] else m for m in saved['items']]
                 status,_,data=call('PUT','settings/models',{'schema_version':1,'patch':{k:saved[k] for k in ('providers','items','default_model')}},etag);assert status==200,data
                 start_calls=len(Supplier.calls)

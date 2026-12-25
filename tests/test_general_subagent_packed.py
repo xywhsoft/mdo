@@ -207,7 +207,7 @@ def configure(port, endpoint):
         protocols=['openai-chat-completions'], default_protocol='openai-chat-completions',
         capabilities=['text-input', 'text-output', 'streaming', 'tool-call-output', 'tool-result-input', 'reasoning-control'],
         window=dict(mode='shared-context', context_tokens=64000, max_input_tokens=60000,
-            max_output_tokens=4096, output_reserve_tokens=1024, summary_tokens=1024),
+            max_output_tokens=4096, output_reserve_tokens=1024),
         reasoning_efforts=['default', 'none', 'high'], default_reasoning_effort='high', attachments=[])
     patch['providers'].append(provider)
     patch['items'].append(model)

@@ -37,7 +37,7 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        summary = body["messages"][0]["content"].startswith("Create a precise continuation summary")
+        summary = any(str(m.get("content")).startswith("Create a precise continuation summary") for m in body["messages"])
         kind = "summary" if summary else "normal"
         type(self).calls[kind] += 1
         type(self).requests.append({"kind": kind, "has_marker": "PIXEL_KEEP" in json.dumps(body["messages"]),
@@ -118,7 +118,7 @@ def main():
                     free=False, editable=True, removable=True, protocols=["openai-chat-completions"],
                     default_protocol="openai-chat-completions")
                 model["window"].update(context_tokens=16384, max_input_tokens=16384, max_output_tokens=1024,
-                    output_reserve_tokens=1024, summary_tokens=1024)
+                    output_reserve_tokens=1024)
                 settings["providers"].append(provider)
                 settings["items"].append(model)
                 settings.pop("runtime_override", None)
@@ -182,7 +182,7 @@ def main():
                     assert sum(e["kind"] == "agent_start" and e["user_message_sequence"] > 0 for e in events) == 3, events
                     assert sum(e["kind"] == "error" for e in events) == int(mode != "wait"), [(e["kind"],e.get("model_error_kind")) for e in events]
                     assert Model.calls["normal"] == 3 and all(r["has_marker"] for r in Model.requests), Model.requests
-                    assert all(r["tools"] == 0 for r in Model.requests if r["kind"] == "summary"), Model.requests
+                    assert all(r["tools"] == Model.requests[0]["tools"] for r in Model.requests if r["kind"] == "summary"), Model.requests
                     record = {"mode": mode, "calls": dict(Model.calls), "initial_errors": int(mode != "wait"),
                         "retained_before_repair": True, "automatic_recovery": False,
                         "resume_and_followup": True}

@@ -6,7 +6,7 @@ import { settingsPatch, validateOutputLimits, validateSettingsProxy } from
 function fixture() {
   const names = ["locale", "theme", "font_size", "density", "submit_mode", "completion_sound",
     "prevent_sleep", "permission_profile", "line_ending", "reasoning_effort", "user_instructions", "reply_language",
-    "reply_language_custom", "web_search", "memory", "schedules", "max_parallel_tools",
+    "reply_language_custom", "web_search", "memory", "schedules", "async_compaction", "max_parallel_tools",
     "max_parallel_subagents", "max_turns", "max_task_model_calls", "max_task_tokens", "model_request_timeout_seconds", "recovery_retries", "ca_pem_path", "open_mode", "confirm_external_write", "proxy_kind",
     "process_preview_kib", "process_turn_kib", "process_capture_mib", "process_store_mib",
     "process_retention_days", "process_auto_save", "process_fold_warnings",
@@ -124,4 +124,12 @@ test("multiline proxy bypass rules save as a comma-separated list without newlin
   assert.equal(settingsPatch(form).transport.proxy.bypass, "localhost,*.internal,example.com,127.0.0.1");
   form.elements.proxy_bypass.value = " \n,\r\n ";
   assert.equal(settingsPatch(form).transport.proxy.bypass, "");
+});
+
+test("background compaction follows the opt-in checkbox", () => {
+  const form = fixture();
+  for (const enabled of [false, true]) {
+    form.elements.async_compaction.checked = enabled;
+    assert.equal(settingsPatch(form).agent.async_compaction, enabled);
+  }
 });

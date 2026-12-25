@@ -193,3 +193,17 @@ test("single model completion text retains its usage without text deltas", () =>
   assert.equal(answer.tokensPerSecond, 2);
   assert.equal(answer.runUsage, undefined);
 });
+
+test("compaction shows before and after separately from billed usage", () => {
+  const rows = eventsToTimeline([
+    { event_id: 1, kind: "compaction_start", run_id: "compact", agent_depth: 0,
+      context: { estimated_input_tokens: 920 } },
+    { event_id: 2, kind: "compaction_rejected", run_id: "compact", agent_depth: 0,
+      text: "partial_length", output_tokens: 39 },
+    { event_id: 3, kind: "compaction_done", run_id: "compact", agent_depth: 0,
+      context: { estimated_input_tokens: 415 }, input_tokens: 780, output_tokens: 91,
+      model_usage: { cached_input_tokens: 666 } },
+  ]);
+  assert.ok(rows.some(row => row.text?.includes("39") && !row.text.includes("partial_length")));
+  assert.ok(rows.some(row => /920.*415.*780.*91.*666/.test(row.text)));
+});

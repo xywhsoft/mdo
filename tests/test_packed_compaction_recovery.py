@@ -62,23 +62,87 @@ class Model(BaseHTTPRequestHandler):
     def handle(self):
         try:super().handle()
         except (BrokenPipeError,ConnectionResetError):pass
+    def check_prefix(self, body, prefix, field):
+        # The newest assistant response may never have been sent as input.
+        old = self.regular[-1]
+        common = min(len(prefix), len(old[field]))
+        assert common >= 2 and prefix[:common] == old[field][:common], (
+            common, [(m.get('role'),m.get('type'),len(str(m))) for m in prefix],
+            [(m.get('role'),m.get('type'),len(str(m))) for m in old[field]])
+        assert body.get('tools') and old.get('tools') == body['tools']
+
+    def native_response(self, body):
+        items = body['input']
+        compact = items[-1].get('type') == 'compaction_trigger'
+        kind = 'summary' if compact else 'normal'
+        self.calls[kind] += 1
+        opaque = 'fixture-opaque-checkpoint'
+        replay = [x for x in items if x.get('type') == 'compaction']
+        if not self.native_failure and self.calls['summary'] > int(compact):
+            assert replay == [{'type': 'compaction', 'encrypted_content': opaque}], replay
+        assert 'xllm_checkpoint' not in json.dumps(items)
+        if compact:
+            assert 'max_output_tokens' not in body and body['stream']
+            assert 'Create a precise continuation summary' not in json.dumps(items)
+            self.check_prefix(body, items[:-1], 'input')
+            output = [{'type': 'compaction', 'encrypted_content': opaque}]
+        else:
+            self.regular.append(body)
+            output = [{'type': 'message', 'id': 'msg-' + str(self.calls[kind]),
+                       'role': 'assistant', 'status': 'completed', 'content': [
+                           {'type': 'output_text', 'text': 'Reply complete. PIXEL_KEEP: dimensions32 palette8 output pixels.png.'}]}]
+        self.requests.append({'kind': kind, 'replay': bool(replay), 'tool_count': len(body.get('tools', []))})
+        count = max(1, len(json.dumps(items)) // 4)
+        response = {'id': 'resp-' + str(len(self.requests)), 'object': 'response',
+                    'model': body['model'], 'status': 'completed', 'output': output,
+                    'usage': {'input_tokens': count, 'input_tokens_details': {'cached_tokens': 128},
+                              'output_tokens': 24, 'total_tokens': count+24}}
+        events = [{'type': 'response.output_item.done', 'output_index': 0, 'item': output[0]},
+                  {'type': 'response.completed', 'response': response}]
+        if compact and self.native_failure == 'length':
+            response['status']='incomplete'
+            response['incomplete_details']={'reason':'max_output_tokens'}
+            events[-1]['type']='response.incomplete'
+        if compact and self.native_failure == 'duplicate':
+            output.append({'type': 'compaction', 'encrypted_content': 'second-opaque'})
+        raw = ''.join('data: ' + json.dumps(e) + '\n\n' for e in events).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Length', str(len(raw)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_POST(self):
         self.headers_seen.append(self.headers)
         body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        summary=body['messages'][0]['content'].startswith('Create a precise continuation summary')
+        if self.native:
+            assert body.get('reasoning', {}).get('effort') == 'xhigh'
+            return self.native_response(body)
+        assert body.get('reasoning_effort') == 'xhigh'
+        summary=any(str(m.get('content')).startswith('Create a precise continuation summary') for m in body['messages'])
         kind='summary' if summary else 'normal';self.calls[kind]+=1
+        if summary:
+            boundary = next(i for i,m in enumerate(body['messages'])
+                            if str(m.get('content')).startswith('Create a precise continuation summary'))
+            self.check_prefix(body, body['messages'][:boundary], 'messages')
+            assert not {'max_tokens', 'max_completion_tokens', 'max_output_tokens'}.intersection(body)
+        else:
+            self.regular.append(body)
         self.requests.append({'kind':kind,'message_bytes':len(json.dumps(body['messages'])),
             'has_marker':'PIXEL_KEEP' in json.dumps(body['messages']),
-            'shorter_summary':'The last summary reached the output limit.' in body['messages'][0]['content'],
+            'shorter_summary':'The last summary reached the output limit.' in json.dumps(body['messages']),
             'tool_count':len(body.get('tools',[])),'max_tokens':body.get('max_tokens')})
-        if summary and self.calls[kind]==1:
+        if summary and self.calls[kind]==1 and not self.large:
             value={'error':{'code':'rate_limit_exceeded','message':'Fixture summary retry'}};status=429
         else:
             # Obey the higher-priority system format when it conflicts with
             # the user-side style; this reproduces the original product bug.
             generated=SUMMARY if 'Return exactly these populated headings: Objective' in body['messages'][0]['content'] else CODING_SUMMARY
             finish = 'stop'
-            if summary and self.calls[kind] == 2:
+            if self.large and summary:
+                text = CODING_SUMMARY + '\n' + 'Evidence retained. ' * 2200 + 'LARGE_HANDOFF_END'
+            elif summary and self.calls[kind] == 2:
                 text, finish = TRUNCATED_SUMMARY, 'length'
             elif summary and self.calls[kind] == 3:
                 text = 'too short'
@@ -97,8 +161,16 @@ def main():
     parser.add_argument('--headers', action='store_true', help='Exercise provider and model headers across recovery')
     parser.add_argument('--record',type=Path)
     parser.add_argument('--serve-ui',action='store_true',help='Keep the passing fixture open until its stop file is created')
+    parser.add_argument('--native', action='store_true', help='Use Responses V2 with a scoped opaque checkpoint')
+    parser.add_argument('--large', action='store_true', help='500K shared window with a >40 KB Chat handoff')
+    parser.add_argument('--native-failure', choices=['length','duplicate'])
     args=parser.parse_args()
-    Model.calls=Counter();Model.requests=[];Model.headers_seen=[]
+    Model.native_failure=args.native_failure
+    if args.native_failure:
+        args.native=True
+    Model.large=args.large
+    Model.native = args.native
+    Model.calls=Counter();Model.requests=[];Model.regular=[];Model.headers_seen=[]
     server=ThreadingHTTPServer(('127.0.0.1',0),Model)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
@@ -122,8 +194,16 @@ def main():
                 model=json.loads(json.dumps(conversation_catalog()['items'][0]));model.update(id='context-fixture',name='Context fixture',
                     provider='context-fixture',builtin=False,free=False,editable=True,removable=True,
                     protocols=['openai-chat-completions'],default_protocol='openai-chat-completions')
-                model['window'].update(context_tokens=16384,max_input_tokens=16384,max_output_tokens=1024,
-                    output_reserve_tokens=1024,summary_tokens=1024)
+                model['window'].update(context_tokens=24576,max_input_tokens=24576,max_output_tokens=1024,
+                    output_reserve_tokens=1024)
+                model['reasoning_efforts'].append('xhigh')
+                if args.large:
+                    model['window'].update(context_tokens=500000, max_input_tokens=500000,
+                                           max_output_tokens=65536, output_reserve_tokens=32768)
+                if args.native:
+                    provider['endpoints'] = {'responses': f'http://127.0.0.1:{server.server_port}/v1/responses'}
+                    model.update(protocols=['openai-responses'], default_protocol='openai-responses')
+                    model['capabilities'].append('native-compaction')
                 if args.headers:
                     provider.update(auth_mode='bearer',headers=[
                         {'name':'x-opencode-session','scope':'inference','value':'ses_${session.id}'},
@@ -138,16 +218,26 @@ def main():
                 settings['providers'].append(provider);settings['items'].append(model);settings.pop('runtime_override',None)
                 call('PUT','/settings/models',{'schema_version':1,'patch':settings},{'If-Match':head['etag']})
                 session,_=call('POST','/sessions',{'project_id':'default','title':'Context recovery fixture',
-                    'model_id':'context-fixture','reasoning_effort':'none','permission_profile':'read-only','max_output_tokens':1024},status=201)
+                    'model_id':'context-fixture','reasoning_effort':'xhigh','permission_profile':'read-only','max_output_tokens':65536 if args.large else 1024},status=201)
                 path='/projects/default/sessions/'+session['id'];runs=[]
                 for index in range(5):
-                    prompt=f'Turn {index+1}. PIXEL_KEEP: dimensions32 palette8 output pixels.png. '+('history-note '*1000)
+                    prompt=f'Turn {index+1}. PIXEL_KEEP: dimensions32 palette8 output pixels.png. '+('history-note '*(28000 if args.large else 1000))
                     run,_=call('POST',path+'/runs',{'prompt':prompt},status=202)
                     until=time.monotonic()+20
                     while time.monotonic()<until:
                         result,_=call('GET','/runs/'+str(run['id']))
                         if result['terminal']:break
                         time.sleep(.05)
+                    if args.native_failure and Model.calls['summary']:
+                        assert result['terminal'] and result['state']=='failed',result
+                        assert Model.calls['summary']==1,Model.requests
+                        failed_events=session_events(port,'/api/v1'+path)
+                        assert not any(e['kind']=='compaction_done' for e in failed_events)
+                        assert all(k not in json.dumps(failed_events) for k in ['fixture-opaque-checkpoint','second-opaque'])
+                        if args.native_failure=='length':
+                            assert any(e.get('text')=='partial_length' for e in failed_events if e['kind']=='compaction_rejected')
+                        print('PASS rejected',args.native_failure,'after one native request')
+                        return
                     if not result['terminal'] or result['state']!='succeeded':
                         failed_events=session_events(port,'/api/v1'+path)
                         raise AssertionError((result,Model.requests,[(e['kind'],e['text'][:200]) for e in failed_events if e['kind'] in ('error','compaction_start','compaction_rejected','compaction_done')]))
@@ -172,9 +262,19 @@ def main():
                     'events':[{'kind':e['kind'],'text':e['text'][:160]} for e in events if e['kind'] in
                         ('error','compaction_start','compaction_rejected','compaction_done','model_done')],
                     'final_errors':sum(e['kind']=='error' for e in events)}
+                assert not args.native_failure, 'expected a failed native compaction'
                 summaries = [r for r in Model.requests if r['kind']=='summary']
-                assert len(summaries)>=4 and record['final_errors']==0,record
-                assert not summaries[1]['shorter_summary'] and summaries[2]['shorter_summary'], summaries
+                assert record['final_errors']==0,record
+                if args.native:
+                    assert summaries and Model.requests[-1]['replay'], record
+                    assert 'fixture-opaque-checkpoint' not in json.dumps([runs, events])
+                    assert all(e.get('model_usage', {}).get('cached_input_tokens') == 128
+                               for e in events if e['kind']=='compaction_done'),record
+                elif args.large:
+                    assert len(summaries) == 1 and 'LARGE_HANDOFF_END' in json.dumps(Model.regular[-1]), record
+                    assert any(e.get('output_tokens', 0) > 8192 for e in events if e['kind']=='compaction_done')
+                else:
+                    assert len(summaries)>=4 and not summaries[1]['shorter_summary'] and summaries[2]['shorter_summary'], summaries
                 if args.headers:
                     import re
                     values=Model.headers_seen
@@ -190,9 +290,9 @@ def main():
                     assert len(set(ids))==len(ids)-1,ids  # one 429 transport retry
                 assert Model.calls['normal'] == 6, record
                 assert any(r['compactions'] for r in runs),record
-                assert sum(e['kind']=='compaction_rejected' for e in events)==1,record
+                assert sum(e['kind']=='compaction_rejected' for e in events)==(0 if args.native or args.large else 2),record
                 assert sum(e['kind']=='model_done' and e['success'] for e in events)==6,record
-                assert all(r['has_marker'] for r in Model.requests) and all(r['tool_count']==0 for r in Model.requests if r['kind']=='summary'),record
+                assert (args.native or all(r['has_marker'] for r in Model.requests)) and all(r['tool_count']>0 for r in Model.requests if r['kind']=='summary'),record
                 main_calls=[e for e in events if e['kind']=='model_done' and not e['agent_depth']]
                 assert all(e.get('context',{}).get('exact') and
                     e['context']['fill_tokens']==e['input_tokens']+e['output_tokens'] and

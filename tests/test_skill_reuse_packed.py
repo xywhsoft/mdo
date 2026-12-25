@@ -43,7 +43,7 @@ def configure(port, peer):
                  editable=True, removable=True, protocols=['openai-chat-completions'],
                  default_protocol='openai-chat-completions')
     model['window'].update(context_tokens=24576, max_input_tokens=24576, max_output_tokens=1024,
-                           output_reserve_tokens=1024, summary_tokens=1024)
+                           output_reserve_tokens=1024)
     settings['providers'].append(provider)
     settings['items'].append(model)
     settings.pop('runtime_override', None)
@@ -81,7 +81,7 @@ def check(base, packed):
             messages = payload['messages']
             system = messages[0]['content']
             reply = {'role': 'assistant', 'content': 'Done'}
-            if system.startswith('Create a precise continuation summary'):
+            if any(str(m.get('content')).startswith('Create a precise continuation summary') for m in messages):
                 summaries.append(messages)
                 reply['content'] = SUMMARY if 'Return exactly these populated headings: Objective' in system else CODING_SUMMARY
             else:

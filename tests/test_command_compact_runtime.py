@@ -48,7 +48,7 @@ def main():
               endpoints={'chat_completions':f'http://127.0.0.1:{server.server_port}/v1'},credential={'secret_ref':'env:MDO_CONTEXT_FIXTURE_KEY'})
             model=json.loads(json.dumps(conversation_catalog()['items'][0]));model.update(id='command-fixture',name='fixture',provider='command-fixture',builtin=False,free=False,
               editable=True,removable=True,protocols=['openai-chat-completions'],default_protocol='openai-chat-completions')
-            model['window'].update(context_tokens=131072,max_input_tokens=131072,max_output_tokens=1024,output_reserve_tokens=1024,summary_tokens=1024)
+            model['window'].update(context_tokens=131072,max_input_tokens=131072,max_output_tokens=1024,output_reserve_tokens=1024)
             settings['providers'].append(provider);settings['items'].append(model);settings.pop('runtime_override',None)
             call('PUT','/settings/models',{'schema_version':1,'patch':settings},{'If-Match':fields['etag']})
             session,_=call('POST','/sessions',{'project_id':'default','title':'Manual compact',

@@ -18,25 +18,39 @@ class Model(BaseHTTPRequestHandler):
         except (ConnectionError,OSError):pass
     def do_POST(self):
         body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        summary=body['messages'][0]['content'].startswith('Create a precise continuation summary')
-        record={'summary':summary,'bytes':len(json.dumps(body['messages'])),'correction':len(body['messages'])>2}
+        summary=any(str(m.get('content')).startswith('Create a precise continuation summary') for m in body['messages'])
+        record={'summary':summary,'bytes':len(json.dumps(body['messages'])),'correction':'The previous candidate was rejected' in json.dumps(body['messages'])}
+        record['has_read']='async-result-marker' in json.dumps(body['messages'])
+        record['has_history']='Seed completed history' in json.dumps(body['messages'])
         type(self).records.append(record);status=200
         if summary:
             type(self).summaries+=1
+            if self.mode=='async-cancel':
+                self.release.wait(timeout=8)
+                return
             if self.mode=='wait':status=429;code='daily_token_limit'
-            elif self.mode=='shrink' and record['bytes']>7000:status=400;code='context_length_exceeded'
+            elif self.mode=='shrink' and record['bytes']>9500:status=400;code='context_length_exceeded'
             text='x'*100000 if self.mode=='quality' and self.summaries==1 else CODING_SUMMARY
+            if self.mode in ('soft','hard','async-reject'):
+                text += 'unhelpful expansion ' * 9000
         else:
             type(self).normal+=1;text='Completed fixture work.'
             if self.mode.startswith('overflow') and self.normal==3:
                 status=413 if self.mode=='overflow413' else 400
                 code='1261' if self.mode=='overflow1261' else 'context_length_exceeded'
         if status!=200:value={'error':{'code':code,'message':'Synthetic rejection.'}}
+        elif not summary and self.mode.startswith('async') and self.normal==6:
+            value={'choices':[{'index':0,'message':{'role':'assistant','content':'','tool_calls':[
+                {'id':'read-once','type':'function','function':{'name':'read','arguments':json.dumps({'path':'read.txt'})}}]},
+                'finish_reason':'tool_calls'}]}
         elif not summary and self.mode.startswith('overflow') and self.normal==2:
             value={'choices':[{'index':0,'message':{'role':'assistant','content':'','tool_calls':[{'id':'write-once','type':'function','function':{'name':'write','arguments':json.dumps({'path':'completed.txt','content':'written once'})}}]},'finish_reason':'tool_calls'}]}
         else:value={'choices':[{'index':0,'message':{'role':'assistant','content':text},'finish_reason':'stop'}]}
         if status==200:
-            value.update(id='fixture',model=body['model'],usage={'prompt_tokens':19000 if self.mode in ('shrink','quality','wait') and not summary else 2000,'completion_tokens':50})
+            value.update(id='fixture',model=body['model'],usage={'prompt_tokens':19000 if self.mode in ('shrink','quality','wait') and not summary else max(2000,(len(json.dumps(body['tools']))+record['bytes'])//3),'completion_tokens':50})
+        if not summary and status==200 and self.mode in ('soft','hard','async','async-reject','async-cancel'):
+            target = 6 if self.mode.startswith('async') else 5
+            value['usage']['prompt_tokens']=(57000 if self.mode=='hard' else 54500) if self.normal==target else self.normal*6200
         raw=json.dumps(value).encode();self.send_response(status)
         if self.mode=='wait' and status==429:self.send_header('Retry-After','60')
         self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.send_header('Connection','close');self.end_headers();self.wfile.write(raw)
@@ -73,19 +87,67 @@ def main():
             settings,fields=call('GET','/models/config')
             provider=json.loads(json.dumps(conversation_catalog()['providers'][0]));provider.update(id='context-qa',name='fixture',builtin=False,editable=True,removable=True,endpoints={'chat_completions':f'http://127.0.0.1:{server.server_port}/v1'},credential={'secret_ref':'env:MDO_CONTEXT_FIXTURE_KEY'})
             model=json.loads(json.dumps(conversation_catalog()['items'][0]));model.update(id='context-qa',name='fixture',provider='context-qa',builtin=False,free=False,editable=True,removable=True,protocols=['openai-chat-completions'],default_protocol='openai-chat-completions')
-            model['window'].update(context_tokens=32768,max_input_tokens=32768,max_output_tokens=1024,output_reserve_tokens=1024,summary_tokens=1024)
+            model['window'].update(context_tokens=32768,max_input_tokens=32768,max_output_tokens=1024,output_reserve_tokens=1024)
             settings['providers'].append(provider);settings['items'].append(model);settings.pop('runtime_override',None)
+            wider=json.loads(json.dumps(model))
+            wider['id']='wide-qa'
+            wider['window'].update(context_tokens=65536,max_input_tokens=65536)
+            settings['items'].append(wider)
             call('PUT','/settings/models',{'schema_version':1,'patch':settings},{'If-Match':fields['etag']})
             call('POST','/projects',{'id':'context-qa','name':'Context QA','workspace_root':str(workspace),'default_model_id':'context-qa'},status=201)
-            for mode in (a.case or ('overflow','overflow413','overflow1261','shrink','quality','wait')):
+            (workspace/'read.txt').write_text('async-result-marker')
+            for mode in (a.case or ('overflow','overflow413','overflow1261','shrink','quality','wait',
+                                    'soft','hard','async','async-reject','async-cancel')):
+                wide=mode in ('soft','hard','async','async-reject','async-cancel')
+                if wide:
+                    _, fields=call('GET','/settings')
+                    call('PATCH','/settings/settings',{'schema_version':1,'patch':{
+                        'agent':{'async_compaction':mode.startswith('async')}}},{'If-Match':fields['etag']})
                 Model.mode=mode;Model.normal=Model.summaries=0;Model.records=[]
-                session,_=call('POST','/sessions',{'project_id':'context-qa','title':mode,'model_id':'context-qa','reasoning_effort':'none','permission_profile':'full-access','max_output_tokens':1024},status=201)
+                Model.release=threading.Event()
+                session,_=call('POST','/sessions',{'project_id':'context-qa','title':mode,'model_id':'wide-qa' if wide else 'context-qa','reasoning_effort':'none','permission_profile':'full-access','max_output_tokens':1024},status=201)
                 path='/projects/context-qa/sessions/'+session['id']
-                for i in range(8 if mode=='shrink' else 1):
-                    run,_=call('POST',path+'/runs',{'prompt':'Seed completed history. '+('history-note '*180 if mode=='shrink' else '')},status=202)
+                for i in range(5 if wide else 8 if mode=='shrink' else 1):
+                    run,_=call('POST',path+'/runs',{'prompt':'Seed completed history. '+('history-note '* (2100 if wide else 180 if mode=='shrink' else 480))},status=202)
                     assert wait(run)['state']=='succeeded'
                 prompt='Continue with exactly one write.' if mode.startswith('overflow') else 'Continue. '+'history-note '*1300
+                if wide: prompt='Continue and check the read fixture.'
                 run,_=call('POST',path+'/runs',{'prompt':prompt},status=202)
+                if mode=='async-cancel':
+                    until=time.monotonic()+5
+                    try:
+                        while not Model.summaries or not any(e['kind']=='tool_done' for e in session_events(port,'/api/v1'+path)):
+                            assert time.monotonic()<until, Model.records
+                            time.sleep(.025)
+                        started=time.monotonic()
+                        call('DELETE','/runs/'+run['id'])
+                        result=wait(run)
+                        elapsed=int((time.monotonic()-started)*1000)
+                        assert result['state']=='cancelled' and elapsed<5000, (result,elapsed)
+                    finally:
+                        Model.release.set()
+                    events=session_events(port,'/api/v1'+path)
+                    assert Model.summaries==1 and not any(e['kind']=='compaction_done' for e in events),Model.records
+                    assert sum(e['kind']=='tool_done' for e in events)==1
+                    records.append({'mode':mode,'cancel_ms':elapsed,'passed':True})
+                    continue
+                if wide:
+                    result=wait(run)
+                    events=session_events(port,'/api/v1'+path)
+                    kinds=[e['kind'] for e in events]
+                    assert Model.summaries==1,(mode,result,Model.records)
+                    assert result['state']==('failed' if mode=='hard' else 'succeeded'),(mode,result,Model.records)
+                    if mode=='async':
+                        assert kinds.count('compaction_done')==1, (kinds, Model.records)
+                    else:
+                        assert 'compaction_done' not in kinds and any(e.get('text')=='compaction_no_gain'
+                            for e in events if e['kind']=='compaction_rejected'),(mode,kinds,Model.records)
+                        assert Model.records[-1]['has_history']
+                    if mode.startswith('async'):
+                        assert kinds.count('tool_done')==1 and Model.records[-1]['has_read'], (kinds, Model.records)
+                        assert kinds.index('compaction_start')<kinds.index('tool_done'),kinds
+                    records.append({'mode':mode,'normal_calls':Model.normal,'summary_calls':Model.summaries,'passed':True})
+                    continue
                 if mode=='wait':
                     failed=wait(run)
                     assert failed["state"]=="failed" and failed["recovery_action"]=="check_allowance",failed

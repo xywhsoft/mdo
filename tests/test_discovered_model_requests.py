@@ -32,7 +32,7 @@ static void RunProfile(MdoModelProtocol Protocol,bool Controlled){
     Model.Capabilities=XLLM_CAP_TEXT_IN|XLLM_CAP_TOOL_RESULT_IN|XLLM_CAP_TEXT_OUT|XLLM_CAP_TOOL_CALL_OUT|XLLM_CAP_STREAM;
     if(Controlled)Model.Capabilities|=XLLM_CAP_REASONING_CONTROL|XLLM_CAP_REASONING_OUT|XLLM_CAP_PARALLEL_TOOL_CALL;
     Model.WindowMode=XLLM_WINDOW_SHARED_CONTEXT;Model.ContextWindowTokens=65536;Model.MaxInputTokens=57344;
-    Model.MaxOutputTokens=8192;Model.OutputReserveTokens=4096;Model.SummaryTokens=2048;
+    Model.MaxOutputTokens=8192;Model.OutputReserveTokens=4096;
     Model.ReasoningEfforts=Efforts;Model.ReasoningEffortCount=2;Model.DefaultReasoningEffort="none";
     Catalog.Providers=&Provider;Catalog.ProviderCount=1;Catalog.Models=&Model;Catalog.ModelCount=1;
     xllm_error Error={0};xllm_model_profile Profile;
@@ -56,57 +56,72 @@ static void RunProfile(MdoModelProtocol Protocol,bool Controlled){
     xllm_client* Client=MdoModelClientCreate(&Catalog,&Options,NULL,&Error);
     Check(Client!=NULL,"product_client");
     if(Client){
-        xllm_request View;const xllm_request* Prepared=MdoModelsClientRequest(Client,&Request,&View);
-        Check(Prepared->pMessages==Request.pMessages&&Prepared->pTools==Request.pTools,"borrow_ledger_and_tools");
-        Check(Request.bParallelToolCalls&&!strcmp(Request.sReasoningEffort,"none"),"original_request_unchanged");
-        Check(Prepared->bParallelToolCalls==Controlled,"parallel_capability");
-        Check(Controlled?Prepared->sReasoningEffort&&!strcmp(Prepared->sReasoningEffort,"none"):Prepared->sReasoningEffort==NULL,"reasoning_capability");
-        char* Json=xllmClientBuildRequestJson(Client,Prepared,&Error);
+        xllm_request View=Request;
+        View.bAllowOptionalControls=true;
+        char* Json=xllmClientBuildRequestJson(Client,&View,&Error);
         Check(Json!=NULL,"serialized_request");
-        xllm_response* Response=NULL;
-        Check(MdoModelsClientCompleteInner(Client,&Request,NULL,&Response,&Error,1u,0u)==XLLM_RESULT_ERROR &&
-            !Response && Error.iHttpStatus==413 && !strcmp(MdoModelErrorKind(&Error),"request_too_large"),
+        Check(Request.bParallelToolCalls&&!strcmp(Request.sReasoningEffort,"none") &&
+            View.pMessages==Request.pMessages && View.pTools==Request.pTools,"request_unchanged");
+        if (Protocol==MDO_MODEL_PROTOCOL_OPENAI_RESPONSES)
+            Check(Json && (strstr(Json,"\"parallel_tool_calls\":false")==NULL)==Controlled,
+                "responses_parallel_defaults_on_if_supported");
+        else Check(Json && !strstr(Json,"\"parallel_tool_calls\":true"),"parallel_capability");
+        Check(Json && (strstr(Json,"\"effort\":\"none\"")!=NULL)==Controlled,"reasoning_capability");
+        View.iMaxRequestBodyBytes=1;
+        char* TooBig=xllmClientBuildRequestJson(Client,&View,&Error);
+        Check(!TooBig && Error.eCode==XLLM_ERROR_LIMIT && !strcmp(Error.sProviderCode,"request_too_large") &&
+            !strcmp(MdoModelErrorKind(&Error),"context_limit"),
             "oversized_wire_body_rejected_before_transport");
+        xllmFree(TooBig);
+        View.iMaxRequestBodyBytes=0;
+        View.bOmitOutputLimit=true;
+        char* Summary=xllmClientBuildRequestJson(Client,&View,&Error);
+        Check(Summary && !strstr(Summary,"\"max_output_tokens\"") &&
+            !strstr(Summary,"\"max_completion_tokens\"") &&
+            (Protocol==MDO_MODEL_PROTOCOL_ANTHROPIC_MESSAGES ?
+             strstr(Summary,"\"max_tokens\":8192")!=NULL : !strstr(Summary,"\"max_tokens\"")),
+            "compaction_uses_only_mandatory_protocol_limits");
+        xllmFree(Summary);
         printf("prepared_protocol_%u_controlled_%u=%u\n",(unsigned)Protocol,Controlled,Json!=NULL);
         xllmFree(Json);
         if(Controlled && Protocol!=MDO_MODEL_PROTOCOL_ANTHROPIC_MESSAGES){
             xllmRequestSetReasoningEffort(&Request,"default");
-            Prepared=MdoModelsClientRequest(Client,&Request,&View);
-            MdoModelHooks Context;xllm_hooks Hooks;MdoModelsRequestHooks(&View,&Context,&Hooks,true,0u);
-            Json=xllmClientBuildRequestJson(Client,Prepared,&Error);
-            xllm_wire Wire={0};Wire.sBody=Json;Wire.iBodySize=Json?strlen(Json):0;Wire.iBodyCapacity=Wire.iBodySize+1;
-            Check(Json && Hooks.pOnRequestBody(Client,&Wire,Hooks.pUserData),"provider_default_wire");
-            xvalue* R=Wire.sBody?xrtJsonParse(xrtStrView(Wire.sBody)):NULL;
+            View=Request;View.bAllowOptionalControls=true;
+            Json=xllmClientBuildRequestJson(Client,&View,&Error);
+            xvalue* R=Json?xrtJsonParse(xrtStrView(Json)):NULL;
             Check(R && !xrtValueObjectHas(R,XRT_STR_LITERAL("reasoning_effort")) &&
                 !xrtValueObjectHas(xrtValueObjectGet(R,XRT_STR_LITERAL("reasoning")),XRT_STR_LITERAL("effort")),"provider_default_omits_controls");
-            xrtValueRelease(R);if(Wire.sBody!=Json)xllmFree(Wire.sBody);xllmFree(Json);
+            xrtValueRelease(R);xllmFree(Json);
             Options.ReasoningEffort="default";xllm_client* DefaultClient=MdoModelClientCreate(&Catalog,&Options,NULL,&Error);
             Check(DefaultClient!=NULL,"factory_provider_default");xllmClientDestroy(DefaultClient);
         }
         if(!Controlled){
             xllmRequestSetReasoningEffort(&Request,"high");
-            Prepared=MdoModelsClientRequest(Client,&Request,&View);
-            Json=xllmClientBuildRequestJson(Client,Prepared,&Error);
+            View=Request;View.bAllowOptionalControls=true;
+            Json=xllmClientBuildRequestJson(Client,&View,&Error);
             Check(!Json,"explicit_unsupported_reasoning_rejected");xllmFree(Json);
             xllmRequestSetReasoningEffort(&Request,"none");Request.uMaxOutputTokens=8193;
-            Prepared=MdoModelsClientRequest(Client,&Request,&View);
-            Json=xllmClientBuildRequestJson(Client,Prepared,&Error);
+            View=Request;View.bAllowOptionalControls=true;
+            Json=xllmClientBuildRequestJson(Client,&View,&Error);
             Check(!Json,"output_limit_still_enforced");xllmFree(Json);
         }
         xllmClientDestroy(Client);
     }
     xllmRequestUnit(&Request);
 }
-static bool SchemaHookRequest(xllm_client* C,xllm_request* R,void* P){(void)C;(void)R;((unsigned*)P)[0]++;return true;}
-static bool SchemaHookBody(xllm_client* C,xllm_wire* W,void* P){(void)C;((unsigned*)P)[1]++;char* Copy=malloc(W->iBodySize+1);if(!Copy)return false;memcpy(Copy,W->sBody,W->iBodySize+1);W->sBody=Copy;W->iBodyCapacity=W->iBodySize+1;return true;}
-static bool SchemaHookRetry(xllm_client* C,const xllm_diagnostics* D,uint32 N,void* P){(void)C;(void)D;(void)N;((unsigned*)P)[2]++;return true;}
-static bool SchemaHookResponseBody(xllm_client* C,xllm_wire* W,void* P){(void)C;(void)W;((unsigned*)P)[3]++;return true;}
-static bool SchemaHookTool(xllm_client* C,xllm_tool_call* T,uint32 N,void* P){(void)C;(void)T;(void)N;((unsigned*)P)[4]++;return true;}
-static bool SchemaHookResponse(xllm_client* C,xllm_response* R,void* P){(void)C;(void)R;((unsigned*)P)[5]++;return true;}
+/* Transport hooks now belong to xllm. Verify the actual serialized tool
+ * policy below, without the removed product-level wire rewriting hooks. */
 static bool SchemaStrict(cstr Json){
-    xvalue* Schema=xrtJsonParse(xrtStrView(Json));
-    bool Ok=MdoModelsToolStrictCompatible(Schema);
-    xrtValueRelease(Schema);xrtClearError();return Ok;
+    xllm_client_config Config;xllmClientConfigInit(&Config);
+    Config.eProvider=XLLM_PROVIDER_OPENAI_RESPONSES;Config.sModel="schema-probe";
+    Config.sBaseUrl="http://127.0.0.1:9/v1";Config.sApiKey="not-used";
+    xllm_error Error={0};xllm_client* Client=xllmClientCreate(&Config,&Error);
+    xllm_request Request;xllmRequestInit(&Request);Request.bRequireStrictTools=true;
+    char* Body=Client&&xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,"schema")&&
+        xllmRequestAddTool(&Request,"check","schema",Json,true)?
+        xllmClientBuildRequestJson(Client,&Request,&Error):NULL;
+    bool Ok=Body!=NULL;
+    xllmFree(Body);xllmRequestUnit(&Request);xllmClientDestroy(Client);return Ok;
 }
 static void RunToolSchemas(void){
     const char* Good="{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}";
@@ -127,24 +142,11 @@ static void RunToolSchemas(void){
         xllm_request Request;xllmRequestInit(&Request);xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,"OK");
         xllmRequestAddTool(&Request,"optional","Optional fields",Optional,true);xllmRequestAddTool(&Request,"valid","Strict fields",Good,true);
         xllmRequestAddTool(&Request,"best_effort","Explicit non-strict",Good,false);
-        xllm_request View=Request;if(Client)MdoModelsClientRequest(Client,&Request,&View);
+        xllm_request View=Request;View.bAllowOptionalControls=true;
         Check(Request.pTools[0].bStrict&&Request.pTools[0].sParametersJson==View.pTools[0].sParametersJson&&
             Request.pMessages==View.pMessages&&Request.pTools[0].sName==View.pTools[0].sName,"caller_and_schema_unchanged");
         char* Json=Client?xllmClientBuildRequestJson(Client,&View,&Error):NULL;Check(Json!=NULL,"adapted_tool_wire_json");
-        xllm_wire Wire={0};Wire.sBody=Json;Wire.iBodySize=Json?strlen(Json):0;Wire.iBodyCapacity=Wire.iBodySize+1;
-        unsigned Seen[6]={0};xllm_hooks Original={0},Wrapped;MdoModelHooks Context;
-        Original.pOnRequest=SchemaHookRequest;Original.pOnRequestBody=SchemaHookBody;Original.pOnRetry=SchemaHookRetry;
-        Original.pOnResponseBody=SchemaHookResponseBody;Original.pOnToolCall=SchemaHookTool;Original.pOnResponse=SchemaHookResponse;Original.pUserData=Seen;
-        Request.pHooks=&Original;View.pHooks=&Original;MdoModelsRequestHooks(&View,&Context,&Wrapped,false,0u);
-        Check(Json&&Wrapped.pOnRequest(Client,&View,Wrapped.pUserData)&&Wrapped.pOnRequestBody(Client,&Wire,Wrapped.pUserData),"strict_wire_seam");
-        Wrapped.pOnRetry(Client,NULL,2,Wrapped.pUserData);Wrapped.pOnResponseBody(Client,&Wire,Wrapped.pUserData);
-        Wrapped.pOnToolCall(Client,NULL,0,Wrapped.pUserData);Wrapped.pOnResponse(Client,NULL,Wrapped.pUserData);
-        for(unsigned I=0;I<6;I++)Check(Seen[I]==1,"caller_hook_forwarded_once");
-        Check(Request.pHooks==&Original&&Original.pUserData==Seen,"caller_hooks_unchanged");
-        xllm_hooks RetryOnly={0};RetryOnly.pOnRetry=SchemaHookRetry;RetryOnly.pUserData=Seen;View.pHooks=&RetryOnly;
-        MdoModelsRequestHooks(&View,&Context,&Wrapped,false,0u);
-        Check(!Wrapped.pOnRequest&&!Wrapped.pOnResponseBody&&!Wrapped.pOnToolCall&&!Wrapped.pOnResponse&&Wrapped.pOnRetry&&Wrapped.pOnRequestBody,"absent_hooks_stay_absent");
-        if(Json&&Protocol!=XLLM_PROVIDER_ANTHROPIC){xvalue* Root=xrtJsonParse(xrtStrView(Wire.sBody));
+        if(Json&&Protocol!=XLLM_PROVIDER_ANTHROPIC){xvalue* Root=xrtJsonParse(xrtStrView(Json));
             xvalue* Tools=xrtValueObjectGet(Root,XRT_STR_LITERAL("tools"));xvalue* Tool=xrtValueArrayGet(Tools,0);
             if(Protocol==XLLM_PROVIDER_OPENAI_COMPAT)Tool=xrtValueObjectGet(Tool,XRT_STR_LITERAL("function"));
             bool Strict=true;Check(xrtValueGetBool(xrtValueObjectGet(Tool,XRT_STR_LITERAL("strict")),&Strict)&&!Strict,"wire_explicit_false");
@@ -155,7 +157,7 @@ static void RunToolSchemas(void){
             Tool=xrtValueArrayGet(Tools,2);if(Protocol==XLLM_PROVIDER_OPENAI_COMPAT)Tool=xrtValueObjectGet(Tool,XRT_STR_LITERAL("function"));
             xvalue* Mode=xrtValueObjectGet(Tool,XRT_STR_LITERAL("strict"));
             Check(Protocol==XLLM_PROVIDER_OPENAI_COMPAT?!Mode:xrtValueGetBool(Mode,&Strict)&&!Strict,"explicit_nonstrict_preserved");xrtValueRelease(Root);}
-        if(Wire.sBody!=Json)xllmFree(Wire.sBody);xllmFree(Json);xllmRequestUnit(&Request);xllmClientDestroy(Client);
+        xllmFree(Json);xllmRequestUnit(&Request);xllmClientDestroy(Client);
     }
     printf("strict_tool_contract=1\n");
 }
