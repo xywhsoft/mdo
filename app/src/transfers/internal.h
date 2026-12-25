@@ -61,6 +61,7 @@ typedef struct MdoDtManager {
     xvalue* Proof;
     char Expected[65];
     bool AuthCancelled;
+    uint64 AuthUnseenUntil;
     xvalue* IncomingManifest;
     char IncomingManifestId[33];
 } MdoDtManager;

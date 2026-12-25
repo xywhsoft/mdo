@@ -5,6 +5,7 @@ static void MdoDtAuthClear(void)
     xrtValueRelease(g_MdoDt.Challenge); g_MdoDt.Challenge=NULL;
     xrtValueRelease(g_MdoDt.Proof); g_MdoDt.Proof=NULL;
     xrtSecureZero(g_MdoDt.Expected,sizeof(g_MdoDt.Expected)); g_MdoDt.AuthCancelled=false;
+    g_MdoDt.AuthUnseenUntil=0;
 }
 static bool MdoDtChallenge(MdoDtRpc* Rpc,const xvalue* Value)
 {
@@ -23,6 +24,9 @@ static bool MdoDtChallenge(MdoDtRpc* Rpc,const xvalue* Value)
     xrtMutexLock(g_MdoDt.Lock);
     MdoDtAuthClear();
     g_MdoDt.Challenge=xrtValueClone(Value);
+    /* A background transfer with no panel to answer must not occupy the
+     * only outgoing worker for the entire interactive timeout. */
+    g_MdoDt.AuthUnseenUntil=MdoDeadlineAfterUs(10000000u);
     bool ok=g_MdoDt.Challenge!=NULL;
     xrtMutexUnlock(g_MdoDt.Lock);
     return ok;
@@ -52,11 +56,13 @@ static bool MdoDtSendProof(MdoDtRpc* Rpc)
     if (Rpc->Expected[0]) return true;
     xrtMutexLock(g_MdoDt.Lock);
     xvalue* proof=g_MdoDt.Proof;
-    bool ok=!g_MdoDt.AuthCancelled;
+    bool ok=!g_MdoDt.AuthCancelled &&
+        (proof || !g_MdoDt.AuthUnseenUntil || !MdoDeadlineExpired(g_MdoDt.AuthUnseenUntil));
     if (proof) {
         strcpy(Rpc->Expected,g_MdoDt.Expected);
         g_MdoDt.Proof=NULL; MdoDtAuthClear();
     }
     xrtMutexUnlock(g_MdoDt.Lock);
-    return ok && (!proof || MdoDtRpcText(Rpc,proof));
+    if (!ok) { xrtValueRelease(proof); return false; }
+    return !proof || MdoDtRpcText(Rpc,proof);
 }

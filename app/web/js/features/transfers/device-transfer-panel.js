@@ -66,6 +66,7 @@ export function createDeviceTransferPanel({ beforeStart = async () => true } = {
     if (signal.aborted || generation !== epoch || job?.id !== value.id) return;
     if (!grant && password == null) {
       await call(path, { method: "POST", body: { action: "skip_password", nonce: c.nonce } });
+      proofNonce = c.nonce;
       return;
     }
     const reply = await passwordProof(c, password, grant, value.id);

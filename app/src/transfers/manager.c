@@ -291,8 +291,9 @@ bool MdoApiDeviceTransfersRoute(MdoApiContext* Context) {
     if (!Task || !MdoDtMember(Member)) { xrtValueRelease(Task); xrtMutexUnlock(g_MdoDt.Lock); return MdoApiReplyError(Context,404,"transfer_not_found","Transfer not found",NULL); }
     if (Read) {
         xvalue* Queue=MdoDtQueue(false); bool Queued=false;
-        if (!strcmp(g_MdoDt.Active,Id) && g_MdoDt.Challenge)
-            (void)xrtValueObjectSetNew(Task,XRT_STR_LITERAL("password_challenge"),xrtValueClone(g_MdoDt.Challenge));
+        if (!strcmp(g_MdoDt.Active,Id) && g_MdoDt.Challenge &&
+            xrtValueObjectSetNew(Task,XRT_STR_LITERAL("password_challenge"),xrtValueClone(g_MdoDt.Challenge)))
+            g_MdoDt.AuthUnseenUntil=0;
         for (size_t i=0;i<xrtValueCount(Queue);i++) { xstrview Value; if (xrtValueGetString(xrtValueArrayGet(Queue,i),&Value) && Value.Size==32u && !memcmp(Value.Data,Id,32u)) Queued=true; }
         xrtValueRelease(Queue); MdoAccountSetBool(Task,"queued",Queued);
         xrtMutexUnlock(g_MdoDt.Lock); return MdoApiReplySuccessTake(Context,200,Task,NULL);

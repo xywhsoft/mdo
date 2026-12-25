@@ -45,6 +45,7 @@ bool MdoDtSend(xvalue* Task,xcancel* Cancel) {
     uint64 Member=0; MdoAccountGetUInt(xrtValueObjectGet(Task,XRT_STR_LITERAL("member_id")),&Member);
     MdoDtRpc Rpc={0}; xvalue* Data=NULL; xvalue* Manifest=NULL; bool Ok=false;
     char Path[256],Source[256],Prefix[256],Leaf[64];
+    if (xrtValueObjectHas(Task,XRT_STR_LITERAL("error_code"))) (void)xrtValueObjectRemove(Task,XRT_STR_LITERAL("error_code"));
     if (!MdoDtRpcConnect(&Rpc,g_MdoDt.Server,Device,Member,Cancel)) goto done;
     Data=MdoDtRemote(&Rpc,"GET","/api/v1/device-transfers/capabilities",NULL);
     if (!Data) goto done;

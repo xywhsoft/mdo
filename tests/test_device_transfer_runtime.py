@@ -236,6 +236,13 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
             a.api('POST','/device-transfers',body,202)
             assert a.api('POST','/device-transfers',body)['id']==identifier
             a.api('POST','/device-transfers',{**body,'title':'different identity'},409)
+            if protected and kind=='session':
+                path='/device-transfers/'+identifier
+                challenge=a.wait(lambda:a.api('GET',path).get('password_challenge'),'cancel password')
+                a.api('POST',path,{'action':'skip_password','nonce':challenge['nonce']},202)
+                a.wait(lambda:a.api('GET',path)['state']=='paused','password pause')
+                assert a.api('GET',path)['error_code']=='transfer_password_required'
+                a.api('POST',path,{'action':'resume'},202)
             if protected: authorize()
             a.wait(lambda:(v if (v:=a.api('GET','/device-transfers/'+identifier))['state'] in ('awaiting_confirmation','paused') else None),'planning')
             state=a.api('GET','/device-transfers/'+identifier);assert state['state']=='awaiting_confirmation',state
@@ -251,10 +258,16 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
                 if bid_after!=bid:
                     a.wait(lambda:not a.api('GET','/device-transfers/'+identifier).get('working',False),'worker idle')
                     a.api('POST','/device-transfers/'+identifier,{'action':'resume','device_id':bid_after},202)
+                if protected:
+                    grant=None
+                    authorize()
             if kind=='project' and crash_commit:
                 b.wait(lambda:(b.home/'data/fixture-commit-crash').exists(),'commit publication fault',120)
                 assert not any(p['id']=='received-'+identifier for p in b.api('GET','/projects')['items']),'partial project visible'
                 b.stop();b.start();b.login()
+                if protected:
+                    grant=None
+                    authorize()
             state=a.wait(lambda:(v if (v:=a.api('GET','/device-transfers/'+identifier))['state'] in ('completed','paused') else None),'transfer '+kind,timeout=120)
             assert state['state']=='completed',state
             expected_route='relay' if relay_only or xrudp=='fallback' else 'xrudp' if xrudp else 'lan'
