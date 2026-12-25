@@ -121,7 +121,6 @@ typedef struct MdoAgentInstance {
     uint64 RunModelCalls;
     char ModelRequestId[33];
     MdoObservationWindow Observations;
-    bool RestoreReports;
     struct MdoAgentInstance* Next;
 } MdoAgentInstance;
 

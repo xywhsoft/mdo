@@ -9,8 +9,8 @@
 - XS 主线通过 `tools/sync_xrt.py` 接收模块化源码和 TCC 符号。紧凑宿主通过
   XRT 的 `tools/export_agent_libraries.py` 导出同一提交的三个库。
   应用 `xs-host.patch` 前后均检查生产源码哈希。该补丁仅用于平台、传输和宿主适配。
-- 三库统一使用 4.0.0。xllm-session 使用 ABI 4、持久化格式 6，
-  xwork 使用 ABI 15、事件格式 4。mdo 模块 ABI 为 2。必须一起重编宿主与依赖公开结构体的调用方。
+- 三库统一使用 4.0.0。xllm-session 使用 ABI 6、持久化格式 7，
+  xwork 使用 ABI 19、事件格式 4。mdo 模块 ABI 为 2。必须一起重编宿主与依赖公开结构体的调用方。
   产品会话事件格式为 16，旧会话文件只在独立归档目录保留，不能交给新宿主写入。
 - 紧凑宿主保留 XRTPACK、Application/SDK 双 VFS、原生 WebView 和 Android 嵌入模式。
   Windows 下用 `xs.exe --version` 核对提交号，通用 XS 和产品宿主都会显示 1.0.0。

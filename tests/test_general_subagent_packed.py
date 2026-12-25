@@ -10,6 +10,9 @@ from __future__ import annotations
 from model_fixture import conversation_catalog
 
 import argparse
+import base64
+import hashlib
+from test_packed_file_uploads import restore_backup, session_api
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -29,6 +32,35 @@ def message_text(message):
     content = message.get('content')
     return content if isinstance(content, str) else '\n'.join(
         part.get('text', '') for part in content or [] if isinstance(part, dict))
+
+
+REPORT = ('GENERAL_CHILD_DONE' + ' retained evidence' * 750 + ' MIDDLE_MUST_BE_READ' +
+          ' retained evidence' * 750 + ' END_OF_REPORT')
+
+
+def verify_report(port, path, home, session):
+    call, _ = session_api(port)
+    prefix = path.removeprefix('/api/v1')
+    _, headers = call("GET", prefix)
+    branch, _ = call("POST", prefix + '/fork', dict(title='Verified background report'), 201,
+                     {"If-Match": headers["etag"]})
+    code, _, archive = raw_request(port, 'GET', path + '/backup')
+    assert code == 200, (code, archive[:300])
+    files = {item['path']: base64.b64decode(item['data']) for item in json.loads(archive)['files']}
+    snapshot = json.loads(files['snapshot.json'])
+    refs = [entry['result_ref'] for entry in snapshot['entries'] if entry.get('result_ref', {}).get('deliveries')]
+    assert len(refs) == 2, [(r['deliveries'], len(r['assets'])) for r in refs]
+    launch, ack = [r['deliveries'] for r in refs]
+    assert len(launch) == 1 and launch[0]['issued'] and ack == [{**launch[0], 'issued': False}]
+    assets = refs[1]['assets']
+    assert len(assets) == 1 and assets[0]['sha256'] == hashlib.sha256(REPORT.encode()).hexdigest(), assets
+    key = 'artifacts/' + assets[0]['key']
+    assert files[key] == REPORT.encode()
+    assert not any('completed/' in name for name in files)
+    restored = restore_backup(port, 'default', archive)
+    for sid in (session, branch['id'], restored):
+        assert (home/'sessions/default'/sid/key).read_bytes() == REPORT.encode()
+        assert raw_request(port, 'GET', '/api/v1/projects/default/sessions/'+sid+'/backup')[0] == 200
 
 
 class Model(BaseHTTPRequestHandler):
@@ -66,11 +98,11 @@ class Model(BaseHTTPRequestHandler):
                 assert body.get('reasoning_effort') == 'high'
                 if mode == 'interrupted':
                     assert self.report_ready.wait(12)
-                    message = {'role': 'assistant', 'content': 'GENERAL_CHILD_DONE'}
+                    message = {'role': 'assistant', 'content': REPORT}
                 elif mode == 'notify':
                     assert self.parent_finishing.wait(12), 'background delegation blocked parent work'
                     time.sleep(.25)
-                    message = {'role': 'assistant', 'content': 'GENERAL_CHILD_DONE'}
+                    message = {'role': 'assistant', 'content': REPORT}
                 elif mode == 'failure':
                     data = json.dumps({'error': {'type': 'insufficient_balance', 'code': 'insufficient_balance', 'message': 'Offline child failure'}}).encode()
                     self.reply(402, data)
@@ -112,6 +144,9 @@ class Model(BaseHTTPRequestHandler):
                     else:
                         assert index == 3 and text.count('[background agent completed]') == 1, text[-400:]
                         assert text.count('GENERAL_CHILD_DONE') == 1 and 'state=succeeded' in text
+                        assert '@results/run-' in text and 'END_OF_REPORT' in text
+                        assert 'MIDDLE_MUST_BE_READ' not in text and REPORT not in text
+                        assert '[retrieved-context]' in text
                         message = {'role': 'assistant', 'content': 'GENERAL_ROOT_DONE'}
                 elif mode == 'background' and 'GENERAL_CHILD_DONE' not in text:
                     task = re.search(r'task_id["\s]*:\s*(\d+)', text)
@@ -302,6 +337,9 @@ def check(packed, previous=None, report=None):
             assert result['state'] == ('cancelled' if mode == 'cancel' else 'succeeded'), (mode, result, Model.errors)
             assert not Model.errors, Model.errors
             assert Model.requests[mode]['child'], mode
+            if mode in ('notify', 'interrupted'):
+                verify_report(port, path, home, session)
+                evidence[mode+'_report_retained_forked_restored'] = True
             if mode == 'notify':
                 assert len(Model.requests[mode]['root']) == 3 and result['model_calls'] == 3, result
                 evidence['background_completion_without_polling'] = True

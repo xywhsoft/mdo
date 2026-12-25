@@ -146,7 +146,6 @@ static xwork_result MdoAgentsLifecyclePrepare(MdoAgentOwner* Owner,MdoAgentInsta
     xrtValueRelease(Instance->ExtensionSettings);Instance->ExtensionSettings=NULL;
     Instance->RunModelCalls=0;
     memset(&Instance->Observations,0,sizeof(Instance->Observations));
-    Instance->RestoreReports=Native->bResume && Instance->Agent==Owner->RootAgent;
     if(Instance->Agent==Owner->RootAgent){
         xrtMutexLock(Owner->InstanceLock);
         memcpy(Instance->Observations.Stopped,Owner->Turn.Repeat,sizeof(Owner->Turn.Repeat));
@@ -558,10 +557,6 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT){
         xwork_result Progress=MdoObservationBoundary(&Instance->Observations,Owner,Native,Error);
         if(Progress!=XWORK_RESULT_OK)return Progress;
-        if(Instance->RestoreReports){
-            if(!MdoRestoreReports(Owner,Native->pSession,Error))return XWORK_RESULT_ERROR;
-            Instance->RestoreReports=false;
-        }
         if(!MdoAgentsApplyPendingModel(Owner,Instance,Native->pSession,Error))return XWORK_RESULT_ERROR;
         if(!MdoAgentsRefreshRevocations(Owner,Instance,Error))return XWORK_RESULT_ERROR;
         return MdoAgentsRefreshContext(Owner,Instance,Native,false,Error) &&

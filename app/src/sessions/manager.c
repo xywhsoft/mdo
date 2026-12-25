@@ -1514,7 +1514,7 @@ static bool MdoForkOriginals(const xllm_session* Fork, const char* Project,
         if (!xllmSessionEntryAt(Fork,i,&View)) goto io;
         if (!View.pResultRef) continue;
         for (size_t j=0; j<View.pResultRef->iAssetCount; ++j) {
-            const xllm_session_asset* Asset=&View.pResultRef->tAssets[j];
+            const xllm_session_asset* Asset=&View.pResultRef->pAssets[j];
             char Path[MDO_SESSION_BACKUP_PATH_CAPACITY], From[512], To[512];
             xfileinfo Info;
             bool Exists;

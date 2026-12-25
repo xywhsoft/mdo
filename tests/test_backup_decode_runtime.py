@@ -276,7 +276,7 @@ class Probe(UploadProbe):
         real_snapshot = base64.b64decode(next(f for f in small["files"]
                                              if f["path"] == "snapshot.json")["data"])
         snapshot_root = json.loads(real_snapshot)
-        assert snapshot_root["version"] == 6 and library_records[0]["version"] == 6
+        assert snapshot_root["version"] == 7 and library_records[0]["version"] == 7
         def snapshot_bytes(root):
             root = dict(root)
             root.pop("checksum", None)
@@ -353,7 +353,7 @@ class Probe(UploadProbe):
             assert not value["ok"] and not value["rendered"] and value["code"] == code, (mode, value)
         assert self.replay(dump(with_snapshot(populated)), "replay-null-error")["ok"]
         # Archive-only versions may not enter the current model runtime.
-        for version in range(1, 6):
+        for version in range(1, 7):
             older = {**populated, "version": version}
             assert not self.validate(dump(with_snapshot(older)))["ok"], version
         opaque = copy.deepcopy(populated)
@@ -375,7 +375,7 @@ class Probe(UploadProbe):
             root = copy.deepcopy(populated)
             change(root)
             cases.append((label, dump(with_snapshot(root))))
-        for key, bad in (("format", "other"), ("version", 5), ("next_sequence", 0),
+        for key, bad in (("format", "other"), ("version", 6), ("next_sequence", 0),
                          ("next_sequence", True), ("current_turn", -1), ("entries", {}),
                          ("summary", 7), ("fill_seen", 2), ("summary_generation", 2**32),
                          ("compacted_through", 3), ("tail_floor", 3), ("checkpoint_sequence", "1")):
@@ -384,18 +384,18 @@ class Probe(UploadProbe):
         bad_snapshot("snapshot unknown configuration", lambda root: root["config"].update(client="ignored"))
         bad_snapshot("snapshot invalid config type", lambda root: root.update(config=None))
         for key in ("parts", "native"):
-            bad_snapshot("v6 missing " + key, lambda root, key=key: root["entries"][0].pop(key))
+            bad_snapshot("v7 missing " + key, lambda root, key=key: root["entries"][0].pop(key))
         for key, value in (("parts", None), ("native", 3)):
-            bad_snapshot("v6 invalid " + key, lambda root, key=key, value=value: root["entries"][0].update({key: value}))
+            bad_snapshot("v7 invalid " + key, lambda root, key=key, value=value: root["entries"][0].update({key: value}))
         for key, value in (("kind", 6), ("kind", True), ("text", "nul\x00text"), ("data_bytes", 1),
                            ("data", "AB=="), ("data_bytes", 2**64-1), ("media_type", False)):
             bad = copy.deepcopy(multimodal); bad["entries"][0]["parts"][0][key] = value
-            cases.append(("v6 part " + key, dump(with_snapshot(bad))))
+            cases.append(("v7 part " + key, dump(with_snapshot(bad))))
         for key in part:
             bad = copy.deepcopy(multimodal); bad["entries"][0]["parts"][0].pop(key)
-            cases.append(("v6 part missing " + key, dump(with_snapshot(bad))))
+            cases.append(("v7 part missing " + key, dump(with_snapshot(bad))))
         bad = copy.deepcopy(multimodal); bad["entries"][0]["content"] = "Competing fast path"
-        cases.append(("v6 conflicting text path", dump(with_snapshot(bad))))
+        cases.append(("v7 conflicting text path", dump(with_snapshot(bad))))
         for trigger in (0.1, 1.0):
             valid = copy.deepcopy(populated)
             valid["config"]["compact_trigger"] = trigger
@@ -441,7 +441,7 @@ class Probe(UploadProbe):
             replace(document, "journal.jsonl", b"".join(journal_bytes(r) + newline for r in records))
             return document
 
-        def record(operation, sequence=1, version=6, **fields):
+        def record(operation, sequence=1, version=7, **fields):
             result = {"format": "xllm-session-journal", "version": version, "branch_id": populated["branch_id"]}
             result.update({"sequence" if version >= 3 else "journal_sequence": sequence,
                            "type" if version >= 3 else "operation": operation})
@@ -464,7 +464,7 @@ class Probe(UploadProbe):
         assert value["messages"][-1]["tool_call_id"] == "call-1" and value["messages"][-1]["content"] == "Recorded tool output"
         value = self.replay(dump(with_journal(round_records, newline=b"\r\n")))
         assert value["ok"] and value["last_sequence"] == 4, value
-        for version in range(1, 6):
+        for version in range(1, 7):
             old_round = [record("add_message", version=version, entry=call_entry),
                          record("add_message", sequence=2, version=version, entry=result_entry)]
             assert not self.validate(dump(with_journal(old_round)))["ok"], version
@@ -523,7 +523,7 @@ class Probe(UploadProbe):
             change(sample)
             cases.append((label, dump(with_journal([sample]))))
 
-        for key, bad in (("format", "other"), ("version", 5), ("sequence", 0),
+        for key, bad in (("format", "other"), ("version", 6), ("sequence", 0),
                          ("sequence", True), ("sequence", -1), ("sequence", "1"),
                          ("type", "execute"), ("type", "begin_turn\x00ignored"), ("turn", 0),
                          ("turn", False), ("turn", "2"), ("turn", -1), ("unknown", 1),
@@ -933,7 +933,7 @@ class Probe(UploadProbe):
         return value
 
     def check_model_history(self, with_snapshot, populated, template, model, kinds, pixel, image_part):
-        assert populated["version"] == 6
+        assert populated["version"] == 7
         assert template["schema_version"] == 16
         base = with_snapshot(populated)
         base["files"] = [f for f in base["files"] if f["path"] in ("meta.json", "snapshot.json")]

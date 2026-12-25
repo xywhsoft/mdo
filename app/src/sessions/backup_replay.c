@@ -69,7 +69,7 @@ bool MdoBackupModelValidate(const MdoSessionBackup* Backup,
         if (!xllmSessionEntryAt(Model,i,&View)) goto invalid;
         if (!View.pResultRef) continue;
         for (size_t j=0; j<View.pResultRef->iAssetCount; ++j) {
-            const xllm_session_asset* Asset=&View.pResultRef->tAssets[j];
+            const xllm_session_asset* Asset=&View.pResultRef->pAssets[j];
             char Path[MDO_SESSION_BACKUP_PATH_CAPACITY];
             if (!MdoResultAssetPath(Asset,Path)) goto invalid;
             const MdoBackupOwnedFile* File=MdoBackupFind(Backup,Path);
