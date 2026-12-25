@@ -98,6 +98,7 @@ import { createComposerProfile } from "./features/chat/composer-profile.js";
 import { createComposerAgent, agentLabel } from "./features/chat/composer-agent.js";
 import { createComposerControls, needsModelSetup } from "./features/chat/composer-controls.js";
 import { createTokenMeter } from "./features/chat/token-meter.js";
+import { createTaskPopover } from "./features/tasks/task-popover.js";
 import { createTaskDialog } from "./features/tasks/task-dialog.js";
 import { createRecoveryDock } from "./features/chat/recovery-dock.js";
 import { createGoals } from "./features/chat/goals.js";
@@ -904,6 +905,8 @@ export async function boot() {
     previewStore: artifactPreviewStore,
     onChanged: () => void loadRuns(),
   });
+  const taskPopover = createTaskPopover({ navigation, tasksStore,
+    anchors: [$("#open-find"), $("#open-find-mobile")], onOpen: id => taskDialog.open(id) });
   let promptQueue;
   function sessionContinuing(projectId, sessionId) {
     return conversationContinuing(promptQueue?.snapshot(projectId, sessionId),
@@ -921,12 +924,11 @@ export async function boot() {
   }
   const conversationDocks = createConversationDocks({
     feedback: $("#conversation-feedback"),
-    container: $("#conversation-docks"), navigation, tasksStore, approvalsStore,
+    container: $("#conversation-docks"), navigation, approvalsStore,
     asksStore, recoveryStore,
     todoStore,
     runsStore,
     isContinuing: sessionContinuing,
-    onOpenTasks: () => taskDialog.open(),
     onChanged: () => Promise.all([loadTasks(), loadRuns(), refreshSelectedAsks()]),
     onDecisionArrived: (card) => {
       const revealed = applicationUi?.revealConversation();

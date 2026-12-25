@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>mdo task dock stability probe</title>
+<title>mdo task popover stability probe</title>
 <link rel="stylesheet" href="/app/web/css/app.css">
 <div id="conversation-docks" class="conversation-docks"></div>
 <pre id="result"></pre>
@@ -11,7 +11,7 @@ const { createConversationDocks } = await import(
   `/app/web/js/features/chat/conversation-docks.js?fixture=${Date.now()}`);
 import { createResourceStore } from "/app/web/js/state/store.js";
 
-const task = (id, state, label) => ({ id, state, label, terminal: false,
+const task = (id, state, label) => ({ id, state, label, kind: "process", terminal: false,
   owner_session: "/tmp/mdo-home/sessions/qa/task-card/snapshot.json" });
 const tasksStore = createResourceStore({ items: [
   task(1, "pending", "Read this long running task before it changes state"),
@@ -31,9 +31,14 @@ createConversationDocks({
   onOpenTasks() {}, onChanged: async () => {},
 });
 
-const dock = document.querySelector(".conversation-dock");
-const firstLabel = dock.querySelector("li span:last-child");
-const open = dock.querySelector("button");
+const { createTaskPopover } = await import("/app/web/js/features/tasks/task-popover.js");
+const anchor = document.createElement("button");
+document.body.prepend(anchor);
+createTaskPopover({ anchors: [anchor], tasksStore, navigation, onOpen() {} });
+document.querySelector(".jobs-toggle").click();
+const dock = document.querySelector(".jobs-panel");
+const firstLabel = dock.querySelector(".jobs-row > span:nth-child(2) > span");
+const open = dock.querySelector(".jobs-all");
 const range = document.createRange();
 range.setStart(firstLabel.firstChild, 0);
 range.setEnd(firstLabel.firstChild, 9);
@@ -44,31 +49,31 @@ tasksStore.setData({ items: [
   task(1, "running", "Read this long running task before it changes state"),
   task(2, "pending", "Second task"),
 ] });
-const nextDock = document.querySelector(".conversation-dock");
-const nextLabel = nextDock.querySelector("li span:last-child");
-const sameCard = nextDock === dock;
+const nextDock = document.querySelector(".jobs-panel");
+const nextLabel = nextDock.querySelector(".jobs-row > span:nth-child(2) > span");
+const sameCard = nextDock === dock && document.querySelector("#conversation-docks").hidden;
 const sameLabel = nextLabel === firstLabel;
-const sameButton = nextDock.querySelector("button") === open;
+const sameButton = nextDock.querySelector(".jobs-all") === open;
 const selectionKept = getSelection().toString() === selected;
-const updated = nextDock.querySelectorAll("li").length === 2 &&
-  nextDock.querySelector("li span:first-child").textContent.includes("running");
-const secondLabel = nextDock.querySelectorAll("li span:last-child")[1];
+const updated = nextDock.querySelectorAll(".jobs-row").length === 2 &&
+  nextDock.querySelector(".jobs-row").querySelector("small").textContent.includes("running");
+const secondLabel = nextDock.querySelectorAll(".jobs-row > span:nth-child(2) > span")[1];
 const secondRange = document.createRange();
 secondRange.setStart(secondLabel.firstChild, 0);
 secondRange.setEnd(secondLabel.firstChild, 6);
 getSelection().removeAllRanges();
 getSelection().addRange(secondRange);
 tasksStore.setData({ items: [task(2, "running", "Second task")] });
-const survivingLabel = dock.querySelector("li span:last-child");
-const removalKept = document.querySelector(".conversation-dock") === dock &&
+const survivingLabel = dock.querySelector(".jobs-row > span:nth-child(2) > span");
+const removalKept = document.querySelector(".jobs-panel") === dock &&
   survivingLabel === secondLabel && getSelection().toString() === "Second" &&
-  dock.querySelectorAll("li").length === 1 &&
-  dock.querySelector("li span:first-child").textContent.includes("running");
+  dock.querySelectorAll(".jobs-row").length === 1 &&
+  dock.querySelector(".jobs-row").querySelector("small").textContent.includes("running");
 open.focus();
 tasksStore.setData({ items: [task(2, "running", "Second task updated")] });
 const focusKept = document.activeElement === open &&
-  document.querySelector(".conversation-dock button") === open &&
-  dock.querySelector("li span:last-child").textContent === "Second task updated";
+  document.querySelector(".jobs-all") === open &&
+  dock.querySelector(".jobs-row > span:nth-child(2) > span").textContent === "Second task updated";
 tasksStore.setData({ items: [
   task(1, "pending", "First task"),
   task(2, "running", "Second task updated"),
@@ -84,7 +89,7 @@ tasksStore.setData({ items: [
   task(2, "running", "Second task updated"),
   task(1, "pending", "First task"),
 ] });
-const labelsAfterReorder = [...dock.querySelectorAll("li span:last-child")];
+const labelsAfterReorder = [...dock.querySelectorAll(".jobs-row > span:nth-child(2) > span")];
 const reorderKept = labelsAfterReorder[1] === secondLabel &&
   labelsAfterReorder.map((node) => node.textContent).join() ===
     "Third task,Second task updated,First task" &&

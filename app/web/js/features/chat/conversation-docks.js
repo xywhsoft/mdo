@@ -9,54 +9,11 @@ import { element, errorMessage, isImeKey, toast } from "../../utils/dom.js";
 import { createCompositionTracker } from "../../utils/composition.js";
 import { createAskCard } from "../asks/ask-card.js";
 import { reconcileCards } from "../../utils/reconcile.js";
-import { taskBelongsToSession } from "../tasks/task-owner.js";
 import { approvalBelongsToSession } from "../approvals/approval-owner.js";
 import { renderToolPreview, renderToolArguments } from "../approvals/tool-preview.js";
 import { needsRecoveryCard } from "../../api/read-recovery.js";
 import { createDecisionReadNotice } from "./decision-read-notice.js";
 import { mountIcons } from "../../components/icons.js";
-
-const STATE_KEYS = Object.freeze({ pending: "dock.task.pending", running: "dock.task.running" });
-
-function taskCard(onOpenTasks) {
-  const list = element("ul", { className: "conversation-dock-list" });
-  const rows = new Map();
-  const title = element("h3");
-  const open = element("button", { text: uiMessage("dock.task.details"), attrs: {
-    type: "button", "data-dock-focus": "tasks/open" } });
-  open.addEventListener("click", onOpenTasks);
-  const node = element("section", { className: "conversation-dock" }, [
-    title, list,
-    element("div", { className: "conversation-dock-actions" }, [open]),
-  ]);
-  return { node, sync(tasks) {
-    const count = t("dock.task.count", { count: tasks.length });
-    if (title.textContent !== count) writeUiText(title, count);
-    const ordered = [];
-    const live = new Set();
-    for (const task of tasks.slice(0, 8)) {
-      const key = String(task.id);
-      live.add(key);
-      let row = rows.get(key);
-      if (!row) {
-        const state = element("span", { className: "conversation-dock-state" });
-        const label = element("span");
-        row = { node: element("li", {}, [state, label]), state, label };
-        rows.set(key, row);
-      }
-      const state = STATE_KEYS[task.state] && task.stop_requested
-        ? t("task.stopping") : STATE_KEYS[task.state]
-        ? Number(task.pending_questions) > 0 ? t("task.awaitingAnswer")
-          : t(STATE_KEYS[task.state]) : task.state || "";
-      const label = task.label || t("dock.task.fallback", { id: task.id });
-      if (row.state.textContent !== state) writeUiText(row.state, state);
-      if (row.label.textContent !== label) writeUiText(row.label, label);
-      ordered.push(row.node);
-    }
-    for (const key of rows.keys()) if (!live.has(key)) rows.delete(key);
-    reconcileCards(list, ordered);
-  } };
-}
 
 function todoCard(focusKey, onToggle) {
   const label = element("span");
@@ -197,8 +154,8 @@ function askCard(item, projectId, sessionId, deciding, answered, drafts,
   });
 }
 
-export function createConversationDocks({ container, feedback, navigation, tasksStore, approvalsStore,
-  asksStore, recoveryStore, todoStore, runsStore, onOpenTasks, onChanged, onDecisionArrived,
+export function createConversationDocks({ container, feedback, navigation, approvalsStore,
+  asksStore, recoveryStore, todoStore, runsStore, onChanged, onDecisionArrived,
   isContinuing = () => false }) {
   const composition = createCompositionTracker(container);
   const askDeciding = new Set();
@@ -207,7 +164,6 @@ export function createConversationDocks({ container, feedback, navigation, tasks
   const argumentsOpen = new Map();
   const approvalCards = new Map();
   let todoView = null;
-  let taskView = null;
   const readNotice = createDecisionReadNotice();
   feedback?.append(readNotice.node);
   const drafts = new Map();
@@ -412,8 +368,6 @@ export function createConversationDocks({ container, feedback, navigation, tasks
       argumentsOpen.set(details.dataset.approvalArguments, details.open);
     const selected = navigation.get();
     const sessionId = selected.view === "workspace" ? selected.sessionId : "";
-    const tasks = sessionId ? (tasksStore.get().data?.items ?? []).filter((item) =>
-      !item.terminal && taskBelongsToSession(item, selected.projectId, sessionId)) : [];
     const runIds = new Set((runsStore.get().data?.items ?? [])
       .filter((run) => run.session_id === sessionId && run.project_id === selected.projectId)
       .map((run) => String(run.agent_run_id)));
@@ -452,22 +406,15 @@ export function createConversationDocks({ container, feedback, navigation, tasks
     }
     if (todoItems.length) {
       const key = `${selected.projectId}/${sessionId}`;
-      const open = expanded.get(key) !== false;
+      const open = expanded.get(key) === true;
       if (!todoView || todoView.key !== key)
         todoView = { key, ...todoCard(`todo/${key}`, () => {
-          expanded.set(key, expanded.get(key) === false);
+          expanded.set(key, !expanded.get(key));
           render();
         }) };
       todoView.sync(todoItems, open);
       otherNodes.push(todoView.node);
     } else todoView = null;
-    if (tasks.length) {
-      const key = `${selected.projectId}/${sessionId}`;
-      if (!taskView || taskView.key !== key)
-        taskView = { key, ...taskCard(onOpenTasks) };
-      taskView.sync(tasks);
-      otherNodes.push(taskView.node);
-    } else taskView = null;
     reconcileCards(otherRoot, otherNodes);
     const approvalNodes = [];
     const liveApprovals = new Set();
@@ -530,7 +477,7 @@ export function createConversationDocks({ container, feedback, navigation, tasks
     }
     if (focusedAsk && !askRoot.contains(document.activeElement))
       document.querySelector("#prompt")?.focus({ preventScroll: true });
-    container.hidden = searching || (!todoItems.length && !tasks.length &&
+    container.hidden = searching || (!todoItems.length &&
       !approvals.length && !asks.length && !needsRecovery && (Boolean(feedback) || !readFailures.length));
     composerRegion?.toggleAttribute("data-decision-pending",
       Boolean(approvals.length || asks.length || needsRecovery));
@@ -550,8 +497,7 @@ export function createConversationDocks({ container, feedback, navigation, tasks
         container.getBoundingClientRect().top;
       // A newly arrived decision takes priority over a focused, non-editing
       // status card. Do this before ResizeObserver can reschedule reveal.
-      if (document.activeElement?.matches?.(".todo-toggle") ||
-          document.activeElement?.dataset?.dockFocus === "tasks/open")
+      if (document.activeElement?.matches?.(".todo-toggle"))
         arrived.querySelector("h3")?.focus({ preventScroll: true });
     } else container.scrollTop = previousScroll;
     visibleDecisions.clear();
@@ -563,7 +509,7 @@ export function createConversationDocks({ container, feedback, navigation, tasks
   }
 
   const unsubscribers = [
-    navigation.subscribe(render), tasksStore.subscribe(render),
+    navigation.subscribe(render),
     approvalsStore.subscribe(render), runsStore.subscribe(render),
     approvalDecisionStore.subscribe(render),
     asksStore.subscribe(render),
@@ -572,7 +518,6 @@ export function createConversationDocks({ container, feedback, navigation, tasks
     subscribeLocale(() => {
       approvalCards.clear();
       todoView = null;
-      taskView = null;
       writeUiText(recoveryTitle, uiMessage("recovery.title", {}, "上次回复未完成"));
       render();
     }),

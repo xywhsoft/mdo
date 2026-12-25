@@ -30,6 +30,8 @@ createConversationDocks({
 const card = document.querySelector(".todo-dock");
 const toggle = card.querySelector(".todo-toggle");
 const list = card.querySelector(".todo-dock-list");
+const initiallyCollapsed = list.hidden && toggle.getAttribute("aria-expanded") === "false";
+toggle.click();
 const secondText = list.querySelectorAll("li span:last-child")[1];
 const range = document.createRange();
 range.setStart(secondText.firstChild, 0);
@@ -69,7 +71,7 @@ toggle.click();
 const expanded = document.activeElement === toggle &&
   toggle.getAttribute("aria-expanded") === "true" && !list.hidden &&
   card.querySelectorAll("li span:last-child")[1] === secondText;
-const passed = progressKept && insertionKept && reorderKept && collapsed &&
+const passed = initiallyCollapsed && progressKept && insertionKept && reorderKept && collapsed &&
   expanded;
 const result = document.querySelector("#result");
 result.dataset.passed = String(passed);
