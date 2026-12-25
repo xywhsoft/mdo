@@ -22,6 +22,7 @@ class Handler(BaseHTTPRequestHandler):
     mode = "fail"
     requests: list[dict] = []
     lock = threading.Lock()
+    reject = threading.Event()
 
     def log_message(self, *_args):
         pass
@@ -31,6 +32,9 @@ class Handler(BaseHTTPRequestHandler):
         with self.lock:
             self.requests.append(document)
             mode = self.mode
+        if mode == "switch" and document.get("model") != "alternate-loopback":
+            # Ensure the user selection is committed before the 429 is handled.
+            assert self.reject.wait(10)
         if mode == "limited" or (mode == "switch" and document.get("model") != "alternate-loopback"):
             status, body = 429, {"error": {"code": "rate_limit_exceeded", "message": "Synthetic rate limit"}}
         elif mode == "fail":
@@ -79,6 +83,17 @@ def run_probe(host: Path):
         alternate.update(id="alternate-loopback", wire_model="alternate-loopback",
                          name="Alternate test model")
         defaults["models"]["items"].append(alternate)
+        alias = copy.deepcopy(defaults["models"]["items"][0])
+        alias.update(id="alias-loopback", name="Alias for the original wire model")
+        defaults["models"]["items"].append(alias)
+        other = copy.deepcopy(defaults["models"]["providers"][0])
+        other.update(id="second-provider", name="Other local credential scope")
+        defaults["models"]["providers"].append(other)
+        defaults["models"]["items"].extend([
+            dict(alternate, id="foreign-loopback", provider=other["id"], wire_model="foreign"),
+            dict(alternate, id="chat-loopback", default_protocol="openai-chat-completions",
+                 wire_model="chat"),
+        ])
         defaults_path.write_text(json.dumps(defaults), encoding="utf-8")
         process = None
 
@@ -175,7 +190,12 @@ def run_probe(host: Path):
 
             # A fresh message directly follows failure, even after process restart.
             Handler.mode = "fail"
-            assert stopped_recovery(path + "/runs", {"prompt": "failed second request"})["state"] == "cancelled"
+            # A permanent HTTP 400 settles immediately. Do not race it with
+            # cancellation or silently turn it into a retryable transport error.
+            before = len(Handler.requests)
+            rejected = terminal(post(path + "/runs", {"prompt": "failed second request"}))
+            assert rejected["state"] == "failed" and rejected["resume_required"], rejected
+            assert len(Handler.requests) == before + 1
             stale_token = get(path + "/recovery")["recovery_token"]
             stop_host(process)
             process = start_host(host, config, home, env, base / "xs.log", port)
@@ -230,20 +250,46 @@ def run_probe(host: Path):
             Handler.mode = "success"
             assert terminal(post(path + "/runs", {"prompt": "message after ending"}))["state"] == "succeeded"
 
-            # A rejected request must use the new route without waiting for the
-            # old model's cooldown or interrupting and recreating the run.
-            path = session()
-            Handler.mode = "switch"
-            before = len(Handler.requests)
-            run = post(path + "/runs", {"prompt": "switch route during recovery"})
-            until(lambda: len(Handler.requests) > before, 10)
-            status, change = request(port, "PUT", "/api/v1/runs/" + run["id"] + "/model", {
-                "model_id": "alternate-loopback", "reasoning_effort": "medium",
-                "permission_profile": "full-access"})
-            assert status == 200 and change["data"]["accepted"], (status, change)
-            assert terminal(run)["state"] == "succeeded"
+            # A long rejection releases the worker. Transfer the original turn
+            # only to the explicitly selected distinct model, once, with the
+            # original budget. A same-wire alias must never skip Retry-After.
+            def rejected_while_switching(target):
+                path = session()
+                Handler.mode = "switch"
+                Handler.reject.clear()
+                before = len(Handler.requests)
+                run = post(path + "/runs", {"prompt": "switch route during recovery"})
+                until(lambda: len(Handler.requests) > before, 10)
+                try:
+                    status, change = request(port, "PUT", "/api/v1/runs/" + run["id"] + "/model", {
+                        "model_id": target, "reasoning_effort": "medium",
+                        "permission_profile": "full-access"})
+                    assert status == 200 and change["data"]["accepted"], (status, change)
+                finally:
+                    Handler.reject.set()
+                first = terminal(run)
+                assert first["state"] == "failed" and first["recovery_reason"] == "upstream_rate_limited", first
+                return path, first, before
+
+            path, first, before = rejected_while_switching("alternate-loopback")
+            assert first["turn_retry_at"] and first["turn_calls"] == 1, first
+            def transferred():
+                runs = get("/api/v1/runs")["items"]
+                matches = [r for r in runs if r.get("turn_id") == first["id"] and r["resume"]]
+                assert len(matches) <= 1, matches
+                return matches[0] if matches else None
+            switched = terminal(until(transferred, 10))
+            assert switched["state"] == "succeeded" and switched["session_id"] == first["session_id"], switched
+            assert switched["turn_auto_resumes"] == 1 and switched["turn_calls"] == 2, switched
             assert [d.get("model") for d in Handler.requests[before:]] == ["ornith-1.5-35b", "alternate-loopback"]
-            assert "switch route during recovery" in json.dumps(Handler.requests[-1])
+            assert json.dumps(Handler.requests[-1]).count("switch route during recovery") == 1
+            assert not get(path + "/recovery")["resume_required"]
+
+            for target in ("alias-loopback", "foreign-loopback", "chat-loopback"):
+                path, refused, before = rejected_while_switching(target)
+                assert not refused["turn_retry_at"] and refused["turn_calls"] == 1, refused
+                assert not get(path + "/recovery")["automatic_resume"]
+                assert len(Handler.requests) == before + 1
             print("conversation resume runtime probe: PASS")
         finally:
             stop_host(process)

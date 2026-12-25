@@ -153,6 +153,8 @@ MdoModelLoginState MdoModelCatalogLoginState(const MdoModelCatalog*);
 const char* MdoModelLoginStateName(MdoModelLoginState);
 bool MdoModelCatalogCheckLogin(const MdoModelCatalog*,const char*,xllm_error*);
 bool MdoModelIsOnline(const MdoModelCatalog*,const char* ModelId);
+bool MdoModelCatalogRecoveryStamp(const MdoModelCatalog*, cstr Model,
+    MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE]);
 bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE]);
 uint64 MdoModelRouteRevision(cstr Model, MdoModelProtocol Protocol);
 cstr MdoModelRecoveryAction(cstr Kind);

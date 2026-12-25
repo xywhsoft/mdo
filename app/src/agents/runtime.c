@@ -157,6 +157,8 @@ typedef struct MdoAgentOwner {
     MdoAgentResolvedModel RootModel;
     MdoAgentResolvedModel NextModel;
     bool ModelChangePending;
+    bool NextRouteVerified;
+    uint8 NextRouteStamp[XRT_SHA256_SIZE];
     MdoAgentRoute LiveRoute;
     MdoModelBinding OnlineBinding;
     uint64 GoalAgentId;
@@ -690,12 +692,40 @@ bool MdoAgentSessionStageModel(MdoAgentSession* Session, cstr ModelId, cstr Reas
     Info.Protocol = Model.Protocol;
     Info.ReasoningEffort = Model.ReasoningEffort;
     Info.MaxOutputTokens = Model.MaxOutputTokens;
+    uint8 Stamp[XRT_SHA256_SIZE] = {0};
+    bool Verified = MdoModelCatalogRecoveryStamp(Owner->Models, Info.ModelId, Info.Protocol, Stamp);
     xrtMutexLock(Owner->InstanceLock);
     bool Ok = Commit(Data, &Info);
     if (Ok) {
         Owner->NextModel = Model;
         Owner->ModelChangePending = true;
+        Owner->NextRouteVerified = Verified;
+        memcpy(Owner->NextRouteStamp, Stamp, sizeof(Stamp));
     }
+    xrtMutexUnlock(Owner->InstanceLock);
+    return Ok;
+}
+
+bool MdoAgentSessionRecoveryRoute(MdoAgentSession* Session, cstr Model, MdoModelProtocol Protocol,
+    cstr Reasoning, bool Transfer, uint8 Stamp[XRT_SHA256_SIZE])
+{
+    MdoAgentOwner* Owner = Session->Owner;
+    uint8 Live[XRT_SHA256_SIZE];
+    if (!MdoModelCatalogRecoveryStamp(Owner->Models, Model, Protocol, Stamp) ||
+        !MdoModelRecoveryStamp(Model, Protocol, Live) || memcmp(Stamp, Live, sizeof(Live))) return false;
+    if (!Transfer) return true;
+    xrtMutexLock(Owner->InstanceLock);
+    const MdoAgentResolvedModel* Next = &Owner->NextModel;
+    const MdoAgentResolvedModel* Current = &Owner->RootModel;
+    /* Automatic transfer is limited to another wire model under the same
+     * provider and protocol. Aliases, online accounts and changed routes
+     * cannot inherit another route's permission to retry. */
+    bool Ok = Owner->ModelChangePending && Owner->NextRouteVerified &&
+        !memcmp(Stamp, Owner->NextRouteStamp, XRT_SHA256_SIZE) &&
+        Current->Protocol == Protocol && Next->Protocol == Protocol &&
+        !strcmp(Current->Info.ProviderId, Next->Info.ProviderId) &&
+        strcmp(Current->Info.WireModel, Next->Info.WireModel) &&
+        !strcmp(Next->Info.Id, Model) && !strcmp(Next->ReasoningEffort, Reasoning);
     xrtMutexUnlock(Owner->InstanceLock);
     return Ok;
 }

@@ -181,12 +181,18 @@ void MdoTurnAbandoned(cstr Project, cstr Session, uint64 Sequence)
 /* Only a completed rejection with an empty pending-call set can leave
  * the worker and be resumed by the queue. Bind a timer to the exact
  * ledger, effective model route and permission profile it was issued for. */
-static bool MdoTurnGuard(MdoAgentSession* Agent, cstr Token, char Guard[65])
+static bool MdoTurnGuard(MdoAgentSession* Agent, cstr Token, const MdoSessionInfo* Target, char Guard[65])
 {
     MdoAgentSessionInfo Info = {.Size = sizeof(Info)};
     uint8 Route[XRT_SHA256_SIZE], Bytes[XRT_SHA256_SIZE];
-    if (!Token || !*Token || !MdoAgentSessionGetInfo(Agent, &Info) ||
-        !MdoModelRecoveryStamp(Info.ModelId, Info.Protocol, Route)) return false;
+    if (!Token || !*Token || !MdoAgentSessionGetInfo(Agent, &Info)) return false;
+    if (Target) {
+        Info.ModelId = Target->ModelId;
+        Info.Protocol = Target->Protocol;
+        Info.ReasoningEffort = Target->ReasoningEffort;
+    }
+    if (!MdoAgentSessionRecoveryRoute(Agent, Info.ModelId, Info.Protocol,
+        Info.ReasoningEffort, Target != NULL, Route)) return false;
     xsha256 Hash;
     xrtSha256Init(&Hash);
     xrtSha256Update(&Hash, Route, sizeof(Route));
@@ -229,15 +235,21 @@ static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
             0u, 0u, NULL, 1u, &Page, &Error);
         char Token[MDO_AGENT_RECOVERY_TOKEN_CAPACITY];
         char Initial[65];
-        if (Events && Page.StableEpoch && MdoTurnGuard(Agent, "admission", Initial) &&
+        MdoAgentSessionInfo Original = {.Size = sizeof(Original)};
+        bool Known = MdoAgentSessionGetInfo(Agent, &Original);
+        bool Changed = Known && (strcmp(Original.ModelId, Info->ModelId) ||
+            Original.Protocol != Info->Protocol || strcmp(Original.ReasoningEffort, Info->ReasoningEffort));
+        if (Known && Events && Page.StableEpoch && MdoTurnGuard(Agent, "admission", NULL, Initial) &&
             !strcmp(Turn->Guard, Initial) &&
             MdoAgentRecoverySnapshotToken(Snapshot, true, Turn->Sequence, Page.Epoch, Token) &&
-            MdoTurnGuard(Agent, Token, Turn->Guard)) {
+            MdoTurnGuard(Agent, Token, Changed ? Info : NULL, Turn->Guard)) {
             uint64 Delay = 15000u << (2u * Turn->Automatic);
             /* Spread simultaneous reconnects without weakening Retry-After. */
             Delay += ((uint64)(uint8)Turn->Guard[0] * 31u + (uint8)Turn->Guard[1]) % 1500u;
             if (Delay < Model->tDiagnostics.uRetryAfterMs) Delay = Model->tDiagnostics.uRetryAfterMs;
-            Turn->RetryAt = (uint64)MdoUtcUs() + Delay * 1000u;
+            /* A rejected request can hand the same turn to an explicitly
+             * selected distinct model. Its new guard is rechecked at dispatch. */
+            Turn->RetryAt = (uint64)MdoUtcUs() + (Changed ? 0u : Delay * 1000u);
         }
         MdoSessionEventSnapshotRelease(Events);
     }
@@ -270,7 +282,7 @@ static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunSt
             char Guard[65];
             if (!Options->AutomaticRecovery || !Options->ExpectedAttempt || !MdoTurnScheduled(Turn) ||
                 Turn->RetryAt > (uint64)MdoUtcUs() ||
-                !MdoTurnGuard(Agent, Options->RecoveryToken, Guard) || strcmp(Turn->Guard, Guard)) {
+                !MdoTurnGuard(Agent, Options->RecoveryToken, NULL, Guard) || strcmp(Turn->Guard, Guard)) {
                 MdoRunsError(Error, XWORK_ERROR_POLICY, "the scheduled recovery condition changed");
                 return false;
             }
@@ -293,7 +305,7 @@ static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunSt
     snprintf(Turn->Attempt, sizeof(Turn->Attempt), "%s", Run->Id);
     Turn->Sequence = 0u;
     Turn->Guard[0] = 0;
-    if (!MdoTurnGuard(Agent, "admission", Turn->Guard)) xrtClearError();
+    if (!MdoTurnGuard(Agent, "admission", NULL, Turn->Guard)) xrtClearError();
     MdoTurnDisposition(Turn, "running", "none", "none");
     return true;
 }

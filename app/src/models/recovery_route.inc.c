@@ -1,11 +1,10 @@
 /* Scope recovery to the request's effective route. Catalog and settings
  * revisions also change when unrelated profiles or UI settings are saved. */
-static void MdoModelsRouteStamp(const MdoModelClientOptions* Options,
+static void MdoModelsRouteStamp(const MdoModelCatalog* Catalog, const MdoModelClientOptions* Options,
     uint8 Stamp[XRT_SHA256_SIZE])
 {
     memset(Stamp, 0, XRT_SHA256_SIZE);
     if (!Options) return;
-    MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
     const MdoModelEntry* Model = Catalog && Options->ModelId ?
         MdoModelsLookup(Catalog, Options->ModelId) : NULL;
     const MdoProviderEntry* Provider = Model ? MdoModelsFindProvider(Catalog, Model->ProviderId) : NULL;
@@ -13,7 +12,7 @@ static void MdoModelsRouteStamp(const MdoModelClientOptions* Options,
         xsha256 Hash;
         MdoModelProtocol Protocol = Options->Protocol ? Options->Protocol : Model->DefaultProtocol;
         size_t Endpoint = 0;
-        (void)MdoModelsEndpointIndex(Protocol, &Endpoint);
+        if (!MdoModelsEndpointIndex(Protocol, &Endpoint)) return;
         const char* Values[] = {Model->Id, Model->ProviderId, Model->WireModel,
             Model->DefaultReasoningEffort, Provider->Endpoints[Endpoint],
             Provider->CredentialReference};
@@ -34,24 +33,24 @@ static void MdoModelsRouteStamp(const MdoModelClientOptions* Options,
         if (Model->HasTemperature)
             (void)xrtSha256Update(&Hash, &Model->Temperature, sizeof(Model->Temperature));
         MdoConfigTransportSettings Transport = {0}; Transport.Size = sizeof(Transport);
-        if (MdoModelProxySettings(MdoModelsSelectedProxy(Provider, Model), &Transport, NULL)) {
-            Transport.Revision = 0;
-            (void)xrtSha256Update(&Hash, &Transport, sizeof(Transport));
-        }
+        if (!MdoModelProxySettings(MdoModelsSelectedProxy(Provider, Model), &Transport, NULL)) return;
+        Transport.Revision = 0;
+        (void)xrtSha256Update(&Hash, &Transport, sizeof(Transport));
         const xvalue* Http[]={Provider->Http,Model->Headers};
         for (size_t i=0; i<2; ++i) if (Http[i]) {
             char* Json=xrtJsonStringify(Http[i],false,NULL);
-            if (Json) (void)xrtSha256Update(&Hash,Json,strlen(Json)+1u);
+            if (!Json) return;
+            (void)xrtSha256Update(&Hash,Json,strlen(Json)+1u);
             xrtFree(Json);
         }
         if (Model->Policy) {
             char* Policy = xrtJsonStringify(Model->Policy, false, NULL);
-            if (Policy) (void)xrtSha256Update(&Hash, Policy, strlen(Policy));
+            if (!Policy) return;
+            (void)xrtSha256Update(&Hash, Policy, strlen(Policy));
             xrtFree(Policy);
         }
         (void)xrtSha256Final(&Hash, Stamp);
     }
-    MdoModelCatalogRelease(Catalog);
 }
 
 uint64 MdoModelRouteRevision(cstr Model, MdoModelProtocol Protocol)
@@ -59,24 +58,31 @@ uint64 MdoModelRouteRevision(cstr Model, MdoModelProtocol Protocol)
     MdoModelClientOptions Route = {.Size = sizeof(Route), .ModelId = Model, .Protocol = Protocol};
     uint8 Stamp[XRT_SHA256_SIZE];
     uint64 Revision;
-    MdoModelsRouteStamp(&Route, Stamp);
+    MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
+    MdoModelsRouteStamp(Catalog, &Route, Stamp);
+    MdoModelCatalogRelease(Catalog);
     memcpy(&Revision, Stamp, sizeof(Revision));
     return Revision;
 }
 
-bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE])
+bool MdoModelCatalogRecoveryStamp(const MdoModelCatalog* Catalog, cstr Model,
+    MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE])
 {
-    if (!Model || !*Model) return false;
-    MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
     /* Online access uses a live account lease. Never recreate that lease
      * automatically on a later, potentially different account. */
-    bool Eligible = Catalog && !MdoModelIsOnline(Catalog, Model);
-    MdoModelCatalogRelease(Catalog);
-    if (!Eligible) return false;
+    if (!Catalog || !Model || !*Model || MdoModelIsOnline(Catalog, Model)) return false;
     MdoModelClientOptions Route = {.Size = sizeof(Route), .ModelId = Model, .Protocol = Protocol};
-    MdoModelsRouteStamp(&Route, Stamp);
+    MdoModelsRouteStamp(Catalog, &Route, Stamp);
     uint8 Empty[XRT_SHA256_SIZE] = {0};
     return memcmp(Stamp, Empty, sizeof(Empty)) != 0;
+}
+
+bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE])
+{
+    MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
+    bool Eligible = MdoModelCatalogRecoveryStamp(Catalog, Model, Protocol, Stamp);
+    MdoModelCatalogRelease(Catalog);
+    return Eligible;
 }
 
 static bool MdoModelsRateLimited(const char* Kind)

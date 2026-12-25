@@ -35,7 +35,7 @@ static bool FixtureObserve(void *data, const xwork_event *event)
 }
 
 static bool FixtureAttempt(cstr name,cstr model,uint64 deadline,bool cancelWait,
-                           int expected,cstr kind,unsigned calls,unsigned waits)
+                           int expected,cstr kind,unsigned calls,unsigned waits,unsigned corrections)
 {
     xwork_error error={0};
     MdoAgentSessionOptions options;
@@ -63,7 +63,7 @@ static bool FixtureAttempt(cstr name,cstr model,uint64 deadline,bool cancelWait,
     cstr actual=MdoModelErrorKind(&error.tModelError);
     bool ok=status==expected && (!kind||!strcmp(actual,kind)) && !result.uToolCalls &&
         result.uModelCalls==calls && probe.waits==waits && probe.reconnects==waits-(cancelWait?1u:0u) &&
-        result.uModelRetries==probe.reconnects && !probe.early &&
+        result.uModelRetries==probe.reconnects+corrections && !probe.early &&
         (!xllmSessionPendingToolCallCount(session->Owner->LlmSession)) &&
         (status!=XWORK_RESULT_OK || (result.sFinalText && !strcmp(result.sFinalText,"fixture ok")));
     printf("case=%s ok=%d status=%d kind=%s calls=%llu waits=%u reconnects=%u retries=%llu early=%u\n",

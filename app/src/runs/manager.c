@@ -9,6 +9,7 @@
 #include "../../include/mdo/goals.h"
 #include "../../include/mdo/home.h"
 #include "../service/job.h"
+#include "../agents/operations.h"
 #include "../service/access.h"
 #include "turn_policy.inc.c"
 #define MDO_RUN_POLL_DEFAULT 50u

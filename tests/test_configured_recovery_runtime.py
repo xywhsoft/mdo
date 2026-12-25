@@ -23,21 +23,25 @@ void ServiceInit(XS_HostInfo* Host)
     ok=ok && MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(settings));
     bool cancel=!strcmp(name,"backoff-cancel");
     if (ok) ok=FixtureAttempt(name,"fixture-model",MdoDeadlineAfterUs(6000000),cancel,
-        status,kind,count,cancel?1:count-1);
+        status,kind,count,cancel?1:count-1,0);
     if (!strcmp(name,"credential-401") || !strcmp(name,"route-403")) {
         /* Explicit correction takes effect in the next session. An unrelated
          * settings change must not alter this route or initiate a new call. */
         uint8 before[32],after[32];
         MdoModelProtocol protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;
-        ok=ok && MdoModelRecoveryStamp("fixture-model",protocol,before) &&
+        MdoModelCatalog* selected=MdoModelCatalogSnapshot();
+        ok=ok && MdoModelCatalogRecoveryStamp(selected,"fixture-model",protocol,before) &&
+            !MdoModelCatalogRecoveryStamp(selected,"fixture-model",(MdoModelProtocol)999,after) &&
             MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":99}}}")) &&
             MdoModelRecoveryStamp("fixture-model",protocol,after) && !memcmp(before,after,32);
         cstr replacement=getenv("MDO_FIXED_FIXTURE_CONFIG");
         ok=ok&&MdoConfigImport(MDO_CONFIG_MODELS,xrtStrView(replacement))&&MdoModelManagerReload()&&
-            MdoModelRecoveryStamp("fixture-model",protocol,after)&&memcmp(before,after,32);
+            MdoModelRecoveryStamp("fixture-model",protocol,after)&&memcmp(before,after,32)&&
+            MdoModelCatalogRecoveryStamp(selected,"fixture-model",protocol,after)&&!memcmp(before,after,32);
+        MdoModelCatalogRelease(selected);
         for(int i=0;i<2 && ok;++i)
             ok=FixtureAttempt("after-change","fixture-model",MdoDeadlineAfterUs(6000000),false,
-                XWORK_RESULT_OK,"unknown",1,0);
+                XWORK_RESULT_OK,"unknown",1,0,0);
     }
     printf("configured_recovery_passed=%d\nprobe_done=1\n",ok);
 }
