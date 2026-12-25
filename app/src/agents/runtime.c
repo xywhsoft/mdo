@@ -104,6 +104,7 @@ typedef struct MdoAgentInstance {
     unsigned MemoryChanges;
     uint64 ModelCalls;
     uint64 RunModelCalls;
+    char ModelRequestId[33];
     MdoObservationWindow Observations;
     bool RestoreReports;
     struct MdoAgentInstance* Next;
@@ -168,6 +169,7 @@ typedef struct MdoAgentOwner {
     MdoAgentActiveFrame* ActiveFrames;
     xwork_tool_catalog* DelegationTools;
     xwork_agent* RootAgent;
+    char RootRequestId[33];
     xvalue *McpPins, *McpActive;
     MdoAgentResolvedModel RootModel;
     MdoAgentResolvedModel NextModel;

@@ -64,7 +64,10 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (Error->eCode == XLLM_ERROR_TIMEOUT) return "timeout";
     if (Error->eCode == XLLM_ERROR_OUTPUT_LIMIT) return "output_limit";
     if (MdoModelsCode(Error, "empty_response")) return "empty_response";
-    if (MdoModelsCode(Error, "content_filter") || MdoModelsCode(Error, "mdo_filtered")) return "content_filter";
+    if (MdoModelsCode(Error, "content_filter")) return "content_filter";
+    if (MdoModelsCode(Error, "partial_length")) return "partial_length";
+    if (MdoModelsCode(Error, "context_limit") || MdoModelsCode(Error, "model_context_window_exceeded"))
+        return "context_limit";
     if (MdoModelsCode(Error, "tool_arguments_conflict") || MdoModelsCode(Error, "unfinished_provider_item") ||
         MdoModelsCode(Error, "unfinished_tool_call")) return "unsafe_tool_response";
     if (MdoModelsCode(Error, "mdo_retry_storage")) return "mdo_retry_storage";

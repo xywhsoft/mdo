@@ -174,6 +174,14 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Options.ProjectId=Owner->ProductProject;
     Options.SessionId=Owner->ProductSession;
     Options.ChildAgent=Lease->Root?0:Attempt->uAgentId;
+    /* The agent serializes its own attempts. Parallel children have their own
+     * request identifiers. A new prompt, including a repair, starts a new id. */
+    char* Id=Lease->Root ? Owner->RootRequestId : Instance ? Instance->ModelRequestId : NULL;
+    if (Id) {
+        if ((!Attempt->bRetry || !Id[0]) && !MdoModelRequestId(Id))
+            return MdoAgentsRouteError(Error,"profile_headers_invalid","Cannot generate a model request identifier.");
+        Options.RequestId=Id;
+    }
     MdoConfigTransportSettings Transport={0};
     Transport.Size=sizeof(Transport);
     bool Configured=MdoConfigGetTransportSettings(&Transport);

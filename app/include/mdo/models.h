@@ -87,6 +87,7 @@ typedef struct MdoModelClientOptions {
     const char* ProjectId;
     const char* SessionId;
     uint64 ChildAgent;
+    const char* RequestId; /* Same logical call across transport attempts. */
 } MdoModelClientOptions;
 
 bool MdoModelRequestId(char Id[33]);

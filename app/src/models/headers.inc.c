@@ -244,8 +244,11 @@ static bool MdoHeadersPrepare(const MdoModelCatalog* Catalog, const MdoModelClie
     if ((!Provider->Http && !Model->Headers) || MdoModelsLocalOwned(Model->Id) ||
         MdoModelIsOnline(Catalog,Model->Id)) return true;
     char RequestId[33],Session[33];
-    if (!MdoModelRequestId(RequestId) ||
-        !MdoHeadersSession(Options,Provider->Id,RequestId,Session)) goto invalid;
+    if (Options->RequestId) {
+        if (strlen(Options->RequestId)!=32u || strspn(Options->RequestId,"0123456789abcdef")!=32u) goto invalid;
+        memcpy(RequestId,Options->RequestId,sizeof(RequestId));
+    } else if (!MdoModelRequestId(RequestId)) goto invalid;
+    if (!MdoHeadersSession(Options,Provider->Id,RequestId,Session)) goto invalid;
     char* Secret=NULL;
     MdoHeaderContext C={Provider->Id,Model->WireModel,
         MdoModelProtocolName(Options->Protocol ? Options->Protocol : Model->DefaultProtocol),
