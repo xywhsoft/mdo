@@ -41,12 +41,6 @@ static int SdkInstanceActive(cstr Identity){for(int I=0;I<8;I++)if(SdkState.Memb
 static bool SdkInstanceNotify(const mdo_sdk_context_v1* C,const xvalue* V){MdoApplicationEvent("instance.changed",C,V);return true;}
 #include "state_history.inc.c"
 #include "state_recovery.inc.c"
-static bool SdkMemberFinal(void* U,const MdoAgentNativeContext* Native,xwork_error* E){
-    xwork_run_result* R=U;size_t Count=xllmSessionEntryCount(Native->History);(void)E;
-    if(Count){xllm_session_entry_view Last={0};Last.iSize=sizeof(Last);if(!xllmSessionEntryAt(Native->History,Count-1,&Last))return false;
-        if(Last.pMessage&&Last.pMessage->eRole==XLLM_ROLE_ASSISTANT)R->sFinalText=xrtStrDup(Last.pMessage->sContent?Last.pMessage->sContent:"");}
-    return true;
-}
 static bool SdkMemberResumeOptions(const xvalue* P,xwork_resume_options* O,xwork_recovery_decision Decisions[64],mdo_error_v1* E){
     const xvalue* A=SdkGet(P,"decisions");xworkResumeOptionsInit(O);
     if(A&&(xrtValueType(A)!=XVALUE_ARRAY||xrtValueCount(A)>64))return MdoApplicationError(E,"sdk_instance_arguments","Supply at most 64 explicit recovery decisions","instance",400,false);
@@ -80,7 +74,7 @@ static bool SdkInstanceStep(const mdo_sdk_context_v1* C,cstr Method,const xvalue
         Ready=false;Error.eCode=XWORK_ERROR_CONTEXT;snprintf(Error.sMessage,sizeof(Error.sMessage),"No completed turn belongs to this routed input. Review the member history and resubmit explicitly; previous replies will not be reused.");
     }
     if(Ready&&Abandon){uint64 Sequence=0,Finished=0;Ready=MdoAgentSessionLastSequence(Session,&Sequence,&Error)&&(!Recovery||MdoAgentSessionFinishInterrupted(Session,Sequence,&Finished,&Error));if(Ready)Status=XWORK_RESULT_CANCELLED;}
-    else if(Ready&&Resume&&!Recovery){Ready=MdoAgentSessionDriveNative(Session,SdkMemberFinal,&Result,&Error);if(Ready)Status=XWORK_RESULT_OK;}
+    else if(Ready&&Resume&&!Recovery){Ready=MdoAgentSessionCopyFinalText(Session,&Result.sFinalText,&Error);if(Ready)Status=XWORK_RESULT_OK;}
     else if(Ready){MdoAgentRunOptions Turn;MdoAgentRunOptionsInit(&Turn);Turn.Prompt=MdoApplicationMemberTurnPrompt(T);Turn.UserMessage=MdoApplicationMemberTurnUserMessage(T);Turn.Cancel=T->Cancel;Turn.Deadline=C->Deadline?C->Deadline:MDO_DEADLINE_NEVER;Turn.Resume=Resume;Turn.ResumeOptions=Resume?&ResumeOptions:NULL;
         Run=MdoAgentRunCreate(Session,&Turn,&Error);Ready=Run&&MdoAgentRunStart(Run,&Error);}
     if(Ready&&Run){

@@ -233,6 +233,8 @@ static xllm_result Complete(void *data, const xllm_request *request,
     size_t i;
     (void)callbacks; (void)error;
     ++owner->Calls;
+    unsigned instruction_count = 0u;
+    bool unexpected_instructions = false;
     owner->SawModel = request->sModel != NULL &&
         strcmp(request->sModel, "ornith-1.5-35b") == 0;
     owner->SawReasoning = request->sReasoningEffort != NULL &&
@@ -246,9 +248,15 @@ static xllm_result Complete(void *data, const xllm_request *request,
         if (strstr(text, "agent-memory-probe") != NULL &&
             strstr(text, "untrusted reference data") != NULL)
             owner->SawMemory = true;
-        if (strstr(text, "<user_instructions>\nprobe-custom-v1\n</user_instructions>") != NULL)
-            owner->SawInstructionsV1 = true;
+        const char *marker = text;
+        while ((marker = strstr(marker, "probe-custom-v1")) != NULL) {{
+            ++instruction_count;
+            if (request->pMessages[i].eRole != XLLM_ROLE_SYSTEM) unexpected_instructions = true;
+            marker += strlen("probe-custom-v1");
+        }}
+        if (strstr(text, "probe-custom-v2")) unexpected_instructions = true;
     }}
+    owner->SawInstructionsV1 = instruction_count == 1u && !unexpected_instructions;
     *response = Response("agent-runtime-ok");
     return *response != NULL ? XLLM_RESULT_OK : XLLM_RESULT_ERROR;
 }}
@@ -776,9 +784,9 @@ def main() -> int:
         assert "callback=calls:1 model:1 reasoning:1 system_v1:1 skill_v1:1 skill_v2:0 memory:1 instructions_v1:1" in output, output
         assert "prompt_initial=1" in output, output
         assert "reply_language_recovered=1" in output, output
-        assert "prompt_recovered=old:1 new:0" in output, output
-        assert "prompt_after_clear=old:1 new:0" in output, output
-        assert "prompt_after_truncate=old:1 new:0" in output, output
+        assert "prompt_recovered=old:0 new:1" in output, output
+        assert "prompt_after_clear=old:0 new:1" in output, output
+        assert "prompt_after_truncate=old:0 new:1" in output, output
         assert "prompt_new=old:0 new:1" in output, output
         assert "probe-agent-release-v1" in output, output
         assert "owner_after_run_destroy=refs:1 retains:1 releases:1" in output, output
@@ -800,9 +808,9 @@ def main() -> int:
         assert "init_error=" not in disabled, disabled
         assert "generations:1/1/1/0" in disabled, disabled
         assert "callback=calls:1 model:1 reasoning:1 system_v1:1 skill_v1:1 skill_v2:0 memory:0 instructions_v1:1" in disabled, disabled
-        assert "prompt_recovered=old:1 new:0" in disabled, disabled
-        assert "prompt_after_clear=old:1 new:0" in disabled, disabled
-        assert "prompt_after_truncate=old:1 new:0" in disabled, disabled
+        assert "prompt_recovered=old:0 new:1" in disabled, disabled
+        assert "prompt_after_clear=old:0 new:1" in disabled, disabled
+        assert "prompt_after_truncate=old:0 new:1" in disabled, disabled
         assert "prompt_new=old:0 new:1" in disabled, disabled
         assert "probe_done=1" in disabled, disabled
         context_site = base / "site-context-limit"

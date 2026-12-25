@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "../agents/operations.h"
 #include "../../include/mdo/extension_files.h"
 #include "../../include/mdo/session_external.h"
 

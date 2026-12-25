@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../include/mdo/agents.h"
+#include "operations.h"
 #include "../../include/mdo/application.h"
 #include "../../include/mdo/approvals.h"
 #include "../../include/mdo/asks.h"
@@ -922,21 +922,13 @@ static bool MdoAgentsAppendPrompt(char** Prompt, const char* Fragment,
     return true;
 }
 
-/* A dynamic preference: replace only our own section in recovered prompts,
- * preserving the original Agent, Skill and user instructions. */
+/* Render the current language as an independent context source. */
 static bool MdoAgentsReplyLanguage(char** Prompt, xwork_error* Error)
 {
     static const char Header[] = "\n\n<mdo_reply_language>\n";
-    static const char Footer[] = "\n</mdo_reply_language>\n";
     MdoConfigAgentSettings Settings;
     char Fragment[768];
     const char* Language;
-    char* Begin = strstr(*Prompt, Header);
-    if ( Begin != NULL ) {
-        char* End = strstr(Begin + sizeof(Header) - 1u, Footer);
-        if ( End != NULL ) memmove(Begin, End + sizeof(Footer) - 1u,
-            strlen(End + sizeof(Footer) - 1u) + 1u);
-    }
     memset(&Settings, 0, sizeof(Settings));
     Settings.Size = sizeof(Settings);
     if ( !MdoConfigGetAgentSettings(&Settings) ) {
@@ -1646,7 +1638,8 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
         Draft.Definition=AgentInfo;Draft.Configuration=AgentInfo.ConfigurationJson?xrtJsonParse(xrtStrView(AgentInfo.ConfigurationJson)):xrtValueObject();
         bool Collected=Draft.Configuration && MdoAgentsContextCollect(Owner,&Draft,&AgentInfo,&Native,&Plan,Error);
         Prompt=Collected?MdoAgentsContextRender(Plan,"system",Error):NULL;
-        xrtValueRelease(Plan);xrtValueRelease(Draft.ExtensionSettings);xrtValueRelease(Draft.Configuration);MemoryGeneration=MdoMemoryManagerGeneration();
+        xrtValueRelease(Plan);xrtValueRelease(Draft.ExtensionSettings);xrtValueRelease(Draft.Configuration);
+        if (Owner->MemoryEnabled) MemoryGeneration = MdoMemoryManagerGeneration();
         if(!Prompt)goto fail;
         if(Options->Recover && !xllmSessionSetSystemPrompt(Owner->LlmSession,Prompt,&ModelError)){
             MdoAgentsModelError(Error,&ModelError,"cannot restore the role context");goto fail;
@@ -2227,22 +2220,72 @@ bool MdoAgentSessionWithQuiescentCheckpoint(MdoAgentSession* Session,
     return MdoAgentWithCheckpoint(Session, Read, UserData, true, Error);
 }
 
-bool MdoAgentSessionDriveNative(MdoAgentSession* Session,MdoAgentNativeDriveFn Drive,void* Data,xwork_error* Error)
+bool MdoAgentSessionCopyFinalText(MdoAgentSession* Session, char** Text, xwork_error* Error)
 {
-    xwork_error LocalError;if(!Error)Error=&LocalError;xworkErrorInit(Error);
-    if(!Drive||!(Session=MdoAgentSessionRef(Session))){MdoAgentsError(Error,XWORK_ERROR_INVALID_ARGUMENT,"An owned Agent and native driver are required");return false;}
-    bool Ok=false; xwork_executor Executor={0};
-    if(!MdoAgentLedgerBegin(Session,Error))goto done;
-    if(!xworkExecutorBind(&Executor,Session->Agent,Error)){xworkAgentRunEnd(Session->Agent);goto done;}
-    MdoAgentNativeContext Context={sizeof(Context),Session->Owner->Runtime,Session->Agent,Session->Owner->LlmSession,&Executor};
-    Ok=Drive(Data,&Context,Error);
-    xworkExecutorUnbind(&Executor);
-    /* A failed driver can still have appended durable calls/results. Preserve
-     * them for recovery rather than treating failure as a transaction rollback. */
-    if(Session->SnapshotPath&&Session->SnapshotPath[0]){xllm_error ModelError;
-        if(!MdoAgentLedgerCheckpoint(Session,&ModelError)){Ok=false;MdoAgentsModelError(Error,&ModelError,"Native Agent driver could not checkpoint its history");}}
+    bool Ok = true;
+    xworkErrorInit(Error);
+    if (!Text) {
+        MdoAgentsError(Error, XWORK_ERROR_INVALID_ARGUMENT, "final text output is required");
+        return false;
+    }
+    *Text = NULL;
+    if (!MdoAgentLedgerBegin(Session, Error)) return false;
+    xllm_session* History = Session->Owner->LlmSession;
+    size_t Count = xllmSessionEntryCount(History);
+    xllm_session_entry_view Last = {0};
+    Last.iSize = sizeof(Last);
+    if (Count && !xllmSessionEntryAt(History, Count - 1u, &Last)) {
+        MdoAgentsError(Error, XWORK_ERROR_CONTEXT, "cannot read the final Agent entry");
+        Ok = false;
+    } else if (Last.pMessage && Last.pMessage->eRole == XLLM_ROLE_ASSISTANT) {
+        *Text = xrtStrDup(Last.pMessage->sContent ? Last.pMessage->sContent : "");
+        if (!*Text) {
+            MdoAgentsError(Error, XWORK_ERROR_OUT_OF_MEMORY, "cannot copy the final Agent reply");
+            Ok = false;
+        }
+    }
     xworkAgentRunEnd(Session->Agent);
-done:MdoAgentSessionRelease(Session);return Ok;
+    return Ok;
+}
+
+bool MdoAgentSessionExecuteTool(MdoAgentSession* Session, const xllm_tool_call* Call,
+    const xwork_executor_ctx* Context, MdoAgentToolResultFn Read, void* Data, xwork_error* Error)
+{
+    bool Ok = false, Required = false;
+    xwork_executor Executor = {0};
+    xwork_executor_result Result = {0};
+    xworkErrorInit(Error);
+    if (!Call || !Context || !Read || !(Session = MdoAgentSessionRef(Session))) {
+        MdoAgentsError(Error, XWORK_ERROR_INVALID_ARGUMENT, "managed tool call is incomplete");
+        return false;
+    }
+    if (!MdoAgentLedgerBegin(Session, Error)) goto done;
+    if (!MdoAgentSessionRecoveryRequired(Session, &Required, Error)) goto end;
+    if (Required) {
+        MdoAgentsError(Error, XWORK_ERROR_CONTEXT,
+            "Resolve interrupted tool calls before executing another managed tool");
+        goto end;
+    }
+    if (!xworkExecutorBind(&Executor, Session->Agent, Error)) goto end;
+    if (!Executor.pExecute(Executor.pUserData, Call, Context, &Result))
+        MdoAgentsError(Error, XWORK_ERROR_TOOL, "Managed tool executor could not complete the call");
+    else if (!Read(Data, &Result))
+        MdoAgentsError(Error, XWORK_ERROR_OUT_OF_MEMORY, "Cannot retain the managed tool outcome");
+    else Ok = true;
+    xworkExecutorUnbind(&Executor);
+    /* Failure after admission does not roll back a tool's external effects. */
+    if (Session->SnapshotPath && Session->SnapshotPath[0]) {
+        xllm_error ModelError;
+        if (!MdoAgentLedgerCheckpoint(Session, &ModelError)) {
+            Ok = false;
+            MdoAgentsModelError(Error, &ModelError, "Cannot checkpoint the managed tool call");
+        }
+    }
+end:
+    xworkAgentRunEnd(Session->Agent);
+done:
+    MdoAgentSessionRelease(Session);
+    return Ok;
 }
 
 void MdoAgentSessionBindGoal(MdoAgentSession* Session, uint64 Budget, uint64 Tokens)
@@ -2264,7 +2307,7 @@ bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session)
 }
 
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
-    const xwork_tool_definition* Tool, xwork_agent** Owner, bool Required, uint64 GoalRemaining, xwork_error* Error)
+    const xwork_tool_definition* Tool, const xwork_agent** Owner, bool Required, uint64 GoalRemaining, xwork_error* Error)
 {
     if (!Session || !Tool || !Owner || Session->InteractiveToolData ||
         !xworkAgentRegisterTool(Session->Agent, Tool, Error)) return false;

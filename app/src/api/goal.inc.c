@@ -713,7 +713,7 @@ bool MdoApiGoalRoute(MdoApiContext* Context)
 
 typedef struct MdoGoalToolBinding {
     MdoGoalRun Run;
-    xwork_agent* Owner;
+    const xwork_agent* Owner;
     MdoAgentSession* SessionOwner; /* The session owns this binding. */
     bool UserCreate;
     char Project[MDO_PROJECT_ID_CAPACITY], Session[MDO_SESSION_ID_CAPACITY];

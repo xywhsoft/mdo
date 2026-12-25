@@ -187,24 +187,10 @@ bool MdoAgentSessionWithCheckpoint(MdoAgentSession* Session,
  * a root run claim alone does not freeze an asynchronous child Agent. */
 bool MdoAgentSessionWithQuiescentCheckpoint(MdoAgentSession* Session,
     MdoAgentCheckpointReadFn Read, void* UserData, xwork_error* Error);
-/* A native extension may own the complete loop: request construction, model
- * calls, tool scheduling and ledger changes. The driver runs under the idle
- * Agent's exclusive run claim, with no product manager mutex held. Borrowed
- * handles are valid only during Drive. The executor retains live permissions,
- * hooks, result limits, artifacts and the generation-pinned tool catalog. */
-typedef struct MdoAgentNativeContext {
-    uint32 Size;
-    xwork_runtime* Runtime;
-    xwork_agent* Agent;
-    xllm_session* History;
-    xwork_executor* Executor;
-} MdoAgentNativeContext;
-typedef bool (*MdoAgentNativeDriveFn)(void*,const MdoAgentNativeContext*,xwork_error*);
-bool MdoAgentSessionDriveNative(MdoAgentSession*,MdoAgentNativeDriveFn,void*,xwork_error*);
 void MdoAgentSessionBindGoal(MdoAgentSession* Session, uint64 Budget, uint64 Tokens);
 bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session);
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
-    const xwork_tool_definition* Tool, xwork_agent** Owner, bool Required, uint64 GoalRemaining, xwork_error* Error);
+    const xwork_tool_definition* Tool, const xwork_agent** Owner, bool Required, uint64 GoalRemaining, xwork_error* Error);
 /* SDK UI lifecycle only: record one observed failed call after its driver drains. */
 bool MdoAgentSessionRecordToolFailure(MdoAgentSession*,const xwork_event*,xwork_error*);
 bool MdoAgentSessionLastSequence(MdoAgentSession* Session,
