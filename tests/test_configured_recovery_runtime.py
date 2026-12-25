@@ -5,111 +5,41 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-from test_model_runtime import ROOT, run_probe, write_site, personal_catalog
+from test_model_runtime import ROOT, run_probe, personal_catalog
+from test_agent_runtime import write_site
+import shutil
 
 PROBE=r'''
-#include <stdio.h>
-#include <xsbase.h>
-#include "model-plugin-free.h"
-#define MDO_RECOVERY_WAIT_MS 150u
-#define MDO_MODEL_RETRY_BASE_MS 10u
-#define MDO_MODEL_RETRY_MAX_MS 80u
-#include "src/storage/home.c"
-#include "src/config/config.c"
-#include "src/security/secrets.c"
-#include "src/models/catalog.c"
-static unsigned Retries, Waits;
-static xthread* Repair;
-static xcancel* Cancel;
-static char* Case;
-static uint64 ExpectedRetryAt;
-static bool IsCase(const char* Name){return Case&&!strcmp(Case,Name);}
-static int32 FixRoute(void* Data){
- (void)Data;
- xrtSleep(120);
- char* Json=xrtEnvGet("MDO_FIXED_FIXTURE_CONFIG");
- bool Ok=Json&&MdoConfigImport(MDO_CONFIG_MODELS,xrtStrView(Json))&&MdoModelManagerReload();
- xrtFree(Json);return Ok?0:1;
-}
-static bool StartRepair(void){
- /* An unrelated settings revision must not wake a waiting model call. */
- if(!MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":99}}}")))return false;
- Repair=xrtThreadCreate(FixRoute,NULL,0);
- return Repair!=NULL;
-}
-static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 N,uint32 Delay){
- (void)D;
- if(!Delay){
-  if(ExpectedRetryAt&&MdoMonotonicUs()<ExpectedRetryAt)return false;
-  ExpectedRetryAt=0;
-  return true;
- }
- if(IsCase("retained-429")||IsCase("retained-503")){
-  const char* Stage=IsCase("retained-429")?"waiting_rate_limit":"waiting_network";
-  return WaitKind&&!strcmp(WaitKind,Stage)&&Delay>=MDO_RECOVERY_WAIT_MS&&N==++Waits+1u;
- }
- bool ResponseCase=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("broken-json")||IsCase("output-zero");
- const char* Kind=ResponseCase?(IsCase("empty-zero")?"empty_response":IsCase("output-zero")?"output_limit":"invalid_response"):
-     IsCase("transient-403")?"permission_denied":"authentication_failed";
- if(strcmp(MdoModelErrorKind(E),Kind))return false;
- if(!WaitKind){
-  if((!ResponseCase && E->iHttpStatus!=403) || N!=++Retries+1u || Retries>MdoRecoveryRetryLimit())return false;
- }else if(!strcmp(WaitKind,"waiting_response")){
-  if(!ResponseCase || N!=MdoRecoveryRetryLimit()+ ++Waits+1u || Delay<MDO_RECOVERY_WAIT_MS)return false;
-  if(IsCase("invalid-cancel"))xrtCancelRequest(Cancel);
-  ExpectedRetryAt=MdoMonotonicUs()+(uint64)(Delay-5u)*1000u;
- }else if(!strcmp(WaitKind,"waiting_model")){
-  return E->iHttpStatus==401 && ++Waits==1 && N==2u && StartRepair();
- }else if(!strcmp(WaitKind,"waiting_forbidden")){
-  if(E->iHttpStatus!=403 || N!=MdoRecoveryRetryLimit()+ ++Waits+1u || Delay<MDO_RECOVERY_WAIT_MS)return false;
-  if(IsCase("route-403"))return Delay>=4000u&&Waits==1&&StartRepair();
-  if(IsCase("retry-after-403")&&Delay<1000u)return false;
-  ExpectedRetryAt=MdoMonotonicUs()+(uint64)(Delay-5u)*1000u;
- }else return false;
- return true;
-}
-void ServiceInit(XS_HostInfo* H){
- (void)H;bool Ok=MdoHomeInit()&&MdoConfigInit()&&MdoModelManagerInit();
- char* Settings=xrtEnvGet("MDO_RECOVERY_FIXTURE_SETTINGS");
- Ok=Ok&&Settings&&MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(Settings));
- xrtFree(Settings);
- Case=xrtEnvGet("MDO_RECOVERY_FIXTURE_CASE");
- bool Membership=IsCase("membership-403");
- bool RouteChange=IsCase("route-403");
- MdoModelCatalog* Pinned=MdoModelCatalogSnapshot();
- MdoModelClientOptions O;MdoModelClientOptionsInit(&O);
- O.ModelId="fixture-model";O.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;O.MaxOutputTokens=64;
- O.RestartableStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("empty-zero")||IsCase("broken-json")||IsCase("output-zero");
- MdoModelRetryObserver Observer={Notify,NULL,true};O.RetryObserver=&Observer;
- bool Rejected=false;
- if(O.RestartableStream||IsCase("retained-429")||IsCase("retained-503")||IsCase("zero-403")||
-    IsCase("persistent-403")||IsCase("membership-403")){
-  O.RestartableStream=true;Observer.DeferRejected=true;Observer.RejectedWithoutDelivery=&Rejected;
- }
- xllm_error E;xllm_client* Old=MdoModelClientCreate(Pinned,&O,NULL,&E);
- xllm_request R;xllmRequestInit(&R);R.uMaxOutputTokens=64;R.bStream=false;
- R.bStream=IsCase("invalid-zero")||IsCase("invalid-exhausted")||IsCase("invalid-cancel")||IsCase("output-zero");
- if(IsCase("invalid-cancel")){Cancel=xrtCancelCreate();xllmRequestSetCancel(&R,Cancel);}
- R.uDeadline=MdoDeadlineAfterUs(30000000u);
- xllmRequestAddTextMessage(&R,XLLM_ROLE_USER,"Fixture greeting");
- for(unsigned I=0;I<2;I++){
-  xllm_response* Out=NULL;
-  uint64 Start=MdoMonotonicUs();
-  xllm_result Code=MdoModelConfiguredComplete(Pinned,Old,&O,&R,NULL,&Out,&E);
-  Ok=Ok&&!Rejected;
-  if(IsCase("invalid-cancel"))Ok=Ok&&Code==XLLM_RESULT_CANCELLED&&!Out;
-  else if(Membership)Ok=Ok&&Code!=XLLM_RESULT_OK&&E.iHttpStatus==403&&
-      !strcmp(MdoModelErrorKind(&E),"membership_required");
-  else Ok=Ok&&Code==XLLM_RESULT_OK&&Out&&Out->sContent&&!strcmp(Out->sContent,"fixture ok");
-  if(RouteChange&&I==0)Ok=Ok&&MdoMonotonicUs()-Start<4000000u;
-  xllmResponseDestroy(Out);
-  if(!IsCase("credential-401")&&!RouteChange)break;
- }
- if(Repair){xrtThreadWait(Repair);xrtThreadDestroy(Repair);}
- xrtFree(Case);
- xllmRequestUnit(&R);if(Cancel)xrtCancelDestroy(Cancel);xllmClientDestroy(Old);MdoModelCatalogRelease(Pinned);
- MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
- printf("configured_recovery_passed=%d retries=%u waits=%u\nprobe_done=1\n",Ok,Retries,Waits);
+#include "recovery-agent.h"
+
+void ServiceInit(XS_HostInfo* Host)
+{
+    bool ok=MdoBootstrapInit(Host);
+    cstr name=getenv("MDO_RECOVERY_FIXTURE_CASE");
+    cstr settings=getenv("MDO_RECOVERY_FIXTURE_SETTINGS");
+    int count=atoi(getenv("EXPECTED_CALLS"));
+    int status=atoi(getenv("EXPECTED_STATUS"));
+    cstr kind=getenv("EXPECTED_KIND");
+    ok=ok && MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(settings));
+    bool cancel=!strcmp(name,"backoff-cancel");
+    if (ok) ok=FixtureAttempt(name,"fixture-model",MdoDeadlineAfterUs(6000000),cancel,
+        status,kind,count,cancel?1:count-1);
+    if (!strcmp(name,"credential-401") || !strcmp(name,"route-403")) {
+        /* Explicit correction takes effect in the next session. An unrelated
+         * settings change must not alter this route or initiate a new call. */
+        uint8 before[32],after[32];
+        MdoModelProtocol protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;
+        ok=ok && MdoModelRecoveryStamp("fixture-model",protocol,before) &&
+            MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"max_turns\":99}}}")) &&
+            MdoModelRecoveryStamp("fixture-model",protocol,after) && !memcmp(before,after,32);
+        cstr replacement=getenv("MDO_FIXED_FIXTURE_CONFIG");
+        ok=ok&&MdoConfigImport(MDO_CONFIG_MODELS,xrtStrView(replacement))&&MdoModelManagerReload()&&
+            MdoModelRecoveryStamp("fixture-model",protocol,after)&&memcmp(before,after,32);
+        for(int i=0;i<2 && ok;++i)
+            ok=FixtureAttempt("after-change","fixture-model",MdoDeadlineAfterUs(6000000),false,
+                XWORK_RESULT_OK,"unknown",1,0);
+    }
+    printf("configured_recovery_passed=%d\nprobe_done=1\n",ok);
 }
 '''
 
@@ -126,7 +56,7 @@ class Service(BaseHTTPRequestHandler):
         if self.server.case in recover_after:
             fixed=len(self.server.calls)>recover_after[self.server.case]
         code='membership_required' if self.server.case == 'membership-403' else 'invalid_api_key'
-        if self.server.case.startswith('retained-'):code='rate_limited' if status==429 else 'server_error'
+        if self.server.case.startswith(('retained-','backoff-')):code='rate_limited' if status==429 else 'server_error'
         data=({'id':'fixture','model':'fixture-model','choices':[{'index':0,'message':{'role':'assistant','content':'fixture ok'},'finish_reason':'stop'}]}
               if fixed else {'error':{'code':code,'message':'Fixture rejection'}})
         html_denial = not fixed and self.server.case == 'transient-403'
@@ -158,40 +88,46 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='configured-recovery-',dir=ROOT/'.build') as raw:
             base=Path(raw);site=base/'site';write_site(site)
+            shutil.copy2(ROOT/'tests/fixtures/recovery-agent.h',site/'recovery-agent.h')
             catalog=personal_catalog();provider=catalog['providers'][0]
             provider['endpoints']['chat_completions']=f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
             defaults=site/'default-home/config/defaults.json';data=json.loads(defaults.read_text(encoding='utf-8'));data['models']=catalog
             defaults.write_text(json.dumps(data),encoding='utf-8')
             provider['credential']['secret_ref']='env:MDO_FIXED_FIXTURE_KEY'
             (site/'probe.c').write_text(PROBE,encoding='utf-8')
-            for case, status, limit, retries, waits, calls in (
-                ('credential-401', 401, 2, 0, 1, [False, True, True]),
-                ('transient-403', 403, 2, 2, 0, [False, False, False]),
-                ('persistent-403', 403, 2, 2, 2, [False, False, False, False, False]),
-                ('zero-403', 403, 0, 0, 1, [False, False]),
-                ('retry-after-403', 403, 0, 0, 1, [False, False]),
-                ('route-403', 403, 0, 0, 1, [False, True, True]),
-                ('membership-403', 403, 2, 0, 0, [False]),
-                ('retained-429', 429, 0, 0, 2, [False]*3),
-                ('retained-503', 503, 0, 0, 2, [False]*3),
-                ('invalid-zero', 200, 0, 0, 1, [False, False]),
-                ('invalid-exhausted', 200, 2, 2, 2, [False, False, False, False, False]),
-                ('invalid-cancel', 200, 0, 0, 1, [False]),
-                ('empty-zero', 200, 0, 0, 1, [False, False]),
-                ('broken-json', 200, 0, 0, 1, [False, False]),
-                ('output-zero', 200, 0, 0, 1, [False, False]),
+            for case,status,limit,kind,count in (
+                ('credential-401',401,2,'authentication_failed',1),
+                ('transient-403',403,2,'permission_denied',1),
+                ('persistent-403',403,2,'authentication_failed',1),
+                ('zero-403',403,0,'authentication_failed',1),
+                ('retry-after-403',403,0,'authentication_failed',1),
+                ('route-403',403,0,'authentication_failed',1),
+                ('membership-403',403,2,'membership_required',1),
+                ('retained-429',429,0,'rate_limited',1),
+                ('retained-503',503,0,'service_unavailable',1),
+                ('retained-429',429,2,'unknown',3),
+                ('retained-503',503,2,'unknown',3),
+                ('invalid-zero',200,0,'invalid_response',1),
+                ('invalid-exhausted',200,2,'invalid_response',1),
+                ('invalid-cancel',200,0,'invalid_response',1),
+                ('backoff-cancel',503,2,'unknown',1),
+                ('empty-zero',200,0,'empty_response',1),
+                ('broken-json',200,0,'invalid_response',1),
+                ('output-zero',200,0,'output_limit',1),
             ):
                 server.case,server.status,server.calls=case,status,[]
                 settings={'schema_version':1,'patch':{'agent':{'recovery_retries':limit}}}
-                output=run_probe(args.host.resolve(),site,base/case,{
+                output=run_probe(args.host.resolve(),site,base/f'{case}-{limit}',{
                     'MDO_FIXED_FIXTURE_KEY':'fixed-fixture-only',
                     'MDO_FIXED_FIXTURE_CONFIG':json.dumps({'schema_version':1,'patch':catalog}),
                     'MDO_RECOVERY_FIXTURE_SETTINGS':json.dumps(settings),
-                    'MDO_RECOVERY_FIXTURE_CASE':case,
-                }, timeout_seconds=60)
-                assert f'configured_recovery_passed=1 retries={retries} waits={waits}' in output,(case,output)
-                assert server.calls==calls,(case,server.calls)
-                print(f'PASS {case}: {len(calls)} HTTP requests, {retries} immediate retries, {waits} recovery waits')
+                    'MDO_RECOVERY_FIXTURE_CASE':case,'EXPECTED_CALLS':str(count),'EXPECTED_KIND':kind,
+                    'EXPECTED_STATUS':str(-2 if case=='backoff-cancel' else 0 if count==3 else -1),
+                },timeout_seconds=15)
+                assert 'configured_recovery_passed=1' in output,(case,output[-1500:])
+                changes=[True,True] if case in ('credential-401','route-403') else []
+                assert server.calls==[False]*count+changes,(case,server.calls)
+                print(f'PASS {case} limit {limit}, {len(server.calls)} HTTP requests, {kind}')
     finally:server.shutdown();server.server_close();worker.join(timeout=3)
 
 if __name__=='__main__':main()

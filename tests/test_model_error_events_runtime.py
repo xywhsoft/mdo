@@ -1,4 +1,4 @@
-"""Model error metadata replay, legacy records and malformed record rejection."""
+"""Model error metadata replay, rejection of old and malformed records."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -34,7 +34,7 @@ void ServiceInit(XS_HostInfo* Host) {
     printf("legacy=%u schema=%u empty_kind=%u\n",Good,Parsed.Info.SchemaVersion,
         Parsed.Info.ModelErrorKind[0]==0);
     MdoEventsOwnedUnit(&Parsed); xrtFree(Json);
-    xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(6));
+    xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(MDO_SESSION_EVENT_SCHEMA));
     Json=xrtJsonStringify(Root,false,&Size);
     printf("missing_error_metadata_rejected=%u\n",!MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed));
     MdoEventsOwnedUnit(&Parsed); xrtFree(Json); xrtValueRelease(Root);
@@ -111,6 +111,7 @@ void ServiceInit(XS_HostInfo* Host) {
     Event.sProviderRequestId="request-fixture"; Event.sFinishReason="stop";
     Event.uHttpStatus=200u; Event.iResponseToolCallCount=2u;
     Event.tDiagnostics.uAttemptCount=3u;
+    Event.tUsage.uReported=XLLM_USAGE_INPUT|XLLM_USAGE_CACHE_READ|XLLM_USAGE_CACHE_WRITE|XLLM_USAGE_REASONING;
     Event.tUsage.uInputTokens=200; Event.tUsage.uCachedInputTokens=143;
     Event.tUsage.uCacheWriteTokens=11; Event.tUsage.uReasoningTokens=5;
     Bridge.Estimate.System=20;Bridge.Estimate.User=15;Bridge.Estimate.Assistant=9;
@@ -129,8 +130,7 @@ void ServiceInit(XS_HostInfo* Host) {
     xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(13));
     Json=xrtJsonStringify(Root,false,&Size);
     Good=MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
-    printf("v13_usage=%u\n",Good && Parsed.Info.InputEstimate.Tools==44 &&
-        !Parsed.Info.InputEstimate.ToolHash[0] && Parsed.Info.CachedInputTokens==143);
+    printf("reject_v13_usage=%u\n",!Good);
     MdoEventsOwnedUnit(&Parsed);xrtFree(Json);
     xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(6));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_request_id"));
@@ -142,7 +142,7 @@ void ServiceInit(XS_HostInfo* Host) {
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_timing"));
     Json=xrtJsonStringify(Root,false,&Size);
     Good=MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
-    printf("legacy_model_done=%u\n",Good && Parsed.Info.SchemaVersion==6u && !Parsed.Info.ModelRequestId[0]);
+    printf("reject_old_model_done=%u\n",!Good);
     MdoEventsOwnedUnit(&Parsed); xrtFree(Json); xrtValueRelease(Root);
     printf("probe_done=1\n");
 }
@@ -159,18 +159,18 @@ def main():
         write_site(site)
         (site / 'probe.c').write_text(PROBE, encoding='utf-8')
         output = run_probe(host, site, base / 'home')
-        for expected in ('current=1 schema=14 kind=daily_token_limit status=429 attempts=1',
+        for expected in ('current=1 schema=16 kind=daily_token_limit status=429 attempts=1',
                          'local_profile=1 kind=profile_credential_unavailable',
                          'image_profile=1 kind=profile_image_unsupported',
                          'upstream_profile_code=1 kind=authentication_failed',
-                         'legacy=1 schema=5 empty_kind=1',
+                         'legacy=0 schema=0 empty_kind=1',
                          'missing_error_metadata_rejected=1', 'ordinary=1 empty_kind=1',
                          'child_isolation=1', 'unrelated_run=1',
                          'compaction=1 kind=context_compaction',
                          'compaction_provider=1 kind=daily_token_limit', 'closed_phase=1',
-                         'cancelled_phase=1', 'reused_run=1', 'model_done_metadata=1', 'v13_usage=1', 'legacy_model_done=1'):
+                         'cancelled_phase=1', 'reused_run=1', 'model_done_metadata=1', 'reject_v13_usage=1', 'reject_old_model_done=1'):
             assert expected in output, output
-    print('Structured model error replay, old event compatibility and strict validation: PASS')
+    print('Structured model error replay, old schema rejection and strict validation: PASS')
 
 
 if __name__ == '__main__':

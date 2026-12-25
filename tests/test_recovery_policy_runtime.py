@@ -1,173 +1,157 @@
-"""Configurable model recovery and retained waiting, without external requests."""
+"""Bounded online admission, cancellation and rejection policy through xwork."""
+from __future__ import annotations
+
 import argparse
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
+import shutil
 import tempfile
-from test_model_runtime import ROOT, run_probe, write_site
+import threading
+import time
+
+from test_agent_runtime import ROOT, write_site
+from test_model_runtime import run_probe
+
 
 PROBE=r'''
-#include <stdio.h>
-#include <xsbase.h>
-#include "model-plugin-free.h"
-#define MDO_MODEL_RETRY_BASE_MS 1u
-#define MDO_MODEL_RETRY_MAX_MS 2u
-#define MDO_RECOVERY_WAIT_MS 200u
-#define MDO_RECOVERY_RESOURCE_BASE_MS 15u
-#include "src/storage/home.c"
-#include "src/config/config.c"
-#include "src/security/secrets.c"
-#include "src/models/catalog.c"
-static unsigned Calls,Waiting,Mode,Changes;
-static unsigned QuotaWaits;
-static bool QuotaScheduleOk;
-static MdoModelLoginState ReadyState(void){return MDO_MODEL_LOGIN_READY;}
-static uint64 Revision, Balance;
-static void ReadFacts(const char* ModelId,MdoModelAccountFacts* Facts){
- (void)ModelId;Facts->LoginRevision=Revision;Facts->Balance=Balance;
+#include "recovery-agent.h"
+
+static bool Pin(xcancel *parent, MdoModelOnlineAccess *access)
+{
+    access->MemberId=7;
+    access->Cancel=xrtCancelChild(parent);
+    return access->Cancel!=NULL;
 }
-static int32 StopCondition(void* D){xrtSleep(70);xrtCancelRequest((xcancel*)D);return 0;}
-static xcancel* Cancel;
-static bool StopWaiting;
-static xllm_result Attempt(void* D,xllm_client** C,const xllm_request* R,
- const xllm_stream_callbacks* CB,xllm_response** Out,xllm_error* E){
- (void)D;(void)C;(void)R;(void)CB;(void)Out;++Calls;xllmErrorInit(E);
- if(Mode){
-  if(Mode>=11){
-   static xllm_response Reply;E->tDiagnostics.uAttemptCount=1u;
-   if(Calls==1){E->eCode=XLLM_ERROR_NETWORK;E->tDiagnostics.bModelDataDelivered=true;}
-   else if(Calls==2&&Mode==11)E->eCode=XLLM_ERROR_OUT_OF_MEMORY;
-   else if(Calls==2&&Mode==12){E->eCode=XLLM_ERROR_AUTH;strcpy(E->sProviderCode,"login_required");}
-   else{Reply.sContent="recovered";*Out=&Reply;return XLLM_RESULT_OK;}
-   return XLLM_RESULT_ERROR;
-  }
-  if(Mode<4&&Calls==2)return XLLM_RESULT_OK;
-  if(Mode==5){E->eCode=XLLM_ERROR_AUTH;E->iHttpStatus=401;E->tDiagnostics.uAttemptCount=1;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"login_required");}
-  else if(Mode==4){E->eCode=XLLM_ERROR_PROTOCOL;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"empty_response");}
-  else if(Mode==2||Mode==3){E->eCode=XLLM_ERROR_AUTH;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"insufficient_balance");}
-  else if(Mode==6){E->eCode=XLLM_ERROR_RATE_LIMIT;E->iHttpStatus=429;E->tDiagnostics.uRetryAfterMs=500;snprintf(E->sProviderCode,sizeof(E->sProviderCode),"rate_limit_exceeded");}
-  else if(Mode>=7){
-   if((Mode==7&&Calls==4)||(Mode==8&&Calls==2))return XLLM_RESULT_OK;
-   E->eCode=XLLM_ERROR_RATE_LIMIT;E->iHttpStatus=429;
-   E->tDiagnostics.uRetryAfterMs=Mode==8?35u:0u;
-   E->tDiagnostics.bModelDataDelivered=Mode==10;
-   snprintf(E->sProviderCode,sizeof(E->sProviderCode),"upstream_quota_exceeded");
-  }
-  else MdoModelProfileErrorInit(E,"profile_credential_unavailable","Fixture missing credential");
-  return XLLM_RESULT_ERROR;
- }
- if(Calls==4&&!StopWaiting)return XLLM_RESULT_OK;
- E->eCode=XLLM_ERROR_NETWORK;return XLLM_RESULT_ERROR;
+
+static bool Acquire(xcancel *parent,uint64 until,MdoModelOnlineAccess *access)
+{
+    (void)until;
+    access->Token="loopback-only";
+    return Pin(parent,access);
 }
-static bool Notify(void* D,const xllm_error* E,const char* WaitKind,uint32 Next,uint32 Delay){
- (void)D;(void)Next;(void)E;
- if(Mode>=11){
-  if(Delay){
-   cstr Expected=Calls==1?"waiting_network":Mode==11?"waiting_resource":"waiting_account";
-   if(!WaitKind||strcmp(WaitKind,Expected))return false;
-   ++Waiting;
-  }
-  return true;
- }
- if(Mode&&Delay&&WaitKind&&(!strcmp(WaitKind,"waiting_allowance")||!strcmp(WaitKind,"waiting_account"))){
-  ++Changes;
-  if(Mode==2)++Balance;
-  if(Mode==3||Mode==5)++Revision;
- }
- if(WaitKind&&!strcmp(WaitKind,"waiting_network")){++Waiting;if(StopWaiting)xrtCancelRequest(Cancel);}
- if(Mode==4&&Delay&&WaitKind&&!strcmp(WaitKind,"waiting_response"))xrtCancelRequest(Cancel);
- if(Mode>=7&&Delay){
-  QuotaScheduleOk=QuotaScheduleOk&&WaitKind&&!strcmp(WaitKind,"waiting_quota_reset")&&
-    !strcmp(MdoModelErrorKind(E),"service_quota_exceeded")&&
-    Delay==(Mode==8?35u:MDO_RECOVERY_WAIT_MS);
-  ++QuotaWaits;
-  if(Mode==9)xrtCancelRequest(Cancel);
- }
- return true;
+static void Release(MdoModelOnlineAccess *access,int status)
+{
+    (void)status;
+    xrtCancelDestroy(access->Cancel);
 }
-void ServiceInit(XS_HostInfo* H){
- (void)H;bool Ok=MdoHomeInit()&&MdoConfigInit()&&MdoModelManagerInit();
- Ok=Ok&&MdoRecoveryRetryLimit()==10;
- const char* Patch="{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":2}}}";
- Ok=Ok&&MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(Patch))&&MdoRecoveryRetryLimit()==2;
- MdoModelRetryObserver Observer={Notify,NULL,true};
- xllm_request R;xllmRequestInit(&R);xllm_error E;xllm_response* Out=NULL;
- R.pCancel=Cancel=xrtCancelCreate();Calls=Waiting=0;
- xllm_result Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
- Ok=Ok&&Result==XLLM_RESULT_OK&&Calls==4&&Waiting>=1;
- xrtCancelDestroy(Cancel);Calls=Waiting=0;StopWaiting=true;R.pCancel=Cancel=xrtCancelCreate();
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
- Ok=Ok&&Result==XLLM_RESULT_CANCELLED&&Calls==3&&Waiting==1;
- xrtCancelDestroy(Cancel);Cancel=NULL;R.pCancel=NULL;
- Observer.WaitForRecovery=false;Calls=Waiting=0;
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
- Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==3&&Waiting==0;
- const char* Bad="{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":101}}}";
- Ok=Ok&&!MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(Bad))&&MdoRecoveryRetryLimit()==2;
- R.uDeadline=MdoMonotonicUs()-1;Calls=0;Observer.WaitForRecovery=true;
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,&Observer,NULL,0);
- Ok=Ok&&Result==XLLM_RESULT_TIMEOUT&&Calls==0;
- R.uDeadline=MDO_DEADLINE_NEVER;StopWaiting=false;Observer.WaitForRecovery=true;
- g_MdoModelsOnline.RecoveryFacts=ReadFacts;g_MdoModelsOnline.State=ReadyState;
- for(Mode=1;Mode<=5;Mode++){
-  Calls=Changes=0;R.pCancel=Cancel=xrtCancelCreate();
-  xthread* Stopper=(Mode==3||Mode==5)?xrtThreadCreate(StopCondition,Cancel,0):NULL;
-  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,Mode==4,Attempt,NULL,&Observer,NULL,1);
-  if(Stopper){xrtThreadWait(Stopper);xrtThreadDestroy(Stopper);}
-  printf("condition_case=%u result=%d calls=%u changes=%u base_ok=%d\n",Mode,Result,Calls,Changes,Ok);
-  if(Mode==1)Ok=Ok&&Changes==0&&Result==XLLM_RESULT_ERROR&&Calls==1;
-  else if(Mode==4)Ok=Ok&&Changes==0&&Result==XLLM_RESULT_CANCELLED&&Calls==3;
-  else if(Mode==2)Ok=Ok&&Changes==1&&Result==XLLM_RESULT_OK&&Calls==2;
-  else Ok=Ok&&Changes==1&&Result==XLLM_RESULT_CANCELLED&&Calls==(Mode==3?1:3);
-  xrtCancelDestroy(Cancel);
- }
- Mode=6;Calls=0;R.pCancel=NULL;
- Ok=Ok&&MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":0}}}"));
- MdoModelClientOptions Route={0};Route.ModelId="limited-fixture";
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,&Route,1);
- uint64 Now=MdoMonotonicUs(),End=MdoModelsCooldown(1,Route.ModelId,Now,0);
- Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==1&&End>Now&&
-   !MdoModelsCooldown(2,Route.ModelId,Now,0)&&!MdoModelsCooldown(1,"other-model",Now,0);
- R.uDeadline=MdoDeadlineAfterUs(30000);
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,&Route,1);
- Ok=Ok&&Result==XLLM_RESULT_TIMEOUT&&Calls==1;
- R.uDeadline=MDO_DEADLINE_NEVER;
- for(Mode=7;Mode<=10;Mode++){
-  Calls=QuotaWaits=0;QuotaScheduleOk=true;R.pCancel=Cancel=xrtCancelCreate();
-  uint64 Started=MdoMonotonicUs();
-  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,Mode==10,Attempt,NULL,&Observer,NULL,1);
-  bool CaseOk=Mode==7?Result==XLLM_RESULT_OK&&Calls==4&&QuotaWaits==3&&
-    MdoMonotonicUs()-Started>=3u*MDO_RECOVERY_WAIT_MS*1000u:
-    Mode==8?Result==XLLM_RESULT_OK&&Calls==2&&QuotaWaits==1:
-    Mode==9?Result==XLLM_RESULT_CANCELLED&&Calls==1&&QuotaWaits==1:
-    Result==XLLM_RESULT_ERROR&&Calls==1&&QuotaWaits==0;
-  printf("upstream_case=%u result=%d calls=%u waits=%u schedule_ok=%d\n",
-    Mode,Result,Calls,QuotaWaits,QuotaScheduleOk);
-  Ok=Ok&&CaseOk&&QuotaScheduleOk;
-  xrtCancelDestroy(Cancel);
- }
- Mode=7;Calls=0;R.pCancel=NULL;
- Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,false,Attempt,NULL,NULL,NULL,1);
- Ok=Ok&&Result==XLLM_RESULT_ERROR&&Calls==1;
- Observer.DeferRejected=true;
- for(Mode=11;Mode<=12;Mode++){
-  Calls=Waiting=0;R.uDeadline=MdoDeadlineAfterUs(2000000u);
-  Result=MdoModelsComplete(NULL,&R,NULL,&Out,&E,true,Attempt,NULL,&Observer,NULL,1);
-  printf("mixed_case=%u result=%d calls=%u waits=%u\n",Mode,Result,Calls,Waiting);
-  Ok=Ok&&Result==XLLM_RESULT_OK&&Calls==3&&Waiting==2;
- }
- xllmRequestUnit(&R);MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
- printf("policy_passed=%d\nprobe_done=1\n",Ok);
+static MdoModelLoginState Ready(void) {return MDO_MODEL_LOGIN_READY;}
+
+void ServiceInit(XS_HostInfo* host)
+{
+    bool ok=MdoBootstrapInit(host) && MdoRecoveryRetryLimit()==10;
+    ok=ok&&MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":2}}}")) &&
+        !MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView("{\"schema_version\":1,\"patch\":{\"agent\":{\"recovery_retries\":101}}}")) &&
+        MdoRecoveryRetryLimit()==2;
+    MdoModelOnlineAuthority authority={getenv("POLICY_ORIGIN"),Acquire,Release,Ready,Pin};
+    MdoModelManagerSetOnlineAuthority(&authority);
+    xvalue* catalog=xrtJsonParse(xrtStrView(getenv("POLICY_CATALOG")));
+    ok=ok&&MdoModelManagerSetOnlineCatalog(catalog);
+    xrtValueRelease(catalog);
+    cstr model="mdo-online.policy";
+    uint8 stamp[32];
+    ok=ok&&!MdoModelRecoveryStamp(model,MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS,stamp);
+    #define RUN(name, status, kind, calls, waits) \
+        ok=FixtureAttempt(name,model,MdoDeadlineAfterUs(5000000u),false,status,kind,calls,waits)&&ok
+    RUN("unavailable",XWORK_RESULT_ERROR,"service_unavailable",3,2);
+    RUN("after-failure",XWORK_RESULT_OK,"unknown",1,0);
+    RUN("empty",XWORK_RESULT_ERROR,"empty_response",1,0);
+    RUN("quota",XWORK_RESULT_ERROR,"service_quota_exceeded",1,0);
+    RUN("quota-hint",XWORK_RESULT_ERROR,"service_quota_exceeded",1,0);
+    RUN("balance",XWORK_RESULT_ERROR,"insufficient_balance",1,0);
+    RUN("membership",XWORK_RESULT_ERROR,"membership_required",1,0);
+    RUN("login",XWORK_RESULT_ERROR,"login_required",2,1);
+    RUN("mixed",XWORK_RESULT_OK,"unknown",3,2);
+    RUN("upstream-delay",XWORK_RESULT_OK,"unknown",2,1);
+    ok=FixtureAttempt("stop",model,MdoDeadlineAfterUs(5000000u),true,
+        XWORK_RESULT_CANCELLED,NULL,1,1)&&ok;
+    /* Another run left a cooldown. Check membership/model isolation
+     * and reject a deadline too short to reach the next legal exchange. */
+    uint64 now=MdoMonotonicUs();
+    ok=ok && MdoModelsCooldown(7,model,now,0)>now &&
+        !MdoModelsCooldown(8,model,now,0) && !MdoModelsCooldown(7,"other",now,0);
+    ok=FixtureAttempt("short",model,MdoDeadlineAfterUs(350000u),false,
+        XWORK_RESULT_ERROR,"rate_limited",0,0)&&ok;
+    RUN("cooled",XWORK_RESULT_OK,"unknown",1,1);
+    #undef RUN
+    printf("policy_passed=%d\nprobe_done=1\n",ok);
 }
 '''
 
+
+class Endpoint(BaseHTTPRequestHandler):
+    def log_message(self,*_):
+        pass
+
+    def do_POST(self):
+        body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        name=body["messages"][-1]["content"]
+        self.server.calls[name]+=1
+        n=self.server.calls[name]
+        self.server.times.setdefault(name,[]).append(time.monotonic())
+        assert self.headers.get("Authorization")=="Bearer loopback-only"
+        error={
+            "unavailable":(503,"server_error"), "quota":(429,"upstream_quota_exceeded"),
+            "quota-hint":(429,"upstream_quota_exceeded"),"balance":(402,"insufficient_balance"),
+            "membership":(403,"membership_required"),"login":(401,"login_required"),
+            "stop":(429,"rate_limit_exceeded"),
+        }.get(name)
+        if name=="upstream-delay" and n==1:
+            error=(429,"rate_limit_exceeded")
+        if name=="mixed" and n==2:
+            error=(401,"login_required")
+        if error:
+            status,code=error
+            data=json.dumps(dict(error=dict(code=code,message="fixture refusal"))).encode()
+            mime="application/json"
+        else:
+            status,mime=200,"text/event-stream"
+            partial=name=="mixed" and n==1
+            text="unfinished" if partial else "" if name=="empty" else "fixture ok"
+            chunk=dict(choices=[dict(index=0,delta=dict(content=text),finish_reason=None if partial else "stop")])
+            data=("data: "+json.dumps(chunk)+"\n\n"+("" if partial else "data: [DONE]\n\n")).encode()
+        self.send_response(status)
+        if name in ("quota-hint","upstream-delay","stop"):
+            self.send_header("Retry-After-Ms","1100" if name=="stop" else "250")
+        self.send_header("Content-Length",str(len(data)))
+        self.send_header("Content-Type",mime)
+        self.end_headers()
+        self.wfile.write(data)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--host',type=Path,default=ROOT/'.build/host/xs.exe')
+    parser.add_argument("--host",type=Path,default=ROOT/".build/host/xs.exe")
     args=parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='recovery-policy-',dir=ROOT/'.build') as raw:
-        base=Path(raw);site=base/'site';write_site(site)
-        (site/'probe.c').write_text(PROBE,encoding='utf-8')
-        output=run_probe(args.host.resolve(),site,base/'home',timeout_seconds=20)
-    assert 'policy_passed=1' in output,output
-    print('PASS retained recovery, quota probes with and without Retry-After, cancellation and explicit deadlines')
+    with ThreadingHTTPServer(("127.0.0.1",0),Endpoint) as server, tempfile.TemporaryDirectory(
+            prefix="recovery-policy-",dir=ROOT/".build") as raw:
+        base=Path(raw)
+        site=base/"site"
+        write_site(site)
+        shutil.copy2(ROOT/"tests/fixtures/recovery-agent.h",site/"recovery-agent.h")
+        (site/"probe.c").write_text(PROBE,encoding="utf-8")
+        catalog=dict(version="b"*64,models=[dict(id="policy",title="Policy",available=True,
+            member_only=True,free=False,vision=False,output_limit_field="max_tokens",
+            tool_calling=True,context_window=240128,max_output=16384,reasoning_efforts="none",
+            default_protocol="chat",protocols=["chat"])])
+        server.calls,server.times=Counter(),{}
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            output=run_probe(args.host.resolve(),site,base/"home",dict(
+                POLICY_ORIGIN=f"http://127.0.0.1:{server.server_port}",POLICY_CATALOG=json.dumps(catalog)),
+                timeout_seconds=25)
+        finally:
+            server.shutdown()
+        assert "policy_passed=1" in output,output[-2200:]
+        counts={"unavailable":3,"after-failure":1,"empty":1,"quota":1,"quota-hint":1,"balance":1,
+                "membership":1,"login":2,"mixed":3,"upstream-delay":2,"stop":1,"cooled":1}
+        assert server.calls==counts,server.calls
+        times=server.times
+        assert times["upstream-delay"][1]-times["upstream-delay"][0]>=.24
+        assert times["cooled"][0]-times["stop"][0]>=1.09
+        print("PASS online retry budget, quota refusal, credential and stream recovery, cooldown isolation, cancellation and deadline")
 
-if __name__=='__main__':main()
+
+if __name__=="__main__":
+    main()

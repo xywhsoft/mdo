@@ -79,7 +79,7 @@ class RecoveryService(Service):
             cls.tool_results=count
             if cls.stream_failure:
                 assert all(text not in json.dumps(body["messages"]) for text in ("discarded draft","partial reply","looping phrase"))
-                if cls.stream_failure=="repeat" and cls.calls>2:
+                if cls.stream_failure=="repeat" and cls.calls>2 and cls.expect_correction:
                     assert json.dumps(body["messages"]).count("repeated the same output continuously")==1
             if cls.stream_failure and cls.calls<=1+cls.stream_drops:
                 draft={"role":"assistant","reasoning_content":"discarded draft","content":"partial reply"}
@@ -161,6 +161,7 @@ def main():
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
+    parser.add_argument("--drops", type=int)
     parser.add_argument("--stream-failure",choices=("network","timeout","eof","stop","early","empty","thought","thought-length","cut","overload","output","malformed","repeat"))
     parser.add_argument("--retries",type=int,default=10)
     args=parser.parse_args()
@@ -173,7 +174,8 @@ def main():
     RecoveryService.request_quota=args.request_quota
     RecoveryService.ledger_fault=args.ledger_fault
     RecoveryService.stream_failure=args.stream_failure
-    RecoveryService.stream_drops=args.retries+2
+    RecoveryService.stream_drops=args.drops or (2 if args.stream_failure=="network" and args.retries>1 else 1)
+    RecoveryService.expect_correction=args.retries>0
     RecoveryService.request_times=[]
     Service.login.set();Service.catalog.set()
     for e in (RecoveryService.first,RecoveryService.advance,RecoveryService.renewing,RecoveryService.renew):e.clear()
@@ -229,6 +231,16 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                                       headers={'Content-Type':'application/json',**({'If-Match':etag} if etag else {})})
                 result=json.loads(data);assert status==expected,(path,status,result)
                 return result.get('data',result)
+
+            def resume_once():
+                recovery=call('GET',path+'/recovery')
+                assert recovery['resume_required'] and not recovery['items'],recovery
+                operation=call('POST',path+'/resume',dict(recovery_token=recovery['recovery_token'],decisions=[]),202)
+                done=until(lambda:(r if (r:=call('GET','/runs/'+operation['id']))['terminal'] else None))
+                assert done['state']=='succeeded',done
+                if args.stream_failure!='timeout':assert not call('GET',path+'/recovery')['resume_required']
+                return done
+
             log=base/'native.log'
             with log.open('wb') as output:
                 process=subprocess.Popen([str(args.host.resolve()),str(config),'--','--home',str(base/'home')],cwd=site,
@@ -282,41 +294,63 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                     call('POST',path+'/queue',{'id':'e'*32,'text':'Queued follow-up','first':False,'managed':True},201)
                 RecoveryService.advance.set()
                 def current():return call('GET','/runs/'+run['id'])
-                stage='waiting_response' if args.stream_failure in ('empty','thought','thought-length','cut','output','malformed','repeat') else 'waiting_network'
-                live=until(lambda:(r if (r:=current())['terminal'] or r['execution_state']==stage else None))
-                assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
-                if args.stream_failure=='timeout':
-                    queued=call('GET',path+'/queue')
-                    assert not queued['paused'] and len(queued['items'])==1
-                stopping=args.stream_failure=='stop'
-                if stopping:call('DELETE','/runs/'+run['id'])
+                mode=args.stream_failure
+                stopping=mode=='stop' and args.retries>0
+                correcting=mode in ('repeat','output') and args.retries>0
+                automatic=mode in ('network','early','eof','overload','stop') and args.retries>0
+                if automatic:
+                    live=until(lambda:(r if (r:=current())['terminal'] or
+                               r['execution_state'] in ('waiting_response','waiting_network') else None))
+                    assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
+                    if stopping:call('DELETE','/runs/'+run['id'])
                 done=until(lambda:(r if (r:=current())['terminal'] else None))
-                assert done['state']==('cancelled' if stopping else 'succeeded'),done
-                if args.stream_failure=='timeout':
-                    until(lambda:RecoveryService.calls==3+RecoveryService.stream_drops and
-                          all(r['terminal'] for r in call('GET','/runs')['items']))
-                    queued=call('GET',path+'/queue')
-                    assert not queued['paused'] and not queued['items']
                 events=session_events(port,'/api/v1'+path)
                 assert sum(e['kind']=='tool_done' for e in events)==1 and RecoveryService.tool_results==1
-                assert not any(e['kind']=='error' for e in events)
-                delivered=args.stream_failure not in ('early','empty','overload','output','malformed')
+                delivered=mode not in ('early','empty','overload','output','malformed')
                 assert any(e['kind'] in ('model_text_delta','model_reasoning_delta') and
                            (e.get('text') or '').startswith(('discarded draft','partial reply')) for e in events)==delivered
-                waits=[e for e in events if e.get('model_wait_kind')==stage and e.get('model_retry_after_ms')]
-                failures=args.retries+(1 if stopping else 2)
-                assert [e['model_attempts'] for e in waits]==list(range(args.retries+1,failures+1))
-                assert all(e['model_retry_after_ms']>=150 for e in waits)
+                waits=[e for e in events if e.get('model_retry_after_ms')]
+                retries=min(RecoveryService.stream_drops, args.retries) if automatic else int(correcting)
+                expected=2+retries-int(stopping)
+                assert RecoveryService.calls==expected,(mode,done['state'],RecoveryService.calls,expected)
+                if automatic:
+                    assert [e['model_attempts'] for e in waits]==list(range(1,retries+1)),waits
+                    assert all(e['model_retry_after_ms']==100<<min(i,5) for i,e in enumerate(waits))
+                else:
+                    assert not waits,waits
+                if stopping:
+                    assert done['state']=='cancelled' and not any(e['kind']=='error' for e in events),done
+                    assert not any(e['kind']=='model_retry' and not e.get('model_retry_after_ms') for e in events)
+                    print('PASS user stop interrupted retry wait before the next request')
+                    return
+                if retries and retries>=RecoveryService.stream_drops:
+                    assert done['state']=='succeeded' and not any(e['kind']=='error' for e in events),done
+                else:
+                    # No silent dispatch after an exhausted budget. Recheck
+                    # the durable recovery token before explicitly continuing.
+                    assert done['state'] in ('failed','timed_out') and done['resume_required'],done
+                    assert not done['turn_retry_at'] and not done['turn_auto_resumes'],done
+                    if mode=='repeat':assert done['recovery_reason']=='repeated_output',done
+                    if mode=='timeout':
+                        queued=call('GET',path+'/queue')
+                        assert len(queued['items'])==1 and queued['paused'],queued
+                    RecoveryService.stream_drops=0
+                    resume_once()
+                    if mode=='timeout':
+                        until(lambda:RecoveryService.calls==expected+2 and
+                              all(r['terminal'] for r in call('GET','/runs')['items']))
+                        queued=call('GET',path+'/queue')
+                        assert not queued['paused'] and not queued['items']
+                        assert not call('GET',path+'/recovery')['resume_required']
+                        latest=session_events(port,'/api/v1'+path)
+                        assert sum(e['kind']=='agent_start' and e.get('queue_item_id')=='e'*32 for e in latest)==1
+                    else:
+                        assert RecoveryService.calls==expected+1
+                    assert sum(e['kind']=='tool_done' for e in session_events(port,'/api/v1'+path))==1
                 restarts=sum(e['kind']=='model_start' and e['text']=='stream_restart' for e in events)
-                if delivered:assert restarts==failures-int(stopping),restarts
-                if args.stream_failure=='repeat':
-                    assert all(e.get('model_error_kind')=='invalid_response' for e in waits)
-                if args.stream_failure=='timeout':
-                    assert all(e.get('model_error_kind')=='timeout' for e in waits)
-                    assert sum(e['kind']=='agent_done' and e['success'] for e in events)==2
-                    assert sum(e['kind']=='agent_start' and e.get('queue_item_id')=='e'*32 for e in events)==1
-                assert RecoveryService.calls==2+failures-int(stopping)+int(args.stream_failure=='timeout')
-                print('PASS',args.stream_failure,done['state'],'requests',RecoveryService.calls,'tool once, no manual resume')
+                if delivered or correcting:assert restarts==retries,(restarts,retries)
+                assert done['turn_retries']==retries,(done['turn_retries'],retries)
+                print('PASS',mode,done['state'],'requests',RecoveryService.calls,'tool once, retries',retries)
                 return
             if args.request_quota:
                 def goal_action(action,**fields):
@@ -361,15 +395,17 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 assert expired['state']=='expired' and not expired['refresh_available'] and 'profile' not in expired,expired
                 assert not expired['remembered'] and not saved.exists()
                 RecoveryService.advance.set()
-                def waiting_for_account():
-                    events=session_events(port,'/api/v1'+path)
-                    state=call('GET','/runs/'+run['id'])
-                    assert not state['terminal'], (state,[(e.get('kind'), e.get('model_error_kind')) for e in events[-12:]])
-                    return any(e.get('model_wait_kind') == 'waiting_account' for e in events)
-                until(waiting_for_account)
-                assert not call('GET','/runs/'+run['id'])['terminal']
-                assert RecoveryService.refreshes==1,"revoked credential was retried"
+                failed=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['terminal'] else None))
+                assert failed['resume_required'] and failed['recovery_action']=='check_account',failed
+                assert RecoveryService.calls==1 and RecoveryService.refreshes==1
                 call('POST','/account/login',{'identifier':'fixture','password':'fixture-only','remember':False})
+                until(lambda:call('GET','/models')['login_state']=='ready')
+                assert RecoveryService.calls==1, "new login must not inherit a pending model exchange"
+                resume_once()
+                assert RecoveryService.calls==2 and RecoveryService.tool_results==1
+                assert sum(e['kind']=='tool_done' for e in session_events(port,'/api/v1'+path))==1
+                print('PASS revoked credential fenced, same-member sign-in and explicit resume without tool replay')
+                return
             else:
                 RecoveryService.advance.set()
                 time.sleep(.1)
@@ -378,9 +414,9 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             if args.exhausted:
                 until(lambda:RecoveryService.refreshes>=args.retries+1)
                 until(lambda:any(e.get('model_wait_kind')=='waiting_account' for e in session_events(port,'/api/v1'+path)))
-                assert not call('GET','/runs/'+run['id'])['terminal']
-                assert call('GET','/account')['refresh_available']
-                call('DELETE','/runs/'+run['id'])
+                exhausted=call('GET','/runs/'+run['id'])
+                if not exhausted['terminal']:
+                    call('DELETE','/runs/'+run['id'])
             try:finished=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['terminal'] else None))
             except AssertionError:
                 print('recovery_state',json.dumps(call('GET','/runs/'+run['id'])))
@@ -391,10 +427,13 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             events=session_events(port,'/api/v1'+path)
             retries=[e for e in events if e.get('kind')=='model_retry']
             if args.exhausted:
-                assert finished['state']=='cancelled',finished
+                assert finished['state'] in ('failed','cancelled') and finished['resume_required'],finished
+                if finished['state']=='failed':
+                    assert finished['recovery_action']=='check_account' and not finished['turn_retry_at'],(finished['recovery_action'],finished['recovery_reason'],finished['turn_retry_at'])
                 assert RecoveryService.refreshes==args.retries+1,RecoveryService.refreshes
                 assert retries
-                assert not any(e.get('kind')=='error' for e in events),events
+                assert sum(e.get('kind')=='error' for e in events)==int(finished['state']=='failed')
+                assert sum(e['kind']=='tool_done' for e in events)==1 and RecoveryService.calls<=2
                 assert call('GET','/account')['refresh_available']
                 proof=dict(passed=True,run=finished['state'],renewals=RecoveryService.refreshes,
                            retry_events=len(retries),continuation_requests=0,refresh_status=args.refresh_status)
