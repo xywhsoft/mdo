@@ -29,7 +29,7 @@ PROBE = r'''
 typedef struct Observer {
     unsigned Retries, Deltas, CancelAt, FirstDelay, LastDelay, Restarts;
     xcancel* Cancel;
-    bool Stop;
+    bool Stop, CancelCorrection;
 } Observer;
 static bool Observe(void* Data,const xwork_event* Event)
 {
@@ -42,7 +42,10 @@ static bool Observe(void* Data,const xwork_event* Event)
         if (O->Stop) return false;
     }
     if (Event->eKind==XWORK_EVENT_MODEL_START && Event->sText &&
-        !strcmp(Event->sText,"stream_restart")) ++O->Restarts;
+        !strcmp(Event->sText,"stream_restart")) {
+        ++O->Restarts;
+        if (O->CancelCorrection) { xrtCancelRequest(O->Cancel); return false; }
+    }
     if (Event->eKind==XWORK_EVENT_MODEL_TEXT_DELTA || Event->eKind==XWORK_EVENT_MODEL_REASONING_DELTA)
         ++O->Deltas;
     return true;
@@ -97,7 +100,8 @@ void ServiceInit(XS_HostInfo* Host)
             RunOpt.Prompt=name;RunOpt.OnEvent=Observe;RunOpt.EventUserData=&O;
             RunOpt.Cancel=O.Cancel=xrtCancelCreate();
             if(!strcmp(name,"cancel"))O.CancelAt=1;
-            if(!strcmp(name,"persistent-cancel")||!strcmp(name,"empty-cancel"))O.CancelAt=2;
+            if(!strcmp(name,"persistent-cancel"))O.CancelAt=2;
+            O.CancelCorrection=!strcmp(name,"empty-cancel");
             O.Stop=!strcmp(name,"hook-stop");
             RunOpt.Deadline=MdoDeadlineAfterUs(!strcmp(name,"deadline")?300000u:
                 !strcmp(name,"budget-expired")?200000u:!strcmp(name,"budget-stall")?500000u:6000000u);
@@ -109,12 +113,20 @@ void ServiceInit(XS_HostInfo* Host)
             if(Result==XWORK_RESULT_OK && (!R.sFinalText||strcmp(R.sFinalText,"recovered")))
                 printf("bad_final=%s\n",name);
             xllm_session* Ledger=Session->Owner->LlmSession;
+            unsigned corrections=0;
             for(size_t j=0;j<xllmSessionEntryCount(Ledger);j++){
                 xllm_session_entry_view V={.iSize=sizeof(V)};
                 if(!xllmSessionEntryAt(Ledger,j,&V) || V.pMessage->iToolCallCount ||
                    (V.pMessage->eRole==XLLM_ROLE_ASSISTANT&&V.pMessage->sContent&&
                     strcmp(V.pMessage->sContent,"recovered")))printf("draft_persisted=%s\n",name);
+                if(V.pMessage&&V.pMessage->eRole==XLLM_ROLE_USER&&V.pMessage->sContent&&
+                   strstr(V.pMessage->sContent,"The previous generation had no visible answer")){
+                    if(!(V.uFlags&XLLM_SESSION_ENTRY_SYNTHETIC))printf("bad_correction=%s\n",name);
+                    ++corrections;
+                }
             }
+            if(corrections!=(!strncmp(name,"empty-",6)||!strcmp(name,"thinking-recover")||
+                              !strcmp(name,"whitespace-recover")))printf("bad_correction=%s\n",name);
             xworkRunResultUnit(&R);MdoAgentRunDestroy(Active);MdoAgentSessionRelease(Session);
             xrtCancelDestroy(O.Cancel);
         }
@@ -354,10 +366,12 @@ def main():
                 'sse-denied': (-1, 'quota_exceeded', 1), 'empty-protected': (0, 'unknown', 1),
                 'budget-stall': (-4, 'timeout', 2),
             }
-            # A finished but empty generation is not a transport interruption.
-            for name in ('empty-recover','thinking-recover','whitespace-recover',
-                         'empty-exhausted','empty-cancel','empty-reset'):
-                expected[name] = (-1, 'empty_response', 1)
+            # xwork admits one fresh correction. A direct xllm lease never does.
+            empty = {'empty-recover','thinking-recover','whitespace-recover','empty-reset','empty-exhausted'}
+            correction = empty | {'output-recover','output-exhausted'}
+            expected.update({name:(0, 'unknown', 2) for name in empty})
+            expected['empty-exhausted'] = (-1, 'empty_response', 2)
+            expected['empty-cancel'] = (-2, 'unknown', 1)
             rows = {}
             for line in output.splitlines():
                 if line.startswith("case="):
@@ -370,22 +384,32 @@ def main():
                 row=rows[name]
                 assert (row["result"],row["kind"],row["attempts"])==(result,kind,count), (name,row)
                 assert Model.calls[name]==count and row["tools"]==0, (name,row,Model.calls)
-                assert row["retries"]==max(0,count-1), (name,row)
+                if name == 'empty-cancel':
+                    assert row["restarts"] == 1 and row["waits"] == 0 and row["retries"] == 1, row
+                else:
+                    assert row["retries"]==max(0,count-1), (name,row)
                 if count<2:
                     continue
                 ids=Model.ids[name]
                 assert all(value and len(value)==32 for value in ids),name
-                assert len(set(ids))==(2 if name in ('output-recover','output-exhausted') else 1),name
+                assert len(set(ids))==(2 if name in correction else 1),name
                 first,*later=Model.requests[name]
                 for call in later:
-                    if name in ('output-recover','output-exhausted'):
+                    if name in correction:
                         before,after=first['messages'],call['messages']
-                        assert after[:-1]==before and after[-1]['role']=='user' and 'No tool ran' in after[-1]['content'],name
+                        assert after[:-1]==before and after[-1]['role']=='user',name
+                        if name in empty:
+                            assert after[-1]['content'] == ('The previous generation had no visible answer or tool call. '
+                                                            'Continue with a visible answer or one complete tool call.'),after[-1]
+                            assert 'Thinking without an answer' not in json.dumps(call)
+                            assert row['restarts'] == 1 and row['waits'] == 0, row
+                        else:
+                            assert 'No tool ran' in after[-1]['content'],name
                         assert {**call,"messages":before}==first,name
                     else:
                         assert call==first, (name, [k for k in call if call[k]!=first.get(k)])
             assert 'daily_message=accurate' in output
-            for marker in ('response_attempts_mismatch','request_mutated','draft_persisted','bad_final'):
+            for marker in ('response_attempts_mismatch','request_mutated','draft_persisted','bad_final','bad_correction'):
                 assert marker not in output,marker
             assert rows["transient"]["first_delay"]==100 and rows["transient"]["last_delay"]==200
             assert rows["retry-after"]["first_delay"]==80 and rows["retry-after"]["ms"]>=80
