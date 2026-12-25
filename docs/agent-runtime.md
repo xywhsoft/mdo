@@ -1,8 +1,6 @@
 # mdo Agent 会话运行时
 
-本文记录 MDO-6D 的产品层边界。底层执行、工具调度、子 Agent、任务、
-MCP、artifact 和事件能力由 xwork 提供；mdo 负责把配置、模型、模块与
-Skill 的不可变 generation 组合成一次可追溯的 Agent 会话。
+xllm 处理模型协议与回放，xllm-session 管理账本、窗口和整体压缩。xwork 执行主子 Agent、工具、Skill 和 MCP，负责工具结果定稿和恢复。mdo 提供项目、账号、权限、配置、界面及持久化位置。各层的独立验证见[重构验证记录](agent-infrastructure-validation.md)。
 
 ## 对象与生命周期
 
@@ -21,8 +19,7 @@ MdoAgentRun
 
 `MdoAgentSessionCreateWithRuntime()` 接收进程级 `xwork_runtime`，解析并固定
 当前 config revision、model generation、module generation、Skill generation
-和最终 tool catalog generation。模块或 Skill 在此后 reload，不会改变已经
-创建的会话；旧 TCC generation 会一直保留到最后一个使用它的 run 释放。
+和最终 tool catalog generation。热重载后，原有实例保留所引用的 TCC 代码。执行前仍要检查权限和撤销状态。
 
 每个 prompt 使用 `MdoAgentRunCreate()` 创建独立 run。run 会持有 session，
 所以调用方可在 run 创建后立即释放自己的 session 句柄。`Start`、`Wait`、
@@ -52,11 +49,7 @@ SDK 请求仍要求可以从请求唯一确定 route，否则明确报告歧义�
 
 ## Tool、Skill 与子 Agent
 
-工具批次的图片仅用于紧接着处理该批结果的模型请求。中断后继续同一请求时，
-支持图片输入的模型仍可查看原图。更早的工具图片用占位文字和引用替代，
-保留工具文字和调用 ID。`read_tool_image` 可以用引用重新读取本 Agent 会话
-中的有效原图，仍受角色工具范围和模型能力约束。适配只作用于模型请求视图，
-原图及工具记录保留在会话中。`read`、MCP、自定义 C 工具及子 Agent 共用这套规则。
+xwork 在首次交付时决定工具图片是否随文字发送。视觉模型收到有效图片和引用，纯文本模型收到可读说明。PNG 头部无效时标记工具失败。图片、文字、调用 ID 和是否附图一起定稿。同一窗口的后续请求与重启均保留这份结果。`read_tool_image` 可以通过获准的引用显式回读，产生新消息。原件和引用的生命周期见[工具结果与原文回读](tool-context.md)。
 
 用户主动提交的图片不会降级为文本。模型不支持时返回
 `profile_image_unsupported`，界面提示选择支持图片输入的模型。
@@ -87,21 +80,11 @@ Skill 会附加不可信 reference 提示。Skill 声明的每个必需工具必
 
 ## 回调所有权
 
-生产路径在创建 session 时固定 model catalog、校验 profile 和 route。首次
-实际模型调用时才解析 endpoint 与 credential reference，并为对应 route 创建
-共享的 `xllm_client`；并发调用由 route 锁串行初始化。因此，即使运行环境尚未
-配置模型服务，也可以创建和持久化任务；模型调用仍会准确报告配置失败。
-secret 只在 client factory 内短暂出现并立即清零，不进入公开 catalog、
-session info、日志或持久化数据。
+创建会话时固定模型目录并校验 profile 和 route。xwork 对普通生成和压缩摘要逐次调用 `OnAcquireModel`。成功取得的 `xwork_model_route` 提供借用的 xllm 客户端、请求头、回放身份、上限和工具筛选。`Admit` 只能检查最终视图和预留预算，`Release` 负责结算用量并释放租约。凭据由产品在运行时解析，不写入可见目录、会话信息、诊断日志或模型账本。
 
-`OnModelComplete` 是离线测试和受控宿主的可注入边界。使用它时仍会完整验证
-model profile，但跳过 endpoint 和 credential 解析。调用方若传入任何回调状态，
-应同时提供 `OnOwnerRetain` 与 `OnOwnerRelease`；mdo 将整组 model、approval、
-permission、hook 和 event 状态作为一个 owner 固定到最后一个物理 xwork Agent
-销毁。只提供一个 owner 回调会被拒绝。
+一次传输由 xllm 完成。xwork 决定是否重试、纠正或中止。离线测试通过 `xllm_client_config.OnExchange` 接收序列化请求并供应模拟报文，仍执行协议编码、解码与终态检查。
 
-注入的 `xllm_response` 必须遵守 xllm 的分配器契约，并能由
-`xllmResponseDestroy()` 释放。它不能用 xrt 私有堆分配后交给 xllm/CRT 释放。
+自定义回调状态必须成对提供 `OnOwnerRetain` 与 `OnOwnerRelease`。模型、审批、权限、钩子和事件共享的 owner 会保留到最后一个物理 xwork Agent 销毁。异步子任务可能比根运行更晚释放。
 
 ## Checkpoint 与有界读取
 
@@ -124,9 +107,10 @@ permission、hook 和 event 状态作为一个 owner 固定到最后一个物理
 
 服务启动后，由后台工作线程检查有待发消息的托管队列和进行中的 Goal，按执行容量
 恢复能确认被服务中断的运行，无需打开会话。恢复沿用原始输入和会话模型配置，
-复用已保存的工具结果。只有确认可安全重试的工具才会自动补跑，其余记为结果未知并
-交给 Agent 核对。待发消息按原顺序在恢复的运行结束后继续。主动停止、手动暂停和
+复用已保存的工具结果。只有确认可安全重试的工具才会自动补跑，无法确认外部效果时由用户核对。待发消息按原顺序在恢复的运行结束后继续。主动停止、手动暂停和
 缺乏中断证据的旧记录保留人工续接。
+
+普通对话收到明确的临时拒绝后，只有在未交付模型数据、没有待核对工具且预算允许时才可登记恢复计时器。若用户在回包前已选择同一供应商、同一协议的另一实际模型，调度器可立即用新模型续接原轮。原尝试和续跑有各自的运行 ID，共享轮次 ID、用量和重试上限。调度时核对会话、用户选择和当前目录，派发前再次校验路由、权限及恢复令牌。切换别名、跨供应商、跨协议或依赖在线账号租约时不自动转交。
 
 ## 长期任务与工具目录
 
@@ -163,14 +147,4 @@ Config 和 Home。
 
 ## 当前验证范围
 
-Windows 真实 xs/TCC 探针覆盖：自定义主/子 Agent、Skill prompt 组合、Ling
-Responses 默认选择、generation reload 后旧会话固定、无效 reasoning、缺失
-Skill 工具、调用方提前释放 session、异步 run、实际选择信息和 callback owner
-平衡。另有严格 GCC 编译、全量静态合同、相关 manager 回归与隔离目录单文件
-启动。测试全部是有界功能测试，没有运行压力或高负载测试。
-
-Ling 3.0 Tiny 的三种线上协议已由 catalog 和 client factory 支持。内置地址和
-随程序分发的公共访问令牌让默认模型无需用户配置；部署环境可以用
-`MDO_LING_*` 变量覆盖。2026-09-23 的隔离 mdo 实例在不设置这些变量时，
-分别经 Responses、Chat Completions、Anthropic Messages 完成了真实对话，
-每条路径均得到非空模型回复。
+[会话运行时](../tests/test_agent_runtime.py)覆盖角色、Skill、生命周期和回调归属。[会话续接](../tests/test_conversation_resume_runtime.py)覆盖停止、切换模型和重启。[三协议连续任务](../tests/test_packed_agent_continuity.py)对照原生 xwork 与实际打包程序。测试使用本机模拟端点。产品使用个人配置或登录后取得的在线模型租约，安装包不内置供应商访问令牌。

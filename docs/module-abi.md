@@ -1,13 +1,13 @@
-# mdo Module ABI v1
+# mdo Module ABI 2
 
 Each C source below `tools`, `modules/tools`, `modules/agents`, or `modules/subagents` is
 one independently compiled module. It includes `mdo/module.h` and exports the
 fixed `mdoModuleEntry` function. The entry returns a static `mdo_module_v1`.
 
-The optional [Tool Context SDK](tool-context.md) adds per-tool historical
-views through `mdo/tool_context.h`. Check the registrar tail with
-`MDO_HAS_TOOL_CONTEXT` and use `MDO_TOOL_HISTORY` for execution-local hints.
-The layout of `mdo_tool_v1` stays unchanged.
+Build descriptors and writers against the current `mdo/module.h`. Type names
+ending in `_v1` use `MDO_V1_HEADER` with the current ABI value. Old binaries
+must be rebuilt. Use [SetPreview](tool-context.md) to suggest a bounded
+preview during execution. xwork seals each delivered result once.
 
 The user-facing local tool editor manages `tools/<id>.c`; legacy module paths
 continue to work. Built-in tool IDs cannot be replaced by managed C tools.
@@ -31,7 +31,7 @@ module-manager mutex. Native code is not a sandbox; isolated command workers
 use the same service contract through RPC.
 
 The complete [Application SDK guide](application-sdk.md) covers typed native
-product APIs, custom Agent drivers, operations, streams, UI/VFS plugins and
+product APIs, managed Agent runs, operations, streams, UI/VFS plugins and
 recovery. Native headers are generated as `mdo/native/*.h`. `Stop` stops a
 module's own producers at retirement/shutdown; `Unregister` frees shared state
 only after the final generation reference is released. Neither runs under the
@@ -50,9 +50,9 @@ Module unload waits until every
 catalog, active call, and other owner reference to its generation is released.
 
 Optional descriptor tail fields `ConfigurationJson` and `Program` add normalized
-options and `mdo_agent_program_v1` callbacks. Older descriptor prefixes remain
-accepted. Include `mdo/agent.h` for source/state/request helpers and the one-file
+options and `mdo_agent_program_v1` callbacks. Include `mdo/agent.h` for
+context, state and event helpers and the one-file
 `MDO_AGENT_MODULE(Role)` export. Programs receive instance-private state and a
 scoped Application SDK context; shared module resources retain Acquire/Release.
-The pinned native xwork overlay uses ABI 9; build hosts and packed headers must
-be regenerated together through the dependency lock.
+The native runtime uses xwork ABI 23 and xllm-session ABI 6. Regenerate hosts
+and packed headers together through the dependency lock.

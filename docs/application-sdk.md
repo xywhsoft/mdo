@@ -9,7 +9,7 @@ Application SDK 是命令、C 模块、工具、Agent/SubAgent 和客户端插�
 | C 命令 | `Context->Application` | 独立进程，通过 RPC 调用应用服务 |
 | C 模块 | `Host->Application` | 进程内调用，注册服务和钩子 |
 | C 工具 | `ToolContext->Application` | 带当前工具调用、工作区、取消令牌和截止时间 |
-| 原生 Agent/SubAgent | `<mdo/native/agents.h>` 等 | 原生产品 API 和完整 Agent 驱动入口 |
+| 原生 Agent/SubAgent | `<mdo/native/agents.h>` 等 | 原生产品 API、会话信息和托管运行 |
 | 客户端 JavaScript | `globalThis.mdo` | 标准 API 适配器、目标设备和窗口桥接 |
 | 插件前端 | `activate(sdk)` 的参数 | 插件自己的存储命名空间及当前设备目标 |
 
@@ -56,9 +56,9 @@ static mdo_result Inspect(const mdo_sdk_context_v1* C, xvalue** Result) {
 | 领域 | SDK 能力 |
 | --- | --- |
 | 项目、会话、消息 | 完整资源操作、历史、分支、回收站、彻底删除、恢复 |
-| 上下文 | token 状态、请求构造、压缩、检查点、历史与恢复账本 |
+| 上下文 | Token 状态、压缩、检查点、历史与恢复决策 |
 | 模型 | 配置与目录、`model.complete`、多模态部分、工具定义、流、用量、凭据续期和现有重连策略；默认采用模型温度/思考配置，`temperature` 与 `reasoning_effort` 可显式覆盖 |
-| Agent/SubAgent | 定义、生命周期、委派，以及 `MdoAgentSessionDriveNative` 完整驱动入口 |
+| Agent/SubAgent | 定义、生命周期、委派、会话信息与恢复 |
 | 工具 | 注册、发现、`tool.call`，沿用受管会话的实时权限、执行器、结果裁剪与附件规则 |
 | Skill、MCP、命令和扩展包 | 现有管理、发现、调用及在线生态资源操作 |
 | 草稿、队列、计划、记忆 | 现有产品操作和原生 manager API |
@@ -106,16 +106,11 @@ static mdo_result Inspect(const mdo_sdk_context_v1* C, xvalue** Result) {
 
 受管子 Agent 在开始运行时继承所有者的项目、产品会话标识；结束运行或释放所有者时清理映射。工具执行和权限发现使用同一运行时身份映射，不通过工作区路径猜测会话。显式 run 事件回调也保留这一桥接。
 
-## 完整的原生 Agent 驱动
+## 托管 Agent 操作
 
-`MdoAgentSessionDriveNative(Session, Drive, Data, Error)` 取得该 Agent 的独占空闲运行窗口，向 Drive 借出原生 Runtime、Agent、History、Executor 和受管模型 Complete 回调。扩展可以自行决定：
+[示例模块](../examples/application-sdk/application-module.c) 通过 `MdoSessionOpen`、`MdoSessionAgentRef` 和 `MdoAgentSessionGetInfo` 读取工具数量。字符串借用到会话释放为止。需要执行完整一轮时使用 `MdoAgentRunCreate`、`MdoAgentRunStart`、`MdoAgentRunWait` 和 `MdoAgentRunDestroy`，由 xwork 管理模型调用、工具批次和恢复。
 
-1. 如何从 History 构造或裁剪请求，以及何时压缩。
-2. 何时调用哪一个模型、使用哪些工具定义及流回调。
-3. 如何串行或批量执行工具，怎样处理工具级失败与继续循环。
-4. 何时将回复、工具调用和工具结果提交到账本，以及何时结束。
-
-Executor 使用现有权限、钩子、串行组和结果处理。Drive 返回后保存检查点，即使 Drive 失败也会保留已经写入的账本，供后续恢复；不会把失败解释为外部效果已回滚。需要在长期实例中使用时，模块自行保留所需的原生对象，并通过 Stop/Unregister 释放。不要将借出的上下文指针保存到 Drive 之后。
+`tool.call` 在项目和会话中执行一次工具，检查待恢复操作、当前权限、取消、截止时间与工具目录。结果在执行器释放前复制。失败时应检查 `MayHaveCompleted` 和原操作记录，避免重复产生外部效果。`instance.resume` 对已完成的成员任务只取末条答复，对中断调用按恢复决策处理。`instance.abandon` 封闭中断轮，不重新执行工具。
 
 ## 客户端插件与恢复
 

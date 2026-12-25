@@ -2,7 +2,7 @@
 
 0.7.0 的主角色和子角色共用配置、C 回调、Application SDK 和执行管线。`mode` 决定角色出现在主角色选择器、委派目录，或者同时出现在两处；主角色拥有用户会话，子角色拥有隔离模型账本和委派任务生命周期。子角色不自动得到额外授权。
 
-每个角色可独立配置工具历史的保留范围、摘要策略和原文回读，详见 [工具上下文 SDK](tool-context.md)。
+工具首次交付时确定模型可见内容。扩展可提供领域预览，详见[工具结果与原文回读](tool-context.md)。
 
 ## 最快开始
 
@@ -18,7 +18,7 @@
 | coordinator.md | agents/coordinator.md | 自己只读，委派实现与审查 |
 | worker.md | subagents/worker.md | 执行实现和验证 |
 | config-role.json | agents/doc-helper.md，或在界面导入 JSON | 完整 JSON 配置示例 |
-| code-reviewer.c | modules/agents/code-reviewer.c | C 回调、实例状态和自定义驱动 |
+| code-reviewer.c | modules/agents/code-reviewer.c | C 回调、实例状态和采样参数 |
 
 ## 配置式开发
 
@@ -69,7 +69,7 @@ context: {"memory.global":false,"environment":true}
 
 模板必须显式写在 `template` 字段中，支持 `{{agent.id}}`、`{{project.id}}`、`{{session.id}}`、`{{workspace.path}}`。未知变量报错；普通指令、用户输入和工具输出不执行模板替换。角色文件路径是所属分类目录内的便携相对路径，禁止绝对路径和 `..`。项目规则文件相对于工作区。
 
-用户当轮输入、附件、显式 Skill 调用、压缩摘要、历史消息、工具调用与结果属于模型账本，不重复塞入系统提示词。`history` 控制其请求投影；C 的 `BEFORE_REQUEST` 能精细处理最终消息、parts 和工具 schema。
+用户当轮输入、附件、显式 Skill 调用、压缩摘要、历史消息、工具调用与结果属于模型账本，不重复塞入系统提示词。同一窗口内的新工具结果只追加一次。需要减少上下文时申请整体压缩，已发送项不会因为位置改变而换成缩略版。
 
 ## 权限、委派与额度
 
@@ -83,12 +83,11 @@ context: {"memory.global":false,"environment":true}
 
 `max_turns` 默认 `0`，表示不添加角色轮数上限，也可显式设置为 `0`。全局“Agent 行为”中的
 `agent.max_turns` 同样默认 `0`；全局或角色有正数上限时采用较低的有效上限，主、子 Agent
-分别按每次运行计数。已有角色明确设置的正数上限保持有效。自定义 C 驱动自行管理其控制流，
-使用托管默认循环时遵循此轮数限制。
+分别按每次运行计数。已有角色明确设置的正数上限保持有效。主子角色、恢复和后台任务统一使用 xwork 的执行循环。
 
-`max_model_calls` 约束角色的普通交互请求；压缩摘要使用已有的独立、有界重试策略。发送前还会检查回调新增消息和工具 schema 的输入开销，超出时尝试一次安全压缩，无法容纳时明确失败，避免发送已知超限的请求。
+`max_model_calls` 约束角色的普通交互请求；压缩摘要使用已有的独立、有界重试策略。发送前还会检查上下文来源和最终工具 schema 的输入开销，超出时尝试一次安全压缩，无法容纳时明确失败，避免发送已知超限的请求。
 
-`require_verification_after_write` 开启修改后的验证要求。`history` 支持 `mode: all/current/recent`、`keep_recent_turns`（recent 默认 2）、`include_summary`、`tool_result_max_bytes`、`images: allow/omit`。投影保留工具账本配对，原始内容仍留在会话中。主动排除摘要/旧消息会减少模型可见上下文，适合明确独立的任务。
+`require_verification_after_write` 开启修改后的验证要求。角色配置不提供按年龄过滤旧结果的选项。使用 `delegation.context` 决定新子任务能得到哪些参考资料。
 
 `model_options` 支持 `temperature`、`top_p`、`parallel_tool_calls`、`tool_choice`、`extra_body`。`extra_body` 不能覆盖模型、消息、工具和托管额度。配置错误在保存/加载或请求准备阶段给出具体错误，不静默忽略未知的高级选项。
 
@@ -96,24 +95,25 @@ context: {"memory.global":false,"environment":true}
 
 使用公开 `mdo/agent.h`，定义 `mdo_agent_v1` 和可选的 `mdo_agent_program_v1`，最后 `MDO_AGENT_MODULE(Role)` 即可；一个文件注册多个角色、工具或服务时继续使用完整模块入口。无需自己编译 DLL。将 `.c` 放进 `mdo-home/modules/agents/` 或 `modules/subagents/` 后刷新加载。界面也可以下载最小 C 模板。
 
-无需配置文件即可运行 C descriptor；需要叠加配置时，在规范配置文件中设置 `code: true`，角色 ID 必须与 C descriptor 一致。C descriptor 的模型、工具、effect、生命周期和基础提示词作为基础，配置覆盖声明的字段。C descriptor 的 `ConfigurationJson` 用于上下文、历史、委派和请求选项；原生模型/执行额度使用 descriptor 对应字段，配置文件中的 `runtime` 可以覆盖它们。
+无需配置文件即可运行 C descriptor；需要叠加配置时，在规范配置文件中设置 `code: true`，角色 ID 必须与 C descriptor 一致。C descriptor 的模型、工具、effect、生命周期和基础提示词作为基础，配置覆盖声明的字段。C descriptor 的 `ConfigurationJson` 用于上下文、委派和请求选项；原生模型/执行额度使用 descriptor 对应字段，配置文件中的 `runtime` 可以覆盖它们。
 
-支持以下事件，主角色和子角色完全相同：
+主角色和子角色使用相同的 `OnEvent`。枚举值以 [module.h](../include/mdo/module.h) 中的 `MDO_AGENT_` 前缀开头。
 
 | 回调 | 用途 |
 | --- | --- |
-| CONTEXT | 修改独立来源、模板变量、排序、文本和启停，再统一渲染 |
-| BEFORE_REQUEST / AFTER_RESPONSE | 修改最终请求，检查/转换模型响应 |
-| BEFORE_TOOL / AFTER_TOOL | 检查工具参数与返回结果 |
-| BEFORE_DELEGATE / AFTER_DELEGATE | 检查委派调用与返回结果 |
-| INSTANCE_RELEASE | 清理每个实际运行实例的外部资源 |
-| Program.Run | 接管运行过程；可调用 `mdoAgentRunDefault` 复用完整托管循环 |
+| CONTEXT | 修改独立来源、排序、文本和启停，再统一渲染 |
+| BEFORE_TOOL / AFTER_TOOL | 通过 `mdoAgentToolEvent` 检查工具事件 |
+| BEFORE_DELEGATE / AFTER_DELEGATE | 检查委派请求和结果 |
+| RUN_PREPARE / RUN_STARTED / RUN_FINISHED / RUN_FAILED / RUN_CANCELLED | 处理准备、开始和终态，失败详情用 `mdoAgentError` 读取 |
+| COMPACTION_STARTED / COMPACTION_FINISHED / COMPACTION_REJECTED | 观察整体压缩与拒绝 |
+| DELEGATE_ACCEPTED / DELEGATE_FINISHED | 观察子任务的接收与完成 |
+| INSTANCE_RELEASE | 释放每个实例的外部资源 |
 
-`mdoAgentNative()` 提供当前 xwork/xllm 请求、响应、工具事件、托管 session、取消和 deadline；`Context.Application` 提供完整 Application SDK。只有 CONTEXT 阶段可以修改 `ContextPlan`，其余阶段只读；请求与响应在相应阶段可改，不能保留其借用指针。
+[agent.h](../include/mdo/agent.h) 提供 `mdoAgentContextSource`、`mdoAgentSetContextText`、`mdoAgentEvent` 等辅助函数。只有 CONTEXT 阶段可以修改 `ContextPlan`。事件和错误指针只在回调内有效。`Context.Application` 提供 Application SDK，`CancelToken` 和 `Deadline` 传递本次工作的取消和截止条件。
 
-`mdoAgentState()` 是当前实际角色实例的私有对象，运行之间保留，实例销毁时释放；它不是持久存储。需要跨重启状态时使用 SDK 存储并明确保存/恢复。模块全局变量可能被多个会话并发访问，不应用作无锁实例状态。Acquire/Release 仍管理共享模块资源。
+`mdoAgentState` 返回当前角色实例的私有对象。运行之间可保留，实例销毁后释放。跨重启使用 SDK 存储并明确保存和恢复。模块全局变量可能被多个会话并发访问，Acquire/Release 管理共享模块资源。
 
-完整自定义驱动可以通过 xwork/xllm 和 SDK 构造自己的流程；自行替换托管循环时，也必须自行维护消息账本、流式事件及结果。通常只需要使用回调加 `mdoAgentRunDefault`，即可保留现有会话恢复、工具权限、取消和持久化行为。C 是受信任的进程内扩展，具备与内置代码相同的能力；配置权限不构成对恶意原生代码的沙箱。
+C 模块是受信任的进程内代码。角色回调无法接管托管请求、替换模型回包或取得可写账本。工具权限只能约束经运行时调度的操作，无法为任意原生代码提供沙箱。
 
 模块和会话固定 generation；热重载只影响新会话，运行中的父/子角色继续持有旧代码直到释放。子角色检查点与父角色分开，不会覆盖父会话文件。
 
