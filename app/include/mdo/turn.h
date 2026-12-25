@@ -12,7 +12,7 @@ typedef struct MdoTurnRecovery {
     char Action[32];
     char Reason[64];
     uint32 Calls;
-    uint32 Retries; /* reserved transport retries, excluding the first attempt */
+    uint32 Retries; /* reserved model retries and corrected generations */
     uint32 Limit;
     uint64 Tokens, EstimatedTokens;
     uint32 TokenLimit;
@@ -24,6 +24,12 @@ typedef struct MdoTurnRecovery {
     char Repeat[65]; /* digest of the batch that paused this turn */
     uint64 EventFloor; /* first journal event of this logical turn */
 } MdoTurnRecovery;
+
+/* Restarting the worker must never replenish the automatic budget. */
+static inline bool MdoTurnCanRetry(const MdoTurnRecovery* Turn, uint32 Limit)
+{
+    return (uint64)Turn->Retries + Turn->Automatic < Limit;
+}
 
 typedef bool (*MdoTurnSaveFn)(cstr Project, cstr Session, const MdoTurnRecovery* Turn);
 bool MdoTurnRead(cstr Project, cstr Session, MdoTurnRecovery* Turn);

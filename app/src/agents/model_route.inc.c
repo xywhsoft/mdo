@@ -5,7 +5,7 @@ typedef struct MdoAgentModelLease {
     MdoAgentInstance* Instance;
     xwork_model_route Provider;
     char* Extra;
-    bool Root, Summary, Retry, Reserved, Online;
+    bool Root, Summary, Retry, Reserved, Online, TimerAttempt;
     uint64 Input, Output;
 } MdoAgentModelLease;
 
@@ -60,11 +60,15 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         if (!Preview) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return XWORK_MODEL_REFUSE; }
         MdoAgentsMeasureCatalog(Owner,Instance,View,&Estimate,false);
     }
+    uint32 RetryLimit=Lease->Retry ? MdoRecoveryRetryLimit() : 0;
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn=&Owner->Turn;
     uint64 Total=MdoTokenSum(View->uDemandTokens,View->uMaxOutputTokens);
     xwork_model_admission Decision=XWORK_MODEL_REFUSE;
-    if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
+    if (Lease->Retry && !MdoTurnCanRetry(Turn,RetryLimit)) {
+        MdoAgentsRouteError(Error,"retry_limit","Automatic retries exhausted for this turn.");
+        Error->eCode=XLLM_ERROR_LIMIT;
+    } else if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
         MdoAgentsRouteError(Error,"mdo_task_call_limit","Shared task model-call limit reached.");
     else if ((Owner->GoalToolInstalled && !Owner->GoalRemaining) ||
              (Owner->TaskTokenLimit && MdoTokenSum(Turn->Tokens,Total)>Owner->TaskTokenLimit))
@@ -87,6 +91,8 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
             Lease->Input=View->uDemandTokens;
             Lease->Output=View->uMaxOutputTokens;
             if (Lease->Root) {
+                Lease->TimerAttempt=Owner->RetryFromTimer;
+                Owner->RetryFromTimer=false;
                 Owner->RejectedWithoutDelivery=false;
                 ++Owner->LiveModels;
                 if (!Lease->Summary && !Lease->Retry) ++Owner->LiveTurns;
@@ -119,6 +125,14 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
         Lease->Provider.OnFailure(Lease->Provider.pLease,Error,Exchanged,Failure);
         if (Failure->eMode==XWORK_MODEL_RETRY_DENY) return;
     }
+    /* A timed wake gets one exchange. A configuration refusal needs
+     * time for an operator to repair it, not a burst of short retries. */
+    if (Exchanged && Lease->Root && !Lease->Online && Lease->Owner->DeferRejected &&
+        !Error->tDiagnostics.bModelDataDelivered &&
+        (Lease->TimerAttempt || !strcmp(Kind,"service_configuration"))) {
+        Failure->eMode=XWORK_MODEL_RETRY_DENY;
+        return;
+    }
     /* Only a managed account can replace a rejected credential. API keys,
      * allowance refusals and business errors never trigger account renewal. */
     if (Lease->Online && Lease->Owner->OnlineBinding.Release &&
@@ -130,8 +144,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
         return;
     }
     if (!strcmp(Action,"check_allowance") || !strcmp(Action,"check_account") ||
-        !strcmp(Action,"check_request") || !strcmp(Kind,"daily_request_limit") ||
-        !strcmp(Kind,"global_daily_request_limit")) Failure->eMode=XWORK_MODEL_RETRY_DENY;
+        !strcmp(Action,"check_request")) Failure->eMode=XWORK_MODEL_RETRY_DENY;
 }
 
 static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
@@ -162,7 +175,7 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
             Owner->InputTokens=MdoTokenSum(Owner->InputTokens,Usage->uInputTokens);
             Owner->OutputTokens=MdoTokenSum(Owner->OutputTokens,Usage->uOutputTokens);
         }
-        if (Lease->Root && Owner->DeferRejected && Result==XLLM_RESULT_ERROR && Error &&
+        if (Lease->Root && !Lease->Online && !Lease->Summary && Owner->DeferRejected && Result==XLLM_RESULT_ERROR && Error &&
             !Error->tDiagnostics.bModelDataDelivered && Error->iHttpStatus>=400 &&
             !xllmErrorIsContextLimit(Error)) Owner->RejectedWithoutDelivery=true;
         /* Failure leaves the conservative checkpoint. A paid reply is final. */

@@ -214,7 +214,7 @@ static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
     if (strcmp(Turn->Action, "retry_model") || !Turn->Sequence ||
         (Turn->Limit && Turn->Calls >= Turn->Limit) || Turn->Automatic >= 3u ||
         (Turn->TokenLimit && Turn->Tokens >= Turn->TokenLimit) ||
-        Turn->Automatic >= MdoRecoveryRetryLimit() ||
+        !MdoTurnCanRetry(Turn, MdoRecoveryRetryLimit()) ||
         Model->tDiagnostics.bModelDataDelivered ||
         (Model->iHttpStatus != 429 && (Model->iHttpStatus < 500 || Model->iHttpStatus >= 600)) ||
         !strcmp(Turn->Reason, "timeout")) return;
@@ -251,7 +251,7 @@ bool MdoTurnScheduled(const MdoTurnRecovery* Turn)
     return Turn->RetryAt && Turn->Sequence && strlen(Turn->Guard) == 64u &&
         !strcmp(Turn->State, "waiting") && !strcmp(Turn->Action, "retry_model") &&
         (!Turn->TokenLimit || Turn->Tokens < Turn->TokenLimit) &&
-        Turn->Automatic < 3u && (!Turn->Limit || Turn->Calls < Turn->Limit);
+        Turn->Automatic < 3u && MdoTurnCanRetry(Turn, MdoRecoveryRetryLimit()) && (!Turn->Limit || Turn->Calls < Turn->Limit);
 }
 
 static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunStartOptions* Options, xwork_error* Error)
@@ -269,7 +269,7 @@ static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunSt
         if (Options->TimerRecovery) {
             char Guard[65];
             if (!Options->AutomaticRecovery || !Options->ExpectedAttempt || !MdoTurnScheduled(Turn) ||
-                Turn->RetryAt > (uint64)MdoUtcUs() || Turn->Automatic >= MdoRecoveryRetryLimit() ||
+                Turn->RetryAt > (uint64)MdoUtcUs() ||
                 !MdoTurnGuard(Agent, Options->RecoveryToken, Guard) || strcmp(Turn->Guard, Guard)) {
                 MdoRunsError(Error, XWORK_ERROR_POLICY, "the scheduled recovery condition changed");
                 return false;

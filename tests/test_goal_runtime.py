@@ -81,7 +81,7 @@ def check(host):
             release.wait(20)
             if content == "继续" and not requested_continue:
                 requested_continue = True
-                data = b'{"error":{"code":"quota_exceeded","message":"Request quota reached"}}'
+                data = b'{"error":{"code":"minute_request_limit","message":"Request quota reached"}}'
                 self.send_response(429)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -91,7 +91,12 @@ def check(host):
                 return
             if forbidden_fixture and current["role"] == "tool" and not allow_forbidden_fixture.is_set():
                 data = b'{"error":{"code":"invalid_api_key","message":"Fixture HTTP 403"}}'
-                self.send_response(403)
+                if any("with stop" in str(m.get("content")) for m in payload["messages"]):
+                    data = b'{"error":{"code":"server_error","message":"temporary outage"}}'
+                    self.send_response(503)
+                    self.send_header("Retry-After", "10")
+                else:
+                    self.send_response(403)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -139,20 +144,23 @@ def check(host):
             folder = Path(raw)
             port = free_port()
             config = write_site(folder, port)
-            # Simulate a role hook suppressing all tool calls on the first attempt.
+            # Inject a conflict into a private copy of the read-only admission
+            # view. A product hook cannot change the actual provider payload.
             program = folder / "src/agents/program.inc.c"
             source = program.read_text(encoding="utf-8")
-            marker = "        while(!MdoAgentsValidateTools("
+            marker = "    if (Owner->GoalRequired && !Capable)"
             assert source.count(marker) == 1
             program.write_text(source.replace(marker, """
-        if (Native->pRequest->iMessageCount) {
-            cstr text = Native->pRequest->pMessages[Native->pRequest->iMessageCount - 1u].sContent;
-            if (text && strstr(text, "choice conflict fixture")) {
-                static bool blocked = false;
-                if (!blocked) Native->pRequest->eToolChoice = XLLM_TOOL_CHOICE_NONE;
-                blocked = true;
-            }
+    xwork_model_view copy = *Request;
+    if (Request->iMessageCount) {
+        cstr text = Request->pMessages[Request->iMessageCount - 1u].sContent;
+        if (text && strstr(text, "choice conflict fixture")) {
+            static bool blocked = false;
+            if (!blocked) copy.eToolChoice = XLLM_TOOL_CHOICE_NONE;
+            blocked = true;
+            Request = &copy;
         }
+    }
 """ + marker), encoding="utf-8")
             # First completed round: a failed read, then a lagging snapshot.
             # Completion, usage and model request counts below must not change.
@@ -178,8 +186,7 @@ def check(host):
     }
 """ + marker), encoding="utf-8")
             unity = folder / "generated/mdo_unity.c"
-            unity.write_text("#define MDO_MODEL_RETRY_BASE_MS 5u\n#define MDO_MODEL_RETRY_MAX_MS 50u\n"
-                             "#define MDO_RECOVERY_WAIT_MS 150u\n" + unity.read_text(encoding="utf-8"),
+            unity.write_text("#define MDO_RECOVERY_WAIT_MS 150u\n" + unity.read_text(encoding="utf-8"),
                              encoding="utf-8")
             router = folder / "src/api/router.c"
             routes = router.read_text(encoding="utf-8")
@@ -388,7 +395,7 @@ def check(host):
                     assert not held["running"] and not held["reason"] and not held["resume_pending"], held
                     release.set()
                     wait_for(lambda: call("GET", follow + "/goal")[0]["data"]["execution_state"]
-                             == "waiting_quota_reset", "Quota wait was hidden by resume_requested")
+                             == "waiting_request_limit", "Minute limit wait was hidden by resume_requested")
                     followed = wait_for(lambda: state(follow, "budget_limited"), "No automatic handoff")
                     assert followed["rounds"] == 1 and followed["tokens"] == 15, followed
                     assert len(calls) == before + 3 and [c[0] for c in calls[before:before+2]] == ["继续"] * 2, calls[before:]
@@ -419,14 +426,16 @@ def check(host):
                     for index, path in enumerate(denied):
                         create(path, f"403 recovery goal fixture {index}", token_budget=30)
                     for path in denied:
-                        wait_for(lambda: any(event.get("model_wait_kind") == "waiting_forbidden" and
-                                             event.get("model_http_status") == 403 and
-                                             event.get("model_request_bytes", 0) > 0 and
-                                             event.get("model_retry_after_ms", 0) > 0
-                                             for event in call("GET", path + "/events")[0]["data"]["items"]),
-                                 "Goal did not enter timed 403 recovery")
+                        waiting = wait_for(lambda: state(path, "waiting"), "Goal did not stop on a rejected key")
+                        assert waiting["tokens"] == 15, waiting
+                        info = call("GET", path + "/recovery")[0]["data"]
+                        assert info["resume_required"] and not info["turn_retry_at"], info
+                        assert info["recovery_action"] == "check_account", info
+                        assert not any(event["kind"] == "model_retry"
+                                       for event in call("GET", path + "/events")[0]["data"]["items"])
                     allow_forbidden_fixture.set()
                     for path in denied:
+                        resume(path)
                         recovered = wait_for(lambda: state(path, "budget_limited"),
                                              "Goal did not recover after the provider accepted its request")
                         assert recovered["rounds"] == 1 and recovered["tokens"] == 30, recovered
@@ -509,19 +518,19 @@ def check(host):
                              "Queue did not follow the resumed goal")
                     assert calls[before:] == [calls[before], calls[before], (pending_text, True)], calls[before:]
 
-                    stopped_forbidden = session("Stop during 403 recovery")
+                    stopped_forbidden = session("Stop during 503 recovery")
                     allow_forbidden_fixture.clear()
                     call("POST", stopped_forbidden + "/runs",
                          {"prompt": natural_prompt + "403 recovery goal fixture with stop"}, 202)
-                    wait_for(lambda: any(event.get("model_wait_kind") == "waiting_forbidden"
+                    wait_for(lambda: any(event.get("model_http_status") == 503 and event.get("model_retry_after_ms") == 10000
                                          for event in call("GET", stopped_forbidden + "/events")[0]["data"]["items"]),
-                             "Goal did not reach the 403 wait before stop")
+                             "Goal did not reach the 503 wait before stop")
                     session_id = stopped_forbidden.rsplit("/", 1)[-1]
                     run = next(item for item in call("GET", "/runs")[0]["data"]["items"]
                                if item["session_id"] == session_id and not item["terminal"])
                     assert not run["goal_continuation"]
                     call("DELETE", "/runs/" + run["id"])
-                    paused = wait_for(lambda: state(stopped_forbidden, "paused"), "403 goal did not pause")
+                    paused = wait_for(lambda: state(stopped_forbidden, "paused"), "503 goal did not pause")
                     assert paused["tokens"] == 15, paused
                     info = call("GET", stopped_forbidden + "/recovery")[0]["data"]
                     assert info["user_stopped"] and info["goal_owned"] and info["resume_required"], info
@@ -541,7 +550,7 @@ def check(host):
                     assert state(stopped_forbidden, "paused") and len(calls) == before
                     resume(stopped_forbidden)
                     recovered = wait_for(lambda: state(stopped_forbidden, "budget_limited"),
-                                         "Continuing a legacy stopped 403 goal did not resume its turn")
+                                         "Continuing a stopped 503 goal did not resume its turn")
                     assert recovered["tokens"] == 30 and len(calls) == before + 1, recovered
                     events = call("GET", stopped_forbidden + "/events")[0]["data"]["items"]
                     tools = [event for event in events if event["kind"] == "tool_done"]

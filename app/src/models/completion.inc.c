@@ -220,6 +220,7 @@ cstr MdoModelRecoveryAction(cstr Kind)
     if (!strcmp(Kind, "request_pending") || !strcmp(Kind, "unsafe_tool_response")) return "check_request";
     if (!strcmp(Kind, "insufficient_balance") || !strcmp(Kind, "quota_exceeded") ||
         !strcmp(Kind, "daily_token_limit") || !strcmp(Kind, "daily_spending_limit") ||
+        !strcmp(Kind, "daily_request_limit") || !strcmp(Kind, "global_daily_request_limit") ||
         !strcmp(Kind, "membership_required") || !strcmp(Kind, "service_quota_exceeded"))
         return "check_allowance";
     if (!strcmp(Kind, "account_restricted") || !strcmp(Kind, "permission_denied") ||
@@ -229,6 +230,6 @@ cstr MdoModelRecoveryAction(cstr Kind)
         !strcmp(Kind, "unsupported_media_type")) return "repair_context";
     if (!strcmp(Kind, "network") || !strcmp(Kind, "timeout") ||
         !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "service_configuration") ||
-        MdoModelsRateLimited(Kind)) return "retry_model";
+        !strcmp(Kind, "minute_request_limit") || MdoModelsRateLimited(Kind)) return "retry_model";
     return "check_model";
 }

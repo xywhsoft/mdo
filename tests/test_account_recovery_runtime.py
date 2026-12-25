@@ -19,6 +19,7 @@ def main():
         ('test_online_model_auth_retry.py', []),
         ('test_online_model_auth_account.py', []),
         ('test_agent_account_recovery.py', []),
+        ('test_agent_account_recovery.py', ['--request-quota']),
         ('test_agent_account_recovery.py', ['--stream-failure', 'network', '--retries', '10']),
         *(('test_agent_account_recovery.py', ['--stream-failure', mode, '--retries', '0'])
           for mode in ('network', 'timeout', 'eof', 'early', 'empty', 'thought', 'thought-length', 'repeat', 'cut', 'overload', 'output', 'malformed', 'stop')),

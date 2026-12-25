@@ -221,7 +221,6 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota or args.stream_failure or args.ledger_fault else ''
             if args.stream_failure=='stop' or args.ledger_fault=='stop':recovery_wait='#define MDO_RECOVERY_WAIT_MS 300000u\n'
             unity.write_text(recovery_wait+f'#define MDO_ACCOUNT_SERVICE_ORIGIN "http://127.0.0.1:{server.server_port}"\n'
-                '#define MDO_MODEL_RETRY_BASE_MS 10u\n#define MDO_MODEL_RETRY_MAX_MS 80u\n'
                 '#define MDO_ACCOUNT_REFRESH_RETRY_BASE_MS 10u\n'+unity.read_text(encoding='utf-8'),encoding='utf-8')
             port=free_port();config=site/'xs.json'
             config.write_text(json.dumps({'services':[{'enabled':True,'class':'http','name':'mdo','ip':'127.0.0.1','port':port,
@@ -232,11 +231,12 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 result=json.loads(data);assert status==expected,(path,status,result)
                 return result.get('data',result)
 
-            def resume_once():
+            def resume_once(success=True):
                 recovery=call('GET',path+'/recovery')
                 assert recovery['resume_required'] and not recovery['items'],recovery
                 operation=call('POST',path+'/resume',dict(recovery_token=recovery['recovery_token'],decisions=[]),202)
                 done=until(lambda:(r if (r:=call('GET','/runs/'+operation['id']))['terminal'] else None))
+                if not success:return done
                 assert done['state']=='succeeded',done
                 if args.stream_failure!='timeout':assert not call('GET',path+'/recovery')['resume_required']
                 return done
@@ -353,34 +353,22 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 print('PASS',mode,done['state'],'requests',RecoveryService.calls,'tool once, retries',retries)
                 return
             if args.request_quota:
-                def goal_action(action,**fields):
-                    _,headers,_=request(port,'GET','/api/v1'+path+'/goal')
-                    return call('PUT',path+'/goal',dict(action=action,**fields),etag=headers['etag'])
-                goal_action('create',objective='Follow the user turn')
-                goal_action('pause')
-                goal_action('resume')
                 RecoveryService.advance.set()
-                for stage in ('waiting_quota_reset','waiting_request_limit'):
-                    live=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['execution_state']==stage else None))
-                    assert not live['terminal'] and live['state']=='running',live
-                    goal=call('GET',path+'/goal')
-                    assert goal['status']=='active' and goal['execution_state']==stage,goal
-                    assert not any(goal[k] for k in ('running','resume_pending','round_pending','reason')),goal
-                assert goal_action('pause')['execution_state']=='paused'
                 done=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['terminal'] else None))
-                assert done['execution_state']=='succeeded',done
+                for expected_calls,reason in ((2,'quota_exceeded'),(3,'quota_exceeded'),(5,'daily_request_limit'),(6,'global_daily_request_limit')):
+                    assert done['state']=='failed' and done['resume_required'],done
+                    assert done['recovery_action']=='check_allowance' and done['recovery_reason']==reason,done
+                    assert not done['turn_retry_at'] and RecoveryService.calls==expected_calls,done
+                    done=resume_once(success=expected_calls==6)
                 events=session_events(port,'/api/v1'+path)
-                waits=[e for e in events if e.get('model_wait_kind') in ('waiting_quota_reset','waiting_request_limit')
-                       and e.get('model_retry_after_ms')]
+                waits=[e for e in events if e.get('model_retry_after_ms') and e['kind']=='model_retry']
                 times=RecoveryService.request_times
-                assert done['state']=='succeeded' and len(times)==len(RecoveryService.windows)+2 and RecoveryService.tool_results==1
-                assert [e['model_error_kind'] for e in waits]==[code for code,_ in RecoveryService.windows],waits
-                for i,(_,hint) in enumerate(RecoveryService.windows,1):
-                    ms=hint*1000 if hint else 150
-                    assert waits[i-1]['model_retry_after_ms']==ms,waits
-                    assert times[i+1]-times[i]>=ms/1000-.01,times
+                assert len(times)==7 and RecoveryService.tool_results==1 and done['turn_retries']==1,done
+                assert len(waits)==1 and waits[0]['model_error_kind']=='minute_request_limit',waits
+                assert waits[0]['model_wait_kind']=='waiting_request_limit' and waits[0]['model_retry_after_ms']==1000,waits
+                assert times[4]-times[3]>=.99,times
                 assert sum(e['kind']=='tool_done' for e in events)==1
-                print('PASS request limits recover without token changes, honor Retry-After and retain tool result')
+                print('PASS quota refusals require explicit resume, minute limit honors Retry-After, tool runs once')
                 return
             call('POST','/account/refresh',{})
             assert RecoveryService.renewing.wait(5)
@@ -414,9 +402,6 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             if args.exhausted:
                 until(lambda:RecoveryService.refreshes>=args.retries+1)
                 until(lambda:any(e.get('model_wait_kind')=='waiting_account' for e in session_events(port,'/api/v1'+path)))
-                exhausted=call('GET','/runs/'+run['id'])
-                if not exhausted['terminal']:
-                    call('DELETE','/runs/'+run['id'])
             try:finished=until(lambda:(r if (r:=call('GET','/runs/'+run['id']))['terminal'] else None))
             except AssertionError:
                 print('recovery_state',json.dumps(call('GET','/runs/'+run['id'])))
@@ -427,9 +412,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             events=session_events(port,'/api/v1'+path)
             retries=[e for e in events if e.get('kind')=='model_retry']
             if args.exhausted:
-                assert finished['state'] in ('failed','cancelled') and finished['resume_required'],finished
-                if finished['state']=='failed':
-                    assert finished['recovery_action']=='check_account' and not finished['turn_retry_at'],(finished['recovery_action'],finished['recovery_reason'],finished['turn_retry_at'])
+                assert finished['state']=='failed' and finished['resume_required'],finished
+                assert finished['recovery_action']=='check_account' and not finished['turn_retry_at'],(finished['recovery_action'],finished['recovery_reason'],finished['turn_retry_at'])
                 assert RecoveryService.refreshes==args.retries+1,RecoveryService.refreshes
                 assert retries
                 assert sum(e.get('kind')=='error' for e in events)==int(finished['state']=='failed')
