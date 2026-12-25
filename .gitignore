@@ -34,6 +34,7 @@ __pycache__/
 # 本地可选工具与下载缓存；仓库维护的构建和检查脚本如下
 tools/*
 !tools/inspect_session.py
+!tools/agent_cutover.py
 !tools/README.md
 !tools/build_mdo.py
 !tools/migrate_extension_dependencies.py

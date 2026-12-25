@@ -22,7 +22,7 @@ from channel_e2e import WebSocket
 from remote_website_fixture import remote_website_fixture, WEBSITE_HOST
 
 
-def run(host: Path, website_host: Path, exercise=None, native_hook='', native_routes='', site_setup=None, observe=None, on_launch=None, before_logout=None):
+def run(host: Path, website_host: Path, exercise=None, native_hook='', native_routes='', site_setup=None, observe=None, on_launch=None, before_logout=None, cutover=False):
     port = free_port()
     website, website_port, admin_user, admin_password = remote_website_fixture()
     (ROOT/'.build').mkdir(exist_ok=True)
@@ -130,6 +130,29 @@ def run(host: Path, website_host: Path, exercise=None, native_hook='', native_ro
         device = online['device_id']; assert len(device) == 32 and online['allow_remote'],online
         stored = json.loads((home/'config/remote.json').read_text())
         assert stored['allow_remote'] == online['persistent']
+        if cutover:
+            # Isolated client host with the real account and device stores.
+            # No interaction with an installed client or public identity server.
+            sys.path.insert(0, str(ROOT/'tools'))
+            from agent_cutover import prepare
+            assert stored['allow_remote'] and online['persistent']
+            process.terminate()
+            process.wait(timeout=20)
+            destination = site/'migrated'
+            replacement = site/host.name
+            shutil.copyfile(host, replacement)
+            prepare(home, host, destination, replacement=replacement)
+            original = home
+            home = destination/'ready/home'
+            for name in ('config/remote.json', 'data/account/session.bin',
+                         f"data/remote/accounts/{stored['member_id']}.bin"):
+                assert (home/name).read_bytes() == (original/name).read_bytes()
+            process = launch(site, destination/'ready/program'/host.name, home)
+            ready(port, '/api/v1/remote', process)
+            restored = until(lambda v: v['stage'] == 'online', 'restore enabled device')
+            assert restored['allow_remote'] and restored['device_id'] == device
+            assert app(path='/account')['profile']['username'] == 'remote_manager_one'
+            print('PASS offline Home cutover preserved encrypted account, enabled switch and device ID')
         listing = action('/connector/devices',{'action':'refresh'})['listing']['devices']
         assert len(listing) == 1 and listing[0]['online'] and listing[0]['id'] == device,listing
         updated = listing[0]['updated_at']
@@ -232,4 +255,4 @@ if __name__ == '__main__':
     parser.add_argument('--host',type=Path,default=ROOT/'.build/host/xs.exe')
     parser.add_argument('--website-host',type=Path,default=WEBSITE_HOST)
     args = parser.parse_args()
-    run(args.host.resolve(),args.website_host.resolve())
+    run(args.host.resolve(),args.website_host.resolve(),cutover=True)
