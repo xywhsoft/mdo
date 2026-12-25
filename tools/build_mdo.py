@@ -335,7 +335,27 @@ def verify_xrudp_snapshot(xserver: Path, record: dict, xrt_commit: str) -> None:
             raise BuildError("XRUDP source differs from the locked snapshot: " + name)
 
 
+def verify_product_schemas(lock: dict) -> None:
+    product = lock.get("mdo")
+    if not isinstance(product, dict):
+        raise BuildError("deps.lock must define mdo")
+    version = (APP / "include/mdo/version.h").read_text(encoding="utf-8")
+    module = MODULE_HEADER_PATH.read_text(encoding="utf-8")
+    events = (APP / "src/sessions/events.c").read_text(encoding="utf-8")
+    for source, name, key in (
+        (version, "MDO_MODULE_ABI_VERSION", "module_abi_version"),
+        (module, "MDO_MODULE_ABI_VERSION", "module_abi_version"),
+        (version, "MDO_CONFIG_SCHEMA_VERSION", "config_schema_version"),
+        (version, "MDO_SESSION_SCHEMA_VERSION", "session_schema_version"),
+        (events, "MDO_SESSION_EVENT_SCHEMA", "session_event_schema_version"),
+    ):
+        expected = product.get(key)
+        if type(expected) is not int or macro(source, name).rstrip("uU") != str(expected):
+            raise BuildError(f"{name} does not match deps.lock mdo.{key}")
+
+
 def verify_dependencies(xserver: Path, lock: dict) -> None:
+    verify_product_schemas(lock)
     xrt = lock.get("xrt")
     libraries = lock.get("libraries")
     if not isinstance(xrt, dict) or not isinstance(libraries, dict):

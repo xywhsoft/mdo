@@ -75,7 +75,8 @@
     "version": 1
   },
   "mdo": {
-    "module_abi_version": 1,
+    "module_abi_version": 2,
+    "session_event_schema_version": 16,
     "session_schema_version": 3,
     "config_schema_version": 1
   },

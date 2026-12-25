@@ -253,7 +253,8 @@ class BuildContractTests(unittest.TestCase):
             self.assertRegex(record["production_tree_sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(self.lock["pack"], {"format": "XRTPACK", "version": 1})
         self.assertEqual(self.lock["mdo"], {
-            "module_abi_version": 1,
+            "module_abi_version": 2,
+            "session_event_schema_version": 16,
             "session_schema_version": 3,
             "config_schema_version": 1,
         })
@@ -398,6 +399,19 @@ class BuildContractTests(unittest.TestCase):
         self.assertTrue((ROOT / "app" / "web" / "index.html").is_file())
         self.assertIn("mdo-home/", (ROOT / ".gitignore").read_text(encoding="utf-8"))
         self.assertIn("app/generated/", (ROOT / ".gitignore").read_text(encoding="utf-8"))
+
+    def test_build_rejects_mixed_product_headers_and_event_format(self) -> None:
+        BUILD.verify_product_schemas(self.lock)
+        for key, value in self.lock["mdo"].items():
+            stale = {**self.lock, "mdo": {**self.lock["mdo"], key: value - 1}}
+            with self.subTest(key=key), self.assertRaisesRegex(BUILD.BuildError, key):
+                BUILD.verify_product_schemas(stale)
+        with tempfile.TemporaryDirectory() as raw:
+            old = Path(raw) / "module.h"
+            old.write_text("#define MDO_MODULE_ABI_VERSION 1u\n", encoding="ascii")
+            with patch.object(BUILD, "MODULE_HEADER_PATH", old), self.assertRaisesRegex(
+                    BUILD.BuildError, "MDO_MODULE_ABI_VERSION"):
+                BUILD.verify_product_schemas(self.lock)
 
     def test_version_header_matches_locked_mdo_schemas(self) -> None:
         header = (ROOT / "app" / "include" / "mdo" / "version.h").read_text(

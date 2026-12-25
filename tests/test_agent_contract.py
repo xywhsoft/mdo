@@ -68,8 +68,11 @@ class AgentContractTests(unittest.TestCase):
     def test_dependency_lock_pins_agent_libraries_to_host_xrt(self) -> None:
         lock = json.loads((ROOT / "deps.lock").read_text(encoding="utf-8"))
         libraries = lock["libraries"]
-        self.assertEqual(libraries["xwork"]["version"], "3.12.0")
-        self.assertEqual(libraries["xwork"]["abi_version"], 11)
+        self.assertEqual({record["version"] for record in libraries.values()}, {"4.0.0"})
+        self.assertEqual(libraries["xwork"]["abi_version"], 23)
+        self.assertEqual(libraries["xwork"]["event_schema_version"], 4)
+        self.assertEqual(libraries["xllm-session"]["abi_version"], 6)
+        self.assertEqual(libraries["xllm-session"]["persistence_schema_version"], 7)
         patch = (ROOT / lock["sdk_overlay"]["path"]).read_text(encoding="utf-8")
         self.assertTrue(patch.startswith("# Compact XS base " + lock["xserver"]["commit"] + "\n"))
         self.assertNotRegex(patch, r"(?m)^(?:diff --git a/|--- a/|\+\+\+ b/)lib/(?:xllm(?:-session)?|xwork)/")
