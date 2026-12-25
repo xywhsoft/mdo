@@ -111,12 +111,25 @@ elif mode=='mcp':
         assert lines and 'probe_done=1' in result,result[-6000:]
         report=json.loads(lines[-1].split('=',1)[1]);failed=[name for name,ok in report['checks'].items() if not ok]
         assert not failed,(failed,report,result[-6000:])
+        def original(key):
+            locator=report[key]
+            assert locator.startswith("@results/process/"),(key,locator)
+            root=base/"workspace/artifacts" if args.legacy_output_root else base/"artifacts"
+            path=(root/locator.removeprefix("@results/")).resolve()
+            assert path.is_relative_to(root.resolve()),path
+            return path
         expected=hashlib.sha256(payload.read_bytes()).hexdigest()
+        preview=report["preview"]
+        # Reserve 200 serialized bytes for stderr. Every newline consumes
+        # two JSON bytes but advances the raw log cursor by just one.
+        escaped=len(json.dumps(preview).encode())-2
+        assert 599<=escaped<=600 and payload.read_bytes().startswith(preview.encode()),escaped
+        assert original("retained").read_bytes()==b"a"*16384
         for key in ('exec_stdout','spawn_stdout'):
-            file=Path(report[key]);assert file.is_file() and hashlib.sha256(file.read_bytes()).hexdigest()==expected,(key,report)
-        assert Path(report['git_stderr']).read_bytes()==b'w'*4054
-        assert Path(report['warnings']).read_bytes().count(b'LF will be replaced by CRLF')==33
-        assert Path(report['exec_stderr']).read_bytes()==b'fixture-error\n'*1000
+            file=original(key);assert file.is_file() and hashlib.sha256(file.read_bytes()).hexdigest()==expected,(key,report)
+        assert original('git_stderr').read_bytes()==b'w'*4054
+        assert original('warnings').read_bytes().count(b'LF will be replaced by CRLF')==33
+        assert original('exec_stderr').read_bytes()==b'fixture-error\n'*1000
         assert Path(report['explicit_stdout']).resolve()==(base/'workspace/sub/chosen-out.log').resolve()
         assert Path(report['explicit_stdout']).read_bytes() in (b'short-out\n',b'short-out\r\n')
         assert not (base/'workspace/sub/denied.log').exists()
