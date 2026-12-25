@@ -15,6 +15,7 @@ PROBE = r'''
 #define ServiceInit ProductServiceInit
 #include "generated/mdo_unity.c"
 #undef ServiceInit
+#include "model-peer.h"
 static unsigned Failed,Checks;
 #define CHECK(X) do{++Checks;if(!(X)){++Failed;printf("FAIL %u: %s\n",__LINE__,#X);}}while(0)
 static xvalue* Save(cstr Name){
@@ -36,6 +37,7 @@ static void Configure(cstr Kind,cstr Directory,cstr Values,cstr Secrets){
  xrtValueRelease(Out);xrtValueRelease(Input);xrtValueRelease(Before);
 }
 typedef struct Round {unsigned Calls,Run;} Round;
+MDO_TEST_PEER(Model)
 static xllm_result Model(void* Data,const xllm_request* Q,const xllm_stream_callbacks* Callbacks,xllm_response** Out,xllm_error* Error){
  (void)Callbacks;Round* S=Data;unsigned Call=++S->Calls;bool Name=false,Ready=false,Fragment=false,Custom=false,Rules=false;
  for(size_t I=0;I<Q->iMessageCount;I++){
@@ -63,7 +65,7 @@ static void ActualAgent(){
  Configure("tools","image-api","{\"api_url\":\"https://example.invalid\",\"model\":\"fixture\",\"enabled\":true}","{\"api_key\":\"image-fixture-secret\"}");
  Round State={0};MdoAgentSessionOptions O;MdoAgentSessionOptionsInit(&O);char* Workspace=xrtEnvGet("MDO_SETTINGS_WORKSPACE");
  O.WorkspaceRoot=Workspace;O.AgentId="agent.configurable-role";O.ModelId="history-fixture";O.ProjectId="default";O.PermissionProfile="full-access";
- O.OnModelComplete=Model;O.ModelUserData=&State;xwork_error E;
+ O.OnAcquireModel=AcquireModel;O.ModelUserData=&State;xwork_error E;
  MdoAgentSession* Session=MdoAgentSessionCreateWithRuntime(MdoBootstrapRuntime(),&O,&E);CHECK(Session!=NULL);
  if(!Session){printf("agent_error=%s\n",E.sMessage);xrtFree(Workspace);return;}
  for(unsigned N=1;N<=2;N++){
@@ -78,7 +80,7 @@ static void ActualAgent(){
 static void McpEnvironment(){
  Configure("mcp","qa-settings","{\"endpoint\":\"https://example.invalid\"}","{\"api_key\":\"mcp-fixture-secret\"}");
  char Why[512]={0};MdoMcpSource Source={0};Source.Directory=MdoExtensionsRead("mcp","qa-settings",Why);
- MdoMcpServerEntry Entry={0};Entry.Id=xrtStrDup("qa-settings");Entry.Transport=MDO_MCP_TRANSPORT_STDIO;Entry.Enabled=true;
+ MdoMcpServerEntry Entry={0};Entry.Id=xrtStrDup("qa-settings");Entry.Program=xrtStrDup("qa-stdio");Entry.Transport=MDO_MCP_TRANSPORT_STDIO;Entry.Enabled=true;
  char* Before=xrtEnvGet("SERVICE_API_KEY");CHECK(McpDirectoryBindRuntime(&Entry,&Source));bool Found=false;
  for(size_t I=0;I<Entry.EnvironmentCount;I++)if(!strcmp(Entry.Environment[I].Name,"SERVICE_API_KEY"))Found=!strcmp(Entry.Environment[I].Value,"mcp-fixture-secret");
  CHECK(Found);char* After=xrtEnvGet("SERVICE_API_KEY");CHECK((!Before&&!After)||(Before&&After&&!strcmp(Before,After)));
@@ -159,7 +161,7 @@ def run(host):
         (home / "data/extensions").mkdir(parents=True)
         (home / "data/extensions/state.json").write_text(json.dumps({"skills:qa-settings": dict(kind="skills", id="qa-settings", logical_id="skill:qa.settings", source="manual", enabled=False)}))
         probe = app / (".qa-" + base.name + ".c"); config = probe.with_suffix(".json")
-        probe.write_text(PROBE, encoding="utf-8")
+        probe.write_text(PROBE.replace('#include "model-peer.h"', (ROOT / "tests/fixtures/model-peer.h").read_text(encoding="utf-8")), encoding="utf-8")
         config.write_text(json.dumps(dict(engine=dict(workers=1), services=[dict(enabled=True, name="settings-test", **{"class": "http"}, ip="127.0.0.1", port=free_port(), host_default=dict(enabled=True, path="web", devlang="c", devfile=probe.name))])), encoding="utf-8")
         process = None
         try:

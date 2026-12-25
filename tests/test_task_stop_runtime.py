@@ -19,11 +19,12 @@ from test_packed_home_lease import site, start, stop, wait_bootstrap
 from manual_task_stop_recovery_qa import PAGE, Proxy
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = r'''
+FIXTURE = (ROOT / 'tests/fixtures/model-peer.h').read_text(encoding='utf-8') + r'''
+MDO_TEST_PEER(StopChild)
 static xatomic32 g_StopEntered, g_StopObserved, g_StopRelease;
 static xwork_agent* g_StopParent;
 static xllm_session* g_StopSession;
-static xllm_executor g_StopExecutor;
+static xwork_executor g_StopExecutor;
 static xllm_result StopChild(void* User, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response,
     xllm_error* Error)
@@ -52,15 +53,17 @@ static void StopFixtureInit(void)
     xrtAtomic32Init(&g_StopObserved, 0u);
     xrtAtomic32Init(&g_StopRelease, 0u);
     xllmSessionConfigInit(&Session);
-    g_StopSession = xllmSessionCreateForTest(&Session, StopChild, NULL, NULL);
+    g_StopSession = xllmSessionCreate(&Session, NULL);
     xworkAgentDefinitionConfigInit(&Definition);
     Definition.sId = "fixture.stop";
+    Definition.sModel = "stop-fixture";
     Definition.bAutoSaveSession = false;
     Definition.bRequireVerificationAfterWrite = false;
     Definition.eApprovalMode = XWORK_APPROVAL_AUTO;
     xwork_agent_definition* Def = xworkAgentDefinitionCreate(&Definition, &Error);
     xworkAgentOptionsInit(&Options);
     Options.pSession = g_StopSession;
+    Options.OnAcquireModel = AcquireStopChild;
     Options.sWorkspaceRoot = ".";
     g_StopParent = xworkAgentCreateWithRuntime(MdoBootstrapRuntime(), Def, &Options, &Error);
     xworkAgentDefinitionRelease(Def);
@@ -77,8 +80,9 @@ static void StopFixtureInit(void)
         fprintf(stderr, "stop_fixture_init_failed=%s\n", Error.sMessage); return;
     }
     xllm_tool_call Call = {0};
-    xllm_executor_ctx Context = {0};
-    xllm_executor_result Result = {0};
+    xwork_executor_ctx Context = {0};
+    Context.uDeadline = XLLM_DEADLINE_NEVER;
+    xwork_executor_result Result = {0};
     Call.sId = "stop-child"; Call.sName = "agent";
     Call.sArgumentsJson = "{\"name\":\"hold\",\"prompt\":\"hold\",\"background\":true}";
     if (!g_StopExecutor.pExecute(g_StopExecutor.pUserData, &Call, &Context, &Result) || !Result.bSuccess)

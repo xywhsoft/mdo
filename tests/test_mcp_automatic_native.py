@@ -5,7 +5,8 @@ from pathlib import Path
 from native_product_runner import product
 from mcp_template_fixture import template
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = r'''
+CONTRACT = (ROOT / 'tests/fixtures/model-peer.h').read_text(encoding='utf-8') + r'''
+MDO_TEST_PEER(QaUnavailableComplete)
 static xllm_result QaUnavailableComplete(void* U,const xllm_request* Q,const xllm_stream_callbacks* C,xllm_response** R,xllm_error* E){
  (void)U;(void)Q;(void)C;(void)E;*R=calloc(1,sizeof(**R));if(!*R)return XLLM_RESULT_ERROR;
  (*R)->sContent=malloc(12);if(!(*R)->sContent){xllmResponseDestroy(*R);*R=NULL;return XLLM_RESULT_ERROR;}strcpy((*R)->sContent,"Continuing");return XLLM_RESULT_OK;
@@ -52,8 +53,8 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  bool Target=Secret&&QaAutoInstall("qa-secret","data/secret-target.zip",Error);S=MdoMcpExtensionStatus("mcp:qa.secret-fixture");State=SdkField(S,"state");Target=Target&&State&&!strcmp(State,"needs_approval");xrtValueRelease(S);xrtValueObjectSetNew(R,XRT_STR_LITERAL("changed_target_never_reuses_saved_credentials_automatically"),xrtValueBool(Target));
  bool Limited=QaAutoInstall("qa-limit","data/limit.zip",Error);uint64 LimitEnd=MdoDeadlineAfterUs(6000000);do{S=MdoMcpExtensionStatus("mcp:qa.limit-fixture");State=SdkField(S,"state");Limited=State&&!strcmp(State,"waiting");xrtValueRelease(S);if(Limited)break;xrtSleep(20);}while(!MdoDeadlineExpired(LimitEnd));xrtValueObjectSetNew(R,XRT_STR_LITERAL("persistent_failure_waits_without_ending_agent_work"),xrtValueBool(Limited));
  xllm_session_config SessionConfig;xllmSessionConfigInit(&SessionConfig);xllm_session* Session=xllmSessionCreate(&SessionConfig,NULL);
- xwork_agent_definition_config DefinitionConfig;xworkAgentDefinitionConfigInit(&DefinitionConfig);DefinitionConfig.bAutoSaveSession=false;xwork_agent_definition* Definition=xworkAgentDefinitionCreate(&DefinitionConfig,&E);
- xwork_agent_options AgentConfig;xworkAgentOptionsInit(&AgentConfig);AgentConfig.pSession=Session;AgentConfig.sWorkspaceRoot=SdkField(P,"root");AgentConfig.OnModelComplete=QaUnavailableComplete;
+ xwork_agent_definition_config DefinitionConfig;xworkAgentDefinitionConfigInit(&DefinitionConfig);DefinitionConfig.bAutoSaveSession=false;DefinitionConfig.sModel="fixture";xwork_agent_definition* Definition=xworkAgentDefinitionCreate(&DefinitionConfig,&E);
+ xwork_agent_options AgentConfig;xworkAgentOptionsInit(&AgentConfig);AgentConfig.pSession=Session;AgentConfig.sWorkspaceRoot=SdkField(P,"root");AgentConfig.OnAcquireModel=AcquireQaUnavailableComplete;
  xwork_agent* Agent=xworkAgentCreateWithRuntime(Runtime,Definition,&AgentConfig,&E);char LimitId[97];McpDefaultId("mcp:qa.limit-fixture",LimitId);const char* Selected[]={LimitId};
  xwork_run_result Run={0};bool Continues=Agent&&MdoMcpConfigureRole(Agent,SdkField(P,"root"),Selected,1,&E)&&xworkAgentRun(Agent,"Continue without the unavailable MCP",&Run,&E)==XWORK_RESULT_OK;
  xrtValueObjectSetNew(R,XRT_STR_LITERAL("unavailable_mcp_does_not_interrupt_agent"),xrtValueBool(Continues));xworkRunResultUnit(&Run);
@@ -91,7 +92,13 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  Role.Flags=0;
  char* File=MdoAgentsMcpPinPath(&Memory);
  xvalue* Row=xrtValueObjectGet(Memory.McpPins,xrtStrView(Wire));
- if(Row)SdkPut(Row,"schema","stale");
+ cstr Hash=SdkField(Row,"definition");
+ char StaleHash[65]={0};
+ if(Hash&&strlen(Hash)==64){
+    memcpy(StaleHash,Hash,64);
+    StaleHash[0]=Hash[0]=='a'?'b':'a';
+    SdkPut(Row,"definition",StaleHash);
+ }else Excluded=false;
  char* Json=Row?xrtJsonStringify(Memory.McpPins,false,NULL):NULL;
  if(Json&&File)MdoHomeAtomicWrite(File,Json,strlen(Json),false);
  MdoAgentsRestoreMcp(&Memory,Agent,&Role,XWORK_TOOL_EFFECT_ALL);
