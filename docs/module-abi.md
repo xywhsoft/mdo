@@ -54,5 +54,5 @@ options and `mdo_agent_program_v1` callbacks. Include `mdo/agent.h` for
 context, state and event helpers and the one-file
 `MDO_AGENT_MODULE(Role)` export. Programs receive instance-private state and a
 scoped Application SDK context; shared module resources retain Acquire/Release.
-The native runtime uses xwork ABI 23 and xllm-session ABI 6. Regenerate hosts
+The native runtime uses xwork ABI 24 and xllm-session ABI 7. Regenerate hosts
 and packed headers together through the dependency lock.
