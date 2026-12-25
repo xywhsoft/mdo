@@ -3107,7 +3107,7 @@
   "ui.extensionPanels.executionMode": "运行模式",
   "ui.extensionPanels.primarySubagentOrBothPrimaryAndChildRolesShare": "primary、subagent 或 both；主角色与子角色使用同一套开发接口。",
   "ui.extensionPanels.includeACRoleProgram": "结合 C 角色程序",
-  "ui.extensionPanels.addACProgramToThisRoleDirectoryAnd": "在本角色目录添加 C 程序并通过根清单 native 字段指定，使用 mdo/agent.h。支持上下文、模型请求、响应、工具、委派回调和完整驱动；下面的配置继续生效。",
+  "ui.extensionPanels.addACProgramToThisRoleDirectoryAnd": "在本角色目录添加 C 程序并通过根清单 native 字段指定，使用 mdo/agent.h。可配置上下文，检查工具和委派，并接收运行与压缩事件。下方配置继续生效。",
   "ui.extensionPanels.permissionProfileOptional": "权限配置（可选）",
   "ui.extensionPanels.inheritReadOnlyBalancedOrFullAccessAlwaysLimited": "inherit、read-only、balanced 或 full-access；始终受用户当前授权限制。",
   "ui.extensionPanels.combineWithInheritedCBasePrompt": "与继承/C 基础提示词组合",

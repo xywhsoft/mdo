@@ -3107,7 +3107,7 @@
   "ui.extensionPanels.executionMode": "Режим выполнения",
   "ui.extensionPanels.primarySubagentOrBothPrimaryAndChildRolesShare": "primary, subagent или both. Основные и дочерние роли используют один API разработки.",
   "ui.extensionPanels.includeACRoleProgram": "Добавить программу роли на C",
-  "ui.extensionPanels.addACProgramToThisRoleDirectoryAnd": "Добавьте программу C в каталог роли и укажите её в поле native манифеста, используя mdo/agent.h. Поддерживаются контекст, запросы, ответы, инструменты, делегирование и полный драйвер; настройки ниже продолжают действовать.",
+  "ui.extensionPanels.addACProgramToThisRoleDirectoryAnd": "Добавьте программу C в каталог роли и укажите её в поле native манифеста, используя mdo/agent.h. Можно настроить контекст, проверять инструменты и делегирование, получать события запуска и сжатия. Настройки ниже остаются в силе.",
   "ui.extensionPanels.permissionProfileOptional": "Профиль разрешений (необязательно)",
   "ui.extensionPanels.inheritReadOnlyBalancedOrFullAccessAlwaysLimited": "inherit, read-only, balanced или full-access; всегда в пределах текущих разрешений пользователя.",
   "ui.extensionPanels.combineWithInheritedCBasePrompt": "Объединение с наследуемой / базовой подсказкой C",

@@ -3107,7 +3107,7 @@
   "ui.extensionPanels.executionMode": "Execution mode",
   "ui.extensionPanels.primarySubagentOrBothPrimaryAndChildRolesShare": "primary, subagent or both. Primary and child roles share the same development API.",
   "ui.extensionPanels.includeACRoleProgram": "Include a C role program",
-  "ui.extensionPanels.addACProgramToThisRoleDirectoryAnd": "Add a C program to this role directory and reference it in the manifest's native field using mdo/agent.h. Context, requests, responses, tools, delegation callbacks and full drivers are supported; the configuration below remains active.",
+  "ui.extensionPanels.addACProgramToThisRoleDirectoryAnd": "Add a C program to this role directory and reference it in the manifest's native field using mdo/agent.h. Configure context, inspect tools and delegation, and receive run and compaction events. The settings below remain active.",
   "ui.extensionPanels.permissionProfileOptional": "Permission profile (optional)",
   "ui.extensionPanels.inheritReadOnlyBalancedOrFullAccessAlwaysLimited": "inherit, read-only, balanced or full-access; always limited by the user's current authorization.",
   "ui.extensionPanels.combineWithInheritedCBasePrompt": "Combine with inherited / C base prompt",
