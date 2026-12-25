@@ -118,13 +118,6 @@ static xwork_result MdoAgentsLifecyclePrepare(MdoAgentOwner* Owner,MdoAgentInsta
     MdoModuleAgentSettingsBegin(Native->pAgent);
     xrtValueRelease(Instance->ExtensionSettings);Instance->ExtensionSettings=NULL;
     Instance->RunModelCalls=0;
-    memset(&Instance->Observations,0,sizeof(Instance->Observations));
-    if(Instance->Agent==Owner->RootAgent){
-        xrtMutexLock(Owner->InstanceLock);
-        memcpy(Instance->Observations.Stopped,Owner->Turn.Repeat,sizeof(Owner->Turn.Repeat));
-        xrtMutexUnlock(Owner->InstanceLock);
-        if(Instance->Observations.Stopped[0])Instance->Observations.Repeats=4;
-    }
     return MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_RUN_PREPARE,Error) &&
         MdoAgentsRefreshContext(Owner,Instance,Native,true,Error) ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
 }
@@ -444,7 +437,14 @@ static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instan
 }
 
 #include "recovery.inc.c"
-#include "observations.inc.c"
+/* xwork forwards the diagnostic code to the event sink even for local
+ * errors. Leave the model error kind unset to avoid provider recovery. */
+static xwork_result MdoAgentsTaskLimit(xwork_error* Error,xwork_error_code Code,cstr Kind,cstr Message)
+{
+    MdoAgentsError(Error,Code,Message);
+    if (Error) snprintf(Error->tModelError.sProviderCode,sizeof(Error->tModelError.sProviderCode),"%s",Kind);
+    return XWORK_RESULT_LIMIT;
+}
 static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
 {
     MdoAgentOwner* Owner=Data;
@@ -526,8 +526,6 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT){
-        xwork_result Progress=MdoObservationBoundary(&Instance->Observations,Owner,Native,Error);
-        if(Progress!=XWORK_RESULT_OK)return Progress;
         if(!MdoAgentsApplyPendingModel(Owner,Instance,Native->pSession,Error))return XWORK_RESULT_ERROR;
         if(!MdoAgentsRefreshRevocations(Owner,Instance,Error))return XWORK_RESULT_ERROR;
         return MdoAgentsRefreshContext(Owner,Instance,Native,false,Error) &&
@@ -571,7 +569,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             Unchanged=MdoTurnObserve(Owner->Review,Native->pToolEvent,External);
             xrtMutexUnlock(Owner->ReviewLock);
         }
-        MdoObservationTool(&Instance->Observations,Native->pToolEvent,Unchanged);
+        if (!Before && Unchanged && Native->pToolOutput) Native->pToolOutput->bUnchanged=true;
     }
     return XWORK_RESULT_OK;
 }

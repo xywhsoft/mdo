@@ -57,8 +57,6 @@ typedef struct MdoAgentResolvedModel {
     uint32 MaxOutputTokens;
 } MdoAgentResolvedModel;
 
-#define MDO_OBSERVATIONS 128u
-#define MDO_REPEAT_LIMIT 8u
 #define MDO_REPLY_PATH_GUIDANCE \
     " In replies, use complete workspace-relative file paths or absolute paths for external files. " \
     "For short labels, link to the full path, e.g. [page.md](docs/page.md). Avoid ambiguous file names."
@@ -66,21 +64,6 @@ typedef struct MdoAgentResolvedModel {
     " If a tool shows a preview, use read on its @results/ path with the supplied byte offset " \
     "or grep the file for details. For a paged source, continue from its cursor. " \
     "Respect partial or unavailable results. Never repeat side effects to recover output."
-typedef struct MdoObservation {
-    uint8 Key[32],Value[32];
-} MdoObservation;
-
-typedef struct MdoObservationWindow {
-    MdoObservation Items[MDO_OBSERVATIONS];
-    uint32 Count,Next,Repeats;
-    uint64_t Pending[32];
-    uint32 PendingCount;
-    uint64 PollStarted;
-    bool Observed,Fresh,Action;
-    xsha256 Batch;
-    char Stopped[65];
-} MdoObservationWindow;
-
 typedef struct MdoMemoryIndexStamp {
     xfileinfo Info;
     bool Known, Exists;
@@ -119,7 +102,6 @@ typedef struct MdoAgentInstance {
     uint64 ModelCalls;
     uint64 RunModelCalls;
     char ModelRequestId[33];
-    MdoObservationWindow Observations;
     struct MdoAgentInstance* Next;
 } MdoAgentInstance;
 
@@ -135,7 +117,7 @@ typedef struct MdoAgentOwner {
     uint64 InputTokens, OutputTokens;
     const char* ModelWait; /* Root call only, guarded by InstanceLock. */
     uint32 DelegateWaits;
-    uint64 RootRecoveryAt; /* Only the root worker probes its pending summary or verification. */
+    uint64 RootRecoveryAt; /* Only the root worker probes pending verification. */
     xwork_runtime* Runtime;
     MdoProjectLease* ProjectLease;
     MdoApprovalScope* ApprovalScope;
@@ -1724,9 +1706,6 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     DefinitionConfig.ReadRecovery.ProjectAlias = "memory-project";
     DefinitionConfig.ReadRecovery.Index = "MEMORY.md";
     DefinitionConfig.ReadRecovery.LegacyPath = "mdo-home/data/memory/";
-    /* The host manages consecutive failures. Repeated successful observations
-     * are allowed while monitoring files and polling external work. */
-    DefinitionConfig.uRepeatedToolBatchLimit = UINT32_MAX;
     DefinitionConfig.sId = AgentInfo.Id;
     DefinitionConfig.sSystemPrompt = Prompt;
     DefinitionConfig.sModel = Model.Info.WireModel;
@@ -2567,7 +2546,14 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
     Result->ExternalEvent=Options->OnEvent;Result->ExternalEventData=Options->EventUserData;
     Config.OnEvent = Options->OnEvent?MdoAgentsProgressRunEvent:NULL;
     Config.pEventUserData = Result;
+    xwork_resume_options Resume;
     Config.pResumeOptions = Options->ResumeOptions;
+    if (Options->Resume && Result->Turn.Repeat[0]) {
+        if (Options->ResumeOptions) Resume=*Options->ResumeOptions;
+        else xworkResumeOptionsInit(&Resume);
+        memcpy(Resume.sStoppedBatch,Result->Turn.Repeat,sizeof(Resume.sStoppedBatch));
+        Config.pResumeOptions=&Resume;
+    }
     Result->Run = Options->UserMessage != NULL ?
         xworkRunCreateWithUserMessage(Session->Agent, &Config,
             Options->UserMessage, Error) :
@@ -2651,7 +2637,6 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->TurnTokens = Owner->Turn.Tokens;
     Info->TurnEstimatedTokens = Owner->Turn.EstimatedTokens;
     Info->TurnTokenLimit = Owner->TaskTokenLimit;
-    memcpy(Info->TurnRepeat,Owner->Turn.Repeat,sizeof(Info->TurnRepeat));
     Info->RejectedWithoutDelivery = Owner->RejectedWithoutDelivery;
     Info->TurnCallLimit = Owner->TaskCallLimit;
     Info->ModelWait = Owner->ModelWait ? Owner->ModelWait :

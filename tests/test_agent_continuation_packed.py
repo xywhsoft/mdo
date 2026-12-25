@@ -24,7 +24,7 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        user = next(x['content'] for x in reversed(payload['input']) if x.get('role') == 'user')
+        user = next(x['content'] for x in payload['input'] if x.get('role') == 'user')
         label = user if isinstance(user, str) else user[0]['text']
         step = self.counts.get(label, 0)
         self.counts[label] = step + 1
@@ -175,7 +175,7 @@ def run(packed, session_copy=None):
                         assert any(e.get('model_error_kind')=='mdo_task_call_limit' for e in events)
                     elif state == 'failed':
                         assert value['result']=='limit' and any('without progress' in (text or '') for text in errors), (value,errors)
-                        assert any(e.get('model_error_kind')=='mdo_repeated_results' for e in events)
+                        assert any(e.get('model_error_kind')=='repeated_results' for e in events)
                         expected = 10 if label=='rotating-reads' else 9
                         assert Model.counts[label] == expected, (label, Model.counts[label])
                         assert len(tool_done) == expected * (2 if label=='mixed-tool-batches' else 1)
@@ -202,9 +202,11 @@ def run(packed, session_copy=None):
                             assert e['model_request_id'] and 'model_finish_reason' in e and 'model_tool_call_count' in e
                     if label in ('empty-then-recovery', 'tool-error-then-empty', 'write-then-empty'):
                         done = [e for e in events if e.get('kind') == 4]
-                        assert done[-1]['model_attempts'] == 2, (label, done)
+                        assert done[-1]['model_attempts'] == 1 and value['turn_retries'] == 1, (label, done, value)
                         assert Model.counts[label] == (2 if label == 'empty-then-recovery' else 3)
-                        assert 'visible answer' in str(Model.requests[label][-1].get('instructions','')), label
+                        assert 'visible answer' in str(Model.requests[label][-1]['input'][-1]), label
+                        assert 'Uncommitted thinking draft' not in str(Model.requests[label][-1]), label
+                        assert value['turn_calls'] == Model.counts[label], label
                     if label == 'write-then-empty':
                         assert (workspace / 'write-once.txt').read_text() == 'ONCE'
                         assert sum(e.get('tool_name') == 'write' for e in tool_done) == 1

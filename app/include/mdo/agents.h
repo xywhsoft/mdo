@@ -138,7 +138,6 @@ typedef struct MdoAgentRunInfo {
     uint32 TurnCalls, TurnCallLimit, TurnRetries;
     uint64 TurnTokens, TurnEstimatedTokens;
     uint32 TurnTokenLimit;
-    char TurnRepeat[65];
     bool RejectedWithoutDelivery;
     uint64 InputTokens, OutputTokens; /* provider-reported usage for this runtime */
     /* Completed work in the current root run, excluding network retries. */

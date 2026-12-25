@@ -15,13 +15,11 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
             MdoRecoveryDelay(Streak - MDO_TOOL_FAILURE_BACKOFF_START + 1u);
         return XWORK_RESULT_OK;
     }
-    /* A rejected summary or missing verification can be corrected by the
-     * next generation with the same settings. Keep early wake on a real
-     * route change, but do not require human intervention to try again. */
-    bool Regenerate = Native->pAgent == Owner->RootAgent &&
-        (!strcmp(Stage, "compaction_quality") || !strcmp(Stage, "verification"));
+    /* Exhausted summary retries are terminal. Only a pending verification
+     * can wake on its timer or an actual route change. */
+    bool Regenerate = Native->pAgent == Owner->RootAgent && !strcmp(Stage, "verification");
     uint64 Revision = 0u;
-    if (Native->bRecoveryProbe || !strcmp(Stage, "compaction_quality") ||
+    if (Native->bRecoveryProbe ||
         !strcmp(Stage, "verification") || !strcmp(Stage, "context")) {
         xrtMutexLock(Owner->InstanceLock);
         MdoAgentRoute* Route = Owner->LiveRoute.ModelId ? &Owner->LiveRoute : NULL;
@@ -48,7 +46,7 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
     Native->bRecoveryWaiting=Native->uRecoveryAttempt>Limit;
     Native->uRecoveryDelayMs=Resource?MdoRecoveryResourceDelay(Native->uRecoveryAttempt):
         Native->bRecoveryWaiting?MDO_RECOVERY_WAIT_MS:MdoRecoveryDelay(Native->uRecoveryAttempt);
-    if(!strcmp(Stage,"compaction_quality")||!strcmp(Stage,"verification")||
+    if(!strcmp(Stage,"verification")||
         (!strcmp(Stage,"context")&&Native->bRecoveryWaiting)){
         Native->bRecoveryWaiting=true;Native->bRecoveryNeedsChange=true;
         Native->uRecoveryRevision=Revision;

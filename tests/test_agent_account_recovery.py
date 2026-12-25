@@ -79,6 +79,8 @@ class RecoveryService(Service):
             cls.tool_results=count
             if cls.stream_failure:
                 assert all(text not in json.dumps(body["messages"]) for text in ("discarded draft","partial reply","looping phrase"))
+                if cls.stream_failure in ("thought","thought-length") and cls.calls>2 and cls.expect_correction:
+                    assert json.dumps(body["messages"]).count("previous generation had no visible answer")==1
                 if cls.stream_failure=="repeat" and cls.calls>2 and cls.expect_correction:
                     assert json.dumps(body["messages"]).count("repeated the same output continuously")==1
             if cls.stream_failure and cls.calls<=1+cls.stream_drops:
@@ -296,7 +298,7 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 def current():return call('GET','/runs/'+run['id'])
                 mode=args.stream_failure
                 stopping=mode=='stop' and args.retries>0
-                correcting=mode in ('repeat','output') and args.retries>0
+                correcting=mode in ('repeat','output','thought','thought-length') and args.retries>0
                 automatic=mode in ('network','early','eof','overload','stop') and args.retries>0
                 if automatic:
                     live=until(lambda:(r if (r:=current())['terminal'] or

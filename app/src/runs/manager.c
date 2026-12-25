@@ -641,7 +641,6 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Entry->Info.Turn.Tokens = AgentInfo.TurnTokens;
         Entry->Info.Turn.EstimatedTokens = AgentInfo.TurnEstimatedTokens;
         Entry->Info.Turn.TokenLimit = AgentInfo.TurnTokenLimit;
-        memcpy(Entry->Info.Turn.Repeat, AgentInfo.TurnRepeat, sizeof(AgentInfo.TurnRepeat));
         Entry->Info.Result = AgentInfo.Run.eResult;
         snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);
         snprintf(Entry->Info.ReasoningEffort, sizeof(Entry->Info.ReasoningEffort), "%s", AgentInfo.ReasoningEffort);
@@ -654,6 +653,8 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         xworkErrorInit(&WaitError);
         WaitResult = MdoAgentRunWait(Entry->Run, MDO_DEADLINE_NEVER,
             &Result, &WaitError);
+        if (Result.sStoppedBatch[0] || Result.uToolCalls || WaitResult == XWORK_RESULT_OK)
+            memcpy(Entry->Info.Turn.Repeat, Result.sStoppedBatch, sizeof(Result.sStoppedBatch));
         Entry->Info.ErrorCode = WaitError.eCode;
         Entry->Info.Result = AgentInfo.Run.eResult;
         Entry->Info.AgentTurns = Result.uAgentTurns;

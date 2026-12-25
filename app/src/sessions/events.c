@@ -416,7 +416,7 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
                 Event->sProviderCode);
         /* A provider's typed cause wins even during summarization. Otherwise
          * use the actual operation phase, never parse diagnostic English. */
-        bool Guard = !strcmp(Error.sProviderCode,"mdo_repeated_results") ||
+        bool Guard = !strcmp(Error.sProviderCode,"repeated_results") ||
             !strcmp(Error.sProviderCode,"mdo_task_call_limit");
         const char* Kind = Error.eCode != XLLM_ERROR_NONE ?
             MdoModelErrorKind(&Error) :

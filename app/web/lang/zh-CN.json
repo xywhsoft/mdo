@@ -2546,7 +2546,7 @@
   "model.errorTitle.outputLimit": "工具调用未完成",
   "model.errorTitle.configuration": "模型配置不可用",
   "model.errorTitle.taskStopped": "任务已停止",
-  "model.error.mdo_repeated_results": "工具反复返回相同结果，墨斗已停止继续调用模型。请检查已完成的步骤，补充新的信息或指定下一步。",
+  "model.error.repeated_results": "工具反复返回相同结果，墨斗已停止继续调用模型。请检查已完成的步骤，补充新的信息或指定下一步。",
   "model.error.mdo_task_call_limit": "主 Agent 和子 Agent 已用完本次任务的共享调用次数。请检查进度后再继续，可在“Agent 行为”中调整任务总调用上限。",
   "model.errorTitle.temporary": "暂时无法继续",
   "sessionLoad.syncFailed": "同步暂未完成",

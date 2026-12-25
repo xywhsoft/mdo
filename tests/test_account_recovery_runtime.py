@@ -24,7 +24,7 @@ def main():
         *(('test_agent_account_recovery.py', ['--stream-failure', mode, '--retries', '0'])
           for mode in ('network', 'timeout', 'eof', 'early', 'empty', 'thought', 'thought-length', 'repeat', 'cut', 'overload', 'output', 'malformed', 'stop')),
         *(('test_agent_account_recovery.py', ['--stream-failure', mode, '--retries', '1'])
-          for mode in ('repeat','output','stop','early','eof','overload')),
+          for mode in ('repeat','output','stop','early','eof','overload','thought','thought-length')),
         *(('test_agent_account_recovery.py', ['--stream-failure', mode, '--retries', '1','--drops','2'])
           for mode in ('repeat','network')),
         ('test_agent_account_recovery.py', ['--ledger-fault', 'recover', '--retries', '0']),
