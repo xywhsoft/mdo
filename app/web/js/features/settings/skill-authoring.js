@@ -21,7 +21,7 @@ ${mode === "create" ? "新建前检查同名目录，不要覆盖已有技能。
 ${mode === "review" ? "本次只检查并报告问题与修复建议，不修改文件，不运行目标脚本。" : "使用正常文件工具写入；更新前保留可恢复副本，不覆盖无关文件。不修改启停设置。"}
 整个目录必须包含 extension.json：kind="skills"、name（展示名称）、alias（调用名）、entry="SKILL.md"、platforms=["any"]，可添加作者、版权、许可与版本。使用 extension.create/extension.save 等 Application SDK 操作，或在目标目录写入同样的普通文件。不得创建项目源码副本，不使用 JSON 内嵌文件包。SKILL.md 的 name 必须与根清单 alias 一致。SKILL.md 使用 YAML front matter，至少包含 name 和 description，正文写清工作流程、验证和错误处理。按需添加 references/、scripts/、templates/、assets/，用相对于技能目录的路径引用。
 默认用 $ARGUMENTS 接收整段自然语言输入；需要拆分时支持从零开始的 $0、$1 或 $ARGUMENTS[0]、$ARGUMENTS[1]，引号可将含空格的内容作为一个参数。可选 arguments: [file, focus] 将 $file、$focus 依次映射到位置参数；argument-hint 只提供输入提示。缺少具名参数会展开为空，缺少位置参数会保留占位符；不要因此终止任务，确实需要时再询问。必填、类型和枚举等校验放在工具或脚本中，不要求每个 Skill 声明参数。
-支持 \${MDO_SKILL_DIR}；参数按字面替换，不执行 shell 或递归替换。disable-model-invocation: true 表示仅手动选择，user-invocable: false 表示仅模型选择。不要添加未实现的 context/fork/agent/model/hooks 等行为字段。
+支持 \${SKILL_DIR}；参数按字面替换，不执行 shell 或递归替换。disable-model-invocation: true 表示仅手动选择，user-invocable: false 表示仅模型选择。不要添加未实现的 context/fork/agent/model/hooks 等行为字段。
 技能不授予权限，不自动安装依赖，不自动运行导入脚本。用 skill(action: validate, content: ...) 检查草稿；保存后从根清单读取 alias，再用 name: alias 和 scope: user 检查实际 Home 目录。校验失败返回 errors 时修正后重检，不中断任务。区分格式检查、资源检查和模型行为试用，不编造已执行的测试。最后说明文件位置、实际验证结果和如何用 $<skill-id> 调用。`;
 }
 

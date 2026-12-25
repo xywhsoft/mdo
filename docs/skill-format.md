@@ -38,7 +38,7 @@ for those workflows. Shell substitutions in Markdown are never executed.
 The model receives a bounded metadata index. The skill tool searches with query,
 offset and limit (default 20, maximum 50); responses include total/next_offset.
 Loading name returns instructions and a real base_directory. `$ARGUMENTS` and
-`${MDO_SKILL_DIR}`, `${CLAUDE_SKILL_DIR}`, `${ZCODE_SKILL_DIR}` are replaced
+`${SKILL_DIR}`, `${CLAUDE_SKILL_DIR}`, `${ZCODE_SKILL_DIR}` are replaced
 literally; replacement values are never evaluated or recursively expanded.
 Script execution continues through normal process tools and permission checks.
 

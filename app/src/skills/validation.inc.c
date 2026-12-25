@@ -27,16 +27,12 @@ bool MdoSkillCheckRequest(const xvalue* Input,cstr Workspace,xvalue* Report)
     char Error[1024]={0};size_t ResourceCount=0;
     char* SourcePath=NULL;
     if(Ok&&Draft) {
-        Valid=MdoSkillValidateText(Content.Data,Error,sizeof(Error));
+        MdoSkillEntry Entry={0};
+        Valid=MdoSkillsBindHeader(&Entry,Content.Data,Content.Size,Error,sizeof(Error));
         if(!Valid)Ok=xrtValueArrayAppendNew(Errors,xrtValueString(xrtStrView(Error[0]?Error:"Invalid Skill document")));
-        if(Valid) {
-            xvalue* Doc=MdoPromptParse(Content.Data,true,Error,sizeof(Error));
-            char* Body=Doc?MdoPromptString(Doc,"prompt"):NULL;
-            if(!Doc||!Body)Ok=false;
-            else if(!xrtStrTrim(xrtStrView(Body)).Size)
-                Ok=xrtValueArrayAppendNew(Warnings,xrtValueString(XRT_STR_LITERAL("The Skill body is empty; add its workflow and expected output.")));
-            xrtFree(Body);xrtValueRelease(Doc);
-        }
+        if(Valid && !xrtStrTrim(xrtStrViewN(Content.Data+Content.Size-Entry.Info.BodyBytes,Entry.Info.BodyBytes)).Size)
+            Ok=xrtValueArrayAppendNew(Warnings,xrtValueString(XRT_STR_LITERAL("The Skill body is empty; add its workflow and expected output.")));
+        MdoSkillsEntryUnit(&Entry);
         if(Ok)Ok=xrtValueArrayAppendNew(Warnings,xrtValueString(XRT_STR_LITERAL("Document check only: save the files and validate the installed folder to check resource paths and limits.")));
     } else if(Ok) {
         MdoSkillCatalog* Catalog=!strcmp(Selected,"project")?MdoSkillCatalogForWorkspace(Workspace):MdoSkillCatalogSnapshot();

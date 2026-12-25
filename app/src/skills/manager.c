@@ -7,7 +7,6 @@
 #include "../../include/mdo/extensions.h"
 #include "../../include/mdo/extension_manifest.h"
 #include "../../include/mdo/skills.h"
-#include "../../include/mdo/prompt_file.h"
 #include "../../include/mdo/tool_catalog.h"
 #include "discovery.inc.c"
 #include "../../include/mdo/extension_files.h"
@@ -15,22 +14,10 @@
 #define MDO_SKILL_COUNT_LIMIT 256u
 #define MDO_SKILL_DIAGNOSTIC_LIMIT 256u
 #define MDO_SKILL_DOCUMENT_LIMIT MDO_SKILL_TEXT_LIMIT
-#define MDO_SKILL_FRONTMATTER_LIMIT (64u * 1024u)
 #define MDO_SKILL_RESOURCE_LIMIT (8u * 1024u * 1024u)
-#define MDO_SKILL_DEPENDENCY_LIMIT 128u
 #define MDO_SKILL_RESOURCE_COUNT_LIMIT MDO_EXTENSION_DIRECTORY_ENTRIES
-#define MDO_SKILL_ID_LIMIT 96u
-#define MDO_SKILL_NAME_LIMIT 256u
-#define MDO_SKILL_DESCRIPTION_LIMIT 4096u
-#define MDO_SKILL_SCALAR_LIMIT 1024u
 #define MDO_SKILL_PATH_LIMIT MDO_EXTENSION_PATH_BYTES
 #define MDO_SKILL_ERROR_LIMIT 1024u
-
-typedef struct MdoSkillStringList {
-    char** Items;
-    size_t Count;
-    size_t Capacity;
-} MdoSkillStringList;
 
 typedef struct MdoSkillResource {
     MdoSkillResourceKind Kind;
@@ -42,33 +29,23 @@ typedef struct MdoSkillResource {
 
 typedef struct MdoSkillEntry {
     bool External;
-    bool AutoResources;
     bool Visible;
     const char* Scope;
     char* NativeRoot;
     char *DirectoryId,*EntryFile;
     MdoExtensionLease* DirectoryLease;
-    bool AutoInvoke,UserInvocable;
-    char* ArgumentHint;
+    xwork_skill_document* Header;
+    xwork_skill_info Info;
+    const char** Tools;
     char* Id;
-    char* Name;
-    char* Description;
-    char* Version;
-    char* License;
-    char* Compatibility;
     char* SourcePath;
     char* VirtualDirectory;
     char* RelativeDirectory;
-    char MetadataHash[65];
     xfileinfo DocumentInfo;
     size_t BodyOffset;
     size_t BodyBytes;
     size_t EstimatedTokens;
     char* CachedBody;
-    MdoSkillStringList Tools;
-    MdoSkillStringList Mcp;
-    MdoSkillStringList Permissions;
-    MdoSkillStringList Arguments;
     MdoSkillResource* Resources;
     size_t ResourceCount;
     size_t ResourceCapacity;
@@ -122,22 +99,6 @@ typedef enum MdoSkillLoadStatus {
     MDO_SKILL_LOAD_FATAL
 } MdoSkillLoadStatus;
 
-typedef enum MdoSkillField {
-    MDO_SKILL_FIELD_NONE = 0,
-    MDO_SKILL_FIELD_NAME,
-    MDO_SKILL_FIELD_DESCRIPTION,
-    MDO_SKILL_FIELD_VERSION,
-    MDO_SKILL_FIELD_LICENSE,
-    MDO_SKILL_FIELD_COMPATIBILITY,
-    MDO_SKILL_FIELD_TOOLS,
-    MDO_SKILL_FIELD_MCP,
-    MDO_SKILL_FIELD_PERMISSIONS,
-    MDO_SKILL_FIELD_SCRIPTS,
-    MDO_SKILL_FIELD_TEMPLATES,
-    MDO_SKILL_FIELD_ASSETS,
-    MDO_SKILL_FIELD_COUNT
-} MdoSkillField;
-
 static MdoSkillState g_MdoSkills;
 
 static void MdoSkillsSetError(cstr Message)
@@ -189,12 +150,6 @@ static bool MdoSkillsIdValid(cstr Id)
     return MdoExtensionAlias(Id);
 }
 
-static bool MdoSkillsViewEqual(xstrview View, cstr Text)
-{
-    size_t Length = strlen(Text);
-    return View.Size == Length && memcmp(View.Data, Text, Length) == 0;
-}
-
 static bool MdoSkillsContainsByte(const void* Data, size_t Size,
     unsigned char Value)
 {
@@ -204,51 +159,6 @@ static bool MdoSkillsContainsByte(const void* Data, size_t Size,
         if ( pBytes[i] == Value ) return true;
     }
     return false;
-}
-
-static xstrview MdoSkillsTrim(xstrview View)
-{
-    while ( View.Size != 0u &&
-            (View.Data[0] == ' ' || View.Data[0] == '\r') ) {
-        View.Data++;
-        View.Size--;
-    }
-    while ( View.Size != 0u &&
-            (View.Data[View.Size - 1u] == ' ' ||
-             View.Data[View.Size - 1u] == '\r') ) View.Size--;
-    return View;
-}
-
-static bool MdoSkillsCopyView(char** pTarget, xstrview View, size_t Limit,
-    bool Required)
-{
-    *pTarget = NULL;
-    if ( View.Size == 0u ) return !Required;
-    if ( View.Size > Limit || !xrtUtf8Valid(View, NULL) ) return false;
-    *pTarget = xrtStrDupN(View.Data, View.Size);
-    return *pTarget != NULL;
-}
-
-static void MdoSkillsStringListUnit(MdoSkillStringList* pList)
-{
-    size_t i;
-    if ( pList == NULL ) return;
-    for ( i = 0u; i < pList->Count; ++i ) xrtFree(pList->Items[i]);
-    xrtFree(pList->Items);
-    memset(pList, 0, sizeof(*pList));
-}
-
-static bool MdoSkillsStringListAdd(MdoSkillStringList* pList, char* Value)
-{
-    size_t i;
-    for ( i = 0u; i < pList->Count; ++i ) {
-        if ( strcmp(pList->Items[i], Value) == 0 ) return false;
-    }
-    if ( !MdoSkillsGrow((void**)&pList->Items, &pList->Capacity,
-            pList->Count + 1u, sizeof(*pList->Items),
-            MDO_SKILL_DEPENDENCY_LIMIT) ) return false;
-    pList->Items[pList->Count++] = Value;
-    return true;
 }
 
 static void MdoSkillsResourceUnit(MdoSkillResource* pResource)
@@ -266,18 +176,10 @@ static void MdoSkillsEntryUnit(MdoSkillEntry* pEntry)
     for ( i = 0u; i < pEntry->ResourceCount; ++i )
         MdoSkillsResourceUnit(&pEntry->Resources[i]);
     xrtFree(pEntry->Resources);
-    MdoSkillsStringListUnit(&pEntry->Tools);
-    MdoSkillsStringListUnit(&pEntry->Mcp);
-    MdoSkillsStringListUnit(&pEntry->Permissions);
-    MdoSkillsStringListUnit(&pEntry->Arguments);
+    xrtFree(pEntry->Tools);
+    xworkSkillDestroy(pEntry->Header);
     xrtFree(pEntry->Id);
-    xrtFree(pEntry->Name);
-    xrtFree(pEntry->Description);
-    xrtFree(pEntry->Version);
-    xrtFree(pEntry->License);
-    xrtFree(pEntry->Compatibility);
     xrtFree(pEntry->SourcePath);
-    xrtFree(pEntry->ArgumentHint);
     xrtFree(pEntry->VirtualDirectory);
     xrtFree(pEntry->RelativeDirectory);
     xrtFree(pEntry->NativeRoot);xrtFree(pEntry->DirectoryId);xrtFree(pEntry->EntryFile);MdoExtensionsRelease(pEntry->DirectoryLease);
@@ -535,174 +437,12 @@ static bool MdoSkillsSameFile(const xfileinfo* pExpected,
     return true;
 }
 
-static bool MdoSkillsLineMarker(const unsigned char* pBytes,
-    size_t Start, size_t End)
-{
-    if ( End > Start && pBytes[End - 1u] == '\r' ) End--;
-    return End - Start == 3u &&
-        pBytes[Start] == '-' && pBytes[Start + 1u] == '-' &&
-        pBytes[Start + 2u] == '-';
-}
-
-static bool MdoSkillsReadFrontmatter(xfile File, size_t FileBytes,
-    bytes* ppHeader, size_t* pHeaderBytes, size_t* pFrontStart,
-    size_t* pFrontEnd, size_t* pBodyOffset, char* Error,
-    size_t ErrorCapacity)
-{
-    bytes pHeader = NULL;
-    size_t Capacity = 0u;
-    size_t Count = 0u;
-    size_t LineStart = 0u;
-    size_t LineNumber = 0u;
-    size_t Position;
-    bool Closed = false;
-
-    *ppHeader = NULL;
-    for ( Position = 0u; Position < FileBytes &&
-            Position < MDO_SKILL_FRONTMATTER_LIMIT; ++Position ) {
-        unsigned char Byte;
-        size_t Read = 0u;
-        if ( !MdoSkillsGrow((void**)&pHeader, &Capacity, Count + 1u,
-                sizeof(*pHeader), MDO_SKILL_FRONTMATTER_LIMIT) ||
-             !xrtReadAt(File, Position, &Byte, 1u, &Read) || Read != 1u ) {
-            MdoSkillsCopyError(Error, ErrorCapacity,
-                "Skill front matter cannot be read");
-            xrtFree(pHeader);
-            return false;
-        }
-        pHeader[Count++] = Byte;
-        if ( Byte != '\n' ) continue;
-        if ( LineNumber == 0u ) {
-            if ( !MdoSkillsLineMarker(pHeader, LineStart, Count - 1u) ) {
-                MdoSkillsCopyError(Error, ErrorCapacity,
-                    "SKILL.md must start with a --- line");
-                xrtFree(pHeader);
-                return false;
-            }
-            *pFrontStart = Count;
-        } else if ( MdoSkillsLineMarker(pHeader, LineStart, Count - 1u) ) {
-            *pFrontEnd = LineStart;
-            *pBodyOffset = Count;
-            Closed = true;
-            break;
-        }
-        LineStart = Count;
-        LineNumber++;
-    }
-    if ( !Closed && Position == FileBytes && Count > LineStart ) {
-        if ( LineNumber != 0u &&
-             MdoSkillsLineMarker(pHeader, LineStart, Count) ) {
-            *pFrontEnd = LineStart;
-            *pBodyOffset = Count;
-            Closed = true;
-        }
-    }
-    if ( !Closed ) {
-        MdoSkillsCopyError(Error, ErrorCapacity,
-            "Skill front matter is missing a closing --- line or exceeds 64 KiB");
-        xrtFree(pHeader);
-        return false;
-    }
-    if ( !xrtUtf8Valid((xstrview){ (const char*)pHeader, Count }, NULL) ) {
-        MdoSkillsCopyError(Error, ErrorCapacity,
-            "Skill front matter is not valid UTF-8");
-        xrtFree(pHeader);
-        return false;
-    }
-    *ppHeader = pHeader;
-    *pHeaderBytes = Count;
-    return true;
-}
-
-static bool MdoSkillsSingleQuoted(xstrview Input, char** pOutput)
-{
-    char* Output;
-    size_t i;
-    size_t Out = 0u;
-    if ( Input.Size < 2u || Input.Data[0] != '\'' ||
-         Input.Data[Input.Size - 1u] != '\'' ) return false;
-    Output = (char*)xrtMalloc(Input.Size);
-    if ( Output == NULL ) return false;
-    for ( i = 1u; i + 1u < Input.Size; ++i ) {
-        if ( Input.Data[i] == '\'' ) {
-            if ( i + 2u >= Input.Size || Input.Data[i + 1u] != '\'' ) {
-                xrtFree(Output);
-                return false;
-            }
-            i++;
-        }
-        Output[Out++] = Input.Data[i];
-    }
-    Output[Out] = '\0';
-    *pOutput = Output;
-    return true;
-}
-
-static bool MdoSkillsScalar(xstrview Input, size_t Limit, char** pOutput)
-{
-    xvalue* pValue = NULL;
-    xstrview String;
-    bool Ok = false;
-
-    *pOutput = NULL;
-    Input = MdoSkillsTrim(Input);
-    if ( Input.Size == 0u ) return false;
-    if ( Input.Data[0] == '"' ) {
-        pValue = xrtJsonParse(Input);
-        if ( pValue != NULL && xrtValueType(pValue) == XVALUE_STRING &&
-             xrtValueGetString(pValue, &String) )
-            Ok = MdoSkillsCopyView(pOutput, String, Limit, true);
-        if ( pValue != NULL ) xrtValueRelease(pValue);
-        return Ok;
-    }
-    if ( Input.Data[0] == '\'' ) {
-        if ( !MdoSkillsSingleQuoted(Input, pOutput) ) return false;
-        if ( strlen(*pOutput) > Limit ||
-             !xrtUtf8Valid((xstrview){ *pOutput, strlen(*pOutput) }, NULL) ) {
-            xrtFree(*pOutput);
-            *pOutput = NULL;
-            return false;
-        }
-        return (*pOutput)[0] != '\0';
-    }
-    if ( Input.Data[0] == '[' || Input.Data[0] == '{' ||
-         Input.Data[0] == '&' || Input.Data[0] == '*' ||
-         Input.Data[0] == '!' || Input.Data[0] == '|' ||
-         Input.Data[0] == '>' || Input.Data[0] == '@' ||
-         Input.Data[0] == '`' ) return false;
-    return MdoSkillsCopyView(pOutput, Input, Limit, true);
-}
-
-static MdoSkillField MdoSkillsField(xstrview Key)
-{
-    if ( MdoSkillsViewEqual(Key, "name") ) return MDO_SKILL_FIELD_NAME;
-    if ( MdoSkillsViewEqual(Key, "description") )
-        return MDO_SKILL_FIELD_DESCRIPTION;
-    if ( MdoSkillsViewEqual(Key, "version") ) return MDO_SKILL_FIELD_VERSION;
-    if ( MdoSkillsViewEqual(Key, "license") ) return MDO_SKILL_FIELD_LICENSE;
-    if ( MdoSkillsViewEqual(Key, "compatibility") )
-        return MDO_SKILL_FIELD_COMPATIBILITY;
-    if ( MdoSkillsViewEqual(Key, "tools") ) return MDO_SKILL_FIELD_TOOLS;
-    if ( MdoSkillsViewEqual(Key, "mcp") ) return MDO_SKILL_FIELD_MCP;
-    if ( MdoSkillsViewEqual(Key, "permissions") )
-        return MDO_SKILL_FIELD_PERMISSIONS;
-    if ( MdoSkillsViewEqual(Key, "scripts") ) return MDO_SKILL_FIELD_SCRIPTS;
-    if ( MdoSkillsViewEqual(Key, "templates") )
-        return MDO_SKILL_FIELD_TEMPLATES;
-    if ( MdoSkillsViewEqual(Key, "assets") ) return MDO_SKILL_FIELD_ASSETS;
-    return MDO_SKILL_FIELD_NONE;
-}
-
-static bool MdoSkillsPathValid(cstr Path,MdoSkillResourceKind Kind)
-{
-    cstr Prefix=Kind==MDO_SKILL_RESOURCE_REFERENCE?"":Kind==MDO_SKILL_RESOURCE_SCRIPT?"scripts/":Kind==MDO_SKILL_RESOURCE_TEMPLATE?"templates/":"assets/";
-    return Path&&strlen(Path)<=MDO_SKILL_PATH_LIMIT&&MdoExtensionRelativePath(Path)&&!strncmp(Path,Prefix,strlen(Prefix));
-}
-
 static bool MdoSkillsResourceAdd(MdoSkillEntry* pEntry,
     MdoSkillResourceKind Kind, char* Path)
 {
     size_t i;
+    if (!xworkSkillResourcePathValid(Path) || strlen(Path)>MDO_SKILL_PATH_LIMIT ||
+        !MdoExtensionRelativePath(Path)) return false;
     for ( i = 0u; i < pEntry->ResourceCount; ++i ) {
         if ( strcmp(pEntry->Resources[i].Path, Path) == 0 ) return false;
     }
@@ -718,185 +458,79 @@ static bool MdoSkillsResourceAdd(MdoSkillEntry* pEntry,
     return true;
 }
 
-static bool MdoSkillsListValue(MdoSkillEntry* pEntry,
-    MdoSkillField Field, xstrview Input, char* Error, size_t ErrorCapacity)
+static bool MdoSkillsReadFrontmatter(xfile File, size_t FileBytes,
+    bytes* Header, size_t* HeaderBytes, char* Error, size_t Capacity)
 {
-    MdoSkillStringList* pList = NULL;
-    MdoSkillResourceKind Kind = 0;
-    char* Value = NULL;
-    size_t Limit = MDO_SKILL_ID_LIMIT;
-
-    if ( Field == MDO_SKILL_FIELD_TOOLS ) pList = &pEntry->Tools;
-    else if ( Field == MDO_SKILL_FIELD_MCP ) pList = &pEntry->Mcp;
-    else if ( Field == MDO_SKILL_FIELD_PERMISSIONS )
-        pList = &pEntry->Permissions;
-    else if ( Field == MDO_SKILL_FIELD_SCRIPTS ) {
-        Kind = MDO_SKILL_RESOURCE_SCRIPT; Limit = MDO_SKILL_PATH_LIMIT;
-    } else if ( Field == MDO_SKILL_FIELD_TEMPLATES ) {
-        Kind = MDO_SKILL_RESOURCE_TEMPLATE; Limit = MDO_SKILL_PATH_LIMIT;
-    } else if ( Field == MDO_SKILL_FIELD_ASSETS ) {
-        Kind = MDO_SKILL_RESOURCE_ASSET; Limit = MDO_SKILL_PATH_LIMIT;
-    } else return false;
-    if ( !MdoSkillsScalar(Input, Limit, &Value) ) {
-        MdoSkillsCopyError(Error, ErrorCapacity,
-            "Skill list contains an invalid scalar value");
-        return false;
+    size_t Limit = FileBytes < XWORK_SKILL_HEADER_LIMIT ? FileBytes : XWORK_SKILL_HEADER_LIMIT;
+    size_t Used = 0u, Allocated = 0u;
+    *Header = NULL;
+    *HeaderBytes = 0;
+    while (Used < Limit) {
+        size_t Page = Used ? Used : 512u;
+        size_t Read = 0;
+        if (Page > Limit - Used) Page = Limit - Used;
+        if (!MdoSkillsGrow((void**)Header, &Allocated, Used + Page, 1, Limit) ||
+            !xrtReadAtFull(File, Used, *Header + Used, Page, &Read) || Read != Page) {
+            MdoSkillsCopyError(Error, Capacity, "Skill front matter cannot be read");
+            goto failed;
+        }
+        Used += Read;
+        *HeaderBytes = xworkSkillHeaderBytes((const char*)*Header, Used, Used == FileBytes);
+        if (*HeaderBytes) return true;
     }
-    if ( pList != NULL ) {
-        if(Field==MDO_SKILL_FIELD_TOOLS) {
-            cstr Canonical=MdoBuiltinToolCanonicalId(Value);
-            if(strcmp(Canonical,Value)){char* Copy=xrtStrDup(Canonical);xrtFree(Value);Value=Copy;if(!Value)return false;}
-        }
-        if ( !MdoSkillsIdValid(Value) ||
-             !MdoSkillsStringListAdd(pList, Value) ) {
-            xrtFree(Value);
-            MdoSkillsCopyError(Error, ErrorCapacity,
-                "Skill dependency list contains an invalid or duplicate ID");
-            return false;
-        }
-    } else {
-        if ( !MdoSkillsPathValid(Value, Kind) ||
-             !MdoSkillsResourceAdd(pEntry, Kind, Value) ) {
-            xrtFree(Value);
-            MdoSkillsCopyError(Error, ErrorCapacity,
-                "Skill resource list contains an unsafe or duplicate path");
-            return false;
-        }
-    }
-    return true;
+    MdoSkillsCopyError(Error, Capacity, "Invalid Skill header or missing closing delimiter within 64 KiB");
+failed:
+    xrtFree(*Header);
+    *Header = NULL;
+    return false;
 }
 
-static bool MdoSkillsInlineList(MdoSkillEntry* pEntry,
-    MdoSkillField Field, xstrview Input, char* Error, size_t ErrorCapacity)
-{
-    size_t Start;
-    size_t i;
-    char Quote = '\0';
-    bool Escape = false;
-    bool SawValue = false;
-
-    Input = MdoSkillsTrim(Input);
-    if ( Input.Size < 2u || Input.Data[0] != '[' ||
-         Input.Data[Input.Size - 1u] != ']' ) return false;
-    Input.Data++;
-    Input.Size -= 2u;
-    if ( MdoSkillsTrim(Input).Size == 0u ) return true;
-    Start = 0u;
-    for ( i = 0u; i <= Input.Size; ++i ) {
-        char c = i < Input.Size ? Input.Data[i] : ',';
-        if ( Quote != '\0' ) {
-            if ( Quote == '"' && Escape ) { Escape = false; continue; }
-            if ( Quote == '"' && c == '\\' ) { Escape = true; continue; }
-            if ( c == Quote ) Quote = '\0';
-            continue;
-        }
-        if ( c == '"' || c == '\'' ) { Quote = c; continue; }
-        if ( c != ',' ) continue;
-        {
-            xstrview Item = { Input.Data + Start, i - Start };
-            Item = MdoSkillsTrim(Item);
-            if ( Item.Size == 0u ||
-                 !MdoSkillsListValue(pEntry, Field, Item,
-                    Error, ErrorCapacity) ) return false;
-            SawValue = true;
-        }
-        Start = i + 1u;
-    }
-    if ( Quote != '\0' || Escape || !SawValue ) {
-        MdoSkillsCopyError(Error, ErrorCapacity,
-            "Skill inline list has invalid quoting");
-        return false;
-    }
-    return true;
-}
-
-static bool MdoSkillsScalarField(MdoSkillEntry* pEntry,
-    MdoSkillField Field, xstrview Value)
-{
-    char** pTarget;
-    size_t Limit;
-    if ( Field == MDO_SKILL_FIELD_NAME ) {
-        pTarget = &pEntry->Name; Limit = MDO_SKILL_NAME_LIMIT;
-    } else if ( Field == MDO_SKILL_FIELD_DESCRIPTION ) {
-        pTarget = &pEntry->Description; Limit = MDO_SKILL_DESCRIPTION_LIMIT;
-    } else if ( Field == MDO_SKILL_FIELD_VERSION ) {
-        pTarget = &pEntry->Version; Limit = MDO_SKILL_SCALAR_LIMIT;
-    } else if ( Field == MDO_SKILL_FIELD_LICENSE ) {
-        pTarget = &pEntry->License; Limit = MDO_SKILL_SCALAR_LIMIT;
-    } else if ( Field == MDO_SKILL_FIELD_COMPATIBILITY ) {
-        pTarget = &pEntry->Compatibility; Limit = MDO_SKILL_SCALAR_LIMIT;
-    } else return false;
-    return MdoSkillsScalar(Value, Limit, pTarget);
-}
-
-#include "compatibility.inc.c"
-
-static bool MdoSkillsParseMetadata(MdoSkillEntry* Entry, const xvalue* Document,
+static bool MdoSkillsBindHeader(MdoSkillEntry* Entry, const char* Text, size_t Bytes,
     char* Error, size_t Capacity)
 {
-    static const char* const Keys[] = {
-        "name", "description", "version", "license", "compatibility",
-        "tools", "mcp", "permissions", "scripts", "templates", "assets"
-    };
-    size_t i;
-    Entry->AutoResources = xrtValueObjectGet(Document, XRT_STR_LITERAL("scripts")) == NULL &&
-        xrtValueObjectGet(Document, XRT_STR_LITERAL("templates")) == NULL &&
-        xrtValueObjectGet(Document, XRT_STR_LITERAL("assets")) == NULL;
-    for (i = 0u; i < sizeof(Keys) / sizeof(Keys[0]); ++i) {
-        const xvalue* Value = xrtValueObjectGet(Document, xrtStrView(Keys[i]));
-        MdoSkillField Field = MdoSkillsField(xrtStrView(Keys[i]));
-        char* Json;
-        bool Ok;
-        if (Value == NULL) continue;
-        Json = xrtJsonStringify(Value, false, NULL);
-        if (Json == NULL) return false;
-        if (Field <= MDO_SKILL_FIELD_COMPATIBILITY) {
-            Ok = xrtValueType(Value) == XVALUE_STRING &&
-                MdoSkillsScalarField(Entry, Field, xrtStrView(Json));
-        } else {
-            xstrview String;
-            Ok = xrtValueGetString(Value, &String)
-                ? MdoSkillsInlineList(Entry, Field, String, Error, Capacity)
-                : MdoSkillsInlineList(Entry, Field, xrtStrView(Json), Error, Capacity);
-        }
-        xrtFree(Json);
-        if (!Ok) {
-            MdoSkillsCopyError(Error, Capacity, "Invalid Skill metadata field or resource path");
-            return false;
-        }
-    }
-    if (Entry->Name == NULL || Entry->Description == NULL) {
-        MdoSkillsCopyError(Error, Capacity, "Skill requires name and description");
+    xwork_error Failure = {0};
+    Entry->Header = xworkSkillParse(Text, Bytes, &Failure);
+    if (!Entry->Header || !xworkSkillInfo(Entry->Header, &Entry->Info)) {
+        MdoSkillsCopyError(Error, Capacity, Failure.sMessage);
         return false;
     }
-    return MdoSkillsCompatibility(Entry,Document,Error,Capacity);
-}
-
-static bool MdoSkillsParseFrontmatter(MdoSkillEntry* Entry,
-    const unsigned char* Bytes, size_t Start, size_t End, char* Error, size_t Capacity)
-{
-    size_t Length = End - Start;
-    char* Text = (char*)xrtMalloc(Length + 10u);
-    xvalue* Document;
-    bool Ok;
-    if (Text == NULL) return false;
-    memcpy(Text, "---\n", 4u); memcpy(Text + 4u, Bytes + Start, Length);
-    memcpy(Text + Length + 4u, "---\n", 5u);
-    Document = MdoPromptParse(Text, true, Error, Capacity);
-    xrtFree(Text);
-    Ok = Document != NULL && MdoSkillsParseMetadata(Entry, Document, Error, Capacity);
-    xrtValueRelease(Document);
-    return Ok;
+    /* Only the host knows which installed tools the external names refer to. */
+    const xwork_skill_info* Info = &Entry->Info;
+    if (Info->Tools.Count) {
+        Entry->Tools = xrtCalloc(Info->Tools.Count, sizeof(*Entry->Tools));
+        if (!Entry->Tools) return false;
+    }
+    for (size_t i = 0; i < Info->Tools.Count; ++i) {
+        Entry->Tools[i] = MdoBuiltinToolCanonicalId(Info->Tools.Items[i]);
+        for (size_t j = 0; j < i; ++j) {
+            if (!strcmp(Entry->Tools[i], Entry->Tools[j])) {
+                MdoSkillsCopyError(Error, Capacity, "Duplicate Skill tool resolution");
+                return false;
+            }
+        }
+    }
+    const xwork_skill_strings Lists[] = {Info->Scripts, Info->Templates, Info->Assets};
+    const MdoSkillResourceKind Kinds[] = {
+        MDO_SKILL_RESOURCE_SCRIPT, MDO_SKILL_RESOURCE_TEMPLATE, MDO_SKILL_RESOURCE_ASSET
+    };
+    for (size_t j = 0; j < sizeof(Lists)/sizeof(Lists[0]); ++j) {
+        for (size_t i = 0; i < Lists[j].Count; ++i) {
+            char* Copy = xrtStrDup(Lists[j].Items[i]);
+            if (!Copy || !MdoSkillsResourceAdd(Entry, Kinds[j], Copy)) {
+                xrtFree(Copy);
+                MdoSkillsCopyError(Error, Capacity, "Skill resource is unavailable in this installation");
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 bool MdoSkillValidateText(cstr Text, char* Error, size_t Capacity)
 {
-    xvalue* Document = MdoPromptParse(Text, true, Error, Capacity);
-    MdoSkillEntry Entry;
-    bool Ok;
-    memset(&Entry, 0, sizeof(Entry));
-    Ok = Document != NULL && MdoSkillsParseMetadata(&Entry, Document, Error, Capacity);
-    xrtValueRelease(Document); MdoSkillsEntryUnit(&Entry);
+    MdoSkillEntry Entry = {0};
+    bool Ok = MdoSkillsBindHeader(&Entry, Text, Text ? strlen(Text) : 0, Error, Capacity);
+    MdoSkillsEntryUnit(&Entry);
     return Ok;
 }
 
@@ -964,7 +598,6 @@ static bool MdoSkillsScanResources(const MdoSkillSource* Source,
             Kind = strncmp(Path, "scripts/", 8u) == 0 ? MDO_SKILL_RESOURCE_SCRIPT :
                 strncmp(Path, "templates/", 10u) == 0 ? MDO_SKILL_RESOURCE_TEMPLATE :
                 strncmp(Path, "assets/", 7u) == 0 ? MDO_SKILL_RESOURCE_ASSET : MDO_SKILL_RESOURCE_REFERENCE;
-            if (!MdoSkillsPathValid(Path, Kind)) { Ok = false; break; }
             Owned = xrtStrDup(Path);
             if (Owned == NULL || !MdoSkillsResourceAdd(Entry, Kind, Owned)) {
                 xrtFree(Owned); Ok = false; break;
@@ -1015,8 +648,6 @@ static MdoSkillLoadStatus MdoSkillsLoad(const MdoSkillSource* pSource,
 {
     bytes pHeader = NULL;
     size_t HeaderBytes = 0u;
-    size_t FrontStart = 0u;
-    size_t FrontEnd = 0u;
     xfile Document = NULL;
     size_t FileSize = 0u;
     char Error[MDO_SKILL_ERROR_LIMIT];
@@ -1058,12 +689,8 @@ static MdoSkillLoadStatus MdoSkillsLoad(const MdoSkillSource* pSource,
         return Fatal ? MDO_SKILL_LOAD_FATAL : MDO_SKILL_LOAD_INVALID;
     }
     FileSize = (size_t)pEntry->DocumentInfo.Size;
-    if ( !MdoSkillsReadFrontmatter(Document, FileSize,
-            &pHeader, &HeaderBytes, &FrontStart, &FrontEnd,
-            &pEntry->BodyOffset, Error, sizeof(Error)) ||
-         !MdoSkillsParseFrontmatter(pEntry, pHeader, FrontStart, FrontEnd,
-            Error, sizeof(Error)) ||
-         !MdoSkillsHash(pHeader, HeaderBytes, pEntry->MetadataHash) ) {
+    if (!MdoSkillsReadFrontmatter(Document, FileSize, &pHeader, &HeaderBytes, Error, sizeof(Error)) ||
+        !MdoSkillsBindHeader(pEntry, (const char*)pHeader, HeaderBytes, Error, sizeof(Error))) {
         bool Fatal = MdoSkillsMemoryError();
         if ( !MdoSkillsDiagnosticAdd(pDiagnostics,
                 MDO_SKILL_DIAGNOSTIC_FRONTMATTER, pEntry->Id,
@@ -1082,9 +709,10 @@ static MdoSkillLoadStatus MdoSkillsLoad(const MdoSkillSource* pSource,
             Fatal = true;
         return Fatal ? MDO_SKILL_LOAD_FATAL : MDO_SKILL_LOAD_INVALID;
     }
-    pEntry->BodyBytes = FileSize - pEntry->BodyOffset;
+    pEntry->BodyOffset = HeaderBytes;
+    pEntry->BodyBytes = FileSize - HeaderBytes;
     pEntry->EstimatedTokens = (pEntry->BodyBytes + 3u) / 4u;
-    if (pEntry->AutoResources && !MdoSkillsScanResources(pSource, pEntry, "", 0u)) {
+    if (pEntry->Info.AutoResources && !MdoSkillsScanResources(pSource, pEntry, "", 0u)) {
         (void)MdoSkillsDiagnosticAdd(pDiagnostics, MDO_SKILL_DIAGNOSTIC_RESOURCE,
             pEntry->Id, pEntry->SourcePath, "Skill resources exceed safe path, depth or count limits");
         return MDO_SKILL_LOAD_INVALID;
@@ -1291,28 +919,28 @@ static void MdoSkillsInfo(const MdoSkillCatalog* pCatalog,
     pInfo->Trust = pEntry->External ?
         MDO_SKILL_TRUST_EXTERNAL_REFERENCE : MDO_SKILL_TRUST_BUILTIN;
     pInfo->Id = pEntry->Id;
-    pInfo->Name = pEntry->Name;
-    pInfo->Description = pEntry->Description;
-    pInfo->Version = pEntry->Version;
-    pInfo->License = pEntry->License;
-    pInfo->Compatibility = pEntry->Compatibility;
+    pInfo->Name = pEntry->Info.Name;
+    pInfo->Description = pEntry->Info.Description;
+    pInfo->Version = pEntry->Info.Version;
+    pInfo->License = pEntry->Info.License;
+    pInfo->Compatibility = pEntry->Info.Compatibility;
     pInfo->SourcePath = pEntry->SourcePath;
-    pInfo->MetadataHash = pEntry->MetadataHash;
+    pInfo->MetadataHash = pEntry->Info.Digest;
     pInfo->BodyBytes = pEntry->BodyBytes;
     pInfo->EstimatedTokens = pEntry->EstimatedTokens;
-    pInfo->RequiredTools = (const char* const*)pEntry->Tools.Items;
-    pInfo->RequiredToolCount = pEntry->Tools.Count;
-    pInfo->RequiredMcpServers = (const char* const*)pEntry->Mcp.Items;
-    pInfo->RequiredMcpServerCount = pEntry->Mcp.Count;
+    pInfo->RequiredTools = pEntry->Tools;
+    pInfo->RequiredToolCount = pEntry->Info.Tools.Count;
+    pInfo->RequiredMcpServers = (const char* const*)pEntry->Info.Mcp.Items;
+    pInfo->RequiredMcpServerCount = pEntry->Info.Mcp.Count;
     pInfo->RequiredPermissions =
-        (const char* const*)pEntry->Permissions.Items;
-    pInfo->RequiredPermissionCount = pEntry->Permissions.Count;
+        (const char* const*)pEntry->Info.Permissions.Items;
+    pInfo->RequiredPermissionCount = pEntry->Info.Permissions.Count;
     pInfo->ResourceCount = pEntry->ResourceCount;
-    pInfo->AutoInvoke=pEntry->AutoInvoke;pInfo->UserInvocable=pEntry->UserInvocable;
-    pInfo->ArgumentHint=pEntry->ArgumentHint;
+    pInfo->AutoInvoke=pEntry->Info.AutoInvoke;pInfo->UserInvocable=pEntry->Info.UserInvocable;
+    pInfo->ArgumentHint=pEntry->Info.ArgumentHint;
     pInfo->Visible=pEntry->Visible;pInfo->Scope=pEntry->Scope;
-    pInfo->ArgumentNames=(const char* const*)pEntry->Arguments.Items;
-    pInfo->ArgumentCount=pEntry->Arguments.Count;
+    pInfo->ArgumentNames=(const char* const*)pEntry->Info.Arguments.Items;
+    pInfo->ArgumentCount=pEntry->Info.Arguments.Count;
     pInfo->DirectoryId=pEntry->DirectoryId;
 }
 
@@ -1382,9 +1010,6 @@ static bool MdoSkillsCacheBody(MdoSkillEntry* pEntry)
     xfileinfo Info;
     bytes pHeader = NULL;
     size_t HeaderBytes = 0u;
-    size_t FrontStart = 0u;
-    size_t FrontEnd = 0u;
-    size_t BodyOffset = 0u;
     size_t Read = 0u;
     char Hash[65];
     char Error[MDO_SKILL_ERROR_LIMIT];
@@ -1401,12 +1026,12 @@ static bool MdoSkillsCacheBody(MdoSkillEntry* pEntry)
         goto done;
     }
     if ( !MdoSkillsReadFrontmatter(File, (size_t)Info.Size, &pHeader,
-            &HeaderBytes, &FrontStart, &FrontEnd, &BodyOffset,
+            &HeaderBytes,
             Error, sizeof(Error)) ||
          !MdoSkillsHash(pHeader, HeaderBytes, Hash) ||
-         strcmp(Hash, pEntry->MetadataHash) != 0 ||
-         BodyOffset != pEntry->BodyOffset ||
-         (size_t)Info.Size - BodyOffset != pEntry->BodyBytes ) {
+         strcmp(Hash, pEntry->Info.Digest) != 0 ||
+         HeaderBytes != pEntry->BodyOffset ||
+         (size_t)Info.Size - HeaderBytes != pEntry->BodyBytes ) {
         MdoSkillsSetError("Skill metadata changed; reload the Skill catalog");
         goto done;
     }

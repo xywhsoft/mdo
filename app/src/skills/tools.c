@@ -92,7 +92,7 @@ static xwork_result MdoSkillExecute(void* Data, const xwork_tool_context* Contex
             size_t i=0,FileNamesBytes=0;
             Body.Size = sizeof(Body);
             Ok = Files != NULL && MdoSkillCatalogLoadBody(Catalog, Id, &Body);
-            if(Ok){char* Rendered=MdoSkillRenderArguments(Body.Text,Base,Parameters.Data,Info.ArgumentNames,Info.ArgumentCount);Ok=Rendered!=NULL;
+            if(Ok){char* Rendered=xworkSkillExpand(Body.Text,Base,Parameters.Data,Info.ArgumentNames,Info.ArgumentCount,NULL);Ok=Rendered!=NULL;
                 if(Ok){xrtFree(Body.Text);Body.Text=Rendered;Body.Bytes=strlen(Rendered);}
                 else if(xrtGetError()){snprintf(Failure,sizeof(Failure),"%s",xrtErrorMessage(xrtGetError()));Message=Failure;}}
             for (i = 0u; Ok && i < Info.ResourceCount; ++i) {

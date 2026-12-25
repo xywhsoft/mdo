@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Names refer to positions, not KEY=value parsing. The input is never evaluated.
 CASES = [
-    ('$ARGUMENTS', '  "a b" $1 ${MDO_SKILL_DIR}  ', '  "a b" $1 ${MDO_SKILL_DIR}  '),
+    ('$ARGUMENTS', '  "a b" $1 ${SKILL_DIR}  ', '  "a b" $1 ${SKILL_DIR}  '),
     ('$0|$1|$ARGUMENTS[2]', 'first "second value" third', 'first|second value|third'),
     ('$file|$focus', '"C:\\new folder\\file.txt" "memory leaks"', 'C:\\new folder\\file.txt|memory leaks'),
     ('$file|$focus|$2', 'one', 'one||$2'),
@@ -31,7 +31,7 @@ CASES = [
     ('plain instructions', 'keep "all raw"', 'plain instructions\n\nARGUMENTS: keep "all raw"'),
     ('plain instructions', '', 'plain instructions'),
     ('$file|$focus|$0', '', '||$0'),
-    ('${MDO_SKILL_DIR}|${CLAUDE_SKILL_DIR}|${ZCODE_SKILL_DIR}|$0', '"$focus"', '/skill dir|/skill dir|/skill dir|$focus'),
+    ('${SKILL_DIR}|${CLAUDE_SKILL_DIR}|${ZCODE_SKILL_DIR}|$0', '"$focus"', '/skill dir|/skill dir|/skill dir|$focus'),
     ('$0|$1|$2', 'first\r\nsecond\nthird', 'first|second|third'),
 ]
 
@@ -59,7 +59,7 @@ def literal(value):
 def checks():
     code = ['{ const char* names[]={"file","focus"}; int failures=0;']
     for i, (text, raw, expected) in enumerate(CASES):
-        code.append('''{char* out=MdoSkillRenderArguments(%s,"/skill dir",%s,names,2);
+        code.append('''{char* out=xworkSkillExpand(%s,"/skill dir",%s,names,2,NULL);
             if(!out||strcmp(out,%s)){printf("argument_case_%d_failed=%%s\\n",out?out:"NULL");failures++;}xrtFree(out);}'''
                     % (literal(text), literal(raw), literal(expected), i))
     for i, declaration in enumerate(VALID_DECLARATIONS + INVALID_DECLARATIONS):
@@ -70,17 +70,17 @@ def checks():
                     % (literal(document), 'true' if valid else 'false', '' if valid else '||!strstr(error,"arguments")', i))
     code.append(r'''
         char* raw=xrtMalloc(16386);memset(raw,'x',16385);raw[16385]=0;
-        char* out=MdoSkillRender("$ARGUMENTS","/dir",raw);
+        char* out=xworkSkillExpand("$ARGUMENTS","/dir",raw,NULL,0,NULL);
         if(out){failures++;xrtFree(out);}xrtClearError();raw[16384]=0;
-        out=MdoSkillRender("$ARGUMENTS","/dir",raw);
+        out=xworkSkillExpand("$ARGUMENTS","/dir",raw,NULL,0,NULL);
         if(!out||strlen(out)!=16384)failures++;xrtFree(out);xrtFree(raw);
         char* text=xrtMalloc(2u*1024u*1024u+1);memset(text,'x',2u*1024u*1024u);text[2u*1024u*1024u]=0;
-        out=MdoSkillRender(text,"/dir",NULL);if(out){failures++;xrtFree(out);}xrtClearError();
-        text[2u*1024u*1024u-1]=0;out=MdoSkillRender(text,"/dir",NULL);
+        out=xworkSkillExpand(text,"/dir",NULL,NULL,0,NULL);if(out){failures++;xrtFree(out);}xrtClearError();
+        text[2u*1024u*1024u-1]=0;out=xworkSkillExpand(text,"/dir",NULL,NULL,0,NULL);
         if(!out||strlen(out)!=2u*1024u*1024u-1)failures++;xrtFree(out);xrtFree(text);
         raw=xrtMalloc(16385);memset(raw,' ',16384);raw[16384]=0;
         for(size_t i=0;i<16384;i+=2)raw[i]='x';
-        out=MdoSkillRender("$8191","/dir",raw);if(!out||strcmp(out,"x"))failures++;
+        out=xworkSkillExpand("$8191","/dir",raw,NULL,0,NULL);if(!out||strcmp(out,"x"))failures++;
         xrtFree(out);xrtFree(raw);
         const char* doc="---\nname: parameters\ndescription: Fixture\narguments: [file, focus]\n---\n$file|$focus";
         MdoHomeAtomicWrite("skills/parameters/extension.json","{\"kind\":\"skills\",\"id\":\"skill:qa.parameters\",\"name\":\"Parameters\",\"alias\":\"parameters\",\"entry\":\"SKILL.md\",\"platforms\":[\"any\"]}",124,false);
@@ -91,7 +91,7 @@ def checks():
         bool loaded=MdoSkillCatalogLoadBody(old,"parameters",&body);
         MdoHomeRemove("skills/parameters",true);MdoSkillManagerReload();
         if(loaded) {
-            out=MdoSkillRenderArguments(body.Text,"/dir","a b",info.ArgumentNames,info.ArgumentCount);
+            out=xworkSkillExpand(body.Text,"/dir","a b",info.ArgumentNames,info.ArgumentCount,NULL);
             if(!out||!strstr(out,"a|b"))failures++;xrtFree(out);MdoSkillContentUnit(&body);
         } else {failures++;xrtClearError();}
         if(info.ArgumentCount!=2||strcmp(info.ArgumentNames[0],"file"))failures++;
