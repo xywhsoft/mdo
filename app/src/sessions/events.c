@@ -233,6 +233,7 @@ static void MdoEventsCompactionPhase(MdoSessionEventBridge* Bridge,
     } else if ( Event->eKind == XWORK_EVENT_AGENT_START ||
                 (Bridge->MainCompactionRunId == Event->uRunId &&
                  (Event->eKind == XWORK_EVENT_COMPACTION_DONE ||
+                  Event->eKind == XWORK_EVENT_COMPACTION_REJECTED ||
                   Event->eKind == XWORK_EVENT_ERROR ||
                   Event->eKind == XWORK_EVENT_AGENT_DONE)) ) {
         Bridge->MainCompacting = false;
@@ -254,11 +255,18 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
         Event->uAgentDepth == 0u &&
         Event->uRunId == Bridge->PendingRunId ?
             Bridge->PendingQueueItemId : "";
+    const char* Reason = NULL;
+    if (Event->eKind == XWORK_EVENT_COMPACTION_REJECTED && Event->sProviderCode) {
+        const char* Code=Event->sProviderCode;
+        Reason=!strcmp(Code,"compaction_no_gain") ? "compaction_no_gain" :
+               !strcmp(Code,"partial_length") ? "partial_length" :
+               !strcmp(Code,"compaction_quality") ? "compaction_quality" : "compaction_failed";
+    }
     bool Truncated = Event->bTextTruncated;
     bool Receipt = MdoSessionIsProcessReceipt(Event->eKind, Event->sToolName);
     char* Json = NULL;
     if ( Object == NULL ||
-         !MdoEventsBoundedView(Event->sText, Event->iTextLength,
+         !MdoEventsBoundedView(Reason ? Reason : Event->sText, Reason ? strlen(Reason) : Event->iTextLength,
             Receipt ? MDO_PROCESS_RECEIPT_BYTES : MDO_SESSION_EVENT_TEXT_LIMIT, &Text, &Truncated) ||
          !MdoEventsBoundedView(Event->sToolName, SIZE_MAX,
             MDO_SESSION_EVENT_METADATA_LIMIT, &ToolName, &Truncated) ||
@@ -362,8 +370,10 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
         }
         if (!MdoEventsObjectTake(Object, "context", Usage)) goto done;
     }
-    if (Event->eKind == XWORK_EVENT_MODEL_DONE) {
-        const MdoModelInputEstimate* Parts = &Bridge->Estimate;
+    if (Event->eKind == XWORK_EVENT_MODEL_DONE ||
+        Event->eKind == XWORK_EVENT_COMPACTION_DONE || Event->eKind == XWORK_EVENT_COMPACTION_REJECTED) {
+        const MdoModelInputEstimate Empty={0};
+        const MdoModelInputEstimate* Parts = Event->eKind == XWORK_EVENT_MODEL_DONE ? &Bridge->Estimate : &Empty;
         xvalue* Usage = xrtValueObject();
         if (!Usage ||
             !MdoEventsObjectTake(Usage, "reported", xrtValueUInt(Event->tUsage.uReported)) ||
@@ -391,6 +401,8 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
             xrtValueRelease(Usage); goto done;
         }
         if (!MdoEventsObjectTake(Object, "model_usage", Usage)) goto done;
+    }
+    if (Event->eKind == XWORK_EVENT_MODEL_DONE) {
         xvalue* Timing = xrtValueObject();
         if (!Timing || !MdoEventsObjectTake(Timing, "first_byte_ms", xrtValueUInt(Event->tDiagnostics.uTimeToFirstByteMs)) ||
             !MdoEventsObjectTake(Timing, "first_token_ms", xrtValueUInt(Event->tDiagnostics.uFirstTokenMs)) ||
@@ -765,7 +777,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         Result->Info.ModelHttpStatus = (uint32)HttpStatus;
         Result->Info.ModelAttempts = (uint32)Attempts;
     } else if (FieldCount == 37u) goto done;
-    if ((UsageDetails != NULL) != (Kind == (uint64)XWORK_EVENT_MODEL_DONE)) goto done;
+    if (Kind != XWORK_EVENT_COMPACTION_DONE && Kind != XWORK_EVENT_COMPACTION_REJECTED &&
+        (UsageDetails != NULL) != (Kind == (uint64)XWORK_EVENT_MODEL_DONE)) goto done;
     if (UsageDetails) {
         MdoModelInputEstimate* Parts = &Result->Info.InputEstimate;
         uint64 Reported;

@@ -485,10 +485,6 @@ static bool MdoAgentsSessionConfig(const xllm_model_profile* Profile,
         uint64 Limit = Config->uContextWindowTokens / 16u;
         Config->uSafetyReserveTokens = (uint32)(Safety < Limit ? Safety : Limit);
     }
-    if ( Config->uSummaryMaxTokens > Config->uMaxOutputTokens )
-        Config->uSummaryMaxTokens = Config->uMaxOutputTokens;
-    if(Config->uSummaryMinTokens>Config->uSummaryMaxTokens)
-        Config->uSummaryMinTokens=Config->uSummaryMaxTokens;
     return true;
 }
 
@@ -1741,6 +1737,7 @@ MdoAgentSession* MdoAgentSessionCreateWithRuntime(xwork_runtime* Runtime,
     DefinitionConfig.uModelRetries = MdoRecoveryRetryLimit();
     DefinitionConfig.uCompletionVerificationRetries = DefinitionConfig.uModelRetries;
     DefinitionConfig.uCompactionQualityRetries = DefinitionConfig.uModelRetries;
+    DefinitionConfig.bAsyncCompaction = Settings.AsyncCompaction;
     DefinitionConfig.uMaxParallelTools = Settings.MaxParallelTools;
     /* Four full read pages still fit below the aggregate tool-result cap. */
     Owner->ReadBatchWidth = Settings.MaxParallelTools > 4u ? 4u : Settings.MaxParallelTools;

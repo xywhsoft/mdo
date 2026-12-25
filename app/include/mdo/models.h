@@ -71,7 +71,6 @@ typedef struct MdoModelInfo {
     uint64 MaxInputTokens;
     uint32 MaxOutputTokens;
     uint32 OutputReserveTokens;
-    uint32 SummaryTokens;
     const char* const* ReasoningEfforts;
     size_t ReasoningEffortCount;
     const char* DefaultReasoningEffort;

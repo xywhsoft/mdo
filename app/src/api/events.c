@@ -249,7 +249,7 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetUInt(Item, "model_tool_call_count", Event->ModelToolCallCount) &&
             MdoApiValueSetUInt(Item, "model_http_status", Event->ModelHttpStatus) &&
             MdoApiValueSetUInt(Item, "model_attempts", Event->ModelAttempts);
-    if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE && Event->HasModelUsage) {
+    if (Ok && Event->HasModelUsage) {
         const MdoModelInputEstimate* Parts = &Event->InputEstimate;
         xvalue* Usage = xrtValueObject();
         Ok = Usage && MdoApiValueSetUInt(Usage,"reported",Reported) &&

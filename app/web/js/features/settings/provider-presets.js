@@ -90,7 +90,7 @@ export function presetModel(provider, wireModel, entries = []) {
     editable: true, removable: true, protocols: [protocol], default_protocol: protocol,
     capabilities, reasoning_efforts: reasoning, default_reasoning_effort: "default", attachments: [],
     window: { mode: "shared-context", context_tokens: context, max_input_tokens: context - output,
-      max_output_tokens: output, output_reserve_tokens: output / 2, summary_tokens: Math.min(2048, output / 4) } };
+      max_output_tokens: output, output_reserve_tokens: output / 2 } };
 }
 
 export function suggestedModels(ids, recommendations = []) {

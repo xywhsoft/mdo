@@ -29,6 +29,7 @@
       "max_task_tokens": 0,
       "model_request_timeout_seconds": 600,
       "recovery_retries": 10,
+      "async_compaction": false,
       "max_parallel_tools": 4,
       "process_preview_kib": 32,
       "process_turn_kib": 128,

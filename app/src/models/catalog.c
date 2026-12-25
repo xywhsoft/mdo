@@ -66,7 +66,6 @@ typedef struct MdoModelEntry {
     uint64 MaxInputTokens;
     uint32 MaxOutputTokens;
     uint32 OutputReserveTokens;
-    uint32 SummaryTokens;
     MdoModelAttachmentFlags Attachments;
     bool Builtin;
     bool Free;
@@ -124,6 +123,7 @@ static const MdoCapabilityName g_MdoCapabilities[] = {
     { "reasoning-control", XLLM_CAP_REASONING_CONTROL },
     { "reasoning-replay", XLLM_CAP_REASONING_REPLAY },
     { "parallel-tool-calls", XLLM_CAP_PARALLEL_TOOL_CALL },
+    { "native-compaction", XLLM_CAP_NATIVE_COMPACTION },
     { "max-completion-tokens", XLLM_CAP_MAX_COMPLETION_TOKENS },
     { "developer-role", XLLM_CAP_DEVELOPER_ROLE },
     { "media-input", XLLM_CAP_IMAGE_IN }
@@ -531,7 +531,6 @@ static bool MdoModelsParseModel(const xvalue* pValue,
     uint64 MaxInput;
     uint64 MaxOutput;
     uint64 Reserve;
-    uint64 Summary;
     if ( !MdoModelsCopyString(pValue, "id", &pModel->Id, true) ||
          !MdoModelsCopyString(pValue, "name", &pModel->Name, true) ||
          !MdoModelsCopyString(pValue, "provider", &pModel->ProviderId, true) ||
@@ -567,17 +566,13 @@ static bool MdoModelsParseModel(const xvalue* pValue,
             MdoModelsKey("max_output_tokens")), &MaxOutput) ||
          !MdoModelsUnsigned(xrtValueObjectGet(pWindow,
             MdoModelsKey("output_reserve_tokens")), &Reserve) ||
-         !MdoModelsUnsigned(xrtValueObjectGet(pWindow,
-            MdoModelsKey("summary_tokens")), &Summary) ||
-         MaxOutput > UINT32_MAX || Reserve > UINT32_MAX ||
-         Summary > UINT32_MAX ) return false;
+         MaxOutput > UINT32_MAX || Reserve > UINT32_MAX ) return false;
     pModel->ContextWindowTokens = Context;
     pModel->MaxInputTokens = MaxInput;
     pModel->MaxOutputTokens = MdoModelPolicyLimit(pValue);
     pModel->Policy=xrtValueDeepClone(pValue);
     if(!pModel->Policy)return false;
     pModel->OutputReserveTokens = (uint32)Reserve;
-    pModel->SummaryTokens = (uint32)Summary;
     if ( !MdoModelsParseReasoningEfforts(xrtValueObjectGet(pValue,
             MdoModelsKey("reasoning_efforts")), pModel) ||
          !MdoModelsCopyString(pValue, "default_reasoning_effort",
@@ -889,7 +884,6 @@ static bool MdoModelsModelInfo(const MdoModelCatalog* pCatalog,
     pInfo->MaxInputTokens = pModel->MaxInputTokens;
     pInfo->MaxOutputTokens = pModel->MaxOutputTokens;
     pInfo->OutputReserveTokens = pModel->OutputReserveTokens;
-    pInfo->SummaryTokens = pModel->SummaryTokens;
     pInfo->ReasoningEfforts = (const char* const*)pModel->ReasoningEfforts;
     pInfo->ReasoningEffortCount = pModel->ReasoningEffortCount;
     pInfo->DefaultReasoningEffort = pModel->DefaultReasoningEffort;
@@ -1047,6 +1041,8 @@ bool MdoModelCatalogProfile(const MdoModelCatalog* pCatalog,
          !strncmp(pModel->WireModel, "glm-", 4u) )
         pProfile->eProvider = XLLM_PROVIDER_GLM;
     pProfile->uCapabilities = pModel->Capabilities;
+    if (pProfile->eProvider != XLLM_PROVIDER_OPENAI_RESPONSES)
+        pProfile->uCapabilities &= ~XLLM_CAP_NATIVE_COMPACTION;
     if (pProfile->eProvider == XLLM_PROVIDER_GLM) {
         for (size_t i=0; i<pModel->ReasoningEffortCount; ++i) {
             cstr Effort=pModel->ReasoningEfforts[i];
@@ -1060,7 +1056,6 @@ bool MdoModelCatalogProfile(const MdoModelCatalog* pCatalog,
     pProfile->uMaxOutputTokens = pModel->MaxOutputTokens;
     pProfile->uRecommendedOutputReserveTokens =
         pModel->OutputReserveTokens;
-    pProfile->uRecommendedSummaryTokens = pModel->SummaryTokens;
     return xllmModelProfileValidate(pProfile, pError);
 }
 

@@ -65,6 +65,7 @@ export function settingsPatch(form) {
       ...Object.fromEntries(Object.keys(outputDefaults).filter(name => form.elements[name])
         .map(name => [name, typeof outputDefaults[name] === "boolean"
           ? form.elements[name].checked : number(form, name)])),
+      async_compaction: form.elements.async_compaction.checked,
       max_parallel_tools: number(form, "max_parallel_tools"),
       max_parallel_subagents: number(form, "max_parallel_subagents"),
     },
@@ -291,6 +292,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
       const field = form.elements[name];
       if (field) field[typeof fallback === "boolean" ? "checked" : "value"] = settings.agent[name] ?? fallback;
     }
+    form.elements.async_compaction.checked = !!settings.agent.async_compaction;
     form.elements.max_parallel_tools.value = settings.agent.max_parallel_tools;
     form.elements.max_turns.value = settings.agent.max_turns ?? 0;
     form.elements.max_task_model_calls.value = settings.agent.max_task_model_calls ?? 0;

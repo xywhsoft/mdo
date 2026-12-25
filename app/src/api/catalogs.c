@@ -180,7 +180,6 @@ bool MdoApiModelsRoute(MdoApiContext* Context)
             MdoApiValueSetUInt(Item, "default_output_tokens", MdoModelCatalogOutputBudget(Catalog,Info.Id,NULL)) &&
             MdoApiValueSetUInt(Item, "output_reserve_tokens",
                 Info.OutputReserveTokens) &&
-            MdoApiValueSetUInt(Item, "summary_tokens", Info.SummaryTokens) &&
             MdoApiValueSetString(Item, "default_reasoning_effort",
                 Info.DefaultReasoningEffort) &&
             MdoApiValueSetStrings(Item, "reasoning_efforts",

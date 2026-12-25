@@ -22,6 +22,7 @@ const capabilities = [
   ["text-output", "文本输出"], ["json-output", "JSON 输出"],
   ["tool-call-output", "工具调用"], ["reasoning-output", "思考输出"],
   ["streaming", "流式输出"], ["reasoning-control", "思考强度"],
+  ["native-compaction", "Responses 原生压缩（需服务商支持）"],
   ["parallel-tool-calls", "并行工具"], ["max-completion-tokens", "max_completion_tokens"],
   ["developer-role", "Developer 角色"], ["reasoning-replay", "回传 reasoning_content（Chat）"],
 ];
@@ -47,7 +48,6 @@ const fieldKeys = Object.freeze({
   max_input_tokens: "modelConfig.maxInputTokens",
   max_output_tokens: "modelConfig.maxOutputTokens",
   output_reserve_tokens: "modelConfig.outputReserveTokens",
-  summary_tokens: "modelConfig.summaryTokens",
 });
 const optionKeys = Object.freeze({
   "shared-context": "modelConfig.sharedContext",
@@ -60,6 +60,7 @@ const optionKeys = Object.freeze({
   "reasoning-output": "modelConfig.reasoningOutput",
   "reasoning-control": "modelConfig.reasoningControl",
   streaming: "modelConfig.streaming",
+  "native-compaction": "modelConfig.nativeCompaction",
   "parallel-tool-calls": "modelConfig.parallelTools",
   "max-completion-tokens": "modelConfig.maxCompletionTokens",
   "developer-role": "modelConfig.developerRole",
@@ -192,7 +193,7 @@ function modelDefault(provider) {
       "tool-call-output", "streaming"],
     window: { mode: "shared-context", context_tokens: 128000,
       max_input_tokens: 112000, max_output_tokens: 16000,
-      output_reserve_tokens: 8000, summary_tokens: 4000 },
+      output_reserve_tokens: 8000 },
     reasoning_efforts: ["none", "low", "medium", "high"],
     default_reasoning_effort: "medium", attachments: [] };
 }
@@ -487,10 +488,9 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
             { kind: "select", choices: [["shared-context", uiText("modelConfig.sharedContext", {}, "共享上下文")],
               ["split-input-output", uiText("modelConfig.splitWindow", {}, "输入/输出分离")]] }),
           ...[["context_tokens", uiText("modelConfig.contextTokens", {}, "上下文 token")], ["max_input_tokens", uiText("modelConfig.maxInputTokens", {}, "最大输入 token")],
-            ["max_output_tokens", uiText("modelConfig.maxOutputTokens", {}, "最大输出 token")], ["output_reserve_tokens", uiText("modelConfig.outputReserveTokens", {}, "输出预留 token")],
-            ["summary_tokens", uiText("modelConfig.summaryTokens", {}, "摘要 token")]].map(([key, label]) =>
+            ["max_output_tokens", uiText("modelConfig.maxOutputTokens", {}, "最大输出 token")], ["output_reserve_tokens", uiText("modelConfig.outputReserveTokens", {}, "输出预留 token")]].map(([key, label]) =>
             input(label, key, key === "max_output_tokens" ? outputLimit(item) : item.window[key], { type: "number", required: true,
-              min: key === "output_reserve_tokens" || key === "summary_tokens" ? 0 : 1 })),
+              min: key === "output_reserve_tokens" ? 0 : 1 })),
         ]),
       ]),
     ]);
@@ -546,7 +546,7 @@ export function createAdvancedModelConfigPanel(container, options = {}) {
     const data = new FormData(form);
     const window = { mode: data.get("window_mode") };
     for (const key of ["context_tokens", "max_input_tokens", "max_output_tokens",
-      "output_reserve_tokens", "summary_tokens"]) window[key] = Number(data.get(key));
+      "output_reserve_tokens"]) window[key] = Number(data.get(key));
     const result = normalizeMedia({ ...old, id: String(data.get("id") || "").trim(),
       name: String(data.get("name") || "").trim(),
       output_budget:{mode:data.get("output_budget_mode"),tokens:Number(data.get("output_budget_tokens"))},

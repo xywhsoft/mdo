@@ -605,6 +605,8 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
             MdoConfigKey("max_turns")), &iValue) ||
          iValue > 1024u ||
          !MdoConfigTaskCalls(pAgent, &iValue) ||
+         (xrtValueObjectHas(pAgent,MdoConfigKey("async_compaction")) &&
+          !MdoConfigBool(pAgent,"async_compaction")) ||
          !MdoConfigTaskTokens(pAgent, &iValue) ||
          !MdoConfigModelRequestTimeout(pAgent, &iValue) ||
          !MdoConfigOutputPolicy(pAgent,NULL) ||
@@ -812,7 +814,7 @@ static bool MdoConfigModelItemValidate(const xvalue* pItem,
     static const char* const Capabilities[] = {
         "text-input", "tool-result-input", "text-output", "json-output",
         "tool-call-output", "reasoning-output", "streaming",
-        "reasoning-control", "parallel-tool-calls",
+        "reasoning-control", "parallel-tool-calls", "native-compaction",
         "max-completion-tokens", "developer-role", "media-input", "reasoning-replay"
     };
     static const char* const Efforts[] = {
@@ -835,7 +837,6 @@ static bool MdoConfigModelItemValidate(const xvalue* pItem,
     uint64 MaxInput;
     uint64 MaxOutput;
     uint64 Reserve;
-    uint64 Summary;
     size_t i;
     size_t j;
 
@@ -903,10 +904,7 @@ static bool MdoConfigModelItemValidate(const xvalue* pItem,
          MaxOutput == 0u || MaxOutput > Context || MaxOutput > UINT32_MAX ||
          !MdoConfigUnsigned(xrtValueObjectGet(pWindow,
             MdoConfigKey("output_reserve_tokens")), &Reserve) ||
-         Reserve > MaxOutput || Reserve > UINT32_MAX ||
-         !MdoConfigUnsigned(xrtValueObjectGet(pWindow,
-            MdoConfigKey("summary_tokens")), &Summary) ||
-         Summary > MaxOutput || Summary > UINT32_MAX ) return false;
+         Reserve > MaxOutput || Reserve > UINT32_MAX ) return false;
     pEfforts = xrtValueObjectGet(pItem, MdoConfigKey("reasoning_efforts"));
     if ( !MdoConfigStringListValidate(pEfforts, Efforts,
             sizeof(Efforts) / sizeof(Efforts[0]), 1u,
@@ -1578,6 +1576,9 @@ bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
         pSettings->Revision = g_MdoConfig.Revision;
         pSettings->MemoryEnabled = MemoryEnabled;
         pSettings->SchedulesEnabled = SchedulesEnabled;
+        pSettings->AsyncCompaction = false;
+        (void)xrtValueGetBool(xrtValueObjectGet(pAgent,MdoConfigKey("async_compaction")),
+                              &pSettings->AsyncCompaction);
         pSettings->MaxParallelTools = (uint32)MaxTools;
         pSettings->ProcessOutput=Output;
         pSettings->MaxParallelSubagents = (uint32)MaxSubagents;

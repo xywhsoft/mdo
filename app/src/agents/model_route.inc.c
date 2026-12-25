@@ -302,7 +302,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     if (Route->IncludeTool || (Instance && xrtValueCount(Instance->RevokedTools)))
         Route->IncludeTool=MdoAgentsIncludeTool;
     if (!Route->sModel) Route->sModel=WireModel;
-    if (!Lease->Summary) {
+    {
         Route->sReasoningEffort=Options.ReasoningEffort;
         if (Owner->ReadBatchWidth==1) Route->bDisableParallel=true;
         if (Model && !(Model->Info.Capabilities&XLLM_CAP_TOOL_CALL_OUT)) Route->bDisableTools=true;
@@ -312,6 +312,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     uint32 Cap=Model?Model->MaxOutputTokens:Options.MaxOutputTokens;
     if (Left>Attempt->uEstimatedInputTokens && Left-Attempt->uEstimatedInputTokens<Cap)
         Cap=(uint32)(Left-Attempt->uEstimatedInputTokens);
-    if (!Route->uOutputLimit || Cap<Route->uOutputLimit) Route->uOutputLimit=Cap;
+    if ((!Lease->Summary || Left!=UINT64_MAX) && (!Route->uOutputLimit || Cap<Route->uOutputLimit))
+        Route->uOutputLimit=Cap;
     return true;
 }

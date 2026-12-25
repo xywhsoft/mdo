@@ -533,6 +533,7 @@
                   <span><strong data-i18n="settings.browserUse">启用 Browser Use</strong><small data-i18n="settings.browserUseDescription">允许 Agent 按权限操作内置浏览器。默认关闭，关闭时不向模型提供浏览器工具和提示词。</small><small role="status"></small></span>
                   <input type="checkbox" disabled><span class="switch-control" aria-hidden="true"></span>
                 </label>
+                <label class="setting-switch"><span><strong data-i18n="settings.asyncCompaction">后台整理上下文</strong><small data-i18n="settings.asyncCompactionDescription">接近输入上限时，主 Agent 可在执行只读工具的同时整理历史。</small></span><input name="async_compaction" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch"><span><strong data-i18n="settings.memoryEnabled">启用记忆</strong><small data-i18n="settings.memoryEnabledDescription">允许 Agent 使用全局和项目记忆。在“记忆管理”中选择项目，可单独授权保存和使用凭据。</small></span><input name="memory" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch"><span><strong data-i18n="settings.schedulesEnabled">启用计划任务</strong><small data-i18n="settings.schedulesEnabledDescription">允许宿主恢复并执行已配置的计划。</small></span><input name="schedules" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <div class="settings-section-heading"><h2 data-i18n="settings.processOutput">命令输出</h2><p data-i18n="settings.processOutputHelp">预览只影响发给模型的内容。小上下文会自动缩短预览。新设置在下次启动或继续任务时生效。</p></div>

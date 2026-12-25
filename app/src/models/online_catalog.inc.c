@@ -50,7 +50,7 @@ static bool MdoModelsMergeOnline(MdoModelCatalog* Catalog,const xvalue* Value)
         Model->Id=LocalId;Model->Name=xrtStrDupN(Title.Data,Title.Size);Model->ProviderId=xrtStrDup("mdo-online");Model->WireModel=xrtStrDupN(Id.Data,Id.Size);
         Model->Builtin=true;Model->Free=Free&&!Member;Model->RequiresLogin=true;
         Model->WindowMode=XLLM_WINDOW_SHARED_CONTEXT;Model->ContextWindowTokens=Context;Model->MaxInputTokens=Context;
-        Model->MaxOutputTokens=(uint32)Output;Model->OutputReserveTokens=(uint32)Output;Model->SummaryTokens=Output<8192?(uint32)Output:8192;
+        Model->MaxOutputTokens=(uint32)Output;Model->OutputReserveTokens=(uint32)Output;
         Model->Capabilities=XLLM_CAP_TEXT_IN|XLLM_CAP_TEXT_OUT|XLLM_CAP_STREAM|XLLM_CAP_JSON_OUT;
         if(Tools)Model->Capabilities|=XLLM_CAP_TOOL_RESULT_IN|XLLM_CAP_TOOL_CALL_OUT|XLLM_CAP_PARALLEL_TOOL_CALL;
         if(Vision){Model->Capabilities|=XLLM_CAP_IMAGE_IN;Model->Attachments=MDO_MODEL_ATTACHMENT_IMAGE;}

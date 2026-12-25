@@ -57,7 +57,7 @@ export function applyParameters(model, draft) {
   const mode = parameterValue(record, "window_mode") || "shared-context";
   result.window = { mode, context_tokens: context,
     max_input_tokens: Math.min(parameterValue(record, "max_input_tokens") || context, context),
-    max_output_tokens: parameterValue(record, "max_output_tokens"), output_reserve_tokens: Math.floor(output / 2), summary_tokens: Math.min(2048, Math.floor(output / 4)) };
+    max_output_tokens: parameterValue(record, "max_output_tokens"), output_reserve_tokens: Math.floor(output / 2) };
   result.output_budget = { mode: draft.budgetEdited ? draft.budgetMode === "legacy" ? "legacy" : "custom" : "recommended", tokens: output };
   result.reasoning_efforts = availableEfforts(record);
   result.default_reasoning_effort = result.reasoning_efforts.includes(draft.effort) ? draft.effort : "default";

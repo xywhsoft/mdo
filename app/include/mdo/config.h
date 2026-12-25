@@ -42,6 +42,7 @@ typedef struct MdoConfigAgentSettings {
     uint64 Revision;
     bool MemoryEnabled;
     bool SchedulesEnabled;
+    bool AsyncCompaction;
     uint32 MaxParallelTools;
     uint32 MaxParallelSubagents;
     char ReasoningEffort[32];

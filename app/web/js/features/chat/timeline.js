@@ -134,6 +134,34 @@ export function eventsToTimeline(events, historyLost = false,
   const runEpochs = new Map();
   const terminalRuns = new Map();
   const compactions = new Map();
+  const compactInputs = new Map();
+  function compactText(event, scope) {
+    const input = event.context?.estimated_input_tokens;
+    if (event.kind === "compaction_start") {
+      compactInputs.set(scope, input);
+      return event.text || t("timeline.compacting", {}, "正在整理上下文…");
+    }
+    const before = compactInputs.get(scope);
+    const reasons = {
+      compaction_no_gain: t("timeline.compactNoGain", {}, "整理后没有节省上下文，保留原历史"),
+      partial_length: t("timeline.compactTruncated", {}, "摘要被截断，未写入历史"),
+      compaction_quality: t("timeline.compactQuality", {}, "摘要缺少必要信息，未写入历史"),
+      compaction_failed: t("timeline.compactFailed", {}, "整理失败，保留原历史"),
+    };
+    const done = event.kind === "compaction_done";
+    const parts = [done ? (event.text || t("timeline.compacted", {}, "上下文整理完成"))
+      : (Object.hasOwn(reasons, event.text) ? reasons[event.text]
+        : event.text || t("timeline.compactionRejected", {}, "上下文整理未应用"))];
+    if (done && Number.isFinite(before) && Number.isFinite(input))
+      parts.push(`≈${before.toLocaleString()} → ≈${input.toLocaleString()} tokens`);
+    if (done) compactInputs.delete(scope);
+    for (const [label, value] of [
+      [t("timeline.compactInput", {}, "输入"), event.input_tokens],
+      [t("timeline.compactOutput", {}, "输出"), event.output_tokens],
+      [t("timeline.compactCached", {}, "缓存命中"), event.model_usage?.cached_input_tokens],
+    ]) if (Number.isFinite(value)) parts.push(`${label} ${value.toLocaleString()}`);
+    return parts.join(" · ");
+  }
   const scopedModelKey = (event, runKey, epoch, scope) => {
     const compaction = compactions.get(scope)?.sourceEventId;
     return `${runKey}-${epoch}-${event.agent_turn || 0}${compaction === undefined ? "" : `-compaction-${compaction}`}`;
@@ -485,11 +513,7 @@ export function eventsToTimeline(events, historyLost = false,
         items.push({ key: `context-${event.event_id}`, kind: "system",
           executionDetail: true,
           role: t("timeline.context", {}, "上下文"),
-          text: event.text || (event.kind === "compaction_start"
-            ? t("timeline.compacting", {}, "正在整理上下文…")
-            : event.kind === "compaction_done"
-              ? t("timeline.compacted", {}, "上下文整理完成")
-              : t("timeline.compactionRejected", {}, "上下文整理未应用")),
+          text: compactText(event, scope),
           state: event.kind === "compaction_start" ? "running" : "done", time: event.time });
         if (event.kind === "compaction_start") {
           const start = items.at(-1);
