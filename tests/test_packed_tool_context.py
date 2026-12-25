@@ -66,6 +66,61 @@ def process_originals(port, peer, home, respond):
     print("Packed process originals: fork, backup, restore, re-export and receipt isolation: PASS")
 
 
+def background_originals(port, peer, home, respond):
+    call, wait = session_api(port)
+    expected = {}
+    ids = []
+
+    def response(n, paths):
+        obj = respond(n, paths)
+        if n == 1:
+            for index, item in enumerate(obj["output"]):
+                script = ("import sys;sys.stdout.buffer.write(b'O'*8192+b'out-%d');"
+                          "sys.stderr.buffer.write(b'E'*4096+b'err-%d')" % (index, index))
+                item.update(name="spawn", arguments=replay.compact({"argv": [sys.executable, "-I", "-c", script]}))
+        elif n == 2:
+            rows = [i["output"] for i in peer.calls[1]["input"] if i["type"] == "function_call_output"]
+            for index, row in enumerate(rows):
+                data = json.loads(row[row.index("{"):])
+                ids.append(data["task_id"])
+                for name, value in (("stdout", b"O"*8192+b"out-"), ("stderr", b"E"*4096+b"err-")):
+                    key = "artifacts/" + data[name]["path"].removeprefix("@results/")
+                    expected[key] = value + str(index).encode()
+            obj["output"][0].update(name="wait", arguments=replay.compact(
+                {"task_ids": ids, "mode": "all", "timeout_ms": 10000}))
+        return obj
+
+    replay.response = response
+    peer.calls, peer.batches, peer.before_response = [], [["a", "b"], ["wait"]], None
+    session, _ = call("POST", "/sessions", dict(project_id="tester", title="Background logs",
+        agent_id="mdo.default", model_id="queue-fixture", protocol="openai-responses",
+        reasoning_effort="none", permission_profile="full-access", max_output_tokens=1024), 201)
+    prefix = "/projects/tester/sessions/" + session["id"]
+    run, _ = call("POST", prefix + "/runs", dict(prompt="Wait for both processes", timeout_ms=30000), 202)
+    result = wait("/runs/" + run["id"], lambda r: r["terminal"])
+    assert result["state"] == "succeeded" and len(peer.calls) == 3 and len(set(ids)) == 2, result
+    rows = [item["output"] for item in peer.calls[-1]["input"] if item["type"] == "function_call_output"]
+    final = json.loads(rows[-1][rows[-1].index("{"):])
+    assert final["ready"] and [t["task_id"] for t in final["tasks"]] == ids and all(
+        t["finished"] and t["exit_code"] == 0 for t in final["tasks"]), final
+    _, headers = call("GET", prefix)
+    branch, _ = call("POST", prefix + "/fork", dict(title="Background logs copy"), 201, {"If-Match": headers["etag"]})
+    code, _, archive = raw_request(port, "GET", "/api/v1"+prefix+"/backup")
+    assert code == 200, (code, archive[:350])
+    files = {f["path"]: base64.b64decode(f["data"]) for f in json.loads(archive)["files"]}
+    entries = [e for e in json.loads(files["snapshot.json"])["entries"] if e["role"] == 3]
+    assert all("result_ref" not in entry for entry in entries[:2])
+    assert len(entries) == 3 and len(entries[-1]["result_ref"]["assets"]) == 4
+    assert {k: v for k, v in files.items() if k.startswith("artifacts/process/")} == expected
+    restored = restore_backup(port, "tester", archive)
+    for sid in (branch["id"], restored):
+        directory = home/"sessions/tester"/sid
+        assert all((directory/key).read_bytes() == value for key, value in expected.items())
+        assert not (directory/"artifacts/completed").exists()
+        assert raw_request(port,"GET",f"/api/v1/projects/tester/sessions/{sid}/backup")[0] == 200
+    print("Packed background logs: mutable launch, terminal wait, four original streams, fork and restore PASS")
+
+
 def exercise(packed, base, peer):
     path, port = site(base, "local", packed)
     home = base/"mdo-home"
@@ -172,6 +227,7 @@ def exercise(packed, base, peer):
         assert not (home/"sessions/tester"/sid/"tool-context").exists()
         print("Packed tool preview and read-back: PASS", len(rows[0]), "chars, 80 lines verified")
         process_originals(port, peer, home, respond)
+        background_originals(port, peer, home, respond)
     finally:
         replay.response = respond
         stop(process)

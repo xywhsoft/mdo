@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from test_api_runtime import request as raw_request
@@ -37,7 +38,8 @@ def session_api(port):
 
 def restore_backup(port, project_id, archive):
     call, wait = session_api(port)
-    upload_id = "e" * 32; upload = "/session-backups/uploads/" + upload_id
+    upload_id = uuid.uuid4().hex
+    upload = "/session-backups/uploads/" + upload_id
     call("POST", "/session-backups/uploads", {"id": upload_id, "bytes": len(archive),
         "sha256": hashlib.sha256(archive).hexdigest()}, 201)
     for offset in range(0, len(archive), 256 * 1024):
@@ -53,6 +55,9 @@ def restore_backup(port, project_id, archive):
     call("POST", restore_path + "/apply", expected=202)
     restored = wait(restore_path, lambda row: row.get("worker_finished"))
     assert restored["committed"], restored
+    call("DELETE", restore_path)
+    call("DELETE", preview_path)
+    call("DELETE", upload)
     return target["id"]
 
 
