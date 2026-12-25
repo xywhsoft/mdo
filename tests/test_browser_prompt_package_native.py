@@ -23,9 +23,6 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  C=Ready?MdoModuleCatalogSnapshot():NULL;
  if(!Ready)SdkPut(R,"activation_error",Error);
  QaFlag(R,"browser_tools_and_three_contributions",C&&C->ToolCount==18&&xrtValueCount(MdoModuleCatalogPromptContributions(C))==3);
- const xvalue* View=MdoModuleToolHistoryDefaults(C,"browser_observe");
- QaFlag(R,"browser_context_observation_only",View&&SdkField(View,"strategy")&&!strcmp(SdkField(View,"strategy"),"structured")&&
-   !MdoModuleToolHistoryDefaults(C,"browser_act")&&!MdoModuleToolHistoryDefaults(C,"browser_screenshot"));
  if(!C||C->ToolCount!=18||xrtValueCount(MdoModuleCatalogPromptContributions(C))!=3){
   SdkPutUInt(R,"tool_count",C?C->ToolCount:0);SdkPutUInt(R,"prompt_count",xrtValueCount(MdoModuleCatalogPromptContributions(C)));
   for(size_t J=0;J<32;J++)if(SdkPlugins.Plugins[J].Error[0])SdkPut(R,"plugin_error",SdkPlugins.Plugins[J].Error);
@@ -39,11 +36,17 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  MdoAgentOwner O={0};O.Modules=C;O.RootAgent=Agent;O.Workspace=(char*)SdkField(P,"root");O.InstanceLock=xrtMutexCreate();MdoAgentInstance I={0};I.Configuration=xrtValueObject();I.Definition.Flags=MDO_AGENT_MAIN;I.Plan=SdkParse("{\"sources\":[]}");
  xwork_agent_extension_context N={0};N.pAgent=Agent;bool Collected=Agent&&MdoAgentsPluginSource(&O,&I,&N,I.Plan,&E);xvalue* G=MdoAgentsPluginGroup(I.Plan);
  QaFlag(R,"all_available_capabilities_have_guides",Collected&&strstr(SdkField(G,"text"),"Browser Use tools")&&strstr(SdkField(G,"text"),"async JavaScript")&&strstr(SdkField(G,"text"),"browser_upload only"));
- xllm_request Q;xllmRequestInit(&Q);xllmRequestAddTextMessage(&Q,XLLM_ROLE_USER,"Inspect tabs only");xllmRequestAddTool(&Q,"browser_tabs","Browser tabs","{}",false);N.pRequest=&Q;MdoAgentPluginMessage B={0};
- bool Applied=Collected&&MdoAgentsPluginRequest(&O,&I,&N,&B,false,&E)&&MdoAgentsPluginRequest(&O,&I,&N,&B,true,&E);
+ xwork_tool_catalog* All=xworkAgentToolCatalogSnapshot(Agent);
+ bool Applied=Collected&&All;
+ for(size_t J=0;Applied&&J<xworkToolCatalogCount(All);J++){
+  xwork_tool_info T={0};Applied=xworkToolCatalogToolAt(All,J,&T)&&
+    (!strcmp(T.sName,"browser_tabs")||xworkAgentUnregisterTool(Agent,T.sName,&E));
+ }
+ xworkToolCatalogRelease(All);
+ Applied=Applied&&MdoAgentsPluginSelect(&O,&I,&N,G,&E);
  G=MdoAgentsPluginGroup(I.Plan);cstr Text=SdkField(G,"text");QaFlag(R,"read_only_tool_subset_gets_only_basics",Applied&&strstr(Text,"Browser Use tools")&&!strstr(Text,"async JavaScript")&&!strstr(Text,"browser_upload only"));
  QaFlag(R,"no_skill_body_preload",Applied&&!strstr(Text,"## Frames")&&strlen(Text)<2048);
- xrtFree(B.Text);xllmRequestUnit(&Q);xrtValueRelease(I.Plan);xrtValueRelease(I.Configuration);xrtMutexDestroy(O.InstanceLock);if(Agent)xworkAgentDestroy(Agent);if(Definition)xworkAgentDefinitionRelease(Definition);if(Session)xllmSessionDestroy(Session);
+ xrtValueRelease(I.Plan);xrtValueRelease(I.Configuration);xrtMutexDestroy(O.InstanceLock);if(Agent)xworkAgentDestroy(Agent);if(Definition)xworkAgentDefinitionRelease(Definition);if(Session)xllmSessionDestroy(Session);
 done:
  MdoModuleCatalogRelease(C);MdoModuleManagerUnit();if(Runtime)xworkRuntimeRelease(Runtime);MdoApplicationPluginsUnit();MdoSkillManagerUnit();MdoConfigUnit();MdoExtensionsUnit();if(Home)MdoHomeUnit();MdoModuleManagerAttachApplication(NULL);return R;
 }

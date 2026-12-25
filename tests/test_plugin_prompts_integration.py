@@ -15,13 +15,14 @@ static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1*
  (void)H;(void)D;mdo_tool_v1 T={MDO_V1_HEADER(mdo_tool_v1),"qa_tool","QA tool","Offline read fixture","{}",MDO_TOOL_EFFECT_READ,0,NULL,NULL,4096,NULL,NULL,Execute,NULL};
  mdo_result Code=R->AddTool(R->Context,&T,E,N);if(Code!=MDO_RESULT_OK)return Code;
  Code=R->AddBuiltinTool(R->Context,"agent",E,N);if(Code!=MDO_RESULT_OK)return Code;
- const char* Tools[]={"qa_tool"};mdo_prompt_contribution_v1 P={0};P.Size=sizeof(P);P.AbiVersion=1;P.Id="native";P.Text="NATIVE-INTEGRATION-GUIDE";P.Targets=3;P.AnyTools=Tools;P.AnyToolCount=1;P.Priority=20;
+ const char* Tools[]={"qa_tool"};mdo_prompt_contribution_v1 P={0};P.Size=sizeof(P);P.AbiVersion=MDO_MODULE_ABI_VERSION;P.Id="native";P.Text="NATIVE-INTEGRATION-GUIDE";P.Targets=3;P.AnyTools=Tools;P.AnyToolCount=1;P.Priority=20;
  return R->AddPromptContribution(R->Context,&P,E,N);
 }
 static const mdo_module_v1 M={MDO_V1_HEADER(mdo_module_v1),MDO_PLUGIN_ID,"Prompt integration","Offline fixture",MDO_PLUGIN_VERSION,0,NULL,0,Register,NULL};
 const mdo_module_v1* mdoModuleEntry(void){return &M;}
 '''
-CONTRACT=r'''
+CONTRACT=(ROOT / 'tests/fixtures/model-peer.h').read_text(encoding='utf-8') + r'''
+MDO_TEST_PEER(QaComplete)
 static unsigned QaCalls,QaParentCalls,QaChildCalls;static bool QaEveryRequest=true,QaToolRun,QaDelegated,QaDelegatedViews=true;static char QaDelegateOutput[2048];
 static MdoAgentSession* QaInspectSession;static bool QaChildDetails;
 static void QaCheck(xvalue* R,cstr Key,bool Ok){xrtValueObjectSetNew(R,xrtStrView(Key),xrtValueBool(Ok));}
@@ -49,7 +50,7 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
  MdoModuleManagerAttachApplication(MdoApplicationApi());Ready=Ready&&Runtime&&MdoMemoryManagerInit(Runtime)&&MdoModuleManagerInit(Runtime);QaCheck(R,"real_plugin_and_role_load",Ready);
  if(!Ready){SdkPut(R,"initialization_error",E.sMessage);MdoModuleDiagnostics* D=MdoModuleDiagnosticsSnapshot();for(size_t I=0;D&&I<D->Count;I++)SdkPut(R,"module_error",D->Entries[I].Message);MdoModuleDiagnosticsRelease(D);goto done;}
  MdoModuleCatalog* Pinned=MdoModuleCatalogSnapshot();QaCheck(R,"manifest_and_native_share_catalog",xrtValueCount(MdoModuleCatalogPromptContributions(Pinned))==3);
- MdoAgentSessionOptions O;MdoAgentSessionOptionsInit(&O);O.AgentId="agent.qa";O.ProjectId="default";O.ProductSessionId="qa-plugin-prompts";O.WorkspaceRoot=SdkField(P,"root");O.OnModelComplete=QaComplete;
+ MdoAgentSessionOptions O;MdoAgentSessionOptionsInit(&O);O.AgentId="agent.qa";O.ProjectId="default";O.ProductSessionId="qa-plugin-prompts";O.WorkspaceRoot=SdkField(P,"root");O.OnAcquireModel=AcquireQaComplete;
  MdoAgentSession* Session=MdoAgentSessionCreateWithRuntime(Runtime,&O,&E);QaCheck(R,"managed_session_created",Session!=NULL);
  if(Session){
   MdoAgentInstance ScopeRole={0};ScopeRole.Definition.Flags=MDO_AGENT_MAIN;ScopeRole.Configuration=SdkParse("{\"context\":{\"plugins.instructions\":{\"include\":[\"plugin:qa.passive\"]}}}");
@@ -58,12 +59,13 @@ xvalue* QaProductContract(const xvalue* P,xvfs V){
   xvalue* ScopeGroup=MdoAgentsPluginGroup(ScopePlan);QaCheck(R,"prompt_only_plugin_respects_project_disable",Scoped&&ScopeGroup&&!SdkField(ScopeGroup,"text")[0]&&!strcmp(SdkField(SdkGet(ScopeGroup,"scope"),"plugin:qa.passive"),"project_scope"));xrtValueRelease(ScopePlan);
   ScopePlan=SdkParse("{\"sources\":[]}");Scoped=MdoHomeAtomicWrite(".mdo/plugins.json","{}",2,false)&&MdoAgentsPluginSource(Session->Owner,&ScopeRole,&ScopeNative,ScopePlan,&E);ScopeGroup=MdoAgentsPluginGroup(ScopePlan);
   QaCheck(R,"project_scope_change_refreshes_next_context",Scoped&&strstr(SdkField(ScopeGroup,"text"),"EXPLICIT-PASSIVE-GUIDE"));xrtValueRelease(ScopePlan);xrtValueRelease(ScopeRole.Configuration);
-  QaCheck(R,"base_prompt_never_contains_plugin_text",!strstr(xllmSessionGetSystemPrompt(Session->Owner->LlmSession),"INTEGRATION-GUIDE"));
+  QaCheck(R,"initial_prompt_without_unresolved_guidance",!strstr(xllmSessionGetSystemPrompt(Session->Owner->LlmSession),"INTEGRATION-GUIDE"));
   MdoAgentRunOptions RunOptions;MdoAgentRunOptionsInit(&RunOptions);RunOptions.Prompt="Run the offline tool and finish.";MdoAgentRun* Run=MdoAgentRunCreate(Session,&RunOptions,&E);
   bool Started=Run&&MdoAgentRunStart(Run,&E);xwork_run_result Result={0};xwork_result Code=Started?MdoAgentRunWait(Run,MdoDeadlineAfterUs(10000000),&Result,&E):XWORK_RESULT_ERROR;
   QaCheck(R,"managed_tool_loop_completes",Code==XWORK_RESULT_OK&&QaCalls==2&&QaToolRun);QaCheck(R,"each_actual_request_has_one_of_each_guide",QaEveryRequest&&QaCalls==2);
+  QaCheck(R,"system_prompt_includes_selected_guidance",strstr(xllmSessionGetSystemPrompt(Session->Owner->LlmSession),"NATIVE-INTEGRATION-GUIDE")!=NULL);
   if(Code!=XWORK_RESULT_OK)SdkPut(R,"run_error",E.sMessage);
-  xvalue* Inspect=MdoAgentSessionInspect(Session,&E);QaCheck(R,"runtime_inspector_has_delivery",Inspect&&strstr(SdkField(MdoAgentsPluginGroup((xvalue*)SdkGet(Inspect,"context")),"delivery"),"request_message"));xrtValueRelease(Inspect);
+  xvalue* Inspect=MdoAgentSessionInspect(Session,&E);QaCheck(R,"runtime_inspector_has_delivery",Inspect&&strstr(SdkField(MdoAgentsPluginGroup((xvalue*)SdkGet(Inspect,"context")),"text"),"NATIVE-INTEGRATION-GUIDE")&&SdkGet(Inspect,"request"));xrtValueRelease(Inspect);
   MdoAgentRunDestroy(Run);xworkRunResultUnit(&Result);MdoAgentSessionRelease(Session);
  }
  QaDelegated=true;O.AgentId="agent.coordinator";O.ProductSessionId="qa-plugin-delegation";Session=MdoAgentSessionCreateWithRuntime(Runtime,&O,&E);QaInspectSession=Session;

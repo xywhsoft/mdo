@@ -6,14 +6,12 @@ from native_product_runner import product
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = r'''
 static void QaPromptCheck(xvalue* R,cstr Key,bool Ok){xrtValueObjectSetNew(R,xrtStrView(Key),xrtValueBool(Ok));}
-static xllm_result QaPromptModel(void* U,const xllm_request* Q,const xllm_stream_callbacks* S,xllm_response** R,xllm_error* E){(void)U;(void)Q;(void)S;(void)R;(void)E;return XLLM_RESULT_ERROR;}
 static xwork_result QaPromptTool(void* U,const xwork_tool_context* C,cstr A,xwork_tool_output* O,xwork_error* E){(void)U;(void)C;(void)A;(void)O;(void)E;return XWORK_RESULT_OK;}
 static xvalue* QaPromptPlan(MdoAgentOwner* O,MdoAgentInstance* I,xwork_agent_extension_context* N,xwork_error* E){
  xvalue* Plan=SdkParse("{\"sources\":[]}");if(!MdoAgentsPluginSource(O,I,N,Plan,E)){xrtValueRelease(Plan);return NULL;}return Plan;
 }
-static void QaPromptRequest(xllm_request* Q){xllmRequestInit(Q);xllmRequestAddTextMessage(Q,XLLM_ROLE_SYSTEM,"ROLE-BASE");xllmRequestAddTextMessage(Q,XLLM_ROLE_USER,"USER-TASK");xllmRequestAddTool(Q,"qa_tool","QA tool","{}",false);}
 static void QaPromptRoles(xvalue* R,MdoModuleCatalog* C,MdoModuleGeneration* G,cstr Workspace){
- xwork_error E;xworkErrorInit(&E);xwork_agent_config Config;xworkAgentConfigInit(&Config);Config.sWorkspaceRoot=Workspace;Config.sModel="offline";Config.OnModelComplete=QaPromptModel;Config.bRegisterBuiltinTools=false;Config.bAutoSaveSession=false;Config.bAllowArtifactWrites=false;
+ xwork_error E;xworkErrorInit(&E);xwork_agent_config Config;xworkAgentConfigInit(&Config);Config.sWorkspaceRoot=Workspace;Config.sModel="offline";Config.bRegisterBuiltinTools=false;Config.bAutoSaveSession=false;Config.bAllowArtifactWrites=false;
  xllm_session_config SC;xllmSessionConfigInit(&SC);xllm_session* S1=xllmSessionCreate(&SC,NULL),*S2=xllmSessionCreate(&SC,NULL);
  Config.pSession=S1;xwork_agent* Parent=xworkAgentCreate(&Config,&E);Config.pSession=S2;xwork_agent* Child=xworkAgentCreate(&Config,&E);
  xwork_tool_definition D={0};D.sName="qa_tool";D.sDescription="QA tool";D.sParametersJson="{}";D.uEffects=XWORK_TOOL_EFFECT_READ;D.OnExecute=QaPromptTool;D.sSource="mdo.modules";
@@ -31,33 +29,48 @@ static void QaPromptRoles(xvalue* R,MdoModuleCatalog* C,MdoModuleGeneration* G,c
  N.pAgent=Child;I.Plan=QaPromptPlan(&O,&I,&N,&E);Group=MdoAgentsPluginGroup(I.Plan);
  QaPromptCheck(R,"child_independent_capability_selection",Group&&strstr(SdkField(Group,"text"),"NATIVE-GUIDE")&&!strstr(SdkField(Group,"text"),"MANIFEST-GUIDE"));
  xvalue* NativeRow=(xvalue*)xrtValueArrayGet(C->Prompts,1),*Both=xrtValueClone(SdkGet(NativeRow,"targets")),*Primary=SdkParse("[\"primary\"]");xrtValueObjectSet(NativeRow,XRT_STR_LITERAL("targets"),Primary);xrtValueRelease(Primary);
- bool Targeted=MdoAgentsPluginSelect(&O,&I,&N,NULL,Group,&E);QaPromptCheck(R,"primary_only_fragment_excluded_from_child",Targeted&&!SdkField(Group,"text")[0]);
- O.RootAgent=Child;Targeted=MdoAgentsPluginSelect(&O,&I,&N,NULL,Group,&E);QaPromptCheck(R,"target_uses_actual_role_identity",Targeted&&strstr(SdkField(Group,"text"),"NATIVE-GUIDE"));O.RootAgent=Parent;xrtValueObjectSet(NativeRow,XRT_STR_LITERAL("targets"),Both);xrtValueRelease(Both);MdoAgentsPluginSelect(&O,&I,&N,NULL,Group,&E);
- char* Base=MdoAgentsContextRenderBase(I.Plan,"system",&E);QaPromptCheck(R,"ledger_base_excludes_contributions",Base&&!Base[0]);xrtFree(Base);
- xllm_request Q;QaPromptRequest(&Q);N.pRequest=&Q;MdoAgentPluginMessage B={0};
- bool Prepared=MdoAgentsPluginRequest(&O,&I,&N,&B,false,&E);size_t Before=Q.iMessageCount;
+ bool Targeted=MdoAgentsPluginSelect(&O,&I,&N,Group,&E);QaPromptCheck(R,"primary_only_fragment_excluded_from_child",Targeted&&!SdkField(Group,"text")[0]);
+ O.RootAgent=Child;Targeted=MdoAgentsPluginSelect(&O,&I,&N,Group,&E);QaPromptCheck(R,"target_uses_actual_role_identity",Targeted&&strstr(SdkField(Group,"text"),"NATIVE-GUIDE"));O.RootAgent=Parent;xrtValueObjectSet(NativeRow,XRT_STR_LITERAL("targets"),Both);xrtValueRelease(Both);MdoAgentsPluginSelect(&O,&I,&N,Group,&E);
+ char* Base=MdoAgentsContextRender(I.Plan,"system",&E);
+ bool Applied=Base&&strstr(Base,"NATIVE-GUIDE")&&xllmSessionSetSystemPrompt(S2,Base,NULL);
+ QaPromptCheck(R,"selected_guidance_is_role_context",Applied);
+ xwork_model_message_view Messages[2]={{.eRole=XLLM_ROLE_SYSTEM,.sContent=Base},
+     {.eRole=XLLM_ROLE_USER,.sContent="USER-TASK"}};
+ Messages[0].uTokens=Base?xllmEstimateTextTokens(Base):0;
+ Messages[1].uTokens=xllmEstimateTextTokens(Messages[1].sContent);
+ xwork_model_view View={.sModel="offline",.pMessages=Messages,.iMessageCount=2,
+     .uDemandTokens=Messages[0].uTokens+Messages[1].uTokens};
  MdoModelInputEstimate Estimate;
- xvalue* Preview=Prepared?MdoAgentsMeasuredPreview(&Q,&Estimate):NULL;uint64 Tokens=0;if(Preview)SdkUInt(SdkGet(Preview,"estimated_input_tokens"),&Tokens);xrtValueRelease(Preview);
- QaPromptCheck(R,"included_in_final_request_budget",Prepared&&Tokens>0&&Before==3&&strstr(Q.pMessages[1].sContent,"NATIVE-GUIDE"));
- Q.iToolCount=0;bool Final=MdoAgentsPluginRequest(&O,&I,&N,&B,true,&E);
- QaPromptCheck(R,"final_tool_removal_removes_guidance",Final&&Q.iMessageCount==2&&!strstr(Q.pMessages[0].sContent,"NATIVE-GUIDE"));xrtFree(B.Text);
- /* Restore the allocated tool count before releasing the descriptor. */
- Q.iToolCount=1;xllmRequestUnit(&Q);QaPromptRequest(&Q);memset(&B,0,sizeof(B));
- Prepared=MdoAgentsPluginRequest(&O,&I,&N,&B,false,&E);Final=Prepared&&MdoAgentsPluginRequest(&O,&I,&N,&B,true,&E);
- QaPromptCheck(R,"retries_do_not_accumulate",Final&&Q.iMessageCount==3);xrtFree(B.Text);xllmRequestUnit(&Q);
- QaPromptRequest(&Q);Q.eToolChoice=XLLM_TOOL_CHOICE_NONE;memset(&B,0,sizeof(B));Prepared=MdoAgentsPluginRequest(&O,&I,&N,&B,false,&E);Final=Prepared&&MdoAgentsPluginRequest(&O,&I,&N,&B,true,&E);
- QaPromptCheck(R,"tool_choice_none_omits_tool_guidance",Final&&Q.iMessageCount==2);xrtFree(B.Text);xllmRequestUnit(&Q);
- QaPromptRequest(&Q);memset(&B,0,sizeof(B));Prepared=MdoAgentsPluginRequest(&O,&I,&N,&B,false,&E);
- if(Prepared){xllmMessageUnit(&Q.pMessages[1]);xllmMessageInit(&Q.pMessages[1],XLLM_ROLE_SYSTEM);xllmMessageSetContent(&Q.pMessages[1],"MANUAL-REQUEST");}
- Final=Prepared&&MdoAgentsPluginRequest(&O,&I,&N,&B,true,&E);Group=MdoAgentsPluginGroup(I.Plan);
- QaPromptCheck(R,"advanced_request_override_respected",Final&&Q.iMessageCount==3&&!strcmp(SdkField(Group,"delivery"),"agent_request_override"));xrtFree(B.Text);xllmRequestUnit(&Q);
- Group=MdoAgentsPluginGroup(I.Plan);SdkPut(Group,"text","ROLE-OVERRIDE");QaPromptRequest(&Q);memset(&B,0,sizeof(B));
- Prepared=MdoAgentsPluginRequest(&O,&I,&N,&B,false,&E);Final=Prepared&&MdoAgentsPluginRequest(&O,&I,&N,&B,true,&E);
- QaPromptCheck(R,"context_override_survives_finalization",Final&&Q.iMessageCount==3&&!strcmp(Q.pMessages[1].sContent,"ROLE-OVERRIDE"));xrtFree(B.Text);xllmRequestUnit(&Q);xrtValueRelease(I.Plan);
+ xvalue* Preview=Applied?MdoAgentsMeasuredPreview(&View,&Estimate):NULL;
+ uint64 Tokens=0;if(Preview)SdkUInt(SdkGet(Preview,"estimated_input_tokens"),&Tokens);
+ QaPromptCheck(R,"included_in_final_request_budget",Preview&&Estimate.System>0&&
+     Estimate.System==Messages[0].uTokens&&Tokens==View.uDemandTokens&&
+     !strcmp(SdkField(xrtValueArrayGet(SdkGet(Preview,"messages"),0),"text"),Base));
+ xrtValueRelease(Preview);
+ bool Again=MdoAgentsPluginSelect(&O,&I,&N,Group,&E);
+ char* Retry=Again?MdoAgentsContextRender(I.Plan,"system",&E):NULL;
+ QaPromptCheck(R,"retries_do_not_accumulate",Base&&Retry&&!strcmp(Base,Retry));xrtFree(Retry);
+ I.RevokedTools=SdkParse("{\"qa_tool\":true}");
+ bool Revoked=MdoAgentsPluginSelect(&O,&I,&N,Group,&E);
+ QaPromptCheck(R,"revoked_tool_removes_guidance",Revoked&&!SdkField(Group,"text")[0]);
+ xrtValueRelease(I.RevokedTools);I.RevokedTools=NULL;
+ bool Removed=xworkAgentUnregisterTool(Child,"qa_tool",&E)&&MdoAgentsPluginSelect(&O,&I,&N,Group,&E);
+ QaPromptCheck(R,"catalog_removal_removes_guidance",Removed&&!SdkField(Group,"text")[0]);
+ D.sSource="mdo.modules";
+ bool Rebound=xworkAgentRegisterTool(Child,&D,&E)&&MdoAgentsPluginSelect(&O,&I,&N,Group,&E);
+ QaPromptCheck(R,"role_catalog_restores_guidance",Rebound&&Base&&!strcmp(SdkField(Group,"text"),Base));
+ xvalue* Control=(xvalue*)xrtValueArrayGet(SdkGet(Group,"items"),1);SdkPut(Control,"text","ROLE-FRAGMENT");
+ bool Overridden=MdoAgentsPluginSelect(&O,&I,&N,Group,&E);
+ QaPromptCheck(R,"role_fragment_override",Overridden&&strstr(SdkField(Group,"text"),"ROLE-FRAGMENT"));
+ SdkPut(Group,"text","ROLE-OVERRIDE");
+ char* Edited=MdoAgentsContextRender(I.Plan,"system",&E);
+ QaPromptCheck(R,"context_override_does_not_mutate_admitted_prompt",Applied&&Edited&&
+     !strcmp(Edited,"ROLE-OVERRIDE")&&!strcmp(xllmSessionGetSystemPrompt(S2),Base));
+ xrtFree(Edited);xrtFree(Base);xrtValueRelease(I.Plan);
  xrtValueRelease(I.Configuration);I.Configuration=SdkParse("{\"context\":{\"plugins.instructions\":{\"include\":[\"plugin:qa.prompts\"]}}}");I.Plan=QaPromptPlan(&O,&I,&N,&E);Group=MdoAgentsPluginGroup(I.Plan);
  QaPromptCheck(R,"explicit_prompt_requires_role_choice",Group&&strstr(SdkField(Group,"text"),"MANIFEST-GUIDE"));
  xvalue* Row=(xvalue*)xrtValueArrayGet(SdkGet(Group,"items"),1);SdkPut(Row,"plugin","plugin:forged");
- bool Selected=MdoAgentsPluginSelect(&O,&I,&N,NULL,Group,&E);Row=(xvalue*)xrtValueArrayGet(SdkGet(Group,"items"),1);
+ bool Selected=MdoAgentsPluginSelect(&O,&I,&N,Group,&E);Row=(xvalue*)xrtValueArrayGet(SdkGet(Group,"items"),1);
  QaPromptCheck(R,"role_edits_cannot_forge_plugin_provenance",Selected&&!strcmp(SdkField(Row,"plugin"),"plugin:qa.prompts"));
  xrtValueRelease(I.Plan);xrtValueRelease(I.Configuration);I.Configuration=SdkParse("{\"context\":{\"plugins.instructions\":{\"max_bytes\":8}}}");I.Plan=QaPromptPlan(&O,&I,&N,&E);Group=MdoAgentsPluginGroup(I.Plan);
  QaPromptCheck(R,"budget_drops_whole_fragment",Group&&!SdkField(Group,"text")[0]&&!strcmp(SdkField(xrtValueArrayGet(SdkGet(Group,"items"),1),"reason"),"budget"));

@@ -9,9 +9,8 @@ static int MdoAgentsPluginCompare(const void* A,const void* B){
     MdoAgentConfigNumber(L,"priority",100,10000,&X);MdoAgentConfigNumber(R,"priority",100,10000,&Y);
     return X!=Y?(X<Y?-1:1):strcmp(MdoAgentConfigText(L,"key"),MdoAgentConfigText(R,"key"));
 }
-static bool MdoAgentsPluginTool(MdoAgentOwner* Owner,xwork_tool_catalog* Catalog,const xllm_request* Request,cstr Plugin,cstr Name){
-    if(Request&&(Request->eToolChoice==XLLM_TOOL_CHOICE_NONE||
-       (Request->eToolChoice==XLLM_TOOL_CHOICE_NAMED&&Request->sNamedTool&&strcmp(Request->sNamedTool,Name))))return false;
+static bool MdoAgentsPluginTool(MdoAgentOwner* Owner,xwork_tool_catalog* Catalog,const MdoAgentInstance* Instance,cstr Plugin,cstr Name){
+    if(Instance->RevokedTools && xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Name)))return false;
     bool Own=false;
     for(size_t I=0;I<MdoModuleCatalogToolCount(Owner->Modules);I++){
         MdoModuleToolInfo T={0};T.Size=sizeof(T);
@@ -22,10 +21,7 @@ static bool MdoAgentsPluginTool(MdoAgentOwner* Owner,xwork_tool_catalog* Catalog
     for(size_t I=0;I<xworkToolCatalogCount(Catalog);I++){
         xwork_tool_info T={0};if(xworkToolCatalogToolAt(Catalog,I,&T)&&!strcmp(T.sName,Name)&&T.sSource&&!strcmp(T.sSource,"mdo.modules")){Available=true;break;}
     }
-    if(!Available)return false;
-    if(!Request)return true;
-    for(size_t I=0;I<Request->iToolCount;I++)if(!strcmp(Request->pTools[I].sName,Name))return true;
-    return false;
+    return Available;
 }
 static bool MdoAgentsPluginCanonicalize(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_agent_extension_context* Native,xvalue* Group){
     (void)Instance;
@@ -60,7 +56,7 @@ static bool MdoAgentsPluginCanonicalize(MdoAgentOwner* Owner,MdoAgentInstance* I
 /* Eligibility is always calculated for this actual role. In particular this
  * does not intersect a writer child's tools with its coordinator's own tools. */
 static bool MdoAgentsPluginSelect(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_agent_extension_context* Native,
-    const xllm_request* Request,xvalue* Group,xwork_error* Error){
+    xvalue* Group,xwork_error* Error){
     const xvalue* Spec=MdoAgentsSourceSpec(Instance->Configuration,"plugins.instructions");
     if(xrtValueCount(MdoAgentConfigGet(Group,"items"))>32u*MDO_PLUGIN_PROMPT_COUNT){MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"too many role plugin prompt controls");return false;}
     if(!MdoAgentsPluginCanonicalize(Owner,Instance,Native,Group))return false;
@@ -92,8 +88,8 @@ static bool MdoAgentsPluginSelect(MdoAgentOwner* Owner,MdoAgentInstance* Instanc
         else if(!Runtime)Why="runtime_pending";
         const xvalue* When=MdoAgentConfigGet(Row,"when"),*Any=MdoAgentConfigGet(When,"any_tools"),*All=MdoAgentConfigGet(When,"all_tools");
         bool AnyFound=!xrtValueCount(Any),AllFound=true;
-        for(size_t J=0;!Why&&J<xrtValueCount(Any);J++){xstrview S;xrtValueGetString(xrtValueArrayGet(Any,J),&S);if(MdoAgentsPluginTool(Owner,Catalog,Request,Plugin,S.Data))AnyFound=true;}
-        for(size_t J=0;!Why&&J<xrtValueCount(All);J++){xstrview S;xrtValueGetString(xrtValueArrayGet(All,J),&S);if(!MdoAgentsPluginTool(Owner,Catalog,Request,Plugin,S.Data))AllFound=false;}
+        for(size_t J=0;!Why&&J<xrtValueCount(Any);J++){xstrview S;xrtValueGetString(xrtValueArrayGet(Any,J),&S);if(MdoAgentsPluginTool(Owner,Catalog,Instance,Plugin,S.Data))AnyFound=true;}
+        for(size_t J=0;!Why&&J<xrtValueCount(All);J++){xstrview S;xrtValueGetString(xrtValueArrayGet(All,J),&S);if(!MdoAgentsPluginTool(Owner,Catalog,Instance,Plugin,S.Data))AllFound=false;}
         if(!Why&&(!AnyFound||!AllFound))Why="tools_unavailable";
         size_t PluginIndex=0;for(;PluginIndex<PluginCount;PluginIndex++)if(!strcmp(Plugins[PluginIndex],Plugin))break;
         if(PluginIndex==PluginCount&&PluginCount<32)Plugins[PluginCount++]=Plugin;
@@ -132,7 +128,7 @@ static bool MdoAgentsPluginSource(MdoAgentOwner* Owner,MdoAgentInstance* Instanc
         }
         Ok=MdoAgentsPlanPut(Scope,Plugin,Reason);
     }
-    if(Ok)Ok=Items&&Scope&&xrtValueObjectSet(Group,XRT_STR_LITERAL("items"),Items)&&xrtValueObjectSet(Group,XRT_STR_LITERAL("scope"),Scope)&&MdoAgentsPlanPut(Group,"refresh","request")&&MdoAgentsPluginSelect(Owner,Instance,Native,NULL,Group,Error);
+    if(Ok)Ok=Items&&Scope&&xrtValueObjectSet(Group,XRT_STR_LITERAL("items"),Items)&&xrtValueObjectSet(Group,XRT_STR_LITERAL("scope"),Scope)&&MdoAgentsPlanPut(Group,"refresh","request")&&MdoAgentsPluginSelect(Owner,Instance,Native,Group,Error);
     xrtValueRelease(Scope);
     xrtValueRelease(Items);return Ok;
 }
