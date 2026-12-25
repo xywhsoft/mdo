@@ -365,7 +365,7 @@ static xvalue* MdoAgentsMeasuredPreview(const xwork_model_view* Request,MdoModel
         xrtValueObjectSetNew(Data,XRT_STR_LITERAL("preview_truncated"),xrtValueBool(Truncated));
     xrtValueRelease(Messages);xrtValueRelease(Tools);if(!Ok){xrtValueRelease(Data);Data=NULL;}return Data;
 }
-/* Check the delivered request after the driver and role hooks, separately
+/* Check the read-only request after catalog selection, separately
  * from execution-time permissions. Compaction meta-requests have no tools. */
 static cstr MdoAgentsGoalContract(const MdoAgentOwner* Owner, const xwork_model_view* Request,
     const xwork_tool_info* Native, bool Capable)

@@ -2343,64 +2343,8 @@ bool MdoAgentSessionFinishInterrupted(MdoAgentSession* Session,
     uint64 ExpectedLastSequence, uint64* FinishedSequence,
     xwork_error* Error)
 {
-    xllm_session* Ledger;
-    xllm_session_tail Tail;
-    xllm_error ModelError;
-    bool Ok = false;
-    xworkErrorInit(Error);
-    if ( FinishedSequence != NULL ) *FinishedSequence = 0u;
-    if ( ExpectedLastSequence == 0u || FinishedSequence == NULL ) {
-        MdoAgentsError(Error, XWORK_ERROR_INVALID_ARGUMENT,
-            "an exact interrupted ledger sequence is required");
-        return false;
-    }
-    if ( !MdoAgentLedgerBegin(Session, Error) ) return false;
-    Ledger = Session->Owner->LlmSession;
-    if ( xllmSessionLastSequence(Ledger) != ExpectedLastSequence ||
-         !xllmSessionGetTail(Ledger, &Tail) || !Tail.bHasMessage ||
-         (xllmSessionPendingToolCallCount(Ledger) == 0u &&
-          Tail.eRole != XLLM_ROLE_USER && Tail.eRole != XLLM_ROLE_TOOL) ) {
-        MdoAgentsError(Error, XWORK_ERROR_CONTEXT,
-            "the interrupted turn changed or is already complete");
-        goto done;
-    }
-    /* Closing a response must pair every durable call with a result. Never
-     * replay a process/write/service operation merely to admit new input.
-     * Completed results remain intact; only missing results are uncertain.
-     * Each append is journaled, so partial failure is recoverable on retry. */
-    while ( xllmSessionPendingToolCallCount(Ledger) != 0u ) {
-        xllm_pending_tool_call Call;
-        if ( !xllmSessionPendingToolCallAt(Ledger, 0u, &Call) ||
-             !xllmSessionAddToolResult(Ledger, Call.uTurn, Call.sId,
-                "status: uncertain\nrecovery: not_retried\n"
-                "The previous response ended before this tool's result was "
-                "recorded. This call has not been executed again. Inspect "
-                "external state before relying on its result or repeating it.",NULL) ) {
-            MdoAgentsError(Error, XWORK_ERROR_CONTEXT,
-                "cannot close an interrupted tool call");
-            goto done;
-        }
-    }
-    if ( !xllmSessionAddText(Ledger, Tail.uTurn,
-            XLLM_ROLE_ASSISTANT,
-            "[Previous response ended before completion. Follow the latest "
-            "user message using the existing conversation. Any partial "
-            "output may already be visible to the user.]",
-            XLLM_SESSION_ENTRY_SYNTHETIC) ) {
-        xllmErrorInit(&ModelError);
-        (void)xllmSessionGetLastPersistenceError(Ledger, &ModelError);
-        MdoAgentsModelError(Error, &ModelError,
-            "cannot close the interrupted Agent turn");
-    } else if ( !MdoAgentLedgerCheckpoint(Session, &ModelError) ) {
-        MdoAgentsModelError(Error, &ModelError,
-            "cannot checkpoint the interrupted Agent turn");
-    } else {
-        *FinishedSequence = xllmSessionLastSequence(Ledger);
-        Ok = true;
-    }
-done:
-    xworkAgentRunEnd(Session->Agent);
-    return Ok;
+    return xworkAgentFinishInterrupted(Session ? Session->Agent : NULL,
+        ExpectedLastSequence, FinishedSequence, Error);
 }
 
 bool MdoAgentSessionClear(MdoAgentSession* Session, xwork_error* Error)

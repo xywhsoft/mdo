@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -38,6 +39,30 @@ class AgentContractTests(unittest.TestCase):
         ):
             self.assertIn(symbol, header)
         self.assertGreaterEqual(header.count("uint32 Size;"), 4)
+
+    def test_only_xwork_drives_managed_model_steps_and_tool_delivery(self) -> None:
+        forbidden = re.compile(
+            r"\b(?:MdoAgent(?:SessionDriveNative|NativeContext|NativeDriveFn)|OnModelComplete|"
+            r"mdoAgent(?:RunDefault|Native)|MDO_AGENT_(?:BEFORE_REQUEST|AFTER_RESPONSE)|"
+            r"fPruneTrigger|uToolPruneBytes|xllmSession(?:CreateBound|BindClient|Send|Complete|"
+            r"DispatchRequest|ForwardDriver|HasDriver|RunWithTools|BeginModelCall|"
+            r"AddAssistantResponse|AddToolResult(?:WithImage)?|CommitCompaction))\b"
+        )
+        calls = {"xllmClientComplete": [], "xworkExecutorBind": []}
+        for directory in ("app/src", "app/include", "include/mdo", "examples"):
+            for path in (ROOT / directory).rglob("*"):
+                if path.suffix not in (".c", ".h", ".inc"):
+                    continue
+                source = path.read_text(encoding="utf-8")
+                relative = path.relative_to(ROOT).as_posix()
+                self.assertNotRegex(source, forbidden, relative)
+                for name in calls:
+                    calls[name].extend(relative for _ in re.finditer(r"\b" + name + r"\s*\(", source))
+        # One standalone model probe and the SDK's single admitted tool call.
+        self.assertEqual(calls["xllmClientComplete"], ["app/src/models/online_access.inc.c"])
+        self.assertEqual(calls["xworkExecutorBind"], ["app/src/agents/runtime.c"])
+        for path in (ROOT / "examples/agents").glob("*.md"):
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?m)^history\s*:")
 
     def test_runtime_pins_every_catalog_and_callback_owner(self) -> None:
         source = (ROOT / "app/src/agents/runtime.c").read_text(encoding="utf-8")

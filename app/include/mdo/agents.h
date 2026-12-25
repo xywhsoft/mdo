@@ -195,9 +195,8 @@ bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
 bool MdoAgentSessionRecordToolFailure(MdoAgentSession*,const xwork_event*,xwork_error*);
 bool MdoAgentSessionLastSequence(MdoAgentSession* Session,
     uint64* LastSequence, xwork_error* Error);
-/* Close a cancelled model turn without repeating it. Requires an exact ledger
- * tail and no unresolved tool calls; the synthetic assistant marker is
- * journaled and checkpointed under the exclusive Agent run claim. */
+/* Discard only the expected interrupted tail. xwork pairs outstanding
+ * calls with uncertainty and checkpoints the synthetic boundary. */
 bool MdoAgentSessionFinishInterrupted(MdoAgentSession* Session,
     uint64 ExpectedLastSequence, uint64* FinishedSequence,
     xwork_error* Error);
