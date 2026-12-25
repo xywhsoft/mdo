@@ -1296,6 +1296,7 @@ done:
 
 #include "../../include/mdo/tool_history.h"
 #include "delegate_recovery.inc.c"
+#include "credentials.inc.c"
 #include "program.inc.c"
 #include "model_route.inc.c"
 
@@ -2579,6 +2580,7 @@ MdoAgentRun* MdoAgentRunCreate(MdoAgentSession* Session,
         /* Always account for interactive additions, including roles without MCP. */
         if(!MdoAgentsApplyToolPolicy(Session->Agent,&Definition,Effects,Session->Owner->Workspace,
             &Session->ToolCount,&Session->ToolCatalogGeneration,Error))return NULL;
+        if(!MdoAgentCredentialTools(Session,&Definition,Effects,Error))return NULL;
     }
     Result = (MdoAgentRun*)xrtCalloc(1u, sizeof(*Result));
     if ( Result == NULL ) {

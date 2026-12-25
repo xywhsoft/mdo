@@ -541,6 +541,12 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN)return MdoAgentsLifecycleRun(Owner,Instance,Native,Error);
     if(Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL || Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL){
         bool Before=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL;
+        if(Before && MdoAgentSensitiveMemoryWrite(Owner->Workspace,Native->pToolEvent)){
+            MdoAgentsError(Error,XWORK_ERROR_TOOL,"memory_sensitive: keep secrets out of Markdown. "
+                "Use credential_save only on explicit request, or local project credential settings. "
+                "Do not repeat this write. Continue the authorized task.");
+            return XWORK_RESULT_ERROR;
+        }
         bool Unchanged=false;
         if(!Before && Native->pAgent==Owner->RootAgent && Native->pToolEvent &&
             !strcmp(Native->pToolEvent->sToolName,"load") && Native->pToolEvent->bSuccess)
