@@ -14,14 +14,15 @@ export function toolCallPreview(item) {
   const string = (...values) => values.find(value => typeof value === "string" && value.trim()) || "";
   const effects = new Set(item?.effects ?? []);
   const tool = String(item?.tool || "");
-  const executable = ["exec", "shell", "spawn"].includes(tool);
+  const executable = ["exec", "shell", "spawn", "credential_exec"].includes(tool);
   const argv = executable && Array.isArray(args.argv) && args.argv.length &&
     args.argv.every(value => typeof value === "string") ? args.argv : null;
   const command = executable ? string(args.command, args.cmd) || (argv ?
     argv.map(value => /^[\w./:\\-]+$/.test(value) ? value : JSON.stringify(value)).join(" ") : "") : "";
   const path = string(args.path, args.file_path);
   const cwd = string(args.cwd, args.workdir, item?.workspace_root);
-  const kind = executable ? "command" : effects.has("process") ? "process" :
+  const kind = tool === "credential_exec" || tool === "credential_save" ? tool :
+    executable ? "command" : effects.has("process") ? "process" :
     effects.has("workspace_write") ? "file" :
     effects.has("schedule") ? "schedule" :
     effects.has("agent_delegation") ? "agent" :
@@ -33,6 +34,7 @@ export function renderToolPreview(item) {
   const preview = toolCallPreview(item);
   const root = element("div", { className: "interaction-preview" });
   const labels = { command: "Run a command", process: "Manage a process", file: "Change files",
+    credential_exec: "Run a command with a project credential", credential_save: "Save a project credential",
     schedule: "Manage a schedule", agent: "Start a subagent", network: "Access a network or external service",
     tool: "Use tool: {tool}" };
   root.append(element("p", { className: "interaction-operation",

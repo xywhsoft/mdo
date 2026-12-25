@@ -245,7 +245,7 @@ form.addEventListener("submit", async (event) => {
     await refresh({ discardDraft: true, selectId: input.id });
     toast(t("memory.saved", {}, "记忆已保存"));
   } catch (cause) {
-    setStatus(errorMessage(cause), "error");
+    setStatus(cause?.code === "memory_sensitive" ? t("credentials.markdown") : errorMessage(cause), "error");
   } finally {
     setBusy(false);
     // Disabling the submit button during the request can send focus to the

@@ -1,8 +1,9 @@
-import { setUiText as writeUiText, uiMessage, subscribeLocale } from "../../i18n.js";
+import { setUiText as writeUiText, t, uiMessage, subscribeLocale } from "../../i18n.js";
 
 import { clear, element, errorMessage } from "../../utils/dom.js";
 
 import { createMemoryBrowser } from "./memory-browser.js";
+import { createProjectCredentials } from "./project-credentials.js";
 
 export function createMemoryManagement({ panel, projectsStore, openEditor, openDirectory,
   browser = createMemoryBrowser() }) {
@@ -16,17 +17,20 @@ export function createMemoryManagement({ panel, projectsStore, openEditor, openD
   const create = panel.querySelector("#memory-page-new");
   const edit = panel.querySelector("#memory-page-edit");
   const directory = panel.querySelector("#memory-page-directory");
+  const credentials = createProjectCredentials(panel);
   let active = false;
   let project = null;
 
   function renderScopes() {
     const projects = [...(projectsStore.get().data?.items ?? [])];
+    if (!projects.some(item => item.id === "default")) projects.unshift({ id: "default" });
     // A project definition can be removed while its memory file stays open.
     if (project && !projects.some((item) => item.id === project.id)) projects.push(project);
     clear(scope);
     scope.append(element("option", { text: uiMessage("memory.globalTitle"), attrs: { value: "" } }));
     for (const item of projects) scope.append(element("option", {
-      text: uiMessage("memory.projectTitle", { name: item.name || item.id }), attrs: { value: item.id },
+      text: uiMessage("memory.projectTitle", { name: item.id === "default" && (!item.name || item.name === "default")
+        ? t("nav.defaultProject") : item.name || item.id }), attrs: { value: item.id },
     }));
     scope.value = project?.id ?? "";
   }
@@ -67,10 +71,10 @@ export function createMemoryManagement({ panel, projectsStore, openEditor, openD
     project = id ? projectsStore.get().data?.items?.find((item) => item.id === id) ??
       { id, name: id } : null;
     renderScopes();
-    if (active) void browser.refresh(project, "");
+    if (active) { credentials.select(project); void browser.refresh(project, ""); }
   }
   const onScope = () => selectScope(scope.value);
-  const onRefresh = () => { void browser.refresh(project); };
+  const onRefresh = () => { credentials.select(project); void browser.refresh(project); };
   function showEditor(selectId = "") {
     const origin = document.activeElement;
     const editedProject = project;
@@ -102,10 +106,12 @@ export function createMemoryManagement({ panel, projectsStore, openEditor, openD
     setActive(value) {
       if (active === value) return;
       active = value;
+      credentials.select(active ? project : null);
       if (active) void browser.refresh(project);
       else browser.cancel();
     },
     destroy() {
+      credentials.destroy();
       browser.cancel(); unsubscribe(); unsubscribeProjects(); unsubscribeLocale();
       scope.removeEventListener("change", onScope);
       refresh.removeEventListener("click", onRefresh); create.removeEventListener("click", onCreate);
