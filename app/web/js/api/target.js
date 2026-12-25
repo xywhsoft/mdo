@@ -2,6 +2,7 @@ import { t as uiErrorText, t as uiText } from "../i18n.js";
 
 import { createRemoteTransport, remoteError } from "./remote-transport.js";
 import { connectorTicket, connectorDirectSocket } from "./connector.js";
+import { askDevicePassword } from "../components/device-password.js";
 
 const KEY = "mdo.target.v1", ROUTES = "mdo.target.routes.v1";
 const listeners = new Set();
@@ -67,7 +68,8 @@ export function targetLiveSocket(url, protocols) {
 }
 function schedule(error) {
   clearTimeout(retry);
-  if (stopped || switching || permissionRevoked || !selected || ["remote_revoked", "connector_login_required", "connector_account_changed"].includes(error?.code)) return;
+  if (stopped || switching || permissionRevoked || !selected || error?.code?.startsWith?.("remote_password") ||
+      ["remote_revoked", "connector_login_required", "connector_account_changed"].includes(error?.code)) return;
   const delay = Math.min(500 * 2 ** Math.min(attempts++, 5), 15000);
   retry = setTimeout(() => { retry = 0; void initializeTarget(); }, delay);
 }
@@ -75,8 +77,13 @@ export function initializeTarget() {
   if (!selected || switching || stopped || permissionRevoked) return Promise.resolve();
   if (connecting) return connecting;
   if (transport?.state()) return Promise.resolve();
-  if (!transport) transport = createRemoteTransport({ directSocket: connectorDirectSocket, onState(value) {
+  clearTimeout(retry); retry = 0;
+  if (!transport) transport = createRemoteTransport({ directSocket: connectorDirectSocket,
+    askPassword: (challenge, signal) => askDevicePassword(selected.name, challenge, signal),
+    onState(value) {
     if (permissionRevoked) return;
+    if (value.waitingForPassword) { clearTimeout(retry); publish({ ...value, error: null }); return; }
+    value.waitingForPassword = false;
     if (value.connected) {
       if (previousRuntime && previousRuntime !== value.hello.runtime_id) runtimeChanged = true;
       previousRuntime = value.hello.runtime_id;
@@ -93,7 +100,7 @@ export function initializeTarget() {
       if (details.owner !== selected.owner) throw remoteError("connector_account_changed", uiText("ui.target.theControllerAccountChangedSelectADeviceForThe", {}, "控制端账号已变化，请重新选择该账号的设备"));
       if (switching || stopped || permissionRevoked) return;
       await transport.connect(details);
-    } catch (error) { if (!permissionRevoked) { publish({ connected: false, error }); schedule(error); } }
+    } catch (error) { if (!permissionRevoked) { publish({ connected: false, waitingForPassword: false, error }); schedule(error); } }
     finally { connecting = null; }
   })();
   return connecting;

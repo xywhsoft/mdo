@@ -37,6 +37,17 @@
 .remote-form > label { display: grid; gap: 6px; }
 .remote-form > label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; }
 .remote-form button { justify-self: start; }
+.remote-password { padding: 16px 0; border-block: 1px solid var(--border); }
+.remote-password h3, .device-password-dialog h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.remote-password p, .device-password-dialog p { color: var(--muted); line-height: 1.55; font-size: 13px; }
+.device-password-dialog { width: min(92vw, 400px); max-height: 90dvh; overflow: auto; padding: 22px; }
+.device-password-dialog .remote-form { gap: 12px; }
+.device-password-dialog p { margin: 0; }
+.device-password-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.device-password-dialog .device-password-actions { justify-content: flex-end; }
+.device-password-status { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.device-password-status:empty { display: none; }
+.device-password-actions [hidden] { display: none; }
 .settings-target { max-width: min(32vw, 300px); overflow-wrap: anywhere; font-size: 12px; }
 .settings-target[hidden] { display: none; }
 #mobile-target-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--focus); }

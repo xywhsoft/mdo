@@ -219,6 +219,8 @@ export function createDevices() {
         !device.allow_remote ? copy("disabled", {}, "未允许远控") : device.online ? copy("online", {}, "在线") : copy("offlineShort", {}, "离线");
       const connection = selected ? target.connected ? copy(currentMode === "view" ? "view" : "controlling", {}, currentMode === "view" ? "只读查看" : "正在控制") : target.error ? copy("disconnected", {}, "已断开") : copy("connecting", {}, "连接中") : "";
       labels.append(element("strong", { text: device.name }), element("small", { text: [device.platform, state, thisDevice ? copy("current", {}, "当前设备") : "", connection].filter(Boolean).join(" · ") }));
+      if (device.password_required) labels.firstChild.prepend(element("span", { text: "🔒 ", attrs: {
+        title: t("devices.password.password"), "aria-label": t("devices.password.password"), role: "img" } }));
       const actions = element("div", { className: "device-actions" });
       if (!thisDevice) {
         actions.append(actionButton(selection?.id === device.id && selection.action === "connect" ? progress("connect") : copy("connect", {}, "连接"), () => choose(device, "control"), available && !device.controlled && !(currentMode === "control" && target.connected), "connect", device.id),

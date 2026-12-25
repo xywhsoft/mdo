@@ -31,7 +31,7 @@ export function createLoginWindow({ request, scope, allowBrowser = () => false, 
     own.link.hidden = !own.authorizationUrl;
     if (own.authorizationUrl) own.link.href = own.authorizationUrl;
     own.cancel.disabled = own.pending;
-    if (own.attempted && state.state === "signed_in" && !state.busy && !state.message) {
+    if (own.attempted && !own.pending && !own.error && state.state === "signed_in" && !state.busy && !state.message) {
       own.success = true; void own.layer.close("success");
     }
   }

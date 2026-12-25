@@ -1,6 +1,7 @@
 import { t as uiErrorText, t as uiText } from "../i18n.js";
 
 import { createSha256 } from "../utils/sha256.js";
+import { passwordIdentity, passwordProof, validChallenge } from "./remote-password.js";
 
 const ID = /^[0-9a-f]{32}$/, SHA = /^[0-9a-f]{64}$/;
 const WINDOW = 65536, RESPONSE_LIMIT = 96 * 1024 * 1024;
@@ -53,10 +54,14 @@ function unpack(buffer) {
 // consumed through ReadableStream; ACK follows consumption, not WS receipt.
 // Reconnect never retries a write. Only metadata is retained for receipt checks.
 export function createRemoteTransport({ socket = (...args) => new WebSocket(...args),
-  directSocket = null, id = randomId, setTimer = setTimeout, clearTimer = clearTimeout, onState = () => {} } = {}) {
+  directSocket = null, askPassword = null, id = randomId, setTimer = setTimeout, clearTimer = clearTimeout, onState = () => {} } = {}) {
   const client = id(), requests = new Map(), waiting = [], lives = new Map(), uncertain = new Map();
   let connection = null, hello = null, sequence = 0, admitted = 0, generation = 0;
   let connectReject = null, connectTimer = 0;
+  let prompting = null, grant = null, pending = null, grantTimer = 0;
+  function forget() {
+    clearTimer(grantTimer); grant?.key.fill(0); grant = null;
+  }
   let direct = null, directReady = false, directTimer = 0, rendezvous = null, probing = null;
   const send = (value, route = connection) => {
     if (route?.readyState !== 1) throw remoteError("remote_offline", uiText("ui.remoteTransport.targetDeviceDisconnected", {}, "目标设备连接已断开"));
@@ -96,6 +101,11 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
     return directReady ? direct : connection;
   }
   function disconnect(error = remoteError("remote_offline", uiText("ui.target.targetDeviceIsOfflineTheOperationWillNotRun", {}, "目标设备离线，操作不会转到本机"))) {
+    if (prompting && error.code === "remote_offline") error = remoteError("remote_password_cancelled", uiText("devices.password.interrupted"));
+    prompting?.abort(); prompting = null;
+    pending?.grant.key.fill(0); pending = null;
+    if (error.code === "remote_revoked" || error.code?.startsWith("remote_password")) forget();
+    else if (hello && grant) grantTimer = setTimer(forget, 60000);
     const old = connection; connection = null; hello = null; generation++;
     const oldDirect = direct; direct = null; directReady = false; clearTimer(directTimer); oldDirect?.close();
     probing?.finish(false); probing = null;
@@ -385,7 +395,7 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
       await probeDirect(lan, relay, token);
   }
   return {
-    fetch: fetchTarget, liveSocket, close: disconnect,
+    fetch: fetchTarget, liveSocket, close() { forget(); disconnect(); },
     state: () => hello, uncertain: () => [...uncertain.values()],
     queryReceipt(meta) {
       if (!hello || requests.has(meta.id) || !ID.test(meta.id) || !ID.test(meta.runtime_id) || meta.client_id !== client || !integer(meta.sequence) || !meta.sequence)
@@ -397,9 +407,10 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
       });
     },
     connect({ origin, ticket, deviceId, mode = "control", owner }) {
-      disconnect();
+      if (connection) { forget(); disconnect(); }
       return new Promise((resolve, rejectPromise) => {
         connectReject = rejectPromise; let relayReady = false, relayPeer = "";
+        let challenged = "", verified = false, authUntil = 0;
         try {
           const url = new URL(origin);
           if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
@@ -409,6 +420,33 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
           url.pathname = ticket.path; url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
           const active = socket(url.href, [ticket.protocol, `xadmin.ticket.${ticket.ticket}`]);
           connection = active; active.binaryType = "arraybuffer";
+          async function challenge(value) {
+            if (!validChallenge(value, { deviceId, owner, mode, peer: relayPeer }) ||
+                !globalThis.crypto?.subtle || verified || prompting || (challenged && (!pending || challenged !== value.runtime_id)))
+              throw remoteError("remote_password_failed", uiText("devices.password.failed"));
+            challenged = value.runtime_id;
+            pending?.grant.key.fill(0); pending = null;
+            clearTimer(connectTimer);
+            authUntil ||= Date.now() + 175000;
+            connectTimer = setTimer(() => disconnect(remoteError("remote_password_cancelled", uiText("devices.password.interrupted"))),
+              Math.max(1, authUntil - Date.now()));
+            if (value.error || grant?.identity !== passwordIdentity(value)) forget();
+            const controller = prompting = new AbortController();
+            let password = null;
+            if (!grant) {
+              if (!askPassword) throw remoteError("remote_password_failed", uiText("devices.password.failed"));
+              onState({ connected: false, waitingForPassword: true });
+              password = await askPassword(value, controller.signal);
+              if (controller.signal.aborted || active !== connection) return;
+              if (password == null) throw remoteError("remote_password_cancelled", uiText("devices.password.cancelled"));
+            }
+            const reply = await passwordProof(value, password, grant);
+            if (controller.signal.aborted || active !== connection) { reply.grant.key.fill(0); return; }
+            forget(); prompting = null; pending = reply;
+            clearTimer(connectTimer);
+            connectTimer = setTimer(() => disconnect(remoteError("remote_password_failed", uiText("devices.password.interrupted"))), 10000);
+            send(reply.request, active);
+          }
           connectTimer = setTimer(() => disconnect(remoteError("remote_timeout", "Target handshake deadline exceeded")), 10000);
           active.onmessage = ({ data }) => {
             if (active !== connection) return;
@@ -419,12 +457,28 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
               if (!hello) {
                 if (!relayReady && value.type === "ready" && value.version === 1 && value.device_id === deviceId &&
                     value.mode === mode && ID.test(value.peer_id) && value.payload_limit === 262123) { relayReady = true; relayPeer = value.peer_id; return; }
+                if (relayReady && value.type === "password_required") {
+                  void challenge(value).catch(error => {
+                    if (active === connection) disconnect(error.code?.startsWith?.("remote_password") ? error :
+                      remoteError("remote_password_failed", uiText("devices.password.failed")));
+                  });
+                  return;
+                }
+                if (challenged && !verified) {
+                  if (!pending || value.type !== "password_ok" || value.signature !== pending.expected)
+                    return disconnect(remoteError("remote_password_failed", uiText("devices.password.failed")));
+                  grant = pending.grant; pending = null; verified = true;
+                  return;
+                }
+                if (verified && value.runtime_id !== challenged)
+                  return disconnect(remoteError("remote_password_failed", uiText("devices.password.failed")));
                 if (!relayReady || value.type !== "hello" || value.version !== 1 || !ID.test(value.runtime_id) || value.mode !== mode ||
                     value.upload_limit !== 8388608 || value.chunk_limit !== WINDOW || value.window_bytes !== WINDOW ||
                     value.live !== true || value.live_limit !== 2097152 ||
                     (value.window_max !== undefined && (!integer(value.window_max,262144) ||
                       value.window_max < WINDOW || value.window_max % 16384))) throw remoteError("remote_protocol", "Invalid target handshake");
                 const offer = value.direct, rudp = value.rudp; delete value.direct; delete value.rudp;
+                if (!verified) forget();
                 hello = Object.freeze(value); clearTimer(connectTimer); connectReject = null;
                 onState({ connected: true, hello, route: "relay" }); resolve(hello);
                 if ((offer || rudp) && directSocket) void chooseDirect(offer, rudp, active, generation, owner, relayPeer); return;

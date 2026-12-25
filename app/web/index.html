@@ -624,6 +624,16 @@
                 <p data-remote-status role="status"></p>
                 <button class="primary-button" type="submit" data-i18n="devices.save">保存远控设置</button>
               </form>
+              <section class="remote-password" data-remote-password hidden>
+                <h3 data-i18n="devices.password.password">远控密码</h3>
+                <p data-password-info></p>
+                <div class="device-password-actions">
+                  <button type="button" class="secondary-button" data-password-action="set" data-i18n="devices.password.set">设置密码</button>
+                  <button type="button" class="secondary-button" data-password-action="change" data-i18n="devices.password.change">修改密码</button>
+                  <button type="button" class="secondary-button" data-password-action="remove" data-i18n="devices.password.remove">移除密码</button>
+                  <button type="button" data-password-action="reset" data-i18n="devices.password.forgot">忘记密码？</button>
+                </div>
+              </section>
               <button type="button" data-device-transfer-tasks data-i18n="transfer.tasks">设备传输任务</button>
               <p data-i18n="devices.security">同账号设备可操作这里的项目、文件和设置。关闭或撤销授权会断开连接；Android 的后台在线状态受系统限制。</p>
               <aside class="remote-background-help" data-remote-android hidden aria-labelledby="remote-android-title">

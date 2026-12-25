@@ -102,7 +102,7 @@ export function createDeviceTransferPanel({ beforeStart = async () => true } = {
     const previous = devices.value || job?.device_id;
     clear(devices);
     for (const device of deviceItems) devices.append(element("option", {
-      text: `${device.name || device.id}${device.online ? "" : ` · ${text("offline", "离线")}`}`, attrs: { value: device.id },
+      text: `${device.password_required ? "🔒 " : ""}${device.name || device.id}${device.online ? "" : ` · ${text("offline", "离线")}`}`, attrs: { value: device.id },
     }));
     if (previous) devices.value = deviceItems.some(device => device.id === previous) ? previous : "";
     renderControls();

@@ -3,12 +3,17 @@ import { uiMessage, setUiText as writeUiText, t as uiText, t, subscribeLocale } 
 import { api } from "../../api/client.js";
 import { isRemoteTarget, targetState, subscribeTarget } from "../../api/target.js";
 import { errorMessage } from "../../utils/dom.js";
+import { connectorRequest } from "../../api/connector.js";
+import { passwordDialog, passwordError } from "../../components/device-password.js";
+import { createLoginWindow } from "../account/login-window.js";
 
 export function createRemotePanel() {
   const panel = document.querySelector("#remote-panel"), form = panel.querySelector("form");
   const status = panel.querySelector("[data-remote-status]"), submit = form.querySelector("[type=submit]");
   let snapshot = null, pending = false, timer = 0, dirty = false, failure = "";
   const receive = form.elements.allow_receive;
+  const security = panel.querySelector("[data-remote-password]");
+  const passwordButtons = security.querySelectorAll("[data-password-action]");
   let receiveSupported = true;
   function render() {
     if (!snapshot) return;
@@ -27,7 +32,39 @@ export function createRemotePanel() {
     for (const control of form.elements) control.disabled = pending || readonly;
     if (receive) receive.disabled = pending || readonly || !receiveSupported;
     submit.disabled = pending || readonly;
+    security.hidden = isRemoteTarget();
+    const locked = snapshot.password_required;
+    const unavailable = snapshot.password_unavailable || snapshot.persistence_available === false;
+    security.querySelector("[data-password-info]").textContent = t("devices.password." +
+      (unavailable ? "password_storage_failed" : locked ? "enabled" : "disabled"));
+    for (const button of passwordButtons) {
+      const action = button.dataset.passwordAction;
+      button.hidden = action === "set" ? locked : !locked;
+      button.disabled = pending || (unavailable && action !== "reset");
+    }
   }
+  const savePassword = body => connectorRequest("/connector/password", body);
+  async function resetPassword() {
+    if (!window.confirm(t("devices.password.resetConfirm"))) return;
+    await savePassword({ action: "begin_reset" });
+    const login = createLoginWindow({ scope: () => "local-password-reset", request: api, allowBrowser: () => true });
+    try {
+      if (await login.open((await api.get("/account")).data)) return await savePassword({ action: "reset" });
+    } finally { login.dispose(); }
+  }
+  for (const button of passwordButtons) button.addEventListener("click", async () => {
+    if (!snapshot || pending || isRemoteTarget()) return;
+    pending = true; failure = ""; render();
+    try {
+      const action = button.dataset.passwordAction;
+      const result = action === "reset" ? await resetPassword() : await passwordDialog({ action, save: savePassword });
+      if (result) {
+        snapshot = result;
+        if (action === "reset") form.elements.allow_remote.checked = false;
+      }
+    } catch (error) { failure = passwordError(error); }
+    finally { pending = false; render(); await refresh(); }
+  });
   async function refresh() {
     clearTimeout(timer);
     try {
