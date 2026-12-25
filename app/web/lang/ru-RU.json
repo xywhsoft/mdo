@@ -344,6 +344,7 @@
   "model.error.profile_endpoint_invalid": "Настроенный адрес API модели недействителен. Проверьте адрес API поставщика в настройках модели.",
   "model.error.profile_image_unsupported": "Выбранная модель не может просматривать изображения в этом диалоге. Для продолжения выберите модель с поддержкой изображений.",
   "timeline.toolGroup.title": "Вызовы инструментов",
+  "timeline.toolGroup.collapse": "Свернуть список",
   "timeline.toolGroup.thinking": "Рассуждения и действия",
   "timeline.toolGroup.count": "Вызовов: {count}",
   "timeline.toolGroup.more": " +{count} типов",

@@ -329,6 +329,7 @@
   "error.queuePreviousUnknown": "The service restarted. Review the previous execution before resuming the queue.",
   "error.queueConfirmationPending": "Checking whether the message was sent. Refresh the queue shortly.",
   "timeline.toolGroup.title": "Tool calls",
+  "timeline.toolGroup.collapse": "Collapse details",
   "timeline.toolGroup.thinking": "Reasoning and activity",
   "timeline.toolGroup.count": "{count} calls",
   "timeline.toolGroup.more": " +{count} types",

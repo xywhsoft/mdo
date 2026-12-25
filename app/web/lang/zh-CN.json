@@ -329,6 +329,7 @@
   "error.queuePreviousUnknown": "服务已重启，请核对上次执行结果后继续队列。",
   "error.queueConfirmationPending": "正在核对消息是否已经发送，请稍后刷新队列。",
   "timeline.toolGroup.title": "工具调用",
+  "timeline.toolGroup.collapse": "收起明细列表",
   "timeline.toolGroup.thinking": "思考与执行",
   "timeline.toolGroup.count": "{count} 次",
   "timeline.toolGroup.more": " 等 {count} 种",

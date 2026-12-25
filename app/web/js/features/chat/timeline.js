@@ -954,7 +954,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
     const summary = element("summary", {}, [actionIcon("chevron-down"),
       label, countText, namesText, status]);
     details.append(summary);
-    let children = null, retry = null, retryNode = null, retrySignature = "";
+    let children = null, collapse = null, retry = null, retryNode = null, retrySignature = "";
     const rows = new Map();
     function expand() {
       if (!details.open) return;
@@ -962,6 +962,20 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
         children = element("ol", { className: "conversation-process-items" });
         details.append(children);
       }
+      if (!countText.hidden && !collapse) {
+        collapse = element("button", { className: "conversation-process-collapse", attrs: { type: "button" } },
+          [actionIcon("chevron-down"), t("timeline.toolGroup.collapse", {}, "收起明细列表")]);
+        mountIcons(collapse);
+        collapse.addEventListener("click", () => {
+          if (!details.open) return;
+          // Reuse the summary's manual toggle and keep the same group in view.
+          summary.click();
+          summary.focus({ preventScroll: true });
+          summary.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+        });
+        details.append(collapse);
+      }
+      if (collapse) collapse.hidden = countText.hidden;
       const retained = new Set();
       let cursor = children.firstChild;
       for (const child of item.items.filter(child => child !== retry)) {

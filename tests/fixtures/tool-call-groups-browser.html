@@ -29,8 +29,9 @@ try {
   const paint=async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);};
   const publish=async()=>{store.setData({projectId:"qa",sessionId:"tool-groups",events});await paint();};
   const process=()=>container.querySelector(".conversation-process");
+  const collapseButton=".conversation-process-collapse";
   await publish();
-  checks.compactLive=!process().open&&!process().querySelector(".conversation-process-items");
+  checks.compactLive=!process().open&&!process().querySelector(".conversation-process-items")&&!process().querySelector(collapseButton);
   checks.oneGroup=container.querySelectorAll(".conversation-process").length===1&&process().querySelector(".conversation-process-count").textContent.includes("3");
   checks.noFailureCount=!process().querySelector("summary .conversation-process-failed");
   // A live projection replaces its reasoning snapshot on every frame. The
@@ -45,6 +46,8 @@ try {
   originalSummary.dispatchEvent(new MouseEvent("mouseup",{bubbles:true}));
   originalSummary.click();await paint();
   checks.openDuringStream=process().open;
+  const collapse=process().querySelector(collapseButton);
+  checks.collapseLabel=collapse?.textContent===t("timeline.toolGroup.collapse")&&collapse.querySelector("svg")!==null;
   const originalThought=process().querySelector("li[data-kind='reasoning'] details");
   const originalRead=process().querySelector("details[data-timeline-key='tool-4']");
   const originalReasoningText=originalThought?.querySelector("pre");
@@ -72,7 +75,10 @@ try {
   events.push(e(12,"tool_start",{tool_call_id:"again",tool_name:"read",text:'{"path":"src/config.c"}'}),e(13,"tool_done",{tool_call_id:"again",success:true,text:"OK"}));await publish();
   checks.openRetained=process().open&&process().querySelector("details[data-timeline-key='tool-4']")?.open;
   checks.fourCalls=process().querySelectorAll("li[data-kind='tool']").length===4;
-  process().querySelector("summary").click();await paint();
+  checks.stableCollapse=process().querySelectorAll(collapseButton).length===1&&process().lastElementChild===collapse;
+  collapse.click();await paint();
+  checks.bottomCollapse=!process().open&&!collapse.checkVisibility();
+  checks.bottomFocus=document.activeElement===originalSummary;
   events.push(e(14,"tool_done",{tool_call_id:"write",success:true,text:"Saved"}),
     e(15,"model_retry",{agent_turn:2,model_error_kind:"rate_limited",model_http_status:429,model_attempts:1,model_retry_after_ms:60000}));await publish();
   checks.closedRetained=!process().open;
@@ -115,6 +121,25 @@ try {
     push("tool_done",{tool_call_id:String(n),success:true});push("model_start");
   }
   checks.noPhantomReply=container.querySelectorAll('[data-kind="user"]').length===1&&!container.querySelector('[data-kind="assistant"]');
+  // Leave enough following content that scroll clamping alone cannot bring
+  // the original summary back into view after closing 107 tool calls.
+  push("model_text_delta",{agent_turn:108,text:"Following reply. ".repeat(1500)});
+  push("model_done",{agent_turn:108,success:true});
+  push("tool_start",{tool_name:"read",tool_call_id:"last"});
+  await publish();
+  const other=container.querySelectorAll(".conversation-process")[1],header=fold.querySelector("summary");
+  other.querySelector("summary").click();header.click();await paint();
+  const footer=fold.querySelector(collapseButton),viewport=container.closest(".conversation");
+  footer.scrollIntoView({block:"center"});await paint();
+  checks.longList=header.getBoundingClientRect().bottom<viewport.getBoundingClientRect().top&&
+    fold.querySelectorAll("li[data-kind='tool']").length===107&&footer.previousElementSibling.matches(".conversation-process-items");
+  footer.querySelector("svg").dispatchEvent(new MouseEvent("click",{bubbles:true}));await paint();
+  const rect=header.getBoundingClientRect(),bounds=viewport.getBoundingClientRect();
+  checks.longCollapse=!fold.open&&other.open&&document.activeElement===header&&
+    rect.top>=bounds.top-1&&rect.bottom<=bounds.bottom+1;
+  header.click();await paint();
+  checks.reopenOnce=fold.open&&fold.querySelectorAll(collapseButton).length===1&&fold.lastElementChild===footer;
+  footer.scrollIntoView({block:"end"});await paint();
   output.textContent=JSON.stringify({passed:errors.length===0&&Object.values(checks).every(Boolean),checks,errors},null,2);
 }catch(error){output.textContent=JSON.stringify({passed:false,error:String(error.stack),checks,errors});}
 </script>

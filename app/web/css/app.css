@@ -693,13 +693,20 @@ select:focus-visible,
 .conversation-history-load[hidden], .conversation-history-rail[hidden] { display: none; }
 .conversation-history-load:disabled { cursor: wait; }
 .conversation-process { color: var(--muted); }
-.conversation-process > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; padding: 2px 8px 2px 0; list-style: none; font-size: 12px; line-height: 20px; cursor: pointer; }
+.conversation-process > summary,
+.conversation-process-collapse {
+  display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%;
+  min-height: 24px; padding: 4px 10px 4px 6px; border: 1px solid var(--border);
+  border-radius: 9px; font-size: 12px; line-height: 20px; cursor: pointer;
+}
+.conversation-process > summary { flex-wrap: wrap; list-style: none; }
 .conversation-process > summary::-webkit-details-marker { display: none; }
-.conversation-process > summary:hover { color: var(--ink); }
+.conversation-process > summary:hover, .conversation-process-collapse:hover { color: var(--ink); }
 .conversation-process > summary .icon { width: 14px; height: 14px; transform: rotate(-90deg); transition: transform .12s; }
 .conversation-process[open] > summary .icon { transform: none; }
 .conversation-process-count { color: var(--faint); font-size: 11px; }
-.conversation-process > summary { flex-wrap: wrap; padding: 4px 10px 4px 6px; border: 1px solid var(--border); border-radius: 9px; }
+.conversation-process-collapse { margin-top: 8px; background: transparent; }
+.conversation-process-collapse .icon { width: 14px; height: 14px; transform: rotate(180deg); }
 .conversation-process-names { color: var(--faint); max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .conversation-process-status { color: var(--accent); font-size: 11px; }
 .conversation-process-retry { flex-basis: 100%; display: grid; gap: 2px; padding-left: 21px; font-size: 11px; }
