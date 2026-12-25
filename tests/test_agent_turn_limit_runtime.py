@@ -30,11 +30,11 @@ static bool Observe(void* Data,const xwork_event* Event){
     }
     return true;
 }
-static bool RecordBudget(void* Data,const xwork_model_view* View,xllm_error* Error){
+static xwork_model_admission RecordBudget(void* Data,const xwork_model_view* View,xllm_error* Error){
     (void)Error;TurnTest* S=((FixtureEndpoint*)Data)->Data;
     S->Reserved+=View->uDemandTokens+View->uMaxOutputTokens;
     S->Expected+=View->uDemandTokens;
-    return true;
+    return XWORK_MODEL_ADMIT;
 }
 MDO_TEST_PEER(Model)
 static xllm_result Model(void* Data,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Out,xllm_error* Error){
@@ -61,7 +61,7 @@ static xllm_result Model(void* Data,const xllm_request* Request,const xllm_strea
 }
 static bool AcquireBudget(void* Data,const xwork_model_attempt* Attempt,xwork_model_route* Route,xllm_error* Error){
     if (!AcquireModel(Data,Attempt,Route,Error))return false;
-    Route->OnReady=RecordBudget;
+    Route->Admit=RecordBudget;
     return true;
 }
 static void RunBudget(unsigned Global,unsigned Target,bool Delegate,const char* Role,unsigned ExpectedRoot,unsigned ExpectedChild,xwork_result Expected,unsigned Budget,unsigned TokenBudget){

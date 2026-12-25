@@ -26,14 +26,17 @@ static bool MdoAgentsIncludeTool(void* Data, cstr Name)
     return !Lease->Provider.IncludeTool || Lease->Provider.IncludeTool(Lease->Provider.pLease,Name);
 }
 
-static bool MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error* Error)
+static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error* Error)
 {
     MdoAgentModelLease* Lease=Data;
     MdoAgentOwner* Owner=Lease->Owner;
     MdoAgentInstance* Instance=Lease->Instance;
     MdoModelInputEstimate Estimate={0};
     xvalue* Preview=NULL;
-    if (Lease->Provider.OnReady && !Lease->Provider.OnReady(Lease->Provider.pLease,View,Error)) return false;
+    if (Lease->Provider.Admit) {
+        xwork_model_admission Decision=Lease->Provider.Admit(Lease->Provider.pLease,View,Error);
+        if (Decision!=XWORK_MODEL_ADMIT) return Decision;
+    }
     if (MdoServiceReservedSession(Owner->ProductSession)) {
         char Job[33]={0};
         bool Storage=false;
@@ -44,21 +47,23 @@ static bool MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error*
             MdoAgentsRouteError(Error,Storage?"mdo_retry_storage":"service_access_changed",
                 Storage?"Cannot read service authorization.":"Service authorization no longer available.");
             if (!Storage) Error->eCode=XLLM_ERROR_CANCELLED;
-            return false;
+            return Storage ? XWORK_MODEL_STORAGE_UNAVAILABLE : XWORK_MODEL_REFUSE;
         }
     }
     if (Instance && !Lease->Summary) {
         xwork_error Check={0};
-        if (!MdoAgentsValidateTools(Owner,Instance,View,&Check))
-            return MdoAgentsRouteError(Error,"tool_policy",Check.sMessage);
+        if (!MdoAgentsValidateTools(Owner,Instance,View,&Check)) {
+            MdoAgentsRouteError(Error,"tool_policy",Check.sMessage);
+            return XWORK_MODEL_REFUSE;
+        }
         Preview=MdoAgentsMeasuredPreview(View,&Estimate);
-        if (!Preview) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return false; }
+        if (!Preview) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return XWORK_MODEL_REFUSE; }
         MdoAgentsMeasureCatalog(Owner,Instance,View,&Estimate,false);
     }
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn=&Owner->Turn;
     uint64 Total=MdoTokenSum(View->uDemandTokens,View->uMaxOutputTokens);
-    bool Ok=false;
+    xwork_model_admission Decision=XWORK_MODEL_REFUSE;
     if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
         MdoAgentsRouteError(Error,"mdo_task_call_limit","Shared task model-call limit reached.");
     else if ((Owner->GoalToolInstalled && !Owner->GoalRemaining) ||
@@ -72,9 +77,10 @@ static bool MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error*
         Next.Limit=Owner->TaskCallLimit;
         Next.Tokens=MdoTokenSum(Next.Tokens,Total);
         Next.TokenLimit=Owner->TaskTokenLimit;
-        if (Owner->SaveTurn && !Owner->SaveTurn(Owner->ProductProject,Owner->ProductSession,&Next))
+        if (Owner->SaveTurn && !Owner->SaveTurn(Owner->ProductProject,Owner->ProductSession,&Next)) {
             MdoAgentsRouteError(Error,"mdo_retry_storage","Cannot reserve the shared token budget.");
-        else {
+            Decision=XWORK_MODEL_STORAGE_UNAVAILABLE;
+        } else {
             *Turn=Next;
             Owner->TaskCalls=Next.Calls;
             Lease->Reserved=true;
@@ -93,12 +99,13 @@ static bool MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error*
                 Instance->InputEstimate=Estimate;
                 Preview=Old;
             }
-            Ok=true;
+            Decision=XWORK_MODEL_ADMIT;
+            if (Lease->Root) xrtAtomic32Store(&Owner->StorageWait,MDO_AGENT_STORAGE_READY,XMEMORY_RELEASE);
         }
     }
     xrtMutexUnlock(Owner->InstanceLock);
     xrtValueRelease(Preview);
-    return Ok;
+    return Decision;
 }
 
 static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchanged,
@@ -181,6 +188,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Route->OnFailure=MdoAgentsModelFailure;
     Route->pLease=Lease;
     xrtMutexLock(Owner->InstanceLock);
+    if (Lease->Root) Owner->ModelWait=NULL;
     for (MdoAgentInstance* I=Owner->Instances;I;I=I->Next)
         if (I->Agent==Attempt->pAgent) { Lease->Instance=I; break; }
     MdoAgentInstance* Instance=Lease->Instance;
@@ -269,7 +277,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     *Route=Lease->Provider;
     Route->pLease=Lease;
     Route->Release=MdoAgentsReleaseModel;
-    Route->OnReady=MdoAgentsAdmit;
+    Route->Admit=MdoAgentsAdmit;
     Route->OnFailure=MdoAgentsModelFailure;
     if (Route->IncludeTool || (Instance && xrtValueCount(Instance->RevokedTools)))
         Route->IncludeTool=MdoAgentsIncludeTool;

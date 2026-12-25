@@ -58,14 +58,7 @@ static bool Probe(MdoModelCatalog* Catalog,cstr Model,uint64 ExpectedMs,bool Slo
     xllm_error Error; xllmErrorInit(&Error);
     xllm_response* Response=NULL;
     xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,Slow?"slow":"quick");
-    xllm_result Result;
-    if (MdoModelIsOnline(Catalog,Model))
-        Result=MdoModelOnlineComplete(Catalog,&Options,&Request,NULL,&Response,&Error);
-    else {
-        xllm_client* Client=MdoModelClientCreate(Catalog,&Options,NULL,&Error);
-        Result=Client?MdoModelComplete(Client,&Request,NULL,&Response,&Error):XLLM_RESULT_ERROR;
-        xllmClientDestroy(Client);
-    }
+    xllm_result Result=MdoModelGenerate(Catalog,NULL,&Options,&Request,NULL,&Response,&Error);
     uint64 Timeout=Response?Response->tDiagnostics.uEffectiveTimeoutMs:Error.tDiagnostics.uEffectiveTimeoutMs;
     bool Ok=(Slow?Error.eCode==XLLM_ERROR_TIMEOUT:Result==XLLM_RESULT_OK) &&
         Timeout<=ExpectedMs && Timeout+50u>=ExpectedMs;
@@ -85,14 +78,7 @@ static bool StreamProbe(MdoModelCatalog* Catalog,cstr Model,cstr Mode)
     if(Deadline) R.uDeadline=MdoDeadlineAfterUs(550000);
     xllm_response* Out=NULL; xllm_error E; xllmErrorInit(&E);
     uint64 Start=MdoMonotonicUs();
-    xllm_result Code;
-    if(MdoModelIsOnline(Catalog,Model))
-        Code=MdoModelOnlineComplete(Catalog,&Options,&R,NULL,&Out,&E);
-    else {
-        xllm_client* Client=MdoModelClientCreate(Catalog,&Options,NULL,&E);
-        Code=Client?MdoModelComplete(Client,&R,NULL,&Out,&E):XLLM_RESULT_ERROR;
-        xllmClientDestroy(Client);
-    }
+    xllm_result Code=MdoModelGenerate(Catalog,NULL,&Options,&R,NULL,&Out,&E);
     uint64 Elapsed=(MdoMonotonicUs()-Start)/1000;
     bool Ok=Deadline||Slow ?
         E.eCode==XLLM_ERROR_TIMEOUT && Elapsed>=(Deadline?450:900) && Elapsed<(Deadline?1100:2400) :
@@ -102,27 +88,8 @@ static bool StreamProbe(MdoModelCatalog* Catalog,cstr Model,cstr Mode)
     xllmResponseDestroy(Out);xllmRequestUnit(&R);return Ok;
 }
 
-static bool RepeatProbe(void)
-{
-    MdoRepeatBlock Block = {0};
-    xllm_event E = {0};
-    E.eKind = XLLM_EVENT_TEXT_DELTA;
-    char Bytes[8192]; memset(Bytes, 'A', sizeof(Bytes));
-    E.as.tText.sData = Bytes;
-    E.as.tText.iLen = sizeof(Bytes);
-    Bytes[4096] = 'B';
-    if (MdoRepeatingDraft(&Block, &E)) return false;
-    Bytes[4096] = 'A';
-    E.as.tText.iLen = 5000;
-    if (MdoRepeatingDraft(&Block, &E)) return false;
-    E.eKind = XLLM_EVENT_REASONING_DELTA;
-    if (MdoRepeatingDraft(&Block, &E)) return false;
-    E.eKind = XLLM_EVENT_TOOL_CALL_DELTA;
-    if (MdoRepeatingDraft(&Block, &E)) return false;
-    E.eKind = XLLM_EVENT_REASONING_DELTA;
-    return !MdoRepeatingDraft(&Block, &E) && MdoRepeatingDraft(&Block, &E);
-}
-
+/* Cross-chunk repetition and tool boundaries are covered in xwork's
+ * test_finish_policy using the actual streaming callback chain. */
 void ServiceInit(XS_HostInfo* Host)
 {
     (void)Host;
@@ -135,7 +102,7 @@ void ServiceInit(XS_HostInfo* Host)
         "\"available\":true,\"member_only\":false,\"free\":true,\"tool_calling\":false,\"vision\":false,"
         "\"context_window\":4096,\"max_output\":256,\"reasoning_efforts\":\"none\","
         "\"output_limit_field\":\"max_tokens\",\"default_protocol\":\"chat\",\"protocols\":[\"chat\"]}]}"));
-    bool Ok=RepeatProbe() && Origin && OnlineCatalog && MdoHomeInit() && MdoConfigInit() && MdoModelManagerInit() &&
+    bool Ok=Origin && OnlineCatalog && MdoHomeInit() && MdoConfigInit() && MdoModelManagerInit() &&
         MdoModelManagerSetOnlineCatalog(OnlineCatalog);
     xrtValueRelease(OnlineCatalog);
     MdoModelCatalog* Catalog=MdoModelCatalogSnapshot();

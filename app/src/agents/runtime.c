@@ -246,9 +246,27 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
     if(Event->eKind==XWORK_EVENT_RECOVERY_WAIT){
         Recovery=*Event;
         Recovery.eKind=MDO_AGENT_EVENT_MODEL_RETRY;
-        Recovery.sFinishReason=Event->sFinishReason && !strcmp(Event->sFinishReason,"reacquire") ?
-            "waiting_account" : "waiting_network";
+        cstr Code=Event->sProviderCode ? Event->sProviderCode : "";
+        cstr Wait="waiting_network";
+        if (Event->sFinishReason && !strcmp(Event->sFinishReason,"reacquire")) Wait="waiting_account";
+        else if (!strcmp(Code,"minute_request_limit")) Wait="waiting_request_limit";
+        else if (Event->uHttpStatus==429 || !strcmp(Code,"upstream_rate_limited")) Wait="waiting_rate_limit";
+        else if (!strcmp(Code,"invalid_response")) Wait="waiting_response";
+        else if (!strcmp(Code,"waiting_context")) Wait="waiting_context";
+        else if (!strcmp(Code,"waiting_verification")) Wait="waiting_verification";
+        else if (!strcmp(Code,"waiting_compaction")) Wait="waiting_compaction";
+        else if (!strcmp(Code,"waiting_tools")) Wait="waiting_tools";
+        else if (!strcmp(Code,"waiting_callback")) Wait="waiting_callback";
+        else if (!strcmp(Code,"waiting_resource") || !strcmp(Code,"recovering_resource")) Wait="waiting_resource";
+        Recovery.sFinishReason=Wait;
         Event=&Recovery;
+    }
+    if (!Event->uAgentDepth && (Event->eKind == MDO_AGENT_EVENT_MODEL_RETRY ||
+        Event->eKind == XWORK_EVENT_AGENT_START || Event->eKind == XWORK_EVENT_AGENT_DONE)) {
+        xrtMutexLock(Owner->InstanceLock);
+        Owner->ModelWait = Event->eKind == MDO_AGENT_EVENT_MODEL_RETRY && Event->tDiagnostics.uRetryAfterMs ?
+            Event->sFinishReason : NULL;
+        xrtMutexUnlock(Owner->InstanceLock);
     }
     if (Owner->GoalToolInstalled && (Event->eKind == XWORK_EVENT_AGENT_START ||
         Event->eKind == XWORK_EVENT_MODEL_DONE)) {

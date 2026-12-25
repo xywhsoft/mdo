@@ -22,7 +22,7 @@ test("final model errors use the UI language and preserve unknown explanations",
       const expectedTitle = locale === "zh-CN" ? "模型额度不足"
         : locale === "en-US" ? "Model allowance exhausted" : "Лимит модели исчерпан";
       assert.equal(eventsToTimeline(events).find(i => i.kind === "error").role, expectedTitle);
-      for (const kind of ["unsafe_tool_response", "content_filter", "partial_length"]) {
+      for (const kind of ["unsafe_tool_response", "content_filter", "partial_length", "repeated_output"]) {
         const detail = eventsToTimeline([{ ...events[1], model_error_kind: kind }])[0];
         assert.ok(detail.text && !detail.text.includes("raw provider prose"), [locale, kind]);
         assert.ok(detail.role && !detail.role.includes("model.errorTitle"), [locale, kind]);
@@ -60,7 +60,7 @@ test("final model errors use the UI language and preserve unknown explanations",
       const limit = errorMessage({ code: "model_output_limit", message: "raw" });
       const empty = errorMessage({ code: "model_empty_response", message: "raw" });
       assert.match(empty, locale === "zh-CN" ? /空回复/ :
-        locale === "ru-RU" ? /пустой ответ/ : /no usable reply/);
+        locale === "ru-RU" ? /пустой ответ/ : /empty reply/);
       assert.notEqual(limit, "raw");
       assert.match(limit, locale === "zh-CN" ? /输出上限/ :
         locale === "ru-RU" ? /лимита вывода/ : /output limit/);

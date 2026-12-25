@@ -63,6 +63,7 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (Error->eCode == XLLM_ERROR_CANCELLED) return "cancelled";
     if (Error->eCode == XLLM_ERROR_TIMEOUT) return "timeout";
     if (Error->eCode == XLLM_ERROR_OUTPUT_LIMIT) return "output_limit";
+    if (MdoModelsCode(Error, "repeated_output")) return "repeated_output";
     if (MdoModelsCode(Error, "empty_response")) return "empty_response";
     if (MdoModelsCode(Error, "content_filter")) return "content_filter";
     if (MdoModelsCode(Error, "partial_length")) return "partial_length";
@@ -192,10 +193,12 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "The provider returned incomplete or conflicting tool data. No tool from this reply was executed.";
     if (!strcmp(Kind, "partial_length")) return "The answer reached the output limit. You can continue the draft.";
     if (!strcmp(Kind, "content_filter")) return "The provider declined or filtered the request.";
+    if (!strcmp(Kind, "repeated_output")) return
+        "The model kept repeating the same text, so generation stopped. You can continue or switch models.";
     if (!strcmp(Kind, "empty_response")) return
-        "The model repeatedly returned only reasoning or no usable reply after automatic recovery. Your conversation is saved; you can continue or choose another model.";
+        "The model returned only reasoning or an empty reply. Your conversation is saved. You can continue or switch models.";
     if (!strcmp(Kind, "output_limit")) return
-        "The model reached its output limit before completing a tool call. Automatic recovery did not succeed; increase the output limit or ask for smaller steps. Your conversation is saved.";
+        "The model reached the output limit before completing a tool call. Increase the output limit or ask for smaller steps. Your conversation is saved.";
     if (!strcmp(Kind, "unsupported_media_type")) return "The model endpoint rejected the media type.";
     if (!strcmp(Kind, "invalid_request")) return
         "The model service rejected the request settings. Check the model, API protocol and supported options.";
