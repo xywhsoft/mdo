@@ -15,6 +15,47 @@ from test_packed_home_lease import ROOT, request, site, start, stop, wait_bootst
 from test_packed_queue_start_recovery import configure_model
 
 
+def session_api(port):
+    def call(method, path, body=None, expected=200, headers=None):
+        code, head, data = raw_request(port, method, "/api/v1" + path,
+            body=None if body is None else json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", **(headers or {})})
+        assert code == expected, (path, code, data[:1500])
+        return json.loads(data).get("data"), head
+
+    def wait(path, finished):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            value, _ = call("GET", path)
+            if finished(value):
+                return value
+            time.sleep(.03)
+        raise AssertionError((path, value))
+
+    return call, wait
+
+
+def restore_backup(port, project_id, archive):
+    call, wait = session_api(port)
+    upload_id = "e" * 32; upload = "/session-backups/uploads/" + upload_id
+    call("POST", "/session-backups/uploads", {"id": upload_id, "bytes": len(archive),
+        "sha256": hashlib.sha256(archive).hexdigest()}, 201)
+    for offset in range(0, len(archive), 256 * 1024):
+        code, _, response = raw_request(port, "PUT", "/api/v1" + upload + f"/chunks/{offset}",
+            body=archive[offset:offset + 256 * 1024], headers={"Content-Type": "application/octet-stream"})
+        assert code == 200, response
+    call("POST", upload + "/seal")
+    preview, _ = call("POST", upload + "/preview", expected=202)
+    preview_path = "/session-backups/previews/" + preview["id"]
+    assert wait(preview_path, lambda row: row["terminal"])["state"] == "succeeded"
+    target, _ = call("POST", preview_path + "/restore-review", {"project_id": project_id}, 201)
+    restore_path = "/session-backups/restores/" + target["id"]
+    call("POST", restore_path + "/apply", expected=202)
+    restored = wait(restore_path, lambda row: row.get("worker_finished"))
+    assert restored["committed"], restored
+    return target["id"]
+
+
 def check(packed):
     leaf = "a" * 32 + ".json"
     payload = b'{"uploaded_evidence":"portable-file-fixture"}\n'
@@ -44,22 +85,7 @@ def check(packed):
         base = Path(raw); native, port = site(base, "native", packed); home = base / "mdo-home"
         process = start(native, packed, home, dict(os.environ, MDO_QUEUE_FIXTURE_KEY="fixture-only"))
 
-        def call(method, path, body=None, expected=200, headers=None):
-            code, head, data = raw_request(port, method, "/api/v1" + path,
-                body=None if body is None else json.dumps(body).encode(),
-                headers={"Content-Type": "application/json", **(headers or {})})
-            assert code == expected, (path, code, data[:1500])
-            return json.loads(data).get("data"), head
-
-        def wait(path, finished):
-            deadline = time.monotonic() + 12
-            while time.monotonic() < deadline:
-                value, _ = call("GET", path)
-                if finished(value):
-                    return value
-                time.sleep(.03)
-            raise AssertionError((path, value))
-
+        call, wait = session_api(port)
         try:
             assert wait_bootstrap(process, port, native / "packed.log")[1]["data"]["ready"]
             configure_model(port, f"http://127.0.0.1:{peer.server_port}/v1/chat/completions")
@@ -98,23 +124,8 @@ def check(packed):
             assert code == 200, archive[:1500]
             files = {row["path"]: base64.b64decode(row["data"]) for row in json.loads(archive)["files"]}
             assert all(files["uploads/" + name] == value for name, value in expected_files.items())
-            upload_id = "e" * 32; upload = "/session-backups/uploads/" + upload_id
-            call("POST", "/session-backups/uploads", {"id": upload_id, "bytes": len(archive),
-                "sha256": hashlib.sha256(archive).hexdigest()}, 201)
-            for offset in range(0, len(archive), 256 * 1024):
-                code, _, response = raw_request(port, "PUT", "/api/v1" + upload + f"/chunks/{offset}",
-                    body=archive[offset:offset + 256 * 1024], headers={"Content-Type": "application/octet-stream"})
-                assert code == 200, response
-            call("POST", upload + "/seal")
-            preview, _ = call("POST", upload + "/preview", expected=202)
-            preview_path = "/session-backups/previews/" + preview["id"]
-            assert wait(preview_path, lambda row: row["terminal"])["state"] == "succeeded"
-            target, _ = call("POST", preview_path + "/restore-review", {"project_id": "default"}, 201)
-            restore_path = "/session-backups/restores/" + target["id"]
-            call("POST", restore_path + "/apply", expected=202)
-            restored = wait(restore_path, lambda row: row.get("worker_finished"))
-            assert restored["committed"], restored
-            destination = home / f'sessions/default/{target["id"]}/uploads'
+            restored_id = restore_backup(port, "default", archive)
+            destination = home / f'sessions/default/{restored_id}/uploads'
             assert {path.name: path.read_bytes() for path in destination.iterdir()} == expected_files
             return {"raw_put_replay_and_conflict": True, "read_only_tool_alias": True,
                 "fork_preserves_files": True, "backup_restores_opaque_json_and_binary": True,

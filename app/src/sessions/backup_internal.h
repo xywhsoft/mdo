@@ -86,6 +86,8 @@ bool MdoBackupInputsArchiveValid(const xvalue* Root,
 bool MdoBackupUInt(const xvalue* Value, const char* Key, uint64* Number);
 bool MdoBackupView(const xvalue* Value, const char* Key, xstrview* Text);
 xvalue* MdoBackupJson(const void* Data, size_t Bytes);
+xllm_session* MdoBackupRestoreModel(const MdoSessionBackup* Backup,
+    const MdoSessionBackupLimits* Limits, const xcancel* Cancel, xwork_error* Error);
 bool MdoBackupModelValidate(const MdoSessionBackup* Backup,
     const MdoSessionBackupLimits* Limits, const xcancel* Cancel, xwork_error* Error);
 bool MdoBackupValidate(const MdoSessionBackup* Backup,

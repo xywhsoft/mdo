@@ -2471,7 +2471,7 @@ bool MdoAgentSessionTruncateAfter(MdoAgentSession* Session,
 }
 
 static bool MdoAgentSessionSaveForkInternal(MdoAgentSession* Session,
-    uint64 ThroughSequence, const char* SnapshotPath, const char* ForkId, uint64* SavedThrough,
+    uint64 ThroughSequence, const char* SnapshotPath, xllm_session** Retained, uint64* SavedThrough,
     bool FromCheckpoint, xwork_error* Error)
 {
     xllm_session* Fork = NULL;
@@ -2506,7 +2506,10 @@ static bool MdoAgentSessionSaveForkInternal(MdoAgentSession* Session,
     Fork = xllmSessionForkAt(Ledger, ThroughSequence, &ModelError);
     if ( FromCheckpoint ) xllmSessionDestroy(Ledger);
     if ( Fork != NULL ) Ok = xllmSessionSave(Fork, SnapshotPath, &ModelError);
-    (void)ForkId;
+    if ( Ok && Retained ) {
+        *Retained = Fork;
+        Fork = NULL;
+    }
     if ( Ok && SavedThrough != NULL ) *SavedThrough = ThroughSequence;
     xllmSessionDestroy(Fork);
     if ( !FromCheckpoint ) xworkAgentRunEnd(Session->Agent);

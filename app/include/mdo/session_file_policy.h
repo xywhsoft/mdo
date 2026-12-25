@@ -72,6 +72,9 @@ static inline size_t MdoSessionFileLimit(const char* Path, bool Directory)
              strcmp(Path, "queue-cancellations") == 0 ||
              strcmp(Path, "artifacts") == 0 || strcmp(Path, "uploads") == 0 )
             return 1u;
+        if (!strcmp(Path,"artifacts/process")) return 1u;
+        if (!strncmp(Path,"artifacts/process/",18u))
+            return strlen(Path)==50u && MdoSessionFileDigits(Path+18u,32u,true) ? 1u : 0u;
         return strncmp(Path, "artifacts/run-", 14u) == 0 && strlen(Path) == 34u &&
             MdoSessionFileDecimal(Path + 14u, 20u) ? 1u : 0u;
     }
@@ -121,6 +124,11 @@ static inline size_t MdoSessionFileLimit(const char* Path, bool Directory)
         Name = Path + 16u;
         return strlen(Name) == 37u && MdoSessionFileDigits(Name, 32u, true) &&
             strcmp(Name + 32u, ".json") == 0 ? 1024u : 0u;
+    }
+    if (!strncmp(Path,"artifacts/process/",18u)) {
+        if (strlen(Path)!=61u || Path[50]!='/' || !MdoSessionFileDigits(Path+18u,32u,true) ||
+            (strcmp(Path+51u,"stdout.log") && strcmp(Path+51u,"stderr.log"))) return 0u;
+        return MDO_SESSION_PORTABLE_BYTES;
     }
     if ( strncmp(Path, "artifacts/run-", 14u) != 0 || strlen(Path) < 60u ||
          Path[34] != '/' || !MdoSessionFileDecimal(Path + 14u, 20u) ) return 0u;

@@ -10,6 +10,7 @@
 #include "../../include/mdo/service_identity.h"
 #include "../../include/mdo/session_external.h"
 #include "internal.h"
+#include "result_assets.h"
 
 #define MDO_SESSION_META_LIMIT (64u * 1024u)
 #define MDO_SESSION_EXPORT_SNAPSHOT_LIMIT (32u * 1024u * 1024u)
@@ -1497,6 +1498,86 @@ done:
     return Session;
 }
 
+/* Fork originals into the unpublished directory. An invalid or missing
+ * original aborts publication. Only files written here are rolled back. */
+typedef struct MdoForkAssets {
+    const xllm_session_asset** Items;
+    size_t Count, Capacity, Bytes;
+} MdoForkAssets;
+
+static bool MdoForkOriginals(const xllm_session* Fork, const char* Project,
+    const char* Source, const char* Target, MdoForkAssets* Saved, xwork_error* Error)
+{
+    xllm_session_entry_view View = {0};
+    View.iSize=sizeof(View);
+    for (size_t i=0; i<xllmSessionEntryCount(Fork); ++i) {
+        if (!xllmSessionEntryAt(Fork,i,&View)) goto io;
+        if (!View.pResultRef) continue;
+        for (size_t j=0; j<View.pResultRef->iAssetCount; ++j) {
+            const xllm_session_asset* Asset=&View.pResultRef->tAssets[j];
+            char Path[MDO_SESSION_BACKUP_PATH_CAPACITY], From[512], To[512];
+            xfileinfo Info;
+            bool Exists;
+            if (!MdoResultAssetPath(Asset,Path)) goto io;
+            if (Saved->Count>=MDO_SESSION_PORTABLE_FILES ||
+                Asset->uBytes>MDO_SESSION_PORTABLE_BYTES-Saved->Bytes) {
+                MdoSessionsError(Error,XWORK_ERROR_LIMIT,"fork originals exceed the session budget");
+                return false;
+            }
+            if (Saved->Capacity==Saved->Count) {
+                size_t Next=Saved->Capacity ? 2u*Saved->Capacity : 8u;
+                void* Items=xrtRealloc(Saved->Items,Next*sizeof(*Saved->Items));
+                if (!Items) {
+                    MdoSessionsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot reserve fork inventory");
+                    return false;
+                }
+                Saved->Items=Items;
+                Saved->Capacity=Next;
+            }
+            snprintf(From,sizeof(From),"sessions/%s/%s/%s",Project,Source,Path);
+            snprintf(To,sizeof(To),"sessions/%s/%s/%s",Project,Target,Path);
+            if (!MdoHomeExternalStat(To,&Exists,&Info) || Exists) goto io;
+            xfile File=MdoHomeOpenRead(From);
+            if (!File) goto io;
+            size_t Size=(size_t)Asset->uBytes;
+            char* Data=xrtMalloc(Size+1u);
+            bool Ok=Data && xrtFileStat(File,&Info) && Info.Type==XFILE_TYPE_FILE &&
+                (Info.Available&XFILE_INFO_SIZE) && Info.Size==Size &&
+                (!Size || xrtReadFull(File,Data,Size,NULL));
+            if (!xrtClose(File)) Ok=false;
+            Ok=Ok && MdoResultAssetMatches(Asset,Data,Size,NULL,0u) &&
+                MdoHomeAtomicWrite(To,Data,Size,false);
+            xrtFree(Data);
+            if (!Ok) goto io;
+            Saved->Items[Saved->Count++]=Asset;
+            Saved->Bytes+=Size;
+        }
+    }
+    return true;
+io:
+    MdoSessionsError(Error,XWORK_ERROR_IO,"cannot copy or verify a retained tool original");
+    return false;
+}
+
+static void MdoForkOriginalsRollback(const char* Directory, MdoForkAssets* Saved)
+{
+    while (Saved->Count) {
+        char Path[640];
+        snprintf(Path,sizeof(Path),"%s/artifacts/%s",Directory,Saved->Items[--Saved->Count]->sKey);
+        (void)MdoHomeRemove(Path,false);
+        char* Last=strrchr(Path,'/');
+        if (Last) {
+            *Last=0;
+            (void)MdoHomeRemoveEmptyDirectory(Path);
+        }
+    }
+    if (Saved->Capacity) {
+        char Parent[512];
+        snprintf(Parent,sizeof(Parent),"%s/artifacts/process",Directory);
+        (void)MdoHomeRemoveEmptyDirectory(Parent);
+    }
+}
+
 MdoSession* MdoSessionFork(MdoSession* Source,
     const MdoSessionForkOptions* Options, xwork_error* Error)
 {
@@ -1525,6 +1606,8 @@ MdoSession* MdoSessionForkAtLimit(MdoSession* Source,
     char ProjectId[MDO_PROJECT_ID_CAPACITY];
     char Title[MDO_SESSION_TITLE_CAPACITY];
     uint64 SavedThrough = 0u;
+    xllm_session* Fork = NULL;
+    MdoForkAssets Originals = {0};
     bool DirectoryCreated = false;
     MdoSessionPublication Publication = {0};
     bool SourceLocked = false;
@@ -1621,9 +1704,10 @@ MdoSession* MdoSessionForkAtLimit(MdoSession* Source,
     xrtMutexUnlock(g_MdoSessions.Lock);
     ManagerLocked = false;
     if ( !MdoAgentSessionSaveForkInternal(Source->Agent, Options->ThroughSequence,
-            SnapshotPath, SessionId, &SavedThrough, Live, Error) ) goto done;
+            SnapshotPath, &Fork, &SavedThrough, Live, Error) ) goto done;
+    if ( !MdoForkOriginals(Fork,ProjectId,SourceInfo.Id,SessionId,&Originals,Error) ) goto done;
     if ( !MdoSessionEventBridgeClonePrefix(Bridge, ProjectId,
-            SourceInfo.Id, SavedThrough, Live, Error) ) goto done;
+            SourceInfo.Id, SavedThrough, Fork, Live, Error) ) goto done;
     if(!MdoSessionUploadsClone(ProjectId,SourceInfo.Id,SessionId)){
         MdoSessionsError(Error,XWORK_ERROR_IO,"cannot copy uploaded session files");goto done;
     }
@@ -1725,9 +1809,12 @@ done:
     MdoSessionEventBridgeRelease(Bridge);
     if ( Session == NULL && DirectoryCreated ) {
         xerror* Saved = xrtTakeError();
+        MdoForkOriginalsRollback(DirectoryPath,&Originals);
         MdoSessionsRollbackDirectory(ProjectId, SessionId, DirectoryPath);
         if ( Saved != NULL ) xrtSetErrorTake(Saved);
     }
+    xrtFree(Originals.Items);
+    xllmSessionDestroy(Fork);
     MdoSessionsPublicationFinish(&Publication);
     xrtFree(SessionId);
     xrtFree(SnapshotPath);

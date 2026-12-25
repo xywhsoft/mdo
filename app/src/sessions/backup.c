@@ -11,6 +11,7 @@
 #include "../../include/mdo/session_external.h"
 #include "internal.h"
 #include "backup_internal.h"
+#include "result_assets.h"
 #include "sidecars/goal.h"
 
 #define MDO_BACKUP_SCAN_NODES MDO_SESSION_PORTABLE_NODES
@@ -259,6 +260,47 @@ const MdoBackupOwnedFile* MdoBackupFind(const MdoSessionBackup* Backup, const ch
         Backup->Count, sizeof(Key), MdoBackupCompare);
 }
 
+/* Only read process logs explicitly committed in this ledger. The spool
+ * also holds active processes and private receipts which cannot be moved. */
+static bool MdoBackupCaptureStreams(MdoSessionBackup* Backup, const char* Base,
+    xwork_error* Error)
+{
+    char HomePath[512];
+    bool Exists, Ok=false;
+    xfileinfo Info;
+    xllm_session_entry_view View={0};
+    View.iSize=sizeof(View);
+    snprintf(HomePath,sizeof(HomePath),"%s/artifacts/process",Base);
+    if (!MdoHomeExternalStat(HomePath,&Exists,&Info))
+        return MdoBackupError(Error,XWORK_ERROR_IO,"cannot inspect process output storage",NULL);
+    if (!Exists) return true;
+    xllm_session* Model=MdoBackupRestoreModel(Backup,&Backup->Limits,NULL,Error);
+    if (!Model) return false;
+    for (size_t i=0; i<xllmSessionEntryCount(Model); ++i) {
+        if (!MdoBackupTime(&Backup->Limits,Error)) goto done;
+        if (!xllmSessionEntryAt(Model,i,&View)) goto invalid;
+        if (!View.pResultRef) continue;
+        for (size_t j=0; j<View.pResultRef->iAssetCount; ++j) {
+            const xllm_session_asset* Asset=&View.pResultRef->tAssets[j];
+            char Path[MDO_SESSION_BACKUP_PATH_CAPACITY];
+            if (strncmp(Asset->sKey,"process/",8u)) continue;
+            if (!MdoResultAssetPath(Asset,Path)) goto invalid;
+            snprintf(HomePath,sizeof(HomePath),"%s/%s",Base,Path);
+            if (!MdoHomeExternalStat(HomePath,&Exists,&Info) || !Exists ||
+                Info.Type!=XFILE_TYPE_FILE || Info.Size!=Asset->uBytes) goto invalid;
+            if (!MdoBackupRead(Backup,HomePath,Path,&Info,MdoBackupPathLimit(Path,false),Error)) goto done;
+        }
+    }
+    Ok=true;
+    goto done;
+invalid:
+    MdoBackupError(Error,XWORK_ERROR_IO,"cannot collect a committed process stream",NULL);
+done:
+    xllmSessionDestroy(Model);
+    return Ok;
+}
+
+static bool MdoBackupStoredCheckpoint(MdoSessionBackup* Backup,xwork_error* Error);
 static bool MdoBackupCaptureRead(const MdoSessionInfo* Info, void* UserData, xwork_error* Error)
 {
     if (!MdoSessionExternalStatePortable(Info->ProjectId,Info->Id,Error)) return false;
@@ -270,6 +312,9 @@ static bool MdoBackupCaptureRead(const MdoSessionInfo* Info, void* UserData, xwo
     Backup->Info = *Info;
     Backup->CapturedAt = MdoUtcUs();
     if (!MdoBackupScan(Backup, Base, "", 0u, Error)) return false;
+    qsort(Backup->Files,Backup->Count,sizeof(*Backup->Files),MdoBackupCompare);
+    if (!MdoBackupFind(Backup,"snapshot.json") && !MdoBackupStoredCheckpoint(Backup,Error)) return false;
+    if (!MdoBackupCaptureStreams(Backup,Base,Error)) return false;
     MdoTurnRecovery Turn;
     char Json[1024];
     if (!MdoTurnRead(Info->ProjectId,Info->Id,&Turn))
@@ -352,7 +397,6 @@ MdoSessionBackup* MdoSessionBackupCaptureStored(cstr ProjectId, cstr SessionId,
     if (!MdoBackupLimits(Limits,&Backup->Limits,5000000u,Error) ||
         !MdoSessionWithStoredCapture(ProjectId,SessionId,Owner,MdoBackupCaptureRead,Backup,Error)) goto failed;
     qsort(Backup->Files,Backup->Count,sizeof(*Backup->Files),MdoBackupCompare);
-    if (!MdoBackupFind(Backup,"snapshot.json") && !MdoBackupStoredCheckpoint(Backup,Error)) goto failed;
     if (MdoBackupFind(Backup,"meta.json") && MdoBackupFind(Backup,"snapshot.json")) return Backup;
     (void)MdoBackupError(Error,XWORK_ERROR_IO,"stored session is missing its checkpoint or metadata",NULL);
 failed:

@@ -126,7 +126,7 @@ bool MdoSessionEventBridgeSetProfile(MdoSessionEventBridge* Bridge,
     const char* ModelId, uint64 ContextWindowTokens);
 bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
     const char* SourceProjectId, const char* SourceSessionId,
-    uint64 ThroughSequence, bool RequireTurnEnd, xwork_error* Error);
+    uint64 ThroughSequence, const xllm_session* Fork, bool RequireTurnEnd, xwork_error* Error);
 
 /* Implemented by manager.c. Called only when the final Agent callback owner
  * releases its bridge. */

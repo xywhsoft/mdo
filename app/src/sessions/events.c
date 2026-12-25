@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "backup_internal.h"
 #include "../../include/mdo/attachments.h"
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/models.h"
@@ -1096,7 +1097,7 @@ bool MdoSessionEventBridgeSingleLedger(MdoSessionEventBridge* Bridge, xwork_erro
  * atomic write, without discarding an older prefix to meet a byte quota. */
 bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
     const char* SourceProjectId, const char* SourceSessionId,
-    uint64 ThroughSequence, bool RequireTurnEnd, xwork_error* Error)
+    uint64 ThroughSequence, const xllm_session* Fork, bool RequireTurnEnd, xwork_error* Error)
 {
     char SourcePath[MDO_SESSION_PATH_CAPACITY];
     char* Source = NULL;
@@ -1120,6 +1121,11 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         return false;
     }
     if ( ThroughSequence == 0u ) return true;
+    xllm_session_entry_view Tail = {0};
+    Tail.iSize = sizeof(Tail);
+    if ( !Fork || !xllmSessionEntryCount(Fork) ||
+         !xllmSessionEntryAt(Fork,xllmSessionEntryCount(Fork)-1u,&Tail) ||
+         Tail.uSequence != ThroughSequence ) goto boundary;
     if ( !MdoHomeExternalStat(SourcePath, &Exists, &Info) ) goto io;
     if ( !Exists ) {
         if ( RequireTurnEnd ) goto boundary;
@@ -1158,6 +1164,15 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
              Entry.Info.AgentDepth == 0u &&
              Entry.Info.UserMessageSequence > ThroughSequence ) {
             FoundTurnEnd = Entry.Info.UserMessageSequence == ThroughSequence + 1u;
+            MdoEventsOwnedUnit(&Entry);
+            break;
+        }
+        /* One user prompt can contain many model turns. Do not project
+         * later turns of the same run into an earlier branch. */
+        if ( !Entry.Info.AgentDepth && Entry.Info.AgentTurn &&
+             (Entry.Info.AgentTurn > Tail.uTurn ||
+              (Entry.Info.AgentTurn == Tail.uTurn && Tail.pMessage->eRole == XLLM_ROLE_USER &&
+               Entry.Info.Kind != XWORK_EVENT_AGENT_START)) ) {
             MdoEventsOwnedUnit(&Entry);
             break;
         }
@@ -1211,7 +1226,14 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         Event.iTextLength = strlen(Entry.Info.Text);
         Event.sToolName = Entry.Info.ToolName;
         Event.sToolCallId = Entry.Info.ToolCallId;
-        Event.sArtifactPath = Entry.Info.ArtifactPath;
+        char Artifact[MDO_SESSION_BACKUP_PATH_CAPACITY];
+        if ( Entry.Info.ArtifactPath[0] ) {
+            if (!MdoBackupArtifactRelative(xrtStrView(Entry.Info.ArtifactPath), Artifact)) {
+                MdoEventsOwnedUnit(&Entry);
+                goto io;
+            }
+            Event.sArtifactPath = Artifact;
+        }
         Event.sModel = Entry.Info.Model;
         Event.sProviderRequestId = Entry.Info.ModelRequestId; Event.sFinishReason = Entry.Info.ModelFinishReason;
         Event.iResponseToolCallCount = Entry.Info.ModelToolCallCount; Event.uHttpStatus = Entry.Info.ModelHttpStatus;

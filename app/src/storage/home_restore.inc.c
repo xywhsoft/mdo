@@ -198,7 +198,7 @@ static bool MdoHomeRestoreTree(cstr Base, cstr Relative, unsigned Depth,
     bool Exists, Ok = false;
     size_t Limit;
     int Length = snprintf(Path, sizeof(Path), "%s%s%s", Base, Relative[0] ? "/" : "", Relative);
-    if ( Length <= 0 || (size_t)Length >= sizeof(Path) || Depth > 3u ||
+    if ( Length <= 0 || (size_t)Length >= sizeof(Path) || Depth > 4u ||
          ++Budget->Nodes > MDO_HOME_RESTORE_NODES ||
          !MdoHomeFsStat(Path, &Exists, &Info) || !Exists ||
          (Info.Available & XFILE_INFO_IDENTITY) == 0u || Info.Identity == 0u ) return false;
