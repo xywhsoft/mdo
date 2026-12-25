@@ -20,6 +20,30 @@ static uint64 EstimateResults(const xllm_request* Q)
         if(Q->pMessages[I].eRole==XLLM_ROLE_TOOL)Tokens+=xllmEstimateMessageTokens(&Q->pMessages[I]);
     return Tokens;
 }
+static bool SameResults(const xllm_request* A,const xllm_request* B)
+{
+    if(A->iMessageCount!=B->iMessageCount)return false;
+    for(size_t I=0;I<A->iMessageCount;I++){
+        const xllm_message* M=&A->pMessages[I];
+        const xllm_message* N=&B->pMessages[I];
+        if(M->eRole!=N->eRole)return false;
+        if(M->eRole==XLLM_ROLE_TOOL && (strcmp(M->sToolCallId,N->sToolCallId) ||
+           strcmp(M->sContent,N->sContent)))return false;
+    }
+    return true;
+}
+static bool SameDigest(MdoHistoryDigestCache* Cache,const char* Text,const char* Expected)
+{
+    xllm_message M;
+    xllmMessageInit(&M,XLLM_ROLE_TOOL);
+    bool Ok=xllmMessageSetContent(&M,Text);
+    if(Ok){
+        MdoHistoryDigestMessage(Cache,&M,true);
+        Ok=!strcmp(M.sContent,Expected);
+    }
+    xllmMessageUnit(&M);
+    return Ok;
+}
 void ServiceInit(XS_HostInfo* Host)
 {
     (void)Host;
@@ -44,20 +68,31 @@ void ServiceInit(XS_HostInfo* Host)
         Ok=Ok&&!strcmp(Ledger.pMessages[Index].sContent,Text)&&
             !strcmp(M->sToolCallId,View.pMessages[Index-1].pToolCalls[0].sId);
         if(!I||I>=38)Ok=Ok&&!strcmp(M->sContent,Text);
-        if(strstr(M->sContent,"older tool output pruned")){
+        if(strstr(M->sContent,"older tool excerpts")){
             ++Reduced;
             Ok=Ok&&strstr(M->sContent,"HEAD-")&&strstr(M->sContent,"-TAIL")&&strlen(M->sContent)<960;
         }
     }
     Ok=Ok&&Reduced>0&&!strcmp(View.pMessages[0].sContent,"KEEP TASK")&&View.iMessageCount==Ledger.iMessageCount;
+    MdoHistoryDigestRelease(Work.HistoryDigests);
+    Work.HistoryDigests=NULL;
+    /* Warm a new instance one block ahead, then compare to the cold request. */
+    xllm_request Next;
+    if(!MdoAgentsRequestCopy(&Ledger,&Next)){printf("copy_error\nprobe_done=1\n");return;}
+    MdoHistoryWorkingSet(&Work,&Next,180000u);
+    Ok=Ok&&SameResults(&Ledger,&Next);
+    xllmRequestUnit(&Next);
     if(!Work.HistoryDigests || !Work.HistoryDigests->Thread){printf("no_worker\nprobe_done=1\n");return;}
+    /* Rendering before collecting the worker must already give the final bytes. */
+    Ok=Ok&&SameDigest(Work.HistoryDigests,Text,View.pMessages[4].sContent);
     for(unsigned I=0;I<300 && !xrtAtomic32Load(&Work.HistoryDigests->Ready,XMEMORY_ACQUIRE);I++)
         xrtSleep(5);
-    xllm_request Next;
+    Ok=Ok&&xrtAtomic32Load(&Work.HistoryDigests->Ready,XMEMORY_ACQUIRE)&&
+        Work.HistoryDigests->Count==1&&!strcmp(Work.HistoryDigests->Pending[0].Result.Summary,View.pMessages[4].sContent);
     if(!MdoAgentsRequestCopy(&Ledger,&Next)){printf("copy_error\nprobe_done=1\n");return;}
     MdoHistoryWorkingSet(&Work,&Next,24576u);
     uint64 Full=EstimateResults(&Ledger),Cold=EstimateResults(&View),Warm=EstimateResults(&Next);
-    Ok=Ok&&Warm<Cold&&Cold<Full&&Warm<Full/2u;
+    Ok=Ok&&SameResults(&View,&Next)&&Warm==Cold&&Warm<Full/2u;
     printf("history_results full=%llu cold=%llu warm=%llu\n",
            (unsigned long long)Full,(unsigned long long)Cold,(unsigned long long)Warm);
     xllmRequestUnit(&Next);
@@ -75,12 +110,19 @@ void ServiceInit(XS_HostInfo* Host)
     xllmRequestUnit(&Next);
     MdoHistoryDigestRelease(Work.HistoryDigests);
     Work.HistoryDigests=NULL;
-    /* Simulate a cold resume and immediate release during preparation. */
-    MdoAgentsRequestCopy(&Ledger,&Next);
+    /* A cold resume must reproduce the previously sent bytes. */
+    if(!MdoAgentsRequestCopy(&Ledger,&Next)){printf("copy_error\nprobe_done=1\n");return;}
     MdoHistoryWorkingSet(&Work,&Next,24576u);
-    Ok=Ok&&strstr(Next.pMessages[4].sContent,"older tool output pruned")&&
+    Ok=Ok&&SameResults(&View,&Next)&&
         !strcmp(Next.pMessages[84].sContent,Text);
     xllmRequestUnit(&Next);
+    /* A missing cache and a table filled with unrelated entries must agree. */
+    Ok=Ok&&SameDigest(NULL,Text,View.pMessages[4].sContent);
+    if(Work.HistoryDigests){
+        memset(Work.HistoryDigests->Saved,0,sizeof(Work.HistoryDigests->Saved));
+        for(size_t I=0;I<MDO_DIGEST_SLOTS;I++)Work.HistoryDigests->Saved[I].Summary[0]='x';
+        Ok=Ok&&SameDigest(Work.HistoryDigests,Text,View.pMessages[4].sContent);
+    }else Ok=false;
     MdoHistoryDigestRelease(Work.HistoryDigests);
     MdoAgentOwner Owner={0};
     MdoAgentInstance Role={0};

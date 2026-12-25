@@ -69,10 +69,9 @@ static bool MdoHistoryReducible(MdoAgentInstance* Instance,const xllm_message* B
         MdoContextLegacy(Instance,C);
 }
 
-/* Background extractive compaction. The worker only reads owned copies
- * and writes private results, never the ledger, transport or Agent. Its
- * output becomes visible at a request boundary after the owning thread
- * rechecks the exact content hash. Recovery rebuilds from the ledger. */
+/* Precompute excerpts on owned copies. The worker only touches Pending;
+ * Saved belongs to the request thread. A cold render must produce the
+ * same bytes as a warm one, including after a new Agent opens the ledger. */
 #define MDO_DIGEST_BATCH 64u
 #define MDO_DIGEST_SLOTS 1024u
 typedef struct MdoHistoryDigest {
@@ -159,25 +158,38 @@ static void MdoHistoryDigestRelease(MdoHistoryDigestCache* C)
     MdoHistoryDigestCollect(C,true);
     xrtFree(C);
 }
-static bool MdoHistoryTryDigest(MdoHistoryDigestCache* C,xllm_message* M,bool Apply)
+static void MdoHistoryDigestMessage(MdoHistoryDigestCache* C,xllm_message* M,bool Apply)
 {
-    if(!C)return false;
+    if(!Apply && (!C || C->Thread || C->Count==MDO_DIGEST_BATCH))return;
     size_t Size=strlen(M->sContent);
+    if(Size<960 || Size>16384){
+        if(Apply)MdoHistoryExcerpt(M,768u);
+        return;
+    }
     uint8 Hash[32];
-    if(Size<960 || Size>16384 || !xrtSha256(M->sContent,Size,Hash))return false;
-    MdoHistoryDigest* Slot=MdoHistoryDigestSlot(C,Hash);
-    if(!Slot)return false;
-    if(Slot->Summary[0])return Apply && xllmMessageSetContent(M,Slot->Summary);
-    if(C->Thread || C->Count==MDO_DIGEST_BATCH || C->Bytes+Size>512u*1024u)return false;
+    MdoHistoryDigest* Slot=C && xrtSha256(M->sContent,Size,Hash)?MdoHistoryDigestSlot(C,Hash):NULL;
+    if(Apply){
+        /* Never send a temporary head/tail excerpt while the digest is
+         * pending. Use the same bounded extractor even if the cache is full. */
+        char Local[sizeof(Slot->Summary)]={0};
+        char* Text=Slot?Slot->Summary:Local;
+        if(!Text[0]){
+            MdoHistoryExtract(M->sContent,Text,sizeof(Local));
+            if(Slot)memcpy(Slot->Hash,Hash,sizeof(Hash));
+        }
+        if(Text[0])xllmMessageSetContent(M,Text);
+        else MdoHistoryExcerpt(M,768u);
+        return;
+    }
+    if(!Slot || Slot->Summary[0] || C->Bytes+Size>512u*1024u)return;
     for(size_t I=0;I<C->Count;I++)
-        if(!memcmp(C->Pending[I].Result.Hash,Hash,32))return false;
+        if(!memcmp(C->Pending[I].Result.Hash,Hash,32))return;
     MdoHistoryDigestJob* Job=&C->Pending[C->Count];
     Job->Input=xrtStrDupN(M->sContent,Size);
-    if(!Job->Input)return false;
+    if(!Job->Input)return;
     Job->Result.Summary[0]=0;
     memcpy(Job->Result.Hash,Hash,32);
     ++C->Count;C->Bytes+=Size;
-    return false;
 }
 
 static void MdoHistoryWorkingSet(MdoAgentInstance* Instance,xllm_request* Request,uint64 Budget)
@@ -220,7 +232,7 @@ static void MdoHistoryWorkingSet(MdoAgentInstance* Instance,xllm_request* Reques
         if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
         if(!MdoHistoryReducible(Instance,Batch,M))continue;
         uint64 Count=xllmEstimateMessageTokens(M);
-        if(!MdoHistoryTryDigest(C,M,Age!=0) && Age)MdoHistoryExcerpt(M,768u);
+        MdoHistoryDigestMessage(C,M,Age!=0);
         Age=Age>Count?Age-Count:0;
         Prepare=Prepare>Count?Prepare-Count:0;
     }
