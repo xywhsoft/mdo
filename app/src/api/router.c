@@ -186,6 +186,8 @@ static const MdoApiRoute g_MdoApiRoutes[] = {
     { "/api/v1/projects/{project}/workspace/files",
       XHTTP_METHOD_GET | XHTTP_METHOD_HEAD,
       "GET, HEAD, OPTIONS", MdoApiProjectWorkspaceFilesRoute, false },
+    { "/api/v1/project-credentials/{project}", XHTTP_METHOD_GET | XHTTP_METHOD_POST,
+      "GET, POST, OPTIONS", MdoApiProjectCredentialsRoute, true },
     { "/api/v1/memory/global", XHTTP_METHOD_GET | XHTTP_METHOD_HEAD |
       XHTTP_METHOD_PUT, "GET, HEAD, PUT, OPTIONS", MdoApiMemoryCollectionRoute, false },
     { "/api/v1/memory/global/open-directory", XHTTP_METHOD_POST,

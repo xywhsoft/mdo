@@ -213,6 +213,7 @@ bool MdoApiProjectPurgeRoute(MdoApiContext* pContext);
 bool MdoApiProjectPurgeCancelRoute(MdoApiContext* pContext);
 bool MdoApiProjectPurgeResultRoute(MdoApiContext* pContext);
 bool MdoApiMemoryCollectionRoute(MdoApiContext* pContext);
+bool MdoApiProjectCredentialsRoute(MdoApiContext* Context);
 bool MdoApiMemoryEntryRoute(MdoApiContext* pContext);
 bool MdoApiMemoryOpenDirectoryRoute(MdoApiContext* pContext);
 bool MdoApiSessionsRoute(MdoApiContext* pContext);

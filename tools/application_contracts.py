@@ -165,6 +165,7 @@ BODY['ExtensionsRoute']='ExtensionDirectory'
 BODY['DirectoriesRoute']='DirectoryCreate'
 BODY['ProjectOpenDirectoryRoute']='Empty'
 NO_BODY=set('''NativeDownloadsRoute CommandsRoute DistributionRoute CliToolsRoute LiveRoute DirectRoute UpdateExitRoute BootstrapRoute SettingsRoute
+ProjectCredentialsRoute
 ModelsRoute ModelConfigRoute ModelProvidersRoute AgentsRoute BackupUploadRoute BackupUploadSealRoute BackupPreviewsRoute BackupPreviewRoute UpdateDownloadRoute UpdateInstallRoute
 BackupRestoreApplyRoute BackupRestoresRoute BackupRestoreRoute BackupPreviewStartRoute ModulesRoute ToolsRoute SkillsRoute McpRoute DirectoriesRoute DirectoryLocationsRoute
 ProjectPurgePreviewRoute ProjectPurgeResultRoute ProjectWorkspaceFilesRoute MemoryOpenDirectoryRoute MemoryEntryRoute
@@ -286,6 +287,9 @@ def contract(row):
         'revision':{**S,'description':'Strong ETag returned by the previous read; required by revisioned mutations'},
         'headers':{'type':'object','additionalProperties':S,'description':'Optional product headers; write token, Host and Origin are host-owned'}}
     required=[];body_name=BODY.get(handler)
+    if handler=='ProjectCredentialsRoute':
+        # Kept in the exhaustive directory, never accepts a secret through SDK dispatch.
+        properties['path']['description']='Local settings UI only. Native SDK requests are denied.'
     if handler=='ExtensionsRoute' and ('/settings' in path):body_name='ExtensionSettingsMutation'
     if handler=='AccountRoute':body_name='AccountCallback' if path.endswith('/callback') else 'AccountLogin' if path.endswith('/login') else None
     if handler=='AccountRoute' and method=='POST' and not body_name:body_name='AccountSkip' if path.endswith('/search/skip') else 'Empty'

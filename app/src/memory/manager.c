@@ -102,7 +102,7 @@ static unsigned char MdoMemoryFold(unsigned char Byte)
         (unsigned char)(Byte + ('a' - 'A')) : Byte;
 }
 
-static bool MdoMemoryContainsAscii(const char* Text, const char* Needle)
+static bool MdoMemoryContainsAscii(const char* Text, const char* Needle, bool Field)
 {
     const unsigned char* Start = (const unsigned char*)Text;
     size_t NeedleSize = strlen(Needle);
@@ -111,25 +111,48 @@ static bool MdoMemoryContainsAscii(const char* Text, const char* Needle)
         for ( i = 0u; i < NeedleSize && Start[i] != '\0'; ++i )
             if ( MdoMemoryFold(Start[i]) !=
                  MdoMemoryFold((unsigned char)Needle[i]) ) break;
-        if ( i == NeedleSize ) return true;
+        if ( i != NeedleSize ) continue;
+        if ( !Field ) return true;
+        /* Field names in configuration documentation aren't secret values.
+         * Also handle quoted JSON keys and whitespace before the separator. */
+        const char* Tail = (const char*)Start + i;
+        if (*Tail == '"' || *Tail == '\'' || *Tail == '`') ++Tail;
+        Tail += strspn(Tail, " \t");
+        if (*Tail == '=' || *Tail == ':') ++Tail;
+        else if (!strncmp(Tail,"：",3u)) Tail+=3;
+        else continue;
+        Tail += strspn(Tail, " \t");
+        /* A note such as "password: @credential/deploy" is a reference.
+         * Only allow an exact alias through the end of the line. */
+        if (!strncmp(Tail,"@credential/",12u)) {
+            const char* Name=Tail+12;
+            size_t N=strspn(Name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-");
+            const char* End=Name+N;
+            End+=strspn(End," \t");
+            if (N && N<=64u && Name[0]!='.' && (!*End || *End=='\n' || *End=='\r')) continue;
+        }
+        if (*Tail && *Tail != '\n' && *Tail != '\r') return true;
     }
     return false;
 }
 
-static bool MdoMemorySensitive(const char* Text)
+bool MdoMemorySensitive(const char* Text)
 {
-    static const char* const Patterns[] = {
+    static const char* const Fields[] = {
         "api_key", "api-key", "api key", "client_secret",
-        "authorization:", "authorization=", "bearer ", "password=",
-        "password:", "access_token", "refresh_token", "token=", "sk-proj-",
-        "sk-live-",
-        "ghp_", "github_pat_", "xoxb-", "aws_secret_access_key",
-        "private_key", "-----begin private key",
+        "authorization", "password", "access_token", "refresh_token",
+        "token", "aws_secret_access_key", "private_key", "密码", "口令"
+    };
+    static const char* const Patterns[] = {
+        "bearer ", "sk-proj-", "sk-live-", "ghp_", "github_pat_", "xoxb-",
+        "-----begin private key",
         "-----begin rsa private key", "-----begin openssh private key"
     };
     size_t i;
+    for ( i = 0u; i < sizeof(Fields) / sizeof(Fields[0]); ++i )
+        if ( MdoMemoryContainsAscii(Text, Fields[i], true) ) return true;
     for ( i = 0u; i < sizeof(Patterns) / sizeof(Patterns[0]); ++i )
-        if ( MdoMemoryContainsAscii(Text, Patterns[i]) ) return true;
+        if ( MdoMemoryContainsAscii(Text, Patterns[i], false) ) return true;
     return false;
 }
 
@@ -991,6 +1014,7 @@ bool MdoMemorySnapshotAt(const MdoMemorySnapshot* Snapshot, size_t Index,
     return true;
 }
 
+#include "credentials.inc.c"
 #include "file_memory.inc.c"
 
 static bool MdoMemoryWriteValid(const MdoMemoryWriteOptions* Options,

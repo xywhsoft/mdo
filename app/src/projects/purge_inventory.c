@@ -292,6 +292,7 @@ MdoProjectPurgeInventory* MdoProjectPurgeInventoryCreate(const char* ProjectId,
         { "data/prompt-history/%s.json", false }, { "data/prompt-history/%s.json.bak", false },
         { "memory/projects/%s.json", false }, { "memory/projects/%s.json.bak", false },
         { "memory/projects/%s", true },
+        { "config/secrets/projects/%s.sealed", false },
         { "sessions/%s", true }, { "migration/session-prompts/%s", true },
         { "workbench-baselines/%s", true }
     };

@@ -103,6 +103,67 @@ static bool MdoApiMemoryString(const xvalue* Object, cstr Key,
     return true;
 }
 
+/* Only this device's control UI can grant access, replace or remove secrets.
+ * No operation (including an error) returns a value or a vault locator. */
+bool MdoApiProjectCredentialsRoute(MdoApiContext* Context)
+{
+    if (Context->ApplicationContext || Context->ApplicationResponse || Context->UntrustedOrigin)
+        return MdoApiReplyError(Context,403u,"local_only","Use local project settings",NULL);
+    char Project[MDO_MEMORY_PROJECT_CAPACITY]={0}, Id[MDO_MEMORY_ID_CAPACITY]={0};
+    MdoMemoryScope Scope;
+    if (!MdoApiMemoryPath(Context,false,&Scope,Project,Id) || Scope!=MDO_MEMORY_PROJECT)
+        return MdoApiReplyError(Context,400u,"invalid_project_path","Invalid project",NULL);
+    if (!xsCredentialProtectionAvailable())
+        return MdoApiReplyError(Context,503u,"credential_unsupported","Device protection unavailable",NULL);
+    MdoCredentialView View;
+    cstr Failure = "credential_invalid";
+    if (Context->Request->head->MethodCode == XHTTP_METHOD_GET) {
+        Failure=MdoMemoryCredentials(Project,MDO_CRED_LIST,NULL,NULL,NULL,&View,NULL);
+    } else {
+        MdoApiJsonBody Body;
+        MdoApiBodyStatus Status=MdoApiJsonBodyReadBounded(Context,&Body,26u*1024u);
+        if (Status!=MDO_API_BODY_OK) return MdoApiReplyBodyError(Context,Status);
+        char Action[16], Revision[33], Name[65]={0};
+        xstrview Password={0};
+        bool HasValue=xrtValueGetString(xrtValueObjectGet(Body.Value,XRT_STR_LITERAL("password")),&Password);
+        if (xrtValueType(Body.Value)==XVALUE_OBJECT &&
+            MdoApiMemoryString(Body.Value,"action",Action,sizeof(Action)) &&
+            MdoApiMemoryString(Body.Value,"revision",Revision,sizeof(Revision))) {
+            MdoCredentialOp Op = !strcmp(Action,"enable") ? MDO_CRED_ENABLE :
+                !strcmp(Action,"disable") ? MDO_CRED_DISABLE :
+                !strcmp(Action,"add") ? MDO_CRED_ADD :
+                !strcmp(Action,"replace") ? MDO_CRED_REPLACE :
+                !strcmp(Action,"delete") ? MDO_CRED_DELETE : MDO_CRED_LIST;
+            bool Named=Op>=MDO_CRED_ADD, Save=Op==MDO_CRED_ADD || Op==MDO_CRED_REPLACE;
+            if (Op!=MDO_CRED_LIST && xrtValueCount(Body.Value)==2u+Named+Save &&
+                (!Named || MdoApiMemoryString(Body.Value,"name",Name,sizeof(Name))) &&
+                (!Save || (HasValue && Password.Size && Password.Size<=4096u &&
+                    !memchr(Password.Data,0,Password.Size))))
+                Failure=MdoMemoryCredentials(Project,Op,Revision,Name,Password.Data,&View,NULL);
+        }
+        if (HasValue && Password.Size) xrtSecureZero((void*)Password.Data,Password.Size);
+        MdoApiJsonBodyUnit(&Body);
+    }
+    if (Failure) return MdoApiReplyError(Context,!strcmp(Failure,"credential_invalid")?422u:
+        !strcmp(Failure,"credential_unavailable")?503u:409u,Failure,"Project credentials unavailable",NULL);
+    xvalue* Data=xrtValueObject();
+    xvalue* Names=xrtValueArray();
+    bool Ok=Data && Names && MdoApiValueSetBool(Data,"enabled",View.Enabled) &&
+        MdoApiValueSetString(Data,"revision",View.Revision);
+    for (size_t i=0; Ok && i<View.Count; ++i) {
+        xvalue* Name=xrtValueString(xrtStrView(View.Names[i]));
+        Ok=Name && MdoApiValueAppendTake(Names,&Name);
+        xrtValueRelease(Name);
+    }
+    Ok=Ok && MdoApiValueSetTake(Data,"names",&Names);
+    xrtValueRelease(Names);
+    if (!Ok) {
+        xrtValueRelease(Data);
+        return MdoApiReplyError(Context,503u,"credential_unavailable","Reload project credentials",NULL);
+    }
+    return MdoApiReplySuccessTake(Context,200u,Data,NULL);
+}
+
 static bool MdoApiMemoryInfoValue(xvalue* Item,
     const MdoMemoryEntryInfo* Info, bool IncludeContent)
 {
@@ -190,6 +251,12 @@ static bool MdoApiMemoryWrite(MdoApiContext* Context,
         MdoApiJsonBodyUnit(&Body);
         return MdoApiReplyError(Context, 422u, "memory_invalid",
             "Memory fields are invalid", NULL);
+    }
+    if (MdoMemorySensitive(Content)) {
+        xrtSecureZero(Content,sizeof(Content));
+        MdoApiJsonBodyUnit(&Body);
+        return MdoApiReplyError(Context,422u,"memory_sensitive",
+            "Use the project credential manager for passwords and tokens. Save only the alias in memory.",NULL);
     }
     Valid = MdoMemoryFileWrite(Scope,
         Scope == MDO_MEMORY_PROJECT ? Project : NULL, Id, Content, false,
