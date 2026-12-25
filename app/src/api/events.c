@@ -179,6 +179,9 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
         MdoApiValueSetUInt(Item, "agent_id", Event->AgentId) &&
         MdoApiValueSetUInt(Item, "run_id", Event->RunId) &&
         MdoApiValueSetUInt(Item, "parent_run_id", Event->ParentRunId) &&
+        (!Event->DelegationId ||
+            (MdoApiValueSetUInt(Item, "delegation_id", Event->DelegationId) &&
+             MdoApiValueSetUInt(Item, "parent_agent_turn", Event->ParentAgentTurn))) &&
         MdoApiValueSetUInt(Item, "task_id", Event->TaskId) &&
         MdoApiValueSetUInt(Item, "artifact_id", Event->ArtifactId) &&
         MdoApiValueSetUInt(Item, "agent_turn", Event->AgentTurn) &&

@@ -274,10 +274,24 @@ def check(packed, previous=None, report=None):
                 assert status == 200, body
                 Model.release.set()
             result = wait_run(port, run, approve_agent=mode == 'readonly')
+            status, page = request(port, 'GET', path+'/events?after=0&limit=32')
+            assert status == 200, page
+            rows = page['data']['items']
+            delegated = [event for event in rows if event['agent_depth']]
+            child_start = next(event for event in delegated if event['kind'] == 'agent_start')
+            call = next(event for event in rows if event['kind'] == 'tool_start' and event['tool_name'] == 'agent')
+            assert child_start['delegation_id'] > 0 and child_start['agent_id'] != call['agent_id']
+            assert child_start['parent_run_id'] == call['run_id']
+            assert bool(child_start['task_id']) == (mode in ('background', 'notify', 'interrupted'))
+            assert all(event['schema_version'] == 15 and event['delegation_id'] == child_start['delegation_id']
+                       and event['parent_agent_turn'] == call['agent_turn'] for event in delegated)
+            assert all('delegation_id' not in event for event in rows if not event['agent_depth'])
             if mode == 'interrupted':
                 assert result['resume_required'] and result['recovery_action'] == 'check_allowance', result
                 stop(process)
                 boot()
+                _, replay = request(port, 'GET', path+'/events?after=0&limit=32')
+                assert [event for event in replay['data']['items'] if event['agent_depth']] == delegated
                 _, recovery = request(port, 'GET', path+'/recovery')
                 status, resumed = request(port, 'POST', path+'/resume',
                     dict(recovery_token=recovery['data']['recovery_token'], decisions=[]))

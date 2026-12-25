@@ -9,7 +9,8 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/models.h"
 
-#define MDO_SESSION_EVENT_SCHEMA 14u
+/* Keep non-delegated records readable by schema-14 clients. */
+#define MDO_SESSION_EVENT_SCHEMA 15u
 #define MDO_SESSION_EVENT_RECORD_LIMIT MDO_SESSION_EVENT_MAX_BYTES
 #define MDO_SESSION_EVENT_NORMAL_BYTES (96u * 1024u)
 
@@ -268,7 +269,7 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
          !MdoEventsBoundedView(Event->sModel, SIZE_MAX,
             MDO_SESSION_EVENT_METADATA_LIMIT, &Model, &Truncated) ||
          !MdoEventsObjectTake(Object, "schema_version",
-            xrtValueUInt(MDO_SESSION_EVENT_SCHEMA)) ||
+            xrtValueUInt(Event->uAgentDepth && Event->uDelegationId ? MDO_SESSION_EVENT_SCHEMA : 14u)) ||
          !MdoEventsObjectTake(Object, "event_id", xrtValueUInt(EventId)) ||
          !MdoEventsObjectTake(Object, "source_event_id",
             xrtValueUInt(Event->uEventId)) ||
@@ -327,6 +328,10 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
          !MdoEventsObjectTake(Object, "context_window_tokens",
             xrtValueUInt(ContextWindowTokens)) )
         goto done;
+    if (Event->uAgentDepth && Event->uDelegationId) {
+        if (!MdoEventsObjectTake(Object, "delegation_id", xrtValueUInt(Event->uDelegationId)) ||
+            !MdoEventsObjectTake(Object, "parent_agent_turn", xrtValueUInt(Event->uParentAgentTurn))) goto done;
+    }
     if(Source&&Source->Member[0]){
         xvalue* Origin=xrtValueObject();
         if(!Origin||!MdoEventsObjectString(Origin,"namespace",Source->Namespace,strlen(Source->Namespace))||
@@ -630,6 +635,13 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     Config.MaxContainerItems = 48u;
     Root = xrtJsonRead(Json, &Config);
     FieldCount = Root ? xrtValueCount(Root) : 0u;
+    bool HasDelegation = Root && xrtValueObjectGet(Root, XRT_STR_LITERAL("delegation_id"));
+    if (HasDelegation) {
+        if (!MdoEventsValueUInt(Root, "delegation_id", &Result->Info.DelegationId) ||
+            !Result->Info.DelegationId ||
+            !MdoEventsValueUInt(Root, "parent_agent_turn", &Result->Info.ParentAgentTurn)) goto done;
+        FieldCount -= 2u;
+    } else if (Root && xrtValueObjectGet(Root, XRT_STR_LITERAL("parent_agent_turn"))) goto done;
     if (Root && xrtValueObjectGet(Root, xrtStrView("context"))) --FieldCount;
     if (Root && xrtValueObjectGet(Root, xrtStrView("source"))) --FieldCount;
     if (Root && xrtValueObjectGet(Root, xrtStrView("model_timing"))) --FieldCount;
@@ -673,7 +685,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
          (Schema >= 3u && !MdoEventsValueUInt(Root,
             "user_message_sequence", &Result->Info.UserMessageSequence)) ||
          !MdoEventsValueUInt(Root, "agent_depth", &AgentDepth) ||
-         AgentDepth > UINT32_MAX ||
+         AgentDepth > UINT32_MAX || (HasDelegation && !AgentDepth) ||
+         ((Schema >= 15u) != HasDelegation) ||
          !MdoEventsValueUInt(Root, "agent_id", &Result->Info.AgentId) ||
          !MdoEventsValueUInt(Root, "run_id", &Result->Info.RunId) ||
          (Schema >= 5u &&
@@ -1185,6 +1198,8 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         Event.uTaskId = Entry.Info.TaskId;
         Event.uArtifactId = Entry.Info.ArtifactId;
         Event.uParentRunId = Entry.Info.ParentRunId;
+        Event.uDelegationId = Entry.Info.DelegationId;
+        Event.uParentAgentTurn = Entry.Info.ParentAgentTurn;
         Event.uEffects = Entry.Info.Effects;
         Event.eTaskState = Entry.Info.TaskState;
         Event.uTaskRevision = Entry.Info.TaskRevision;

@@ -196,6 +196,8 @@ typedef struct MdoSessionEventInfo {
     uint64 TaskId;
     uint64 ArtifactId;
     uint64 ParentRunId;
+    uint64 DelegationId;
+    uint64 ParentAgentTurn;
     xwork_tool_effects Effects;
     uint32 TaskState;
     uint64 TaskRevision;
