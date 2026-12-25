@@ -35,7 +35,7 @@ static mdo_result Execute(void* User,const mdo_tool_context_v1* Tool,
 }
 static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1* R,void** Data,char* E,size_t N){
     (void)H;(void)Data;
-    mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=1;T.Id="members";T.Name="Members";
+    mdo_tool_v1 T={0};T.Size=sizeof(T);T.AbiVersion=MDO_MODULE_ABI_VERSION;T.Id="members";T.Name="Members";
     T.Description="Use a persistent worker: create once with id/agent_id, send a prompt with a unique message_id, then run. Reuse the worker for follow-up turns. Read result by message_id. Resume/abandon only when explicitly intended, using the revision and active_message returned by get.";
     T.ParametersJson="{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"create\",\"get\",\"list\",\"send\",\"run\",\"result\",\"wait\",\"cancel\",\"close\",\"resume\",\"abandon\"]},\"args\":{\"type\":\"object\"}},\"required\":[\"action\"]}";
     T.Effects=MDO_TOOL_EFFECT_AGENT_DELEGATION;T.PermissionResource="collaboration";T.Flags=MDO_TOOL_PARALLEL_SAFE;T.MaxResultBytes=49152;T.Execute=Execute;T.UserData=(void*)1;
@@ -46,5 +46,5 @@ static mdo_result Register(const mdo_host_services_v1* H,const mdo_registrar_v1*
     return R->AddTool(R->Context,&T,E,N);
 }
 MDO_EXPORT const mdo_module_v1* mdoModuleEntry(void){
-    static const mdo_module_v1 M={sizeof(M),1,"example.collaboration","Collaboration tools","Optional members and shared tasks","1",MDO_CAPABILITY_APPLICATION,NULL,0,Register,NULL};return &M;
+    static const mdo_module_v1 M={sizeof(M),MDO_MODULE_ABI_VERSION,"example.collaboration","Collaboration tools","Optional members and shared tasks","1",MDO_CAPABILITY_APPLICATION,NULL,0,Register,NULL};return &M;
 }

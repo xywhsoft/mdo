@@ -6,7 +6,7 @@ import { element, errorMessage } from "../../utils/dom.js";
 import { promptFields, editPrompt } from "./extension-formats.js";
 import { promptContributionDetails } from "./plugin-prompts.js";
 
-export const ROLE_ADVANCED_KEYS = Object.freeze(["context", "runtime", "delegation", "history", "model_options", "mcp_servers", "skills"]);
+export const ROLE_ADVANCED_KEYS = Object.freeze(["context", "runtime", "delegation", "model_options", "mcp_servers", "skills"]);
 export function roleAdvanced(source) {
   const fields = promptFields(source);
   return Object.fromEntries(ROLE_ADVANCED_KEYS.filter(key => fields[key] !== undefined).map(key => [key, fields[key]]));
@@ -14,7 +14,7 @@ export function roleAdvanced(source) {
 export function parseRoleAdvanced(text) {
   const value = JSON.parse(text || "{}");
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => !ROLE_ADVANCED_KEYS.includes(key)))
-    throw Error(uiText("ui.agentAuthoring.advancedConfigurationAcceptsOnlyContextRuntimeDelegationHistoryModel", {}, "高级配置只接受 context、runtime、delegation、history、model_options、mcp_servers 和 skills。其他字段请在源文件中编辑。"));
+    throw Error(uiText("ui.agentAuthoring.advancedConfigurationAcceptsOnlyContextRuntimeDelegationModel", {}, "高级配置只接受 context、runtime、delegation、model_options、mcp_servers 和 skills。其他字段请在源文件中编辑。"));
   return value;
 }
 export function newRole(kind) {
@@ -36,14 +36,9 @@ static mdo_result OnEvent(void* Data,mdo_agent_phase Phase,
          * The configuration has already selected and rendered their inputs. */
         if(!mdoAgentContextSource(Context,"system"))return MDO_RESULT_ERROR;
     }
-    if(Phase==MDO_AGENT_BEFORE_REQUEST){
-        xwork_agent_extension_context* Native=mdoAgentNative(Context);
-        /* Native->pRequest contains the owned, mutable final request. */
-        (void)Native;
-    }
     return MDO_RESULT_OK;
 }
-static const mdo_agent_program_v1 Program={MDO_V1_HEADER(mdo_agent_program_v1),OnEvent,NULL};
+static const mdo_agent_program_v1 Program={MDO_V1_HEADER(mdo_agent_program_v1),OnEvent};
 static const char* Tools[]={"read","ls","glob","grep","skill"};
 static const mdo_agent_v1 Role={
     .Size=sizeof(mdo_agent_v1),.AbiVersion=MDO_MODULE_ABI_VERSION,

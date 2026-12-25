@@ -210,7 +210,7 @@ def generate_native(root: Path):
         if stale.name not in names:stale.unlink()
     for header in headers:
         if header.name=='application.h':continue
-        source=header.read_text(encoding='utf-8').replace('../../generated/module-sdk/mdo/module.h','../module.h').replace('../../generated/module-sdk/mdo/sdk.h','../sdk.h').replace('../../generated/module-sdk/mdo/tool_context.h','../tool_context.h')
+        source=header.read_text(encoding='utf-8').replace('../../generated/module-sdk/mdo/module.h','../module.h').replace('../../generated/module-sdk/mdo/sdk.h','../sdk.h')
         target=directory/header.name
         if not target.exists() or target.read_text(encoding='utf-8')!=source:target.write_text(source,encoding='utf-8')
     symbols=native_symbols(root)
@@ -221,7 +221,7 @@ def generate_native(root: Path):
     target=root/'app/generated/application-native.inc.h'
     if not target.exists() or target.read_text(encoding='utf-8')!=text:target.write_text(text,encoding='utf-8')
     fingerprint=hashlib.sha256()
-    for header in headers+[root/'include/mdo/sdk.h',root/'include/mdo/module.h',root/'include/mdo/tool_context.h',root/'include/mdo/workbench.h',root/'include/mdo/agent.h']:
+    for header in headers+[root/'include/mdo/sdk.h',root/'include/mdo/module.h',root/'include/mdo/workbench.h',root/'include/mdo/agent.h']:
         fingerprint.update(header.name.encode()+b'\0'+header.read_bytes()+b'\0')
     target=root/'app/generated/application-sdk-fingerprint.inc.h'
     text='#define MDO_APPLICATION_SDK_FINGERPRINT "'+fingerprint.hexdigest()+'"\n'

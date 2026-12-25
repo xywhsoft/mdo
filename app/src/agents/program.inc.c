@@ -72,30 +72,31 @@ static MdoAgentInstance* MdoAgentsInstance(MdoAgentOwner* Owner,xwork_agent_exte
     return Instance;
 }
 static void MdoAgentsFrame(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
-    xwork_agent_extension_context* Native,xvalue* Plan,mdo_agent_context_v1* Frame)
+    xcancel* Cancel,uint64 Deadline,xvalue* Plan,mdo_agent_context_v1* Frame)
 {
     memset(Frame,0,sizeof(*Frame));Frame->Size=sizeof(*Frame);Frame->AbiVersion=MDO_MODULE_ABI_VERSION;
     Frame->AgentId=Instance->Definition.Id;Frame->ProjectId=Owner->ProductProject;
     Frame->SessionId=Owner->ProductSession;Frame->WorkspaceRoot=Owner->Workspace;
     Frame->ConfigurationJson=Instance->Definition.ConfigurationJson;
     Frame->Namespace=Owner->Namespace;Frame->MemberId=Owner->MemberId;
-    Frame->CancelToken=Native->pCancel;Frame->Deadline=Native->uDeadline;
-    Frame->State=Instance->State;Frame->ContextPlan=Plan;Frame->Native=Native;
+    Frame->CancelToken=Cancel;Frame->Deadline=Deadline;
+    Frame->State=Instance->State;Frame->ContextPlan=Plan;
 }
 static bool MdoAgentsProgramEvent(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
     xwork_agent_extension_context* Native,xvalue* Plan,mdo_agent_phase Phase,xwork_error* Error)
 {
-    mdo_agent_context_v1 Frame;MdoAgentsFrame(Owner,Instance,Native,Plan,&Frame);
-    return MdoModuleCatalogAgentEvent(Owner->Modules,Instance->Definition.Id,Phase,&Frame,Error);
+    mdo_agent_context_v1 Frame;MdoAgentsFrame(Owner,Instance,Native->pCancel,Native->uDeadline,Plan,&Frame);
+    Frame.ToolEvent=Native->pToolEvent;
+    return MdoModuleCatalogAgentEvent(Owner->Modules,Instance->Definition.Id,Phase,&Frame,Instance->Agent,Error);
 }
 static bool MdoAgentsRefreshContext(MdoAgentOwner*,MdoAgentInstance*,xwork_agent_extension_context*,bool,xwork_error*);
 static void MdoAgentsLifecycleNotify(MdoAgentOwner* Owner,MdoAgentActiveFrame* Active,mdo_agent_phase Phase,const xwork_event* Event){
-    mdo_agent_context_v1 Frame;MdoAgentsFrame(Owner,Active->Instance,Active->Native,Active->Instance->Plan,&Frame);Frame.Event=Event;
+    mdo_agent_context_v1 Frame;MdoAgentsFrame(Owner,Active->Instance,Active->Cancel,Active->Deadline,Active->Instance->Plan,&Frame);Frame.Event=Event;
     if((Phase>=MDO_AGENT_RUN_FINISHED&&Phase<=MDO_AGENT_RUN_CANCELLED)||Phase==MDO_AGENT_DELEGATE_FINISHED){
         Frame.OutcomeAvailable=true;Frame.Outcome=Active->Status==XWORK_RESULT_OK?MDO_RESULT_OK:Active->Status==XWORK_RESULT_CANCELLED?MDO_RESULT_CANCELLED:Active->Status==XWORK_RESULT_TIMEOUT?MDO_RESULT_TIMEOUT:Active->Status==XWORK_RESULT_LIMIT?MDO_RESULT_LIMIT:MDO_RESULT_ERROR;
         Frame.Error=Active->Error;
     }
-    xwork_error Ignored;xworkErrorInit(&Ignored);(void)MdoModuleCatalogAgentEvent(Owner->Modules,Frame.AgentId,Phase,&Frame,&Ignored);
+    xwork_error Ignored;xworkErrorInit(&Ignored);(void)MdoModuleCatalogAgentEvent(Owner->Modules,Frame.AgentId,Phase,&Frame,Active->Instance->Agent,&Ignored);
 }
 static void MdoAgentsLifecycleRuntime(MdoAgentOwner* Owner,const xwork_event* Event){
     mdo_agent_phase Phase=0;
@@ -127,14 +128,23 @@ static void MdoAgentsLifecycleRuntime(MdoAgentOwner* Owner,const xwork_event* Ev
         MdoAgentsLifecycleNotify(Owner,Active,Phase,Event);
     }
 }
-static xwork_result MdoAgentsLifecycleRun(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_agent_extension_context* Native,xwork_error* Error){
+static xwork_result MdoAgentsLifecyclePrepare(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_agent_extension_context* Native,xwork_error* Error){
     if(!MdoModuleAgentBindContext(Native->pAgent,Owner->ProductProject,Owner->ProductSession)){MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot bind the Agent configuration scope");return XWORK_RESULT_ERROR;}
-    MdoAgentActiveFrame Active={0};Active.Instance=Instance;Active.Native=Native;Active.Thread=xrtThreadCurrentId();Active.Error=Error;
-    xrtMutexLock(Owner->InstanceLock);Active.Next=Owner->ActiveFrames;Owner->ActiveFrames=&Active;xrtMutexUnlock(Owner->InstanceLock);
+    MdoAgentActiveFrame* Active=&Instance->Active;
+    memset(Active,0,sizeof(*Active));
+    Active->Instance=Instance;
+    Active->Thread=xrtThreadCurrentId();
+    Active->Cancel=Native->pCancel;
+    Active->Deadline=Native->uDeadline;
+    Native->pRunData=Active;
+    xrtMutexLock(Owner->InstanceLock);
+    Active->Next=Owner->ActiveFrames;
+    Owner->ActiveFrames=Active;
+    xrtMutexUnlock(Owner->InstanceLock);
     MdoModuleAgentSetMemberContext(Native->pAgent,NULL,0,Owner->Namespace,Owner->MemberId);
     MdoModuleAgentSettingsBegin(Native->pAgent);
     xrtValueRelease(Instance->ExtensionSettings);Instance->ExtensionSettings=NULL;
-    Native->bHandled=true;Instance->RunModelCalls=0;xwork_result Status=XWORK_RESULT_ERROR;
+    Instance->RunModelCalls=0;
     memset(&Instance->Observations,0,sizeof(Instance->Observations));
     Instance->RestoreReports=Native->bResume && Instance->Agent==Owner->RootAgent;
     if(Instance->Agent==Owner->RootAgent){
@@ -143,19 +153,27 @@ static xwork_result MdoAgentsLifecycleRun(MdoAgentOwner* Owner,MdoAgentInstance*
         xrtMutexUnlock(Owner->InstanceLock);
         if(Instance->Observations.Stopped[0])Instance->Observations.Repeats=4;
     }
-    if(MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_RUN_PREPARE,Error)&&
-        MdoAgentsRefreshContext(Owner,Instance,Native,true,Error)){
-        if(Instance->Definition.HasDriver){
-            Active.Started=true;if(Instance->Agent!=Owner->RootAgent)MdoAgentsLifecycleNotify(Owner,&Active,MDO_AGENT_DELEGATE_ACCEPTED,NULL);MdoAgentsLifecycleNotify(Owner,&Active,MDO_AGENT_RUN_STARTED,NULL);
-            mdo_agent_context_v1 Frame;MdoAgentsFrame(Owner,Instance,Native,Instance->Plan,&Frame);
-            Status=MdoModuleCatalogAgentDrive(Owner->Modules,Frame.AgentId,&Frame,Error);
-        }else Status=Native->DefaultRun(Native->pAgent,Native->sPrompt,Native->pUserMessage,Native->bResume,Native->pResumeOptions,Native->pResult,Error);
-    }
-    if(Status!=XWORK_RESULT_OK&&Error){if(Error->eCode==XWORK_ERROR_CANCELLED)Status=XWORK_RESULT_CANCELLED;else if(Error->eCode==XWORK_ERROR_TIMEOUT)Status=XWORK_RESULT_TIMEOUT;}
-    Active.Status=Status;mdo_agent_phase Phase=Status==XWORK_RESULT_OK?MDO_AGENT_RUN_FINISHED:Status==XWORK_RESULT_CANCELLED?MDO_AGENT_RUN_CANCELLED:MDO_AGENT_RUN_FAILED;
-    MdoAgentsLifecycleNotify(Owner,&Active,Phase,Active.Settled?&Active.Completion:NULL);
-    if(Instance->Agent!=Owner->RootAgent)MdoAgentsLifecycleNotify(Owner,&Active,MDO_AGENT_DELEGATE_FINISHED,Active.Settled?&Active.Completion:NULL);
-    xrtMutexLock(Owner->InstanceLock);MdoAgentActiveFrame** At=&Owner->ActiveFrames;while(*At&&*At!=&Active)At=&(*At)->Next;if(*At)*At=Active.Next;xrtMutexUnlock(Owner->InstanceLock);return Status;
+    return MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_RUN_PREPARE,Error) &&
+        MdoAgentsRefreshContext(Owner,Instance,Native,true,Error) ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
+}
+
+static void MdoAgentsLifecycleFinish(MdoAgentOwner* Owner,const xwork_agent_extension_context* Native)
+{
+    MdoAgentActiveFrame* Active=Native->pRunData;
+    if(!Active)return;
+    Active->Status=Native->eRunResult;
+    Active->Error=Native->pRunError;
+    mdo_agent_phase Phase=Active->Status==XWORK_RESULT_OK ? MDO_AGENT_RUN_FINISHED :
+        Active->Status==XWORK_RESULT_CANCELLED ? MDO_AGENT_RUN_CANCELLED : MDO_AGENT_RUN_FAILED;
+    MdoAgentsLifecycleNotify(Owner,Active,Phase,Active->Settled?&Active->Completion:NULL);
+    if(Active->Instance->Agent!=Owner->RootAgent)
+        MdoAgentsLifecycleNotify(Owner,Active,MDO_AGENT_DELEGATE_FINISHED,Active->Settled?&Active->Completion:NULL);
+    xrtMutexLock(Owner->InstanceLock);
+    MdoAgentActiveFrame** At=&Owner->ActiveFrames;
+    while(*At && *At!=Active)At=&(*At)->Next;
+    if(*At)*At=Active->Next;
+    memset(Active,0,sizeof(*Active));
+    xrtMutexUnlock(Owner->InstanceLock);
 }
 
 static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
@@ -444,10 +462,14 @@ static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instan
 static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context* Native,xwork_error* Error)
 {
     MdoAgentOwner* Owner=Data;
+    if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN_FINISHED){
+        MdoAgentsLifecycleFinish(Owner,Native);
+        return XWORK_RESULT_OK;
+    }
     /* Every descendant inherits the same owner, including runtime-only
      * roles. Reserve on dispatch so request rebuilding is free, compaction
      * counts, and parallel children cannot race through the last slot. */
-    if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN && Native->pAgent==Owner->RootAgent){
+    if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN_PREPARE && Native->pAgent==Owner->RootAgent){
         xrtMutexLock(Owner->InstanceLock);
         Owner->TaskCalls=Owner->Turn.Calls;
         xrtMutexUnlock(Owner->InstanceLock);
@@ -538,7 +560,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         xrtValueRelease(Instance->ExtensionSettings);xrtValueRelease(Instance->Configuration);xrtValueRelease(Instance->Plan);xrtValueRelease(Instance->SourcePlan);xrtValueRelease(Instance->State);xrtValueRelease(Instance->RequestPreview);xrtValueRelease(Instance->RevokedTools);xrtFree(Instance->LegacyPrompt);xrtFree(Instance);
         return XWORK_RESULT_OK;
     }
-    if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN)return MdoAgentsLifecycleRun(Owner,Instance,Native,Error);
+    if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN_PREPARE)return MdoAgentsLifecyclePrepare(Owner,Instance,Native,Error);
     if(Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL || Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL){
         bool Before=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL;
         if(Before && MdoAgentSensitiveMemoryWrite(Owner->Workspace,Native->pToolEvent)){

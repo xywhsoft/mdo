@@ -73,7 +73,7 @@ class ApplicationSdkContractTests(unittest.TestCase):
         directory=ROOT/'.build'/('sdk-generation-contract-'+uuid.uuid4().hex)
         public=directory/'app/include/mdo';public.mkdir(parents=True)
         base=directory/'include/mdo';base.mkdir(parents=True)
-        for name in ('sdk.h','module.h','tool_context.h','workbench.h','agent.h'):(base/name).write_text('/* Minimal generation fixture */\n',encoding='utf-8')
+        for name in ('sdk.h','module.h','workbench.h','agent.h'):(base/name).write_text('/* Minimal generation fixture */\n',encoding='utf-8')
         old=public/'retired.h';old.write_text('bool MdoRetired(void);\n',encoding='utf-8')
         try:
             application_sdk.generate_native(directory)
@@ -81,7 +81,7 @@ class ApplicationSdkContractTests(unittest.TestCase):
             self.assertTrue(target.exists())
             fingerprint=directory/'app/generated/application-sdk-fingerprint.inc.h'
             before=fingerprint.read_bytes()
-            (base/'tool_context.h').write_text('/* changed tool context contract */',encoding='utf-8')
+            (base/'module.h').write_text('/* changed tool preview contract */',encoding='utf-8')
             application_sdk.generate_native(directory)
             self.assertNotEqual(before,fingerprint.read_bytes())
             old.unlink();(public/'current.h').write_text('bool MdoCurrent(void);\n',encoding='utf-8')

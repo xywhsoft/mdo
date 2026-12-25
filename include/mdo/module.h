@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MDO_MODULE_ABI_VERSION 1u
+#define MDO_MODULE_ABI_VERSION 2u
 #define MDO_MODULE_ENTRY_SYMBOL "mdoModuleEntry"
 #ifndef MDO_EXPORT
 #define MDO_EXPORT
@@ -28,7 +28,7 @@ typedef enum mdo_result {
     MDO_RESULT_LIMIT = -3,
     MDO_RESULT_TIMEOUT = -4,
     /* Control callbacks only: explicit promise that a failed attempt left
-     * State, ContextPlan, request/response and all external effects unchanged.
+     * State, ContextPlan and all external effects unchanged.
      * The host may retry THIS callback; already completed hooks are not run
      * again. Never return these after an uncertain SDK/process/file effect. */
     MDO_RESULT_RETRY_SAFE = -5,
@@ -38,8 +38,6 @@ typedef enum mdo_result {
 typedef uint64_t mdo_capabilities;
 struct mdo_sdk_context_v1;
 struct mdo_service_v1;
-struct mdo_context_writer_v1;
-struct mdo_tool_context_policy_v1;
 struct mdo_hook_v1;
 typedef enum mdo_capability_flag {
     MDO_CAPABILITY_LOG = UINT64_C(1) << 0,
@@ -116,7 +114,9 @@ typedef struct mdo_result_writer_v1 {
     bool (*SetImage)(void* Context, const unsigned char* Data,
         size_t Size, const char* Mime);
     bool (*SetSuccess)(void* Context, bool Success);
-    struct mdo_context_writer_v1* History; /* Optional, see tool_context.h */
+    /* Optional UTF-8 suggestion for oversized successful text, copied once.
+     * The runtime retains the full captured result and controls delivery. */
+    bool (*SetPreview)(void* Context, const char* Text);
 } mdo_result_writer_v1;
 
 typedef mdo_result (*mdo_tool_describe_permissions_v1)(
@@ -193,8 +193,6 @@ typedef void (*mdo_agent_release_v1)(void* UserData);
 
 typedef enum mdo_agent_phase {
     MDO_AGENT_CONTEXT = 1,
-    MDO_AGENT_BEFORE_REQUEST,
-    MDO_AGENT_AFTER_RESPONSE,
     MDO_AGENT_BEFORE_TOOL,
     MDO_AGENT_AFTER_TOOL,
     MDO_AGENT_BEFORE_DELEGATE,
@@ -213,8 +211,7 @@ typedef enum mdo_agent_phase {
     MDO_AGENT_PHASE_COUNT
 } mdo_agent_phase;
 
-/* ContextPlan and State are xvalue objects when using the native SDK. Native
- * is an xwork_agent_extension_context. Borrowed only during this callback.
+/* ContextPlan and State are xvalue objects borrowed during this callback.
  * State is private to this Agent instance, never shared with sibling tasks. */
 typedef struct mdo_agent_context_v1 {
     uint32_t Size;
@@ -229,7 +226,7 @@ typedef struct mdo_agent_context_v1 {
     uint64_t Deadline;
     void* ContextPlan;
     void* State;
-    void* Native;
+    const void* ToolEvent; /* read-only xwork_hook_event for tool and delegate phases */
     const void* Event; /* callback-local xwork_event for runtime notifications */
     bool OutcomeAvailable;
     mdo_result Outcome;
@@ -241,14 +238,10 @@ typedef struct mdo_agent_context_v1 {
 typedef mdo_result (*mdo_agent_event_v1)(void* UserData,
     mdo_agent_phase Phase, const mdo_agent_context_v1* Context,
     char* ErrorMessage, size_t ErrorCapacity);
-typedef mdo_result (*mdo_agent_drive_v1)(void* UserData,
-    const mdo_agent_context_v1* Context, char* ErrorMessage, size_t ErrorCapacity);
-
 typedef struct mdo_agent_program_v1 {
     uint32_t Size;
     uint32_t AbiVersion;
     mdo_agent_event_v1 OnEvent;
-    mdo_agent_drive_v1 Run;
 } mdo_agent_program_v1;
 
 typedef struct mdo_agent_v1 {
@@ -358,11 +351,8 @@ typedef struct mdo_registrar_v1 {
     /* Bind an existing host tool through this extension's identity/lifecycle.
      * The host retains its real schema, execution and permission handling. */
     mdo_result (*AddBuiltinTool)(void* Context, const char* Id, char*, size_t);
-    /* Optional ABI tail: check Size before using with an older host. */
     mdo_result (*AddPromptContribution)(void* Context,
         const mdo_prompt_contribution_v1*, char*, size_t);
-    mdo_result (*AddToolContextPolicy)(void* Context,
-        const struct mdo_tool_context_policy_v1*, char*, size_t);
 } mdo_registrar_v1;
 
 typedef mdo_result (*mdo_module_register_v1)(

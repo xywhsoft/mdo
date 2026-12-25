@@ -51,17 +51,16 @@ static void MdoModulesLifecycleWarning(const mdo_sdk_context_v1* C,cstr Id,unsig
     mdo_error_v1 Error={0};(void)mdoCall(C,"events.emit",Params,&Result,&Error);xrtValueRelease(Warning);xrtValueRelease(Params);xrtValueRelease(Result);
 }
 typedef struct SdkLifecycleBinding {const mdo_lifecycle_v1* Hook;cstr Module;MdoModuleGeneration* Owner;} SdkLifecycleBinding;
-static bool MdoModulesCallbackRecover(mdo_agent_context_v1* Frame,mdo_result Code,
+static bool MdoModulesCallbackRecover(xwork_agent* Agent,mdo_agent_phase Phase,mdo_result Code,
     uint32 Attempt,xwork_error* Error,cstr Message)
 {
     if(Code!=MDO_RESULT_RETRY_SAFE&&Code!=MDO_RESULT_RESOURCE)return false;
-    xwork_agent_extension_context* Native=Frame?Frame->Native:NULL;
-    if(!Native||!Native->pAgent)return false;
+    if(!Agent)return false;
     xworkErrorInit(Error);if(Error){Error->eCode=Code==MDO_RESULT_RESOURCE?XWORK_ERROR_OUT_OF_MEMORY:XWORK_ERROR_CONTEXT;
         snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",Message&&Message[0]?Message:"Extension requested safe recovery");}
-    bool Quiet=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL||Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL;
+    bool Quiet=Phase>=MDO_AGENT_BEFORE_TOOL && Phase<=MDO_AGENT_AFTER_DELEGATE;
     cstr Stage=Code==MDO_RESULT_RESOURCE?(Quiet?"callback_resource_quiet":"resource"):(Quiet?"callback_quiet":"callback");
-    return xworkAgentWaitRecovery(Native->pAgent,Stage,Error,Attempt);
+    return xworkAgentWaitRecovery(Agent,Stage,Error,Attempt);
 }
 static bool MdoModulesCallbackStopped(mdo_result Code,const xwork_error* Error){
     return (Code==MDO_RESULT_RETRY_SAFE||Code==MDO_RESULT_RESOURCE)&&Error&&
@@ -71,7 +70,7 @@ static int SdkLifecycleCompare(const void* L,const void* R){
     const SdkLifecycleBinding *A=L,*B=R;if(A->Hook->Priority!=B->Hook->Priority)return A->Hook->Priority<B->Hook->Priority?-1:1;
     int N=strcmp(A->Module,B->Module);return N?N:strcmp(A->Hook->Id,B->Hook->Id);
 }
-bool MdoModuleCatalogLifecycle(const MdoModuleCatalog* Source,mdo_agent_phase Phase,mdo_agent_context_v1* Frame,bool Notification,xwork_error* Error){
+bool MdoModuleCatalogLifecycle(const MdoModuleCatalog* Source,mdo_agent_phase Phase,mdo_agent_context_v1* Frame,xwork_agent* Agent,bool Notification,xwork_error* Error){
     if(!Source||!Frame||Phase<1||Phase>=MDO_AGENT_PHASE_COUNT)return false;
     MdoModuleCatalog* Catalog=MdoModuleCatalogRef((MdoModuleCatalog*)Source);SdkLifecycleBinding* List=NULL;size_t Count=0;bool Ok=true;
     for(size_t I=0;Ok&&I<Catalog->ModuleCount;I++){
@@ -95,14 +94,14 @@ bool MdoModuleCatalogLifecycle(const MdoModuleCatalog* Source,mdo_agent_phase Ph
     for(size_t I=0;Ok&&I<Count;I++){
         const mdo_lifecycle_v1* H=List[I].Hook;Application.ExtensionId=List[I].Module;
         char Message[1024]={0};mdo_result Code;uint32 Attempt=0;
-        MdoModuleGeneration* G=List[I].Owner;xwork_agent_extension_context* N=Frame->Native;
+        MdoModuleGeneration* G=List[I].Owner;
         cstr Ref=MdoExtensionText(G->Directory,"id",192);
-        xvalue* Settings=MdoModuleAgentSettings(N?N->pAgent:NULL,0,0,Ref,Message);
+        xvalue* Settings=MdoModuleAgentSettings(Agent,0,0,Ref,Message);
         Application.ExtensionKind=G->Application.ExtensionKind;Application.DirectoryId=G->Application.DirectoryId;
         Application.ExtensionRoot=G->Application.ExtensionRoot;Application.ExtensionSettings=Settings;Frame->ExtensionSettings=Settings;
         do{Code=Settings?H->OnEvent(H->UserData,Phase,Frame,Message,sizeof(Message)):MDO_RESULT_ERROR;
             if(H->ObserveOnly||Notification||Phase==MDO_AGENT_INSTANCE_RELEASE)break;
-            if(!MdoModulesCallbackRecover(Frame,Code,++Attempt,Error,Message))break;
+            if(!MdoModulesCallbackRecover(Agent,Phase,Code,++Attempt,Error,Message))break;
         }while(true);
         xrtValueRelease(Settings);Application.ExtensionSettings=NULL;Frame->ExtensionSettings=NULL;
         if(Code==MDO_RESULT_OK){xworkErrorInit(Error);continue;}

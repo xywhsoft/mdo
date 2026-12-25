@@ -21,7 +21,7 @@ static mdo_result Execute(void* User,const mdo_tool_context_v1* C,const char* Ar
 }
 static mdo_result Register(const mdo_host_services_v1* Host,const mdo_registrar_v1* R,
     void** Data,char* Error,size_t Capacity){
-    (void)Host;(void)Data;mdo_tool_v1 Tool={0};Tool.Size=sizeof(Tool);Tool.AbiVersion=1;
+    (void)Host;(void)Data;mdo_tool_v1 Tool={0};Tool.Size=sizeof(Tool);Tool.AbiVersion=MDO_MODULE_ABI_VERSION;
     Tool.Id="example_image_configuration";Tool.Name="Check image API configuration";
     Tool.Description="Check whether this extension's private image API configuration is ready; makes no network request.";
     Tool.ParametersJson="{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";

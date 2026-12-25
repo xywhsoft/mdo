@@ -86,7 +86,21 @@ typedef struct MdoMemoryIndexStamp {
     bool Known, Exists;
 } MdoMemoryIndexStamp;
 
+typedef struct MdoAgentActiveFrame {
+    struct MdoAgentInstance* Instance;
+    xcancel* Cancel;
+    uint64 Deadline;
+    uint64 Thread;
+    bool Started,Settled;
+    xwork_result Status;
+    const xwork_error* Error;
+    xwork_event Completion;
+    struct MdoAgentActiveFrame* Next;
+} MdoAgentActiveFrame;
+
+
 typedef struct MdoAgentInstance {
+    MdoAgentActiveFrame Active;
     xwork_agent* Agent;
     xllm_session* Ledger;
     MdoModuleAgentInfo Definition;
@@ -115,18 +129,6 @@ static bool MdoAgentsPattern(cstr,cstr);
 static bool MdoAgentsCanDelegate(const MdoModuleAgentInfo*,const MdoModuleAgentInfo*);
 struct MdoAgentOwner;
 static bool MdoAgentsApplyMcpSelection(struct MdoAgentOwner*,xwork_agent*,const MdoModuleAgentInfo*,xwork_error*);
-
-typedef struct MdoAgentActiveFrame {
-    MdoAgentInstance* Instance;
-    xwork_agent_extension_context* Native;
-    uint64 Thread;
-    bool Started,Settled;
-    xwork_result Status;
-    const xwork_error* Error;
-    xwork_event Completion;
-    struct MdoAgentActiveFrame* Next;
-} MdoAgentActiveFrame;
-
 
 typedef struct MdoAgentOwner {
     xatomic32 Refs;
@@ -285,7 +287,7 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         if(!MdoSessionEventSinkRetrySafe(Forward)||xrtErrorKind(xrtGetError())!=XERR_IO)break;
         xwork_agent* Agent=Owner->RootAgent;uint64 Thread=xrtThreadCurrentId();
         xrtMutexLock(Owner->InstanceLock);
-        for(MdoAgentActiveFrame* A=Owner->ActiveFrames;A;A=A->Next)if(A->Thread==Thread){Agent=A->Native->pAgent;break;}
+        for(MdoAgentActiveFrame* A=Owner->ActiveFrames;A;A=A->Next)if(A->Thread==Thread){Agent=A->Instance->Agent;break;}
         xrtMutexUnlock(Owner->InstanceLock);
         xwork_error Error;xworkErrorInit(&Error);Error.eCode=XWORK_ERROR_IO;
         if(!xworkAgentWaitRecovery(Agent,"storage",&Error,++Attempt)){
@@ -1296,7 +1298,7 @@ done:
     return Ok;
 }
 
-#include "../../include/mdo/tool_history.h"
+#include "../../include/mdo/extension_files.h"
 #include "delegate_recovery.inc.c"
 #include "credentials.inc.c"
 #include "program.inc.c"

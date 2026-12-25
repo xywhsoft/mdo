@@ -525,8 +525,6 @@ def prepare(lock: dict, connection: Path | None = None) -> None:
     write_if_changed(UNITY_PATH, generated_unity(lock, source_list()).encode("utf-8"))
     write_if_changed(GENERATED_LOCK_PATH, LOCK_PATH.read_bytes())
     write_if_changed(GENERATED_MODULE_HEADER_PATH, MODULE_HEADER_PATH.read_bytes())
-    write_if_changed(GENERATED_MODULE_HEADER_PATH.with_name("tool_context.h"),
-                     (ROOT / "include/mdo/tool_context.h").read_bytes())
     write_if_changed(GENERATED_MODULE_HEADER_PATH.with_name("builtin_tool.h"),
                      (ROOT / "include/mdo/builtin_tool.h").read_bytes())
     write_if_changed(GENERATED_MODULE_HEADER_PATH.with_name("agent.h"),
@@ -596,7 +594,7 @@ def stage_app(package: Path) -> None:
         copy(Path("generated") / name)
     sdk = Path("generated/module-sdk/mdo")
     for name in ("agent", "builtin_tool", "command", "execution", "instance", "lease", "lifecycle",
-                 "mailbox", "module", "sdk", "state", "tool_context", "work", "workbench"):
+                 "mailbox", "module", "sdk", "state", "work", "workbench"):
         copy(sdk / (name + ".h"))
     for header in sorted((package / "include/mdo").glob("*.h")):
         if header.name != "application.h":

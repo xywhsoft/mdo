@@ -5,8 +5,5 @@
   "alias": "context-report",
   "version": "1.0.0",
   "entry": "tool.c",
-  "platforms": ["any"],
-  "tool_context": {
-    "context_report": {"keep_recent": 4, "allow_reference": true}
-  }
+  "platforms": ["any"]
 }

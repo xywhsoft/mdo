@@ -16,8 +16,8 @@ static inline const xvalue* mdoToolSettings(const mdo_tool_context_v1* Context)
 { return Context && Context->Size >= offsetof(mdo_tool_context_v1,ExtensionSettings)+sizeof(Context->ExtensionSettings) ? (const xvalue*)Context->ExtensionSettings : NULL; }
 static inline xvalue* mdoAgentContextPlan(const mdo_agent_context_v1* Context)
 { return Context ? (xvalue*)Context->ContextPlan : NULL; }
-static inline xwork_agent_extension_context* mdoAgentNative(const mdo_agent_context_v1* Context)
-{ return Context ? (xwork_agent_extension_context*)Context->Native : NULL; }
+static inline const xwork_hook_event* mdoAgentToolEvent(const mdo_agent_context_v1* Context)
+{ return Context ? (const xwork_hook_event*)Context->ToolEvent : NULL; }
 static inline xvalue* mdoAgentContextSource(const mdo_agent_context_v1* Context,const char* Id)
 {
     xvalue* Sources=xrtValueObjectGet(mdoAgentContextPlan(Context),xrtStrView("sources"));
@@ -44,15 +44,6 @@ static inline bool mdoAgentSetPromptEnabled(const mdo_agent_context_v1* Context,
         if(xrtValueGetString(xrtValueObjectGet(Row,XRT_STR_LITERAL("key")),&Id)&&xrtStrEqual(Id,xrtStrView(Key)))
             return xrtValueObjectSetNew(Row,XRT_STR_LITERAL("enabled"),xrtValueBool(Enabled));
     }return false;
-}
-/* Called only inside Program.Run. It reuses the claimed, managed executor,
- * ordinary recovery, tool policy, streaming, persistence and cancellation. */
-static inline mdo_result mdoAgentRunDefault(const mdo_agent_context_v1* Context,xwork_error* Error)
-{
-    xwork_agent_extension_context* Native=mdoAgentNative(Context);
-    if(!Native || !Native->DefaultRun)return MDO_RESULT_ERROR;
-    return (mdo_result)Native->DefaultRun(Native->pAgent,Native->sPrompt,Native->pUserMessage,
-        Native->bResume,Native->pResumeOptions,Native->pResult,Error);
 }
 static inline const xwork_event* mdoAgentEvent(const mdo_agent_context_v1* Context)
 {return Context?(const xwork_event*)Context->Event:NULL;}

@@ -17,7 +17,7 @@ static const mdo_application_v1* g_MdoModuleApplication;
 void MdoModuleManagerAttachApplication(const mdo_application_v1* Api){g_MdoModuleApplication=Api;}
 #include "../../include/mdo/agent_file.h"
 #include "../../include/mdo/tool_catalog.h"
-#include "../../include/mdo/tool_history.h"
+#include "../../include/mdo/extension_files.h"
 
 #define MDO_MODULE_SOURCE_LIMIT (1024u * 1024u)
 #define MDO_MODULE_HEADER_LIMIT (512u * 1024u)
@@ -55,7 +55,6 @@ typedef struct MdoModuleToolBinding {
     mdo_tool_describe_permissions_v1 DescribePermissions;
     mdo_tool_execute_v1 Execute;
     mdo_tool_cancel_v1 Cancel;
-    mdo_tool_context_policy_v1 History;
 } MdoModuleToolBinding;
 
 typedef struct MdoModuleAgentBinding {
@@ -1357,29 +1356,6 @@ failed:
     return MDO_RESULT_ERROR;
 }
 
-static mdo_result MdoModulesRegistrarAddToolPolicy(void* Context,
-    const mdo_tool_context_policy_v1* Policy,char* Error,size_t Capacity)
-{
-    MdoModuleRegistrarContext* R=Context;
-    if(!R || !R->Generation || R->Failed)return MDO_RESULT_ERROR;
-    if(Policy && Policy->Size>=sizeof(*Policy) && Policy->AbiVersion==MDO_MODULE_ABI_VERSION &&
-       Policy->ToolId && (unsigned)Policy->Strategy<=MDO_CONTEXT_CUSTOM &&
-       Policy->KeepRecent<=256 && Policy->CompactAfterTokens<=1000000 && Policy->Importance<=100){
-        for(size_t I=0;I<R->Generation->ToolCount;I++){
-            MdoModuleToolBinding* Tool=&R->Generation->Tools[I];
-            if(strcmp(Tool->Id,Policy->ToolId))continue;
-            if(Tool->Builtin || Tool->History.Size)break;
-            Tool->History=*Policy;
-            Tool->History.ToolId=Tool->Id;
-            return MDO_RESULT_OK;
-        }
-    }
-    R->Failed=true;
-    MdoModulesCopyError(R->Message,sizeof(R->Message),"invalid, duplicate or unowned tool context policy");
-    MdoModulesCopyError(Error,Capacity,R->Message);
-    return MDO_RESULT_ERROR;
-}
-
 static mdo_result MdoModulesRegistrarAddAgent(void* pContext,
     const mdo_agent_v1* pAgent, char* Error, size_t ErrorCapacity)
 {
@@ -1450,26 +1426,14 @@ static bool MdoModulesRegister(MdoModuleGeneration* pGeneration,
     Registrar.AddLifecycle = MdoModulesRegistrarAddLifecycle;
     Registrar.AddBuiltinTool = MdoModulesRegistrarAddBuiltinTool;
     Registrar.AddPromptContribution = MdoModulesRegistrarAddPrompt;
-    Registrar.AddToolContextPolicy = MdoModulesRegistrarAddToolPolicy;
     memset(sError, 0, sizeof(sError));
     Result = Register(&pGeneration->HostServices, &Registrar,
         &pGeneration->ModuleData, sError, sizeof(sError));
     pGeneration->UnregisterReady = Result == MDO_RESULT_OK ||
         pGeneration->ModuleData != NULL;
-    const xvalue* Defaults=MdoAgentConfigGet(pGeneration->Directory,"tool_context");
-    if(Result==MDO_RESULT_OK && !Context.Failed && Defaults){
-        bool Valid=MdoAgentToolOverridesValid(Defaults);
-        for(size_t I=0;Valid && I<xrtValueCount(Defaults);I++){
-            xstrview Key={0};xrtValueObjectAt(Defaults,I,&Key);
-            bool Own=false;
-            for(size_t J=0;J<pGeneration->ToolCount;J++)
-                if(!pGeneration->Tools[J].Builtin && !strcmp(pGeneration->Tools[J].Id,Key.Data))Own=true;
-            if(!Own)Valid=false;
-        }
-        if(!Valid){
-            Context.Failed=true;
-            MdoModulesCopyError(Context.Message,sizeof(Context.Message),"tool_context must name owned tools with valid context policies");
-        }
+    if (MdoAgentConfigGet(pGeneration->Directory,"tool_context")) {
+        Context.Failed=true;
+        MdoModulesCopyError(Context.Message,sizeof(Context.Message),"unsupported extension option: tool_context");
     }
     if ( Result != MDO_RESULT_OK || Context.Failed ) {
         (void)MdoModulesDiagnosticAdd(pDiagnostics,
@@ -1577,22 +1541,6 @@ static MdoModuleToolBinding* MdoModulesFindTool(
             return pCatalog->Tools[i];
     }
     return NULL;
-}
-
-static const xvalue* MdoModuleToolHistoryDefaults(const MdoModuleCatalog* Catalog,cstr Id)
-{
-    MdoModuleToolBinding* Tool=Catalog && Id?MdoModulesFindTool(Catalog,Id):NULL;
-    if(!Tool || Tool->Builtin)return NULL;
-    const xvalue* Policies=MdoAgentConfigGet(Tool->Owner->Directory,"tool_context");
-    return Policies?xrtValueObjectGet(Policies,xrtStrView(Id)):NULL;
-}
-
-static const mdo_tool_context_policy_v1* MdoModuleToolPolicy(const MdoModuleCatalog* Catalog,cstr Id,cstr* Source)
-{
-    MdoModuleToolBinding* Tool=Catalog && Id?MdoModulesFindTool(Catalog,Id):NULL;
-    if(!Tool || !Tool->History.Size)return NULL;
-    if(Source)*Source=Tool->Owner->SourceHash;
-    return &Tool->History;
 }
 
 static bool MdoModulesRuntimeTool(cstr Id, xwork_tool_effects* pEffects)
@@ -1788,7 +1736,16 @@ static bool MdoModulesPermissionAdd(void* pContext,
         (xwork_resource_kind)Kind, (xwork_resource_access)Access, Resource);
 }
 
-#include "tool_context.inc.c"
+static bool MdoModulesResultWrite(void* Writer,const char* Text,size_t Length)
+{ return xworkToolResultWriterWrite(Writer,Text,Length); }
+static bool MdoModulesResultWriteText(void* Writer,const char* Text)
+{ return xworkToolResultWriterWriteText(Writer,Text); }
+static bool MdoModulesResultSetImage(void* Writer,const unsigned char* Data,size_t Size,const char* Mime)
+{ return xworkToolResultWriterSetImage(Writer,Data,Size,Mime); }
+static bool MdoModulesResultSetSuccess(void* Writer,bool Success)
+{ return xworkToolResultWriterSetSuccess(Writer,Success); }
+static bool MdoModulesResultSetPreview(void* Writer,const char* Text)
+{ return xworkToolResultWriterSetPreview(Writer,Text); }
 
 static bool MdoModulesStaticPermission(MdoModuleToolBinding* pTool,
     xwork_permission_resource_writer* pWriter)
@@ -1896,12 +1853,8 @@ static xwork_result MdoModulesExecute(void* pUserData,
     memset(&Writer, 0, sizeof(Writer));
     Writer.Size = sizeof(Writer);
     Writer.AbiVersion = MDO_MODULE_ABI_VERSION;
-    MdoCapture Capture={0};
-    Capture.Target=pWriter;
-    if(pTool->History.Size)Capture.Fields=xrtValueObject();
-    mdo_context_writer_v1 History=MdoCaptureWriter(&Capture);
-    Writer.History=Capture.Fields?&History:NULL;
-    Writer.Context = &Capture;
+    Writer.Context = pWriter;
+    Writer.SetPreview = MdoModulesResultSetPreview;
     Writer.Write = MdoModulesResultWrite;
     Writer.WriteText = MdoModulesResultWriteText;
     Writer.SetImage = MdoModulesResultSetImage;
@@ -1909,8 +1862,6 @@ static xwork_result MdoModulesExecute(void* pUserData,
     memset(sError, 0, sizeof(sError));
     Result = pTool->Execute(pTool->UserData, &Context, ArgumentsJson,
         &Writer, sError, sizeof(sError));
-    if(Result==MDO_RESULT_OK && Capture.Fields)MdoCaptureFinish(&Capture,pTool,&Context,ArgumentsJson);
-    xrtValueRelease(Capture.Fields);xrtFree(Capture.Text);
     if ( Result != MDO_RESULT_OK )
         MdoModulesXworkError(pError,
             Result == MDO_RESULT_LIMIT ? XWORK_ERROR_LIMIT :
@@ -2481,8 +2432,7 @@ bool MdoModuleCatalogAgentAt(const MdoModuleCatalog* pCatalog,
     pInfo->MaxFinalBytes = pAgent->MaxFinalBytes;
     pInfo->MaxDepth = pAgent->MaxDepth;
     pInfo->ConfigurationJson = pAgent->ConfigurationJson;
-    pInfo->HasProgram = pAgent->Program.OnEvent != NULL || pAgent->Program.Run != NULL;
-    pInfo->HasDriver = pAgent->Program.Run != NULL;
+    pInfo->HasProgram = pAgent->Program.OnEvent != NULL;
     return true;
 }
 
@@ -2565,7 +2515,7 @@ bool MdoModuleDiagnosticsAt(const MdoModuleDiagnostics* pDiagnostics,
     return true;
 }
 
-static bool MdoModulesAgentApplication(MdoModuleAgentBinding* Binding,mdo_agent_context_v1* Frame,
+static bool MdoModulesAgentApplication(MdoModuleAgentBinding* Binding,mdo_agent_context_v1* Frame,xwork_agent* Agent,
     mdo_sdk_context_v1* Application,MdoApplicationInvocation* Invocation,const MdoModuleCatalog* Catalog)
 {
     *Application=Binding->Owner->Application;memset(Invocation,0,sizeof(*Invocation));
@@ -2575,29 +2525,29 @@ static bool MdoModulesAgentApplication(MdoModuleAgentBinding* Binding,mdo_agent_
     Application->Namespace=Frame->Namespace;Application->MemberId=Frame->MemberId;
     Application->Deadline=Frame->Deadline;Frame->Application=Application;
     Application->Origin=MDO_ORIGIN_AGENT;
-    xwork_agent_extension_context* Native=(xwork_agent_extension_context*)Frame->Native;char Why[512]={0};
+    char Why[512]={0};
     cstr Ref=MdoExtensionText(Binding->Owner->Directory,"id",MDO_EXTENSION_REF_BYTES);
-    Application->ExtensionSettings=MdoModuleAgentSettings(Native?Native->pAgent:NULL,0,0,Ref,Why);
+    Application->ExtensionSettings=MdoModuleAgentSettings(Agent,0,0,Ref,Why);
     Frame->ExtensionSettings=Application->ExtensionSettings;
     return Application->ExtensionSettings!=NULL;
 }
 bool MdoModuleCatalogAgentEvent(const MdoModuleCatalog* Catalog,cstr Id,mdo_agent_phase Phase,
-    mdo_agent_context_v1* Frame,xwork_error* Error)
+    mdo_agent_context_v1* Frame,xwork_agent* Agent,xwork_error* Error)
 {
     MdoModuleAgentBinding* Binding=MdoModulesFindAgent(Catalog,Id);
     if(!Binding)return false;
     bool Notification=Phase>=MDO_AGENT_RUN_STARTED;
-    if(!MdoModuleCatalogLifecycle(Catalog,Phase,Frame,Notification,Error))return false;
+    if(!MdoModuleCatalogLifecycle(Catalog,Phase,Frame,Agent,Notification,Error))return false;
     if(!Binding->Program.OnEvent)return true;
     mdo_sdk_context_v1 Application;MdoApplicationInvocation Invocation;
-    if(!MdoModulesAgentApplication(Binding,Frame,&Application,&Invocation,Catalog)){
+    if(!MdoModulesAgentApplication(Binding,Frame,Agent,&Application,&Invocation,Catalog)){
         if(Notification||Phase==MDO_AGENT_INSTANCE_RELEASE){Application.ExtensionSettings=xrtValueObject();Frame->ExtensionSettings=Application.ExtensionSettings;}
         if(!Application.ExtensionSettings){Frame->Application=NULL;MdoModulesXworkError(Error,XWORK_ERROR_CONTEXT,"extension_settings_required: Complete this extension's configuration before running");return false;}
     }
     char Message[1024]={0};mdo_result Result;uint32 Attempt=0;
     do{Result=Binding->Program.OnEvent(Binding->UserData,Phase,Frame,Message,sizeof(Message));
         if(Notification||Phase==MDO_AGENT_INSTANCE_RELEASE||
-            !MdoModulesCallbackRecover(Frame,Result,++Attempt,Error,Message))break;
+            !MdoModulesCallbackRecover(Agent,Phase,Result,++Attempt,Error,Message))break;
     }while(true);
     xrtValueRelease((xvalue*)Application.ExtensionSettings);Application.ExtensionSettings=NULL;Frame->ExtensionSettings=NULL;
     Frame->Application=NULL;
@@ -2606,24 +2556,4 @@ bool MdoModuleCatalogAgentEvent(const MdoModuleCatalog* Catalog,cstr Id,mdo_agen
     if(Notification){MdoModulesLifecycleWarning(&Application,Id,Phase,Message[0]?Message:"Agent lifecycle observer failed");return true;}
     xworkErrorInit(Error);if(Error){Error->eCode=Result==MDO_RESULT_CANCELLED?XWORK_ERROR_CANCELLED:Result==MDO_RESULT_TIMEOUT?XWORK_ERROR_TIMEOUT:Result==MDO_RESULT_LIMIT?XWORK_ERROR_LIMIT:XWORK_ERROR_CONTEXT;snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",Message[0]?Message:"Agent event callback failed");}
     return false;
-}
-xwork_result MdoModuleCatalogAgentDrive(const MdoModuleCatalog* Catalog,cstr Id,
-    mdo_agent_context_v1* Frame,xwork_error* Error)
-{
-    MdoModuleAgentBinding* Binding=MdoModulesFindAgent(Catalog,Id);
-    if(!Binding || !Binding->Program.Run)return XWORK_RESULT_ERROR;
-    mdo_sdk_context_v1 Application;MdoApplicationInvocation Invocation;
-    if(!MdoModulesAgentApplication(Binding,Frame,&Application,&Invocation,Catalog)){
-        Frame->Application=NULL;MdoModulesXworkError(Error,XWORK_ERROR_CONTEXT,"extension_settings_required: Complete this extension's configuration before running");return XWORK_RESULT_ERROR;
-    }
-    char Message[1024]={0};mdo_result Result;uint32 Attempt=0;
-    do{Result=Binding->Program.Run(Binding->UserData,Frame,Message,sizeof(Message));
-        if(!MdoModulesCallbackRecover(Frame,Result,++Attempt,Error,Message))break;
-    }while(true);
-    xrtValueRelease((xvalue*)Application.ExtensionSettings);Application.ExtensionSettings=NULL;Frame->ExtensionSettings=NULL;
-    Frame->Application=NULL;
-    if(MdoModulesCallbackStopped(Result,Error))return Error->eCode==XWORK_ERROR_CANCELLED?XWORK_RESULT_CANCELLED:XWORK_RESULT_TIMEOUT;
-    if(Result==MDO_RESULT_OK)xworkErrorInit(Error);
-    if(Result!=MDO_RESULT_OK && Error){xworkErrorInit(Error);Error->eCode=Result==MDO_RESULT_CANCELLED?XWORK_ERROR_CANCELLED:Result==MDO_RESULT_TIMEOUT?XWORK_ERROR_TIMEOUT:Result==MDO_RESULT_LIMIT?XWORK_ERROR_LIMIT:XWORK_ERROR_CONTEXT;snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",Message[0]?Message:"Agent driver failed");}
-    return MdoModulesResult(Result);
 }

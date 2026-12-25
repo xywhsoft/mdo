@@ -21,7 +21,7 @@ class ModuleContractTests(unittest.TestCase):
     def test_public_header_has_no_product_dependency(self) -> None:
         text = HEADER.read_text(encoding="utf-8")
         self.assertIn('#include <stdbool.h>', text)
-        self.assertIn('#define MDO_MODULE_ABI_VERSION 1u', text)
+        self.assertIn('#define MDO_MODULE_ABI_VERSION 2u', text)
         self.assertIn('#define MDO_MODULE_ENTRY_SYMBOL "mdoModuleEntry"', text)
         for private in ("xsbase.h", "xrt.h", "xllm.h", "xwork.h"):
             self.assertNotIn(private, text)
@@ -88,7 +88,6 @@ class ModuleContractTests(unittest.TestCase):
             self.skipTest("GCC C/C++ compilers are unavailable")
         source = r'''
 #include "mdo/module.h"
-#include "mdo/tool_context.h"
 #include "mdo/sdk.h"
 #include "mdo/command.h"
 #include "mdo/execution.h"
@@ -103,8 +102,7 @@ static mdo_result execute(void *data, const mdo_tool_context_v1 *context,
     char *error, size_t error_capacity) {
     (void)data; (void)context; (void)arguments; (void)error;
     (void)error_capacity;
-    mdo_context_writer_v1 *history = MDO_TOOL_HISTORY(writer);
-    if (history) history->SetResourceKey(history->Context, "test");
+    (void)writer->SetPreview(writer->Context, "test");
     return writer->WriteText(writer->Context, "ok") &&
         writer->SetSuccess(writer->Context, true) ? MDO_RESULT_OK :
         MDO_RESULT_LIMIT;
@@ -118,7 +116,6 @@ static mdo_result register_module(const mdo_host_services_v1 *host,
     const mdo_registrar_v1 *registrar, void **data, char *error,
     size_t error_capacity) {
     (void)host; (void)data;
-    (void)MDO_HAS_TOOL_CONTEXT(registrar);
     return registrar->AddTool(registrar->Context, &tool, error,
         error_capacity);
 }
@@ -127,7 +124,7 @@ static const mdo_module_v1 module = {
     "1.0.0", 0, 0, 0, register_module, 0, 0
 };
 MDO_EXPORT const mdo_module_v1 *mdoModuleEntry(void) { return &module; }
-int main(void) { return mdoModuleEntry()->AbiVersion == 1u ? 0 : 1; }
+int main(void) { return mdoModuleEntry()->AbiVersion == 2u ? 0 : 1; }
 '''
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -30,6 +30,25 @@ static mdo_result BuToolWrite(const mdo_sdk_context_v1* C,const xvalue* Value,bo
     if(!Written){snprintf(Error,Capacity,"browser_result_limit: Cannot publish the bounded browser result");return MDO_RESULT_LIMIT;}
     return Code;
 }
+/* Offer an observation summary once. xwork keeps the original and chooses
+ * whether it needs a compact preview based on this call's byte budget. */
+static void BuObservationPreview(const mdo_sdk_context_v1* C,const xvalue* Value,mdo_result_writer_v1* Writer)
+{
+    const mdo_values_v1* V=C->Api->Values;
+    static const char* Fields[]={"ok","document","title","url","ready","viewport","truncated","visited","semantics"};
+    xvalue* Selected=V->Object();
+    if(!Selected)return;
+    size_t Added=0;
+    for(size_t i=0;i<sizeof(Fields)/sizeof(Fields[0]);i++){
+        const xvalue* Field=V->Get(Value,Fields[i]);
+        if(Field && V->Set(Selected,Fields[i],Field))++Added;
+    }
+    char* Json=Added?V->Json(Selected):NULL;
+    if(Json)(void)Writer->SetPreview(Writer->Context,Json);
+    V->Free(Json);
+    V->Release(Selected);
+}
+
 static mdo_result BuToolExecute(void* User,const mdo_tool_context_v1* Tool,const char* Json,
                                  mdo_result_writer_v1* Writer,char* Error,size_t Capacity){
     const BuToolSpec* Spec=User;const mdo_sdk_context_v1* Original=Tool?Tool->Application:NULL;
@@ -76,6 +95,7 @@ static mdo_result BuToolExecute(void* User,const mdo_tool_context_v1* Tool,const
         mdo_error_v1 Cleanup={0};(void)BuResult(NULL,C,Args,&Unused,&Cleanup);V->Release(Unused);
         V->Release(Args);Args=NULL;V->Release(Value);Value=Outcome;
         if(!Success){if(!Value)goto failed;snprintf(Error,Capacity,"%s: %s",E.Code,E.Message);}
+        if(Success && BuEqual(Spec->Id,"browser_observe"))BuObservationPreview(C,Value,Writer);
         Code=BuToolWrite(C,Value,Success,Success?MDO_RESULT_OK:Code,Writer,Error,Capacity,BuEqual(Spec->Id,"browser_screenshot"));V->Release(Value);return Code;
     }
     Code=BuToolWrite(C,Value,true,MDO_RESULT_OK,Writer,Error,Capacity,false);V->Release(Value);return Code;

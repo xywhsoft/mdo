@@ -7,10 +7,11 @@
 
 static char* MdoAgentsMcpPinPath(const MdoAgentOwner* Owner)
 {
-    char Key[65];
-    if (Owner->MemberId[0] || Owner->Namespace[0] ||
-        !MdoExtensionHash("mdo.main.mcp.selection.v2",Key)) return NULL;
-    return MdoToolHistoryPath(Owner->ProductProject,Owner->ProductSession,Key);
+    cstr Project=Owner->ProductProject, Session=Owner->ProductSession;
+    if (Owner->MemberId[0] || Owner->Namespace[0] || !Project || !*Project || !Session || !*Session ||
+        strpbrk(Project,"/\\:") || strpbrk(Session,"/\\:") ||
+        !strcmp(Project,"..") || !strcmp(Session,"..")) return NULL;
+    return xrtFormat("sessions/%s/%s/mcp-selection.json",Project,Session);
 }
 
 /* A disabled or replaced connection cannot stay in the advertised set

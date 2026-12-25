@@ -5,7 +5,6 @@
 #include <xwork.h>
 
 #include "../../generated/module-sdk/mdo/module.h"
-#include "../../generated/module-sdk/mdo/tool_context.h"
 
 typedef struct MdoModuleCatalog MdoModuleCatalog;
 xvalue* MdoModuleAgentSettings(xwork_agent* Agent,uint64 AgentId,uint64 RunId,const char* ExtensionId,char Error[512]);
@@ -97,7 +96,6 @@ typedef struct MdoModuleAgentInfo {
     uint32 MaxDepth;
     const char* ConfigurationJson;
     bool HasProgram;
-    bool HasDriver;
 } MdoModuleAgentInfo;
 
 typedef struct MdoModuleDiagnosticInfo {
@@ -141,10 +139,7 @@ bool MdoModuleCatalogAgentAcquire(const MdoModuleCatalog* pCatalog,
 void MdoModuleCatalogAgentRelease(const MdoModuleCatalog* pCatalog,
     const char* AgentId);
 bool MdoModuleCatalogAgentEvent(const MdoModuleCatalog*, const char*,
-    mdo_agent_phase, mdo_agent_context_v1*, xwork_error*);
-xwork_result MdoModuleCatalogAgentDrive(const MdoModuleCatalog*,const char*,
-    mdo_agent_context_v1*,xwork_error*);
-
+    mdo_agent_phase, mdo_agent_context_v1*, xwork_agent*, xwork_error*);
 MdoModuleDiagnostics* MdoModuleDiagnosticsSnapshot(void);
 MdoModuleDiagnostics* MdoModuleDiagnosticsRef(
     MdoModuleDiagnostics* pDiagnostics);
@@ -153,6 +148,6 @@ size_t MdoModuleDiagnosticsCount(const MdoModuleDiagnostics* pDiagnostics);
 bool MdoModuleDiagnosticsAt(const MdoModuleDiagnostics* pDiagnostics,
     size_t iIndex, MdoModuleDiagnosticInfo* pInfo);
 
-bool MdoModuleCatalogLifecycle(const MdoModuleCatalog*,mdo_agent_phase,mdo_agent_context_v1*,bool,xwork_error*);
+bool MdoModuleCatalogLifecycle(const MdoModuleCatalog*,mdo_agent_phase,mdo_agent_context_v1*,xwork_agent*,bool,xwork_error*);
 
 #endif

@@ -15,7 +15,6 @@
     "custom.role": { "role": "system", "order": 15, "template": "当前角色：{{agent.id}}；工作区：{{workspace.path}}" }
   },
   "runtime": { "max_turns": 64, "max_model_calls": 96 },
-  "history": { "mode": "recent", "keep_recent_turns": 4, "include_summary": true },
   "model_options": { "temperature": 0.3, "parallel_tool_calls": true },
   "mcp_servers": []
 }
