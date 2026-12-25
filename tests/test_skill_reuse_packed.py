@@ -50,10 +50,10 @@ def configure(port, peer):
     api(port, 'PUT', '/api/v1/settings/models', {'schema_version': 1, 'patch': settings}, headers['etag'])
 
 
-def check(base, packed, baseline, previous=None):
+def check(base, packed):
     home = base/'home'
-    document = home/'skills/probe-skill/SKILL.md' if previous else fixture(home)
-    directory, port = site(base, 'baseline' if baseline else 'site', packed)
+    document = fixture(home)
+    directory, port = site(base, 'site', packed)
     requests = defaultdict(list)
     summaries = []
     plans = {
@@ -85,7 +85,9 @@ def check(base, packed, baseline, previous=None):
                 summaries.append(messages)
                 reply['content'] = SUMMARY if 'Return exactly these populated headings: Objective' in system else CODING_SUMMARY
             else:
-                label = next(m['content'] for m in reversed(messages) if m['role'] == 'user').split()[0]
+                # A durable progress warning can follow the user prompt.
+                label = next(m['content'] for m in reversed(messages) if m['role'] == 'user'
+                             and not m['content'].startswith('Repeated tool results without progress.')).split()[0]
                 if 'You are the general-purpose assistant working on a task delegated' in str(messages):
                     label = 'child'
                 step = len(requests[label])
@@ -110,15 +112,14 @@ def check(base, packed, baseline, previous=None):
             self.end_headers()
             self.wfile.write(raw)
 
-    peer = ThreadingHTTPServer(('127.0.0.1', previous[1] if previous else 0), Model)
+    peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     env = dict(os.environ, USERPROFILE=str(base), HOME=str(base), MDO_TEST_SKILL_KEY='fixture-only', USE_WEBVIEW='0')
     process = start(directory, packed, home, env)
     try:
         _, boot = wait_bootstrap(process, port, directory/'packed.log')
         assert boot['data']['ready'], boot
-        if not previous:
-            configure(port, peer)
+        configure(port, peer)
 
         def run(prompt, session=None):
             if not session:
@@ -133,29 +134,25 @@ def check(base, packed, baseline, previous=None):
                 assert result['state'] == 'succeeded', (prompt[:20], result)
             return session
 
-        if previous:
-            meta = previous[0]
-            target = home/'sessions/default'/meta['id']
-            run('replay', meta)
-            row = requests['replay'][0]
-            assert str(row).count(BODY) == 1 and str(row).count('already_loaded') == 7
-            assert (target/'snapshot.json').read_bytes().count(BODY.encode()) == 8
-            print('PASS previous snapshot projected with one body, original entries intact', flush=True)
-
         session = run('repeat')
         counts = [str(row).count(BODY) for row in requests['repeat'][1:]]
         print('Full bodies in successive requests', counts, flush=True)
-        assert counts == (list(range(1, 9)) if baseline else [1]*8), str(requests['repeat'][-1])[:500]
+        assert counts == [1]*8, str(requests['repeat'][-1])[:500]
         storage = home/'sessions/default'/session['id']
-        if baseline:
-            return session, peer.server_port
         entries = json.loads((storage/'snapshot.json').read_bytes())['entries']
         results = [e['content'] for e in entries if e['role'] == 3]
         assert len(results) == 8 and BODY in results[0] and all('already_loaded' in x for x in results[1:]), results
         events = [json.loads(line) for line in (storage/'ui-events.jsonl').read_bytes().splitlines()]
         outputs = [e.get('text', '') for e in events if e['kind'] == 6]
         assert str(outputs).count(BODY) == 1 and str(outputs).count('already_loaded') == 7, str(outputs)[:350]
+        # Reopen the same format after process exit. Every visible result
+        # must equal the one actually committed on its first delivery.
+        stop(process)
+        process = start(directory, packed, home, env)
+        assert wait_bootstrap(process, port, directory/'packed.log')[1]['data']['ready']
         run('again', session)
+        assert requests['again'][0] == results == requests['repeat'][-1]
+        assert (storage/'snapshot.json').read_bytes().count(BODY.encode()) == 1
         assert 'already_loaded' in requests['again'][-1][-1]
         run('batch')
         batch = requests['batch'][-1]
@@ -204,8 +201,6 @@ def check(base, packed, baseline, previous=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--packed', type=Path, required=True)
-    parser.add_argument('--baseline-packed', type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='skill-reuse-', dir=ROOT/'.build') as raw:
-        previous = check(Path(raw), args.baseline_packed, True) if args.baseline_packed else None
-        check(Path(raw), args.packed, False, previous)
+        check(Path(raw), args.packed.resolve())

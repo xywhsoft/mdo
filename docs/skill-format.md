@@ -99,8 +99,11 @@ while the original instructions are in that Agent's model context. Each Agent
 has its own view, including delegated children. Only complete results count.
 Once compaction or truncation removes the body, the next load supplies it again.
 Search, validation and paged resource reads always return their own results.
-Existing duplicate entries are shortened only in the outgoing model request.
-Stored conversation entries remain intact.
+The tool checks live access and renders the requested Skill on every call.
+xwork compares the complete result, execution scope, name and raw arguments.
+An exact repeat can reference the original committed sequence. The first
+result, each reference and their order survive restart. A truncated preview
+cannot serve as a source. See the [packed regression](../tests/test_skill_reuse_packed.py).
 
 SKILL.md is limited to 128 KiB in management and runtime. Resource text reads are
 48 KiB pages with UTF-8-aligned cursor, next_cursor and eof. Binary resources are

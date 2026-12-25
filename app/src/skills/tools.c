@@ -159,6 +159,8 @@ reply:
     if (Ok) Json = xrtJsonStringify(Result, false, &Bytes);
     Ok = Ok && Json != NULL && xworkToolResultWriterSetSuccess(Writer, true) &&
         xworkToolResultWriterWrite(Writer, Json, Bytes);
+    if (Ok && !Checking && Id && !Path.Size)
+        (void)xworkToolResultWriterMarkSkill(Writer, Id, Parameters.Data);
     xrtFree(Json); xrtFree(Id); xrtFree(Resource); xrtFree(Base);
     xrtValueRelease(Result); xrtValueRelease(Args); MdoSkillCatalogRelease(Catalog);
     if (Ok) return XWORK_RESULT_OK;
