@@ -75,7 +75,7 @@ def submit_request(port, method, route, body=None, **kwargs):
     return request(port, method, route, body, **kwargs)
 
 
-def exercise(port, project, peer):
+def generate_files(project):
     batches = [[f"src{k}_{j}.txt" for j in range(4)] for k in range(51)]
     for k, batch in enumerate(batches):
         for name in batch:
@@ -84,9 +84,15 @@ def exercise(port, project, peer):
                     f'def line_{i:04d}(): return "{name} {"a"*44}"\n' for i in range(84)).encode())
             else:
                 (project/name).write_bytes((project/batches[0][0]).read_bytes() + name.encode())
+    return batches
+
+
+def exercise(port, peer, batches, checkpoint):
     with patch.object(fixture, "request", submit_request):
         sid, calls = fixture.submit(peer, port, "Read the test fixtures in order and finish when instructed.",
                                     batches[:38])
+    assert len(calls) == 39
+    checkpoint(sid)
     peer.batches = batches[:38] + [[]] + batches[38:]
     status, run = request(port, "POST", f"/api/v1/projects/tester/sessions/{sid}/runs",
                           dict(prompt="Continue reading other fixtures.", timeout_ms=30000), timeout=20)
@@ -99,6 +105,10 @@ def exercise(port, project, peer):
         time.sleep(.1)
     assert state["data"]["state"] == "succeeded", state["data"]["state"]
     assert len(calls) == 53, len(calls)
+    return calls
+
+
+def validate(calls):
     changes = []
     total = 0
     for i, call in enumerate(calls, 1):
@@ -108,6 +118,10 @@ def exercise(port, project, peer):
         assert [v["encrypted_content"] for v in items if v.get("type") == "reasoning"] == [
             f"opaque-{n}" for n in range(1, i) if n != 39], i
         outputs = [v["call_id"] for v in items if v.get("type") == "function_call_output"]
+        if i > 1 and i != 40:
+            delivered = [v["output"] for v in items if v.get("type") == "function_call_output"][-4:]
+            assert len(delivered) == 4 and all("status: success" in s and "def line_0000()" in s
+                                               for s in delivered), i
         assert outputs == [f"call_{n}_{j}" for n in range(1, i) if n != 39 for j in range(4)], i
         total += len(fixture.compact(items).encode())
         previous = calls[i-2]["input"] if i > 1 else []
@@ -116,7 +130,7 @@ def exercise(port, project, peer):
         if changed:
             j = changed[0]
             changes.append(dict(request=i, first=j, kind=items[j].get("type", items[j].get("role")), count=len(changed)))
-    return dict(requests=len(calls), input_bytes=total, changes=changes)
+    return dict(requests=len(calls), restart_after=39, input_bytes=total, changes=changes)
 
 
 def main():
@@ -131,8 +145,15 @@ def main():
         path, port = site(root, "local", packed)
         home, project = root/"mdo-home", root/"sample"
         project.mkdir()
-        proc = start(path, packed, home, dict(os.environ, USERPROFILE=str(root), USE_WEBVIEW="0",
-                                              MDO_QUEUE_FIXTURE_KEY="loopback-only"))
+        env = dict(os.environ, USERPROFILE=str(root), USE_WEBVIEW="0", MDO_QUEUE_FIXTURE_KEY="loopback-only")
+        proc = start(path, packed, home, env)
+
+        def restart(sid):
+            nonlocal proc
+            stop(proc)
+            assert (home/"sessions"/"tester"/sid/"ui-events.jsonl").is_file()
+            proc = start(path, packed, home, env)
+            assert wait_bootstrap(proc, port, path/"packed.log")[1]["data"]["ready"]
         try:
             wait_bootstrap(proc, port, path/"packed.log")
             with patch.object(model_fixture, "model_catalog", catalog):
@@ -140,9 +161,12 @@ def main():
                                         "openai-responses", parallel=True)
             assert request(port, "POST", "/api/v1/projects",
                            dict(id="tester", name="sample", workspace_root=str(project)))[0] == 201
+            batches = generate_files(project)
             start_time = time.monotonic()
-            result = exercise(port, project, peer)
-            result.update(seconds=round(time.monotonic() - start_time, 3), size=packed.stat().st_size,
+            calls = exercise(port, peer, batches, restart)
+            seconds = round(time.monotonic() - start_time, 3)
+            result = validate(calls)
+            result.update(seconds=seconds, size=packed.stat().st_size,
                           sha256=hashlib.sha256(packed.read_bytes()).hexdigest())
             if args.report:
                 args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
