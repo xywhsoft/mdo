@@ -34,8 +34,14 @@ def message_text(message):
         part.get('text', '') for part in content or [] if isinstance(part, dict))
 
 
-REPORT = ('GENERAL_CHILD_DONE' + ' retained evidence' * 750 + ' MIDDLE_MUST_BE_READ' +
-          ' retained evidence' * 750 + ' END_OF_REPORT')
+PERIODIC = ('GENERAL_CHILD_DONE' + ' retained evidence' * 750 + ' MIDDLE_MUST_BE_READ' +
+            ' retained evidence' * 750 + ' END_OF_REPORT')
+# Keep the same byte budget and diagnostic positions, with distinguishable
+# records so this exercises delivery separately from the repetition guard.
+REPORT = ('GENERAL_CHILD_DONE' + ''.join(f' record {i:010d}' for i in range(750)) +
+          ' MIDDLE_MUST_BE_READ' + ''.join(f' record {i:010d}' for i in range(750, 1500)) +
+          ' END_OF_REPORT')
+assert len(REPORT) == len(PERIODIC)
 
 
 def verify_report(port, path, home, session):
@@ -99,10 +105,10 @@ class Model(BaseHTTPRequestHandler):
                 if mode == 'interrupted':
                     assert self.report_ready.wait(12)
                     message = {'role': 'assistant', 'content': REPORT}
-                elif mode == 'notify':
+                elif mode in ('notify', 'periodic'):
                     assert self.parent_finishing.wait(12), 'background delegation blocked parent work'
                     time.sleep(.25)
-                    message = {'role': 'assistant', 'content': REPORT}
+                    message = {'role': 'assistant', 'content': PERIODIC if mode == 'periodic' else REPORT}
                 elif mode == 'failure':
                     data = json.dumps({'error': {'type': 'insufficient_balance', 'code': 'insufficient_balance', 'message': 'Offline child failure'}}).encode()
                     self.reply(402, data)
@@ -130,17 +136,23 @@ class Model(BaseHTTPRequestHandler):
             else:
                 assert 'agent' in tools, 'general assistant tool missing from root'
                 if index == 1:
-                    message = call('agent', {'name': 'subagent.general', 'prompt': f'QA_ASSIGN_{mode}: Complete the assigned fixture task.', 'background': mode in ('background', 'notify', 'interrupted')})
+                    if mode in ('notify', 'periodic'):
+                        self.parent_finishing.clear()
+                    message = call('agent', {'name': 'subagent.general', 'prompt': f'QA_ASSIGN_{mode}: Complete the assigned fixture task.', 'background': mode in ('background', 'notify', 'interrupted', 'periodic')})
                 elif mode == 'interrupted' and index == 2:
                     self.report_ready.set()
                     time.sleep(1)
                     self.reply(402, json.dumps({'error': {'code': 'insufficient_balance',
                         'type': 'insufficient_balance', 'message': 'test'}}).encode())
                     return
-                elif mode in ('notify', 'interrupted'):
+                elif mode in ('notify', 'interrupted', 'periodic'):
                     if index == 2:
                         self.parent_finishing.set()
                         message = {'role': 'assistant', 'content': 'Early conclusion'}
+                    elif mode == 'periodic':
+                        assert index == 3 and 'state=failed' in text, text[-400:]
+                        assert 'GENERAL_CHILD_DONE' not in text and 'retained evidence' not in text
+                        message = {'role': 'assistant', 'content': 'Child repetition was stopped.'}
                     else:
                         assert index == 3 and text.count('[background agent completed]') == 1, text[-400:]
                         assert text.count('GENERAL_CHILD_DONE') == 1 and 'state=succeeded' in text
@@ -290,7 +302,7 @@ def check(packed, previous=None, report=None):
         assert role['flags'] & 2 and not role['flags'] & 1 and not role['flags'] & 16, role
         evidence['ordinary_builtin_directory_registered_and_tool_available'] = True
         configure(port, f'http://127.0.0.1:{server.server_port}/v1/chat/completions')
-        for mode in ('foreground', 'background', 'notify', 'interrupted', 'readonly', 'failure', 'cancel'):
+        for mode in ('foreground', 'background', 'notify', 'interrupted', 'periodic', 'readonly', 'failure', 'cancel'):
             permission = 'read-only' if mode == 'readonly' else 'full-access'
             status, body = request(port, 'POST', '/api/v1/sessions', dict(project_id='default',
                 title='General assistant '+mode, agent_id='mdo.default', model_id='general-fixture',
@@ -317,7 +329,7 @@ def check(packed, previous=None, report=None):
             call = next(event for event in rows if event['kind'] == 'tool_start' and event['tool_name'] == 'agent')
             assert child_start['delegation_id'] > 0 and child_start['agent_id'] != call['agent_id']
             assert child_start['parent_run_id'] == call['run_id']
-            assert bool(child_start['task_id']) == (mode in ('background', 'notify', 'interrupted'))
+            assert bool(child_start['task_id']) == (mode in ('background', 'notify', 'interrupted', 'periodic'))
             assert all(event['schema_version'] == 16 and event['delegation_id'] == child_start['delegation_id']
                        and event['parent_agent_turn'] == call['agent_turn'] for event in delegated)
             assert all('delegation_id' not in event for event in rows if not event['agent_depth'])
@@ -337,6 +349,11 @@ def check(packed, previous=None, report=None):
             assert result['state'] == ('cancelled' if mode == 'cancel' else 'succeeded'), (mode, result, Model.errors)
             assert not Model.errors, Model.errors
             assert Model.requests[mode]['child'], mode
+            if mode == 'periodic':
+                assert len(Model.requests[mode]['child']) == 2
+                assert len(Model.requests[mode]['root']) == 3
+                assert any(row.get('model_error_kind') == 'repeated_output' for row in delegated), delegated
+                assert 'retained evidence' not in json.dumps(rows)
             if mode in ('notify', 'interrupted'):
                 verify_report(port, path, home, session)
                 evidence[mode+'_report_retained_forked_restored'] = True
