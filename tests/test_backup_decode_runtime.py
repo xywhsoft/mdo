@@ -85,16 +85,18 @@ class Probe(UploadProbe):
                                 "        (void)xrtCancelRequest(g_BackupHistoryProbeCancel);", 1)
         source = "static xcancel* g_BackupHistoryProbeCancel;\n" + source
         relations.write_text(source, encoding="utf-8", newline="\n")
-        snapshot = self.site / "src/sessions/backup_model.c"
+        snapshot = self.site / "src/sessions/backup_replay.c"
         source = snapshot.read_text(encoding="utf-8")
-        hook = "    for ( i = 0u; i < Prefix; ) {"
+        # Cancel immediately before library restore, and after replay but
+        # before publishing the detached context. Both must be fail-closed.
+        hook = "    Session = xllmSessionRestore("
         assert source.count(hook) == 1
-        source = source.replace(hook, hook + "\n        if ( i != 0u && g_BackupSnapshotProbeCancel != NULL )\n"
-                                "            (void)xrtCancelRequest(g_BackupSnapshotProbeCancel);", 1)
-        hook = "        Offset += Framed + 1u;"
+        source = source.replace(hook, "    if ( g_BackupSnapshotProbeCancel != NULL )\n"
+                                "        (void)xrtCancelRequest(g_BackupSnapshotProbeCancel);\n" + hook, 1)
+        hook = "    if ( Session != NULL && !MdoBackupCheck"
         assert source.count(hook) == 1
-        source = source.replace(hook, hook + "\n        if ( g_BackupJournalProbeCancel != NULL )\n"
-                                "            (void)xrtCancelRequest(g_BackupJournalProbeCancel);", 1)
+        source = source.replace(hook, "    if ( Journal && g_BackupJournalProbeCancel != NULL )\n"
+                                "        (void)xrtCancelRequest(g_BackupJournalProbeCancel);\n" + hook, 1)
         snapshot.write_text("static xcancel* g_BackupSnapshotProbeCancel;\n"
                             "static xcancel* g_BackupJournalProbeCancel;\n" + source,
                             encoding="utf-8", newline="\n")

@@ -75,7 +75,6 @@
     "src/sessions/todo.c",
     "src/sessions/manager.c",
     "src/sessions/backup.c",
-    "src/sessions/backup_model.c",
     "src/sessions/backup_relations.c",
     "src/sessions/backup_submissions.c",
     "src/sessions/backup_input_payload.c",

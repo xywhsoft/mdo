@@ -811,7 +811,7 @@ def write_site(site: Path) -> None:
         "src/sessions/manager.c",
         "src/sessions/restore_reservation.inc.c",
         "src/sessions/backup.c",
-        "src/sessions/backup_model.c",
+        "src/sessions/backup_replay.c",
         "src/sessions/backup_input_payload.c", "src/sessions/backup_inputs.h",
         "src/sessions/backup_input_archive.c",
         "src/sessions/backup_origin.c",

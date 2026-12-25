@@ -243,7 +243,7 @@ static bool BackupDecodeFixtureReplay(XS_HttpReq* Request)
     (void)MdoApiValueSetBool(Value, "restore_ready", false);
     if ( Session != NULL ) {
         (void)MdoApiValueSetBool(Value, "unbound", !xllmSessionHasDriver(Session) &&
-            !xllmSessionJournalPath(Session) && xllmSessionGetConfig(Session, &Config) && !Config.sSnapshotPath);
+            !xllmSessionJournalPath(Session) && xllmSessionGetConfig(Session, &Config) && xllmSessionBranchId(Session) != NULL);
         (void)MdoApiValueSetUInt(Value, "turn", xllmSessionCurrentTurn(Session));
         (void)MdoApiValueSetUInt(Value, "last_sequence", xllmSessionLastSequence(Session));
         (void)xllmSessionGetFileLedger(Session, &Ledger);
