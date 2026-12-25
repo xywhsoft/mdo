@@ -511,7 +511,9 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
                 Items[i].State == XWORK_RUN_CANCELLED ? MDO_SESSION_OUTCOME_CANCELLED : MDO_SESSION_OUTCOME_FAILED;
             (void)MdoSessionRecordActivity(SessionInfo.ProjectId, SessionInfo.Id, false, Outcome);
         }
-        if (!RequestCancel && Items[i].Service.Id[0] && !(Items[i].AllowTimer && RecoveryRequired) &&
+        /* Eligibility alone does not create a new owner. Only a saved
+         * timer may defer publication of the terminal service receipt. */
+        if (!RequestCancel && Items[i].Service.Id[0] && !Items[i].Turn.RetryAt &&
             !MdoServiceWorkFinish(&Items[i].Service,Items[i].State,&Items[i].Result)) xrtClearError();
         if (Items[i].Route || Items[i].Service.Id[0]) xworkRunResultUnit(&Items[i].Result);
         MdoSessionRelease(Items[i].Session);
