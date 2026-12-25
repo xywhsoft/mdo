@@ -38,7 +38,11 @@ class Provider(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         prompts = [m['content'] for m in request['input'] if m.get('role') == 'user']
         key = prompts[-1] if isinstance(prompts[-1], str) else prompts[-1][0]['text']
-        if len(prompts) == 2 and 'draft-marker' in str(prompts[-1]):
+        if len(prompts)>1 and ('Repeated tool results without progress' in str(prompts[-1]) or
+                               'previous generation had no visible answer' in str(prompts[-1])):
+            assert len(prompts)==2, prompts
+            key = prompts[0] if isinstance(prompts[0], str) else prompts[0][0]['text']
+        elif len(prompts) == 2 and 'draft-marker' in str(prompts[-1]):
             key = 'truncated'
             assert str(prompts).count('draft-marker') == 1
         else:
@@ -81,13 +85,13 @@ class Provider(BaseHTTPRequestHandler):
         elif key == 'restart' and n == 2:
             status = 502
             body = dict(error=dict(code='upstream_configuration_error', message='fixture gateway'))
-        elif key == 'short-retry' and n == 1:
+        elif key == 'spent' or (key == 'short-retry' and n == 1) or (key == 'timed' and n > 1):
             status = 503
             body = dict(error=dict(code='server_error', message='transient error'))
         elif key == 'metered' and n < 3:
             status = 402
             body = dict(error=dict(code='insufficient_balance', message='low balance'))
-        elif key in ('auto', 'pause', 'abandon') and n == 1:
+        elif key in ('auto', 'pause', 'abandon', 'timed') and n == 1:
             status = 502
             body = dict(error=dict(code='upstream_configuration_error', message='fixture gateway'))
         elif key in CASES and n == 1:
@@ -191,7 +195,7 @@ def check_timer(port, home):
     print('PASS timer survives an unreadable checkpoint, pause, abandon and automatic recovery', flush=True)
 
 
-def await_timer(port, first):
+def await_timer(port, first, state='completed'):
     until = time.monotonic() + 45
     while time.monotonic() < until:
         runs, _ = api(port, 'GET', '/api/v1/runs')
@@ -200,11 +204,32 @@ def await_timer(port, first):
             assert len(match) == 1, match
             done = terminal(port, match[0])
             assert done['turn_auto_resumes'] == 1, done
-            assert done['turn_state'] == 'completed', done
+            assert done['turn_state'] == state, done
             return done
         time.sleep(.4)
     else:
         raise AssertionError(('timer did not fire', first, Provider.calls))
+
+
+def check_retry_limit(port):
+    def retries(value):
+        _, headers = api(port, 'GET', '/api/v1/settings')
+        api(port, 'PATCH', '/api/v1/settings/settings',
+            dict(schema_version=1, patch=dict(agent=dict(recovery_retries=value))), headers['etag'])
+    retries(1)
+    run, _ = api(port, 'POST', create(port) + '/runs', dict(prompt='spent'))
+    exhausted = terminal(port, run)
+    assert exhausted['turn_calls'] == Provider.calls['spent'] == 2, exhausted
+    assert exhausted['turn_retries'] == 1 and not exhausted['turn_retry_at'], exhausted
+    run, _ = api(port, 'POST', create(port) + '/runs', dict(prompt='timed'))
+    first = terminal(port, run)
+    assert first['turn_retry_at'] and Provider.calls['timed'] == 1, first
+    done = await_timer(port, first, 'waiting')
+    assert done['turn_calls'] == Provider.calls['timed'] == 2 and not done['turn_retry_at'], done
+    assert done['turn_retries'] == 0 and done['turn_auto_resumes'] == 1, done
+    assert Provider.calls['spent'] == 2
+    retries(10)
+    print('PASS worker and timer share a single retry budget', flush=True)
 
 
 def change_limit(port, limit):
@@ -304,7 +329,7 @@ def check_tokens(port, home):
     assert Provider.calls['empty-cap'] == 1 and blocked['turn_retries'] == 0
     limit(100000)
     billed = complete('empty-with-usage')
-    assert billed['turn_calls'] == billed['turn_retries'] == 1 and billed['turn_tokens'] == 4116, billed
+    assert billed['turn_calls'] == 2 and billed['turn_retries'] == 1 and billed['turn_tokens'] == 4116, billed
     partial = complete('partial-usage')
     assert partial['turn_estimated_tokens'] > 0 and partial['turn_tokens'] == partial['turn_estimated_tokens'] + 12, partial
     path = create(port)
@@ -370,9 +395,10 @@ def main():
                 audit(port, home)
                 short, _ = api(port, 'POST', create(port) + '/runs', dict(prompt='short-retry'))
                 short = terminal(port, short)
-                assert short['turn_calls'] == 1 and short['turn_retries'] == 1, short
+                assert short['turn_calls'] == 2 and short['turn_retries'] == 1, short
                 assert short['turn_state'] == 'completed' and Provider.calls['short-retry'] == 2
                 print('PASS single dispatch with separate transport retry', flush=True)
+                check_retry_limit(port)
                 check_tokens(port, home)
                 check_drafts(port)
                 check_repetition(port, home)
