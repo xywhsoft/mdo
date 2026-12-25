@@ -10,6 +10,7 @@
 #include "bridge.h"
 #include "lan.h"
 #include "direct_rudp.inc.c"
+#include "password.inc.c"
 
 /* Only the connection worker owns a socket. The service worker handles slow
  * HTTPS operations independently, so listing devices cannot starve heartbeats.
@@ -31,6 +32,9 @@ typedef struct MdoRemoteManager {
     xcancel* ServiceCancel;
     xcancel* ConnectionCancel;
     MdoRemoteConfig Config;
+    MdoRemoteVerifier Verifier;
+    bool ConfigInvalid, PasswordInvalid, PasswordBusy;
+    uint64 ResetAfter, ResetUntil;
     MdoRemoteIdentity Identity;
     MdoRemoteJob Pending;
     xvalue* Devices;
@@ -137,9 +141,10 @@ static void MdoRemoteOffLocked(cstr Stage, cstr Error)
     g_MdoRemote.Error = Error;
     /* Failure never restores permission in memory. The snapshot makes a
      * failed portable config write visible instead of claiming persistence. */
-    if (!MdoRemoteConfigSave(&g_MdoRemote.Config)) g_MdoRemote.Error = "remote_storage_failed";
+    if (g_MdoRemote.ConfigInvalid || !MdoRemoteConfigSave(&g_MdoRemote.Config)) g_MdoRemote.Error = "remote_storage_failed";
     MdoRemoteChangedLocked();
 }
+#include "password_change.inc.c"
 static bool MdoRemoteStartLocked(void)
 {
     if (g_MdoRemote.Started) return !g_MdoRemote.Stopping && !xrtCancelRequested(g_MdoRemote.Stop);
@@ -170,10 +175,13 @@ bool MdoRemoteInit(XS_ServerInfo* Server)
         MdoRemoteUnit(); return false;
     }
     bool valid = MdoRemoteConfigLoad(&g_MdoRemote.Config);
+    g_MdoRemote.ConfigInvalid = !valid;
+    g_MdoRemote.PasswordInvalid = valid && !MdoRemoteVerifierRead(&g_MdoRemote.Config,&g_MdoRemote.Verifier);
+    if (g_MdoRemote.PasswordInvalid) g_MdoRemote.Config.AllowRemote=false;
     if (!MdoLanGatewayInit(Server)) { MdoRemoteUnit(); return false; }
     g_MdoRemote.Stage = g_MdoRemote.Config.AllowRemote ? "connecting" : "disabled";
     g_MdoRemote.JobState = "idle";
-    g_MdoRemote.Error = valid ? "" : "remote_config_invalid";
+    g_MdoRemote.Error = !valid ? "remote_config_invalid" : g_MdoRemote.PasswordInvalid ? "password_storage_failed" : "";
     g_MdoRemote.Epoch = g_MdoRemote.Revision = 1u;
     /* Missing/off config allocates no threads, resolver, socket or files. */
     if (g_MdoRemote.Config.AllowRemote) {
@@ -220,7 +228,9 @@ bool MdoRemoteRequest(MdoRemoteAction Action, cstr Argument)
     char random[65];
     if (!MdoAccountRandom(random)) return false;
     xrtMutexLock(g_MdoRemote.Lock);
-    bool ok = !g_MdoRemote.Stopping && (Action == MDO_REMOTE_DISABLE ||
+    bool ok = !g_MdoRemote.Stopping && (Action != MDO_REMOTE_ENABLE ||
+        (!g_MdoRemote.ConfigInvalid && !g_MdoRemote.PasswordInvalid && !g_MdoRemote.PasswordBusy)) &&
+        (Action == MDO_REMOTE_DISABLE ||
         (!g_MdoRemote.Busy && !g_MdoRemote.Pending.Action)) && MdoRemoteStartLocked();
     if (ok) {
         MdoRemoteTicketClearLocked();
@@ -265,6 +275,8 @@ xvalue* MdoRemoteSnapshot(void)
         !signed_in || account.MemberId != g_MdoRemote.TicketMember)) MdoRemoteTicketClearLocked();
     xvalue *value = xrtValueObject(), *job = xrtValueObject();
     bool ok = value && job && MdoAccountSetBool(value,"allow_remote",g_MdoRemote.Config.AllowRemote) &&
+        MdoAccountSetBool(value,"password_required",g_MdoRemote.Config.PasswordRef[0]!=0) &&
+        MdoAccountSetBool(value,"password_unavailable",g_MdoRemote.PasswordInvalid || g_MdoRemote.ConfigInvalid) &&
         MdoAccountSetString(value,"name",g_MdoRemote.Config.Name) &&
         MdoAccountSetString(value,"device_id",g_MdoRemote.Identity.Id) &&
         MdoAccountSetString(value,"platform",MdoRemotePlatform()) &&
@@ -376,7 +388,7 @@ done:
     xrtMutexLock(g_MdoRemote.Lock);
     if (MdoRemoteCurrentLocked(Job->Serial,lease.Cancel ? &lease : NULL) && !xrtCancelRequested(Cancel)) {
         if (ok && Job->Action == MDO_REMOTE_ENABLE) {
-            MdoRemoteConfig config = {0}; strcpy(config.Name,Job->Argument); config.MemberId = lease.MemberId;
+            MdoRemoteConfig config = g_MdoRemote.Config; strcpy(config.Name,Job->Argument); config.MemberId = lease.MemberId;
             /* A temporary identity cannot be revived after restart. Save the
              * display name/owner with the permission off in that case. */
             config.AllowRemote = identity.Persistent;
@@ -451,7 +463,9 @@ static int32 MdoRemoteServiceWorker(void* Data)
     return 0;
 }
 
+#include "password_gate.inc.c"
 typedef struct MdoRemoteConnectionContext {
+    MdoAuthGate* Gate;
     MdoRemoteSocket* Socket;
     MdoRemoteBridge* Bridge;
     xcancel* Cancel;
@@ -465,11 +479,19 @@ typedef struct MdoRemoteConnectionContext {
 static bool MdoRemoteConnectionMessage(bool Binary, xbytesview Message, void* Data)
 {
     MdoRemoteConnectionContext* context = Data;
+    if (xrtCancelRequested(context->Cancel)) return false;
     if (Binary) {
         const uint8* bytes = Message.Data; char peer[33]; static const char hex[] = "0123456789abcdef";
         if (Message.Size < MDO_REMOTE_RELAY_HEADER || memcmp(bytes,"MDR1",4u) || (bytes[20] != 1u && bytes[20] != 2u)) return false;
         for (size_t i = 0u; i < 16u; i++) { peer[i*2u] = hex[bytes[4u+i] >> 4u]; peer[i*2u+1u] = hex[bytes[4u+i] & 15u]; }
         peer[32] = 0;
+        if (context->Gate) {
+            MdoAuthPeer* pending=MdoAuthFind(context->Gate,peer);
+            if (!pending) return true;
+            if (!pending->Open) return bytes[20]!=1u || MdoAuthInput(context->Gate,pending,context->Socket,
+                context->Bridge,context->Id,context->Cancel,
+                (xbytesview){bytes+MDO_REMOTE_RELAY_HEADER,Message.Size-MDO_REMOTE_RELAY_HEADER});
+        }
 #if defined(XS_USE_XRUDP)
         bool Handled=false;
         if (!MdoDirectRudpInput(context->Rudp,peer,bytes[20]==2,
@@ -499,8 +521,11 @@ static bool MdoRemoteConnectionMessage(bool Binary, xbytesview Message, void* Da
         }
         xrtMutexUnlock(g_MdoRemote.Lock);
     } else if (ok && !strcmp(type,"peer_open")) {
-        ok = MdoRemoteBridgePeerOpen(context->Bridge,peer,!strcmp(mode,"view"),context->Cancel);
+        ok = context->Gate ? MdoAuthOpen(context->Gate,peer,!strcmp(mode,"view"),context->Socket,
+            context->Id,MdoRemoteBridgeRuntime(context->Bridge)) :
+            MdoRemoteBridgePeerOpen(context->Bridge,peer,!strcmp(mode,"view"),context->Cancel);
     } else if (ok && !strcmp(type,"peer_close")) {
+        if (context->Gate) MdoAuthClose(context->Gate,peer);
         MdoLanPeerClose(context->Lan,peer);
 #if defined(XS_USE_XRUDP)
         MdoDirectRudpPeerClose(context->Rudp,peer);
@@ -531,6 +556,8 @@ static int32 MdoRemoteConnectionWorker(void* Data)
 {
     (void)Data;
     MdoRemoteNet net = {0}; MdoRemoteBridge* bridge = NULL; unsigned retry = 0u;
+    MdoAuthGate gate={0};
+    bool legacy_ticket=false;
     char bridge_device[33] = ""; uint64 bridge_member = 0u;
     uint64 background = 0u, next_background = 0u;
     for (;;) {
@@ -546,6 +573,10 @@ static int32 MdoRemoteConnectionWorker(void* Data)
         if (g_MdoRemote.Stopping || xrtCancelRequested(g_MdoRemote.Stop)) { xrtMutexUnlock(g_MdoRemote.Lock); break; }
         uint64 epoch = g_MdoRemote.Epoch;
         MdoRemoteConfig config = g_MdoRemote.Config;
+        if (gate.Epoch!=epoch) {
+            xrtSecureZero(&gate,sizeof(gate));
+            gate.Epoch=epoch; gate.Member=config.MemberId; gate.Keys=g_MdoRemote.Verifier;
+        }
         MdoRemoteIdentity identity = g_MdoRemote.Identity;
         xcancel* cancel = xrtCancelChild(g_MdoRemote.Stop);
         g_MdoRemote.ConnectionCancel = cancel;
@@ -573,9 +604,17 @@ static int32 MdoRemoteConnectionWorker(void* Data)
         body = xrtValueObject();
         if (!body || !MdoAccountSetString(body,"device_id",identity.Id) ||
             !MdoAccountSetString(body,"device_secret",identity.Secret) || !MdoAccountSetString(body,"role","device")) goto closed;
+        bool advertise=config.PasswordRef[0] && !legacy_ticket;
+        if (advertise && !MdoAccountSetBool(body,"password_required",true)) goto closed;
         /* Reconnect asks only for a ticket. Registration/reactivation exists
          * exclusively in the explicit enable job above. */
         ticket = MdoRemoteServiceCall("/api/v1/devices/ticket","POST",body,&lease,&status);
+        /* Older relay rejects unknown metadata before issuing a ticket.
+         * Retrying without the hint never removes the local gate. */
+        if (advertise && status==400u && !ticket && xrtValueObjectRemove(body,XRT_STR_LITERAL("password_required"))) {
+            legacy_ticket=true;
+            ticket=MdoRemoteServiceCall("/api/v1/devices/ticket","POST",body,&lease,&status);
+        }
         MdoAccountSecretValueRelease(body); body = NULL;
         if (status == 403u || status == 404u) { off = "remote_revoked"; goto closed; }
         if (status == 401u) { (void)MdoAccountRejectAccess(&lease); goto closed; }
@@ -594,6 +633,7 @@ static int32 MdoRemoteConnectionWorker(void* Data)
         if (!socket) goto closed;
         lan=MdoLanCreate(&net,bridge,lease.Cancel);
         MdoRemoteConnectionContext context = {.Socket=socket,.Bridge=bridge,.Cancel=lease.Cancel,.Epoch=epoch,.Lan=lan}; strcpy(context.Id,identity.Id);
+        if (config.PasswordRef[0]) context.Gate=&gate;
 #if defined(XS_USE_XRUDP)
         rudp=MdoDirectRudpCreate(&net,bridge,lease.MemberId,lease.Cancel); context.Rudp=rudp;
 #endif
@@ -610,6 +650,7 @@ static int32 MdoRemoteConnectionWorker(void* Data)
         close_code = MdoRemoteSocketCloseCode(socket);
         if (close_code == 1008u && MdoRemoteSocketPeerClosed(socket)) off = "remote_revoked";
 closed:
+        MdoAuthClose(&gate,NULL);
 #if defined(XS_USE_XRUDP)
         MdoDirectRudpDestroy(rudp);
 #endif
@@ -643,6 +684,7 @@ closed:
         xrtMutexUnlock(g_MdoRemote.Lock);
     }
     xsBackgroundLeaseRelease(background);
+    xrtSecureZero(&gate,sizeof(gate));
     MdoRemoteBridgeDestroy(bridge);
     MdoRemoteNetUnit(&net);
     return 0;

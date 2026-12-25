@@ -9,6 +9,8 @@ typedef struct MdoRemoteConfig {
     char Name[97];
     uint64 MemberId;
     bool AllowRemote;
+    char PasswordRef[65];
+    uint64 PasswordOwner;
 } MdoRemoteConfig;
 typedef struct MdoRemoteIdentity {
     uint64 MemberId;

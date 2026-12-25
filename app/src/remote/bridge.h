@@ -19,6 +19,7 @@ typedef xvalue* (*MdoRemoteBridgeOffer)(cstr Peer, bool ReadOnly, void* Data);
 /* Net is borrowed until Destroy has joined all HTTP/live workers. */
 MdoRemoteBridge* MdoRemoteBridgeCreate(XS_ServerInfo* Server, MdoRemoteNet* Net);
 bool MdoRemoteBridgePeerOpen(MdoRemoteBridge* Bridge, cstr Peer, bool ReadOnly, xcancel* ConnectionCancel);
+bool MdoRemoteBridgePeerOpenScoped(MdoRemoteBridge* Bridge, cstr Peer, bool ReadOnly, xcancel* ConnectionCancel, cstr Transfer);
 void MdoRemoteBridgeDirect(MdoRemoteBridge* Bridge, MdoRemoteBridgeOffer Offer, void* Data);
 void MdoRemoteBridgeRendezvous(MdoRemoteBridge* Bridge, MdoRemoteBridgeOffer Offer, void* Data);
 /* Internal monotonic route tags: zero is relay. A retired tag is never reused;

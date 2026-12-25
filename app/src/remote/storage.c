@@ -11,7 +11,8 @@ bool MdoRemoteNameValid(cstr Name)
 }
 static bool MdoRemoteConfigValid(const MdoRemoteConfig* Config)
 {
-    return Config && MdoRemoteNameValid(Config->Name) && (!Config->AllowRemote || Config->MemberId);
+    return Config && MdoRemoteNameValid(Config->Name) && (!Config->AllowRemote || Config->MemberId) &&
+        (Config->PasswordRef[0] ? MdoAccountHex(Config->PasswordRef,64u) && Config->PasswordOwner : !Config->PasswordOwner);
 }
 bool MdoRemoteConfigLoad(MdoRemoteConfig* Config)
 {
@@ -38,10 +39,17 @@ bool MdoRemoteConfigLoad(MdoRemoteConfig* Config)
     value = xrtJsonRead(xrtStrViewN(document,read),&limits);
     uint64 schema = 0u, member = 0u; bool allow = false;
     cstr name = MdoAccountText(value,"name",96u);
-    if (xrtValueType(value) != XVALUE_OBJECT || xrtValueCount(value) != 4u || !MdoRemoteNameValid(name) ||
-        !MdoAccountGetUInt(xrtValueObjectGet(value,XRT_STR_LITERAL("schema_version")),&schema) || schema != 1u ||
+    if (xrtValueType(value) != XVALUE_OBJECT || !MdoRemoteNameValid(name) ||
+        !MdoAccountGetUInt(xrtValueObjectGet(value,XRT_STR_LITERAL("schema_version")),&schema) ||
         !MdoAccountGetUInt(xrtValueObjectGet(value,XRT_STR_LITERAL("member_id")),&member) ||
         !xrtValueGetBool(xrtValueObjectGet(value,XRT_STR_LITERAL("allow_remote")),&allow) || (allow && !member)) goto done;
+    if (schema == 2u) {
+        cstr ref = MdoAccountText(value,"password_ref",64u);
+        uint64 owner = 0;
+        if (xrtValueCount(value) != 6u || !MdoAccountHex(ref,64u) ||
+            !MdoAccountGetUInt(xrtValueObjectGet(value,XRT_STR_LITERAL("password_owner")),&owner) || !owner) goto done;
+        strcpy(Config->PasswordRef,ref); Config->PasswordOwner = owner;
+    } else if (schema != 1u || xrtValueCount(value) != 4u) goto done;
     strcpy(Config->Name,name); Config->MemberId = member; Config->AllowRemote = allow; ok = true;
 done:
     xrtValueRelease(value); xrtClose(file);
@@ -52,7 +60,9 @@ bool MdoRemoteConfigSave(const MdoRemoteConfig* Config)
 {
     if (!MdoRemoteConfigValid(Config)) return false;
     xvalue* value = xrtValueObject(); size_t size = 0u; char* document = NULL;
-    bool ok = value && MdoAccountSetUInt(value,"schema_version",1u) &&
+    bool ok = value && MdoAccountSetUInt(value,"schema_version",Config->PasswordRef[0] ? 2u : 1u) &&
+        (!Config->PasswordRef[0] || (MdoAccountSetString(value,"password_ref",Config->PasswordRef) &&
+        MdoAccountSetUInt(value,"password_owner",Config->PasswordOwner))) &&
         MdoAccountSetString(value,"name",Config->Name) &&
         MdoAccountSetUInt(value,"member_id",Config->MemberId) &&
         MdoAccountSetBool(value,"allow_remote",Config->AllowRemote);

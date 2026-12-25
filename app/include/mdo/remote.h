@@ -17,6 +17,7 @@ bool MdoRemoteInit(XS_ServerInfo* Server);
 /* Joins every application worker before API/account teardown or TCC unload. */
 void MdoRemoteUnit(void);
 xvalue* MdoRemoteSnapshot(void); /* Public metadata only; no credentials. */
+cstr MdoRemotePasswordChange(const xvalue* Body);
 /* Single-use proof on the authenticated bridge's own loopback hop. */
 bool MdoRemoteInstallBegin(char Proof[65]);
 bool MdoRemoteInstallConsume(xstrview Proof);

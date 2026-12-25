@@ -81,6 +81,7 @@ typedef struct MdoAccountManager {
     char Origin[MDO_ACCOUNT_ORIGIN_LIMIT];
     char Message[96];
     uint64 Epoch, NextWaiter, Revision, RefreshSerial;
+    uint64 InteractiveLogin;
     size_t Acquirers;
     uint16 SearchStatus;
     unsigned BusyKind;

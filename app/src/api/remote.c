@@ -10,6 +10,13 @@ bool MdoApiRemoteRoute(MdoApiContext* Context)
     MdoApiBodyStatus status = MdoApiJsonBodyRead(Context,&body);
     if (status != MDO_API_BODY_OK) return MdoApiReplyBodyError(Context,status);
     bool valid = xrtValueType(body.Value) == XVALUE_OBJECT;
+    if (xrtStrEqual(Context->Target.Path,XRT_STR_LITERAL("/api/v1/connector/password"))) {
+        cstr error = valid ? MdoRemotePasswordChange(body.Value) : "password_invalid";
+        MdoAccountSecretValueRelease(body.Value); body.Value = NULL;
+        MdoApiJsonBodyUnit(&body);
+        if (error) return MdoApiReplyError(Context,409u,error,"Remote password operation unavailable",NULL);
+        return MdoApiReplySuccessTake(Context,200u,MdoRemoteSnapshot(),NULL);
+    }
     MdoRemoteAction action = 0; cstr argument = NULL;
     if (xrtStrEqual(Context->Target.Path,XRT_STR_LITERAL("/api/v1/connector/ticket"))) {
         cstr id = MdoAccountText(body.Value,"job_id",32u);

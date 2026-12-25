@@ -67,7 +67,7 @@ bool MdoAccountOrigin(cstr Url, char Output[MDO_ACCOUNT_ORIGIN_LIMIT])
 static void MdoAccountJsonSecretsClear(const xvalue* Value)
 {
     static const char* const keys[] = {"access_token","refresh_token","code_verifier",
-        "code","password","device_secret","ticket"};
+        "code","password","current_password","stored_key","server_key","device_secret","ticket"};
     for (size_t i = 0u; i < sizeof(keys)/sizeof(keys[0]); i++) {
         cstr text = MdoAccountText(Value,keys[i],8192u);
         if (text) xrtSecureZero((void*)text,strlen(text));

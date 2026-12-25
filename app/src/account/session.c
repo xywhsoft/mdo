@@ -313,6 +313,7 @@ static int32 MdoAccountWorker(void* Unused)
                         uint64 Previous=g_MdoAccount.Tokens.MemberId ? g_MdoAccount.Tokens.MemberId : g_MdoAccount.ExpiredMemberId;
                         if(!Previous)(void)MdoAccountGetUInt(xrtValueObjectGet(g_MdoAccount.Profile,XRT_STR_LITERAL("id")),&Previous);
                         if(Previous!=tokens.MemberId)MdoAccountNewSessionLocked();
+                        ++g_MdoAccount.InteractiveLogin;
                         xrtValueRelease(g_MdoAccount.Profile); g_MdoAccount.Profile = NULL;
                         xrtValueRelease(g_MdoAccount.Usage); g_MdoAccount.Usage = NULL;
                         MdoAccountClearModelsLocked();
