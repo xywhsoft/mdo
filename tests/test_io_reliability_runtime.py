@@ -111,7 +111,11 @@ def run_checks(host, site, home, env, expected):
     assert lines and 'probe_done=1' in result, result[-6000:]
     checks = json.loads(lines[-1].split('=',1)[1])['checks']
     failed = [k for k,v in checks.items() if not v]
-    assert not failed and len(checks)==expected, (failed,result[-5000:])
+    lifecycle = {'agent_initialized', 'model_results_hide_private_paths',
+                 'runtime_shutdown_drains_process_and_releases_owner'}
+    assert lifecycle <= checks.keys()
+    assert not failed and len(checks)==expected+len(lifecycle), (failed,result[-5000:])
+    return len(checks)
 
 
 def verify_line_endings(host, base, site, work, env, fixture):
@@ -164,9 +168,9 @@ def verify_line_endings(host, base, site, work, env, fixture):
             body = body.replace('DC.sId=', 'DC.bAllowArtifactWrites=false;DC.sId=')
             cases.append(('ls',dict(path='page',max_results=1),'result file unavailable'))
         body += ''.join(check(i,*case) for i,case in enumerate(cases))
-        body += fixture[fixture.index('\ndone:\n    if(Executor.pUserData)'):]
+        body += fixture[fixture.index('\ndone:\n'):]
         (site/'probe.c').write_text(body,encoding='utf8')
-        run_checks(host,site,base/('home-'+policy),env,len(cases)+2)
+        run_checks(host,site,base/('home-'+policy),env,len(cases))
         for path, content in expected.items():
             assert path.read_bytes()==content, (policy,path.name,path.read_bytes()[:100],content[:100])
         print(policy,'PASS',len(cases),'tool calls,',len(expected),'byte comparisons')
@@ -254,7 +258,7 @@ def main():
     for index, case in enumerate(cases):
         body += check(index,*case)
     body = body.replace('void ServiceInit(', PREVIEW_HELPERS+'\nvoid ServiceInit(')
-    body += PREVIEWS + STRESS + base_fixture[base_fixture.index('\ndone:\n    if(Executor.pUserData)'):]
+    body += PREVIEWS + STRESS + base_fixture[base_fixture.index('\ndone:\n'):]
     with tempfile.TemporaryDirectory(dir=ROOT/'.build', prefix='io-runtime-') as tmp:
         base = Path(tmp)
         site, work, outputs = base/'site', base/'workspace', base/'artifacts'
@@ -297,7 +301,7 @@ def main():
         child.write_text('print(123)')
         env = {'MDO_OUTPUT_PYTHON':sys.executable,'MDO_OUTPUT_CHILD':str(child),
                'MDO_OUTPUT_WORKSPACE':str(work),'MDO_OUTPUT_ARTIFACTS':str(outputs)}
-        run_checks(args.host.resolve(), site, base/'home', env, len(cases)+12)
+        checks = run_checks(args.host.resolve(), site, base/'home', env, len(cases)+10)
         nl = os.linesep.encode()
         assert (work/'crlf.txt').read_bytes()==nl.join([b'foo',b'bar',b'Y',b''])
         assert (work/'mixed.txt').read_bytes()==nl.join([b'm',b'n',b'o',b'p',b'end',b''])
@@ -307,7 +311,7 @@ def main():
         for k,(codec,bom) in enumerate(formats):
             for prefix,parts in [('encoded',['新','内容','尾']),('over',['新','内容'])]:
                 assert (work/f'{prefix}{k}.txt').read_bytes()==bom+os.linesep.join(parts).encode(codec), (prefix,k)
-        print('IO reliability PASS', len(cases)+12, 'checks, byte-exact native line endings')
+        print('IO reliability PASS', checks, 'checks, byte-exact native line endings')
         verify_line_endings(args.host.resolve(),base,site,work,env,base_fixture)
 
 
