@@ -81,6 +81,9 @@ static bool MdoRestoreTarget(const MdoSessionBackup* Source, const MdoSessionBac
          !MdoPathCopy(Target->WorkspaceRoot, Info->WorkspaceRoot, sizeof(Info->WorkspaceRoot)) ||
          !MdoBackupWorkspaceAbsolute(xrtStrView(Info->WorkspaceRoot)) ) goto invalid;
     Info->Revision = 1u; Info->CreatedAt = Info->UpdatedAt = Target->RestoredAt;
+    /* A restored session has a new ID and revision history. A lifecycle
+     * change on the source (e.g. trash) can have an epoch above revision 1. */
+    Info->AccessEpoch = 0;
     /* The restored identity is newly created. Source activity clocks predate
      * its creation and cannot be copied into the live metadata schema. There
      * is no live run attached to the imported conversation. */
