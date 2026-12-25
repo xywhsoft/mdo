@@ -6,6 +6,8 @@ static xatomic32 ModelEntered;
 static char* Workspace;
 #define CHECK(X) do{if(!(X)){Failed++;printf("FAIL %u %s\n",__LINE__,#X);fflush(stdout);}}while(0)
 static void Write(cstr Text){char* P=xrtPathJoin(Workspace,"tracked.txt");xfile F=xrtOpen(P,XFILE_WRITE|XFILE_CREATE|XFILE_TRUNCATE);CHECK(F&&xrtWriteAtFull(F,0,Text,strlen(Text),NULL));xrtClose(F);xrtFree(P);}
+#include "model-peer.h"
+MDO_TEST_PEER(Model)
 static xllm_result Model(void* U,const xllm_request* R,const xllm_stream_callbacks* C,xllm_response** Out,xllm_error* E){
     (void)U;(void)C;Calls++;
     if(Calls==1||Calls==3){
@@ -67,11 +69,11 @@ void ServiceInit(XS_HostInfo* Host){
     CheckWakeOrder();
     SteeringProductInit(Host);CHECK(MdoBootstrapRuntime()!=NULL);MdoApiQueueStop();Workspace=xrtEnvGet("MDO_CHANGES_WORKSPACE");
     CHECK(MdoConfigImport(MDO_CONFIG_SETTINGS,XRT_STR_LITERAL("{\"schema_version\":1,\"patch\":{\"agent\":{\"memory\":false,\"web_search\":false}}}")));
-    MdoRunManagerUnit();MdoRunManagerOptions Manager;MdoRunManagerOptionsInit(&Manager);Manager.Automatic=false;Manager.OnModelComplete=Model;xwork_error E;
+    MdoRunManagerUnit();MdoRunManagerOptions Manager;MdoRunManagerOptionsInit(&Manager);Manager.Automatic=false;Manager.OnAcquireModel=AcquireModel;xwork_error E;
     CHECK(MdoRunManagerInit(MdoBootstrapRuntime(),&Manager,&E));
     MdoProjectCreateOptions P;MdoProjectCreateOptionsInit(&P);P.Id="qa";P.Name="Steering fixture";P.WorkspaceRoot=Workspace;CHECK(MdoProjectCreate(&P,NULL,&E));
     MdoSessionCreateOptions O;MdoSessionCreateOptionsInit(&O);O.ProjectId="qa";O.RequestedId="steering";O.Title="Steering fixture";
-    O.Agent.WorkspaceRoot=Workspace;O.Agent.AgentId="mdo.default";O.Agent.ModelId="history-fixture";O.Agent.Protocol=MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;O.Agent.PermissionProfile="full-access";O.Agent.OnModelComplete=Model;
+    O.Agent.WorkspaceRoot=Workspace;O.Agent.AgentId="mdo.default";O.Agent.ModelId="history-fixture";O.Agent.Protocol=MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;O.Agent.PermissionProfile="full-access";O.Agent.OnAcquireModel=AcquireModel;
     MdoSession* S=MdoSessionCreate(&O,&E);CHECK(S!=NULL);MdoSessionInfo Info={0};Info.Size=sizeof(Info);CHECK(MdoSessionGetInfo(S,&Info));MdoSessionRelease(S);
     MdoRunInfo First=Start("Original task");
     xvalue* Body=xrtJsonParse(XRT_STR_LITERAL("{\"id\":\"11111111111111111111111111111111\",\"text\":\"New instruction\",\"first\":true,\"priority\":true,\"managed\":true}"));

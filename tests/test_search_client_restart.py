@@ -74,6 +74,7 @@ def scenario(ctx, baseline=False):
             if baseline:
                 old=subprocess.check_output(['git','show','66d65df5e8eb94a6ef616161eb75bc14fc8eab5f:app/src/web/search_api.inc.c'],cwd=web.ROOT)
                 (site/'src/web/search_api.inc.c').write_bytes(old)
+            shutil.copy2(web.ROOT/'tests/fixtures/model-peer.h',site/'model-peer.h')
             shutil.copy2(web.ROOT/'tests/fixtures/search-restart-session.c',site/'restart.c')
             (site/'probe.c').write_text('#define MDO_ACCOUNT_SERVICE_ORIGIN '+json.dumps(f'http://127.0.0.1:{server.server_port}')+'\n'
                 '#define RESTART_FIXTURE_WORKSPACE '+json.dumps(str(workspace.resolve()))+'\n'
@@ -106,7 +107,7 @@ def scenario(ctx, baseline=False):
                     if token:assert token['id']==original,token
                     stop_host(process);process=None;release.set()
                     assert not any(e['kind']==6 for e in map(json.loads,(session/'ui-events.jsonl').read_text(encoding='utf-8').splitlines()))
-                    assert not list((session/'artifacts/completed').glob('*.json'))
+                    assert not list((session/'artifacts/completed').glob('*.receipt'))
                     if mode=='account_changed':env['RESTART_FIXTURE_MEMBER']=str(ctx['member_id']+1000)
                     elif mode=='expired':
                         token['created_at']=int(time.time())-86401;tokens[0].write_text(json.dumps(token),encoding='utf-8')
@@ -132,7 +133,7 @@ def scenario(ctx, baseline=False):
                     assert any(e['kind']==10 and e['success'] for e in events),events[-5:]
                     artifacts=list((session/'artifacts').rglob('*.md'))
                     assert len(artifacts)==int(success),artifacts
-                    assert len(list((session/'artifacts/completed').glob('*.json')))==1
+                    assert len(list((session/'artifacts/completed').glob('*.receipt')))==1
                     posts=Handler.requests
                     assert len(posts)==(3 if mode=='legacy' else 2 if success else 1),posts
                     if mode=='legacy':

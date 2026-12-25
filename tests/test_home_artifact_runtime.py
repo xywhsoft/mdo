@@ -30,8 +30,9 @@ def run(host: Path) -> None:
         # Exercise the generic spill contract with a deliberately small host
         # budget; the product's normal read page is now smaller than its cap.
         runtime = site / "src/agents/runtime.c"
-        runtime.write_text(re.sub(r"DefinitionConfig\.iMaxInlineToolBytes\s*=\s*[^;]+;",
-            "DefinitionConfig.iMaxInlineToolBytes = 1024u;", runtime.read_text(encoding="utf-8")), encoding="utf-8")
+        runtime.write_text(re.sub(r"DefinitionConfig\.ResultLimits\.BatchBytes\s*=",
+            "DefinitionConfig.ResultLimits.SearchBytes = 1024u; DefinitionConfig.ResultLimits.BatchBytes =", runtime.read_text(encoding="utf-8")), encoding="utf-8")
+        shutil.copy2(ROOT / "tests/fixtures/model-peer.h", site / "model-peer.h")
         shutil.copy2(ROOT / "tests/fixtures/home-artifact.c", site / "home-artifact.c")
         (base / "outside.txt").write_bytes(b"outside fixture must stay unchanged")
         (site / "probe.c").write_text(
@@ -74,7 +75,7 @@ def run(host: Path) -> None:
                 denied = {item["tool_call_id"]: item for item in current if item["kind"] == 6}
                 assert not denied["home-artifact-outside-read"]["success"], denied
                 assert not denied["home-artifact-denied-write"]["success"], denied
-                tool = denied["home-artifact-read"]
+                tool = denied["home-artifact-search"]
                 assert tool["success"] and tool["artifact_id"] == sequence, tool
                 artifact = Path(tool["artifact_path"])
                 assert artifact.is_absolute() and artifact.resolve().is_relative_to(session_dir.resolve()), tool

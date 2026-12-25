@@ -10,6 +10,8 @@ static void Git(const cstr* Args,size_t Count){
     xprocessconfig C;xrtProcessConfigInit(&C);C.Program="git";C.Args=Args;C.ArgCount=Count;C.WorkDir=Workspace;C.HideWindow=true;
     xprocessrunoptions O;xrtProcessRunOptionsInit(&O);O.Timeout=5000;xprocessresult R={0};CHECK(xrtProcessRun(&C,&O,&R)&&R.Status.Code==0);xrtProcessResultUnit(&R);
 }
+#include "model-peer.h"
+MDO_TEST_PEER(Model)
 static xllm_result Model(void* User,const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Out,xllm_error* Error){
     (void)User;(void)Request;(void)Callbacks;Calls++;
     if(Calls==1){
@@ -43,11 +45,11 @@ static xvalue* Read(mdo_sdk_context_v1* C,uint64 Turn,cstr Path){
 void ServiceInit(XS_HostInfo* Host){
     TurnChangesProductInit(Host);CHECK(MdoBootstrapRuntime()!=NULL);Workspace=xrtEnvGet("MDO_CHANGES_WORKSPACE");
     CHECK(MdoConfigImport(MDO_CONFIG_SETTINGS,XRT_STR_LITERAL("{\"schema_version\":1,\"patch\":{\"agent\":{\"memory\":false,\"web_search\":false}}}")));
-    MdoRunManagerUnit();MdoRunManagerOptions Manager;MdoRunManagerOptionsInit(&Manager);Manager.Automatic=false;Manager.OnModelComplete=Model;xwork_error E;
+    MdoRunManagerUnit();MdoRunManagerOptions Manager;MdoRunManagerOptionsInit(&Manager);Manager.Automatic=false;Manager.OnAcquireModel=AcquireModel;xwork_error E;
     CHECK(MdoRunManagerInit(MdoBootstrapRuntime(),&Manager,&E));
     MdoProjectCreateOptions Project;MdoProjectCreateOptionsInit(&Project);Project.Id="qa";Project.Name="Review fixture";Project.WorkspaceRoot=Workspace;CHECK(MdoProjectCreate(&Project,NULL,&E));
     MdoSessionCreateOptions O;MdoSessionCreateOptionsInit(&O);O.ProjectId="qa";O.RequestedId="turn-review";O.Title="Review fixture";
-    O.Agent.WorkspaceRoot=Workspace;O.Agent.AgentId="mdo.default";O.Agent.ModelId="history-fixture";O.Agent.Protocol=MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;O.Agent.PermissionProfile="full-access";O.Agent.OnModelComplete=Model;
+    O.Agent.WorkspaceRoot=Workspace;O.Agent.AgentId="mdo.default";O.Agent.ModelId="history-fixture";O.Agent.Protocol=MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;O.Agent.PermissionProfile="full-access";O.Agent.OnAcquireModel=AcquireModel;
     MdoSession* Session=MdoSessionCreate(&O,&E);CHECK(Session!=NULL);MdoSessionRelease(Session);
     Run("turn-review");Run("turn-review");Run("turn-review");
     /* Oversized snapshots must not prevent a normal Agent reply. */

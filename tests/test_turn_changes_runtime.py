@@ -19,7 +19,7 @@ def main():
         (workspace/'preexisting.txt').write_text('dirty before the reply\n',encoding='utf-8')
         with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
         probe=ROOT/'app/generated/turn_changes_qa.c';config=ROOT/'app/xs.turn-changes-qa.json';assert not config.exists() and not probe.exists()
-        probe.write_text((ROOT/'tests/fixtures/turn-changes.c').read_text(encoding='utf-8').replace('#include "generated/mdo_unity.c"','#include "mdo_unity.c"'),encoding='utf-8')
+        probe.write_text((ROOT/'tests/fixtures/turn-changes.c').read_text(encoding='utf-8').replace('#include "model-peer.h"', (ROOT/'tests/fixtures/model-peer.h').read_text(encoding='utf-8')).replace('#include "generated/mdo_unity.c"','#include "mdo_unity.c"'),encoding='utf-8')
         config.write_text(json.dumps({'engine':{'workers':1},'services':[{'enabled':True,'class':'http','name':'review-qa','ip':'127.0.0.1','port':port,'host_default':{'enabled':True,'path':'web','devlang':'c','devfile':'generated/turn_changes_qa.c'}}]}),encoding='utf-8')
         process=None
         try:

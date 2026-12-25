@@ -9,13 +9,15 @@ static char* HomeArtifactText(const char* Text)
     return Copy;
 }
 
+#include "model-peer.h"
+MDO_TEST_PEER(HomeArtifactModel)
 static xllm_result HomeArtifactModel(void* Data, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
     xllm_response* Reply;
-    const char* Name = "read";
-    const char* Id = "home-artifact-read";
-    const char* Arguments = "{\"path\":\"input.txt\",\"max_lines\":200}";
+    const char* Name = "grep";
+    const char* Id = "home-artifact-search";
+    const char* Arguments = "{\"path\":\".\",\"pattern\":\"bounded-tool-output\"}";
     (void)Data; (void)Request; (void)Callbacks; (void)Error;
     *Response = NULL;
     if ( ++g_HomeArtifactCalls > 4u ) return XLLM_RESULT_ERROR;
@@ -28,7 +30,7 @@ static xllm_result HomeArtifactModel(void* Data, const xllm_request* Request,
     if ( !Reply->sContent || !Reply->sModel || !Reply->sFinishReason ) goto fail;
     if ( g_HomeArtifactCalls != 4u ) {
         if ( g_HomeArtifactCalls == 2u ) {
-            Id = "home-artifact-outside-read";
+            Id = "home-artifact-outside-read"; Name = "read";
             Arguments = "{\"path\":\"../outside.txt\"}";
         } else if ( g_HomeArtifactCalls == 3u ) {
             Id = "home-artifact-denied-write"; Name = "write";
@@ -72,7 +74,7 @@ void ServiceInit(XS_HostInfo* Host)
     if ( !MdoHomeExternalStat("sessions/default/home-artifact-probe/meta.json", &Exists, NULL) ) goto done;
     if ( Exists ) {
         MdoSessionRuntimeOptionsInit(&Open);
-        Open.OnModelComplete = HomeArtifactModel;
+        Open.OnAcquireModel = AcquireHomeArtifactModel;
         Session = MdoSessionOpen("default", "home-artifact-probe", &Open, &Error);
     } else {
         MdoSessionCreateOptionsInit(&Create);
@@ -83,12 +85,12 @@ void ServiceInit(XS_HostInfo* Host)
         Create.Agent.Protocol = MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;
         Create.Agent.ReasoningEffort = "medium";
         Create.Agent.PermissionProfile = "read-only";
-        Create.Agent.OnModelComplete = HomeArtifactModel;
+        Create.Agent.OnAcquireModel = AcquireHomeArtifactModel;
         Session = MdoSessionCreate(&Create, &Error);
     }
     Agent = Session ? MdoSessionAgentRef(Session) : NULL;
     MdoAgentRunOptionsInit(&RunOptions);
-    RunOptions.Prompt = "Read input.txt, then verify workspace restrictions";
+    RunOptions.Prompt = "Search input.txt, then verify workspace restrictions";
     Run = Agent ? MdoAgentRunCreate(Agent, &RunOptions, &Error) : NULL;
     if ( !Run || !MdoAgentRunStart(Run, &Error) ||
          MdoAgentRunWait(Run, MdoDeadlineAfterUs(UINT64_C(5000000)), &Result, &Error) != XWORK_RESULT_OK ||

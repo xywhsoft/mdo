@@ -11,6 +11,8 @@ static char* RestartCopy(const char* Text)
     return Copy;
 }
 
+#include "model-peer.h"
+MDO_TEST_PEER(RestartModel)
 static xllm_result RestartModel(void* Data, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
@@ -69,7 +71,7 @@ void ServiceInit(XS_HostInfo* Host)
     xrtMutexUnlock(g_MdoAccount.Lock);
     if (!MdoWebManagerReload()) goto done;
     if (g_RestartResume) {
-        MdoSessionRuntimeOptionsInit(&Open);Open.OnModelComplete=RestartModel;
+        MdoSessionRuntimeOptionsInit(&Open);Open.OnAcquireModel=AcquireRestartModel;
         Session=MdoSessionOpen("default","search-restart-session",&Open,&Error);
     } else {
         MdoSessionCreateOptionsInit(&Create);Create.ProjectId="default";
@@ -77,7 +79,7 @@ void ServiceInit(XS_HostInfo* Host)
         Create.Agent.WorkspaceRoot=RESTART_FIXTURE_WORKSPACE;Create.Agent.AgentId="mdo.default";
         Create.Agent.ModelId="ornith-1.5-35b";Create.Agent.Protocol=MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;
         Create.Agent.ReasoningEffort="medium";Create.Agent.PermissionProfile="full-access";
-        Create.Agent.OnModelComplete=RestartModel;Session=MdoSessionCreate(&Create,&Error);
+        Create.Agent.OnAcquireModel=AcquireRestartModel;Session=MdoSessionCreate(&Create,&Error);
     }
     Agent=Session ? MdoSessionAgentRef(Session) : NULL;
     MdoAgentRunOptionsInit(&Options);Options.Resume=g_RestartResume;

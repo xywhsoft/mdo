@@ -63,6 +63,7 @@ def run(host: Path, *, page_recovery: bool = False, page_denied: bool = False,
             base = Path(raw); site = base / "site"; home = base / "home"; workspace = base / "project"
             workspace.mkdir(); shutil.copytree(ROOT / "app", site)
             (workspace / "input.txt").write_text("bounded recovery fixture", encoding="utf-8")
+            shutil.copy2(ROOT / "tests/fixtures/model-peer.h", site / "model-peer.h")
             shutil.copy2(ROOT / "tests/fixtures/web-result-session.c", site / "web-result-session.c")
             shutil.copy2(ROOT / "tests/fixtures/recovery-crash-tail.h", site / "recovery-crash-tail.h")
             if page_recovery or denied:
@@ -117,10 +118,9 @@ def run(host: Path, *, page_recovery: bool = False, page_denied: bool = False,
                 assert len(artifacts) == (0 if denied else 1)
                 if not denied:
                     assert len(artifacts[0].read_bytes()) > 12000
-                receipts = list((session / "artifacts/completed").glob("*.json"))
-                # Completed error results also retain one receipt; this is not
-                # a successful page artifact or an extra retry completion.
-                assert len(receipts) == 1
+                receipts = list((session / "artifacts/completed").glob("*.receipt"))
+                # Each completed call owns one receipt, including errors and subsequent reads.
+                assert len(receipts) == len(done), receipts
                 for session_id, automatic in (("read-stop-session", False), ("read-io-session", True)):
                     status, reply = request(port, "GET", f"/api/v1/projects/default/sessions/{session_id}/recovery")
                     data = reply["data"]

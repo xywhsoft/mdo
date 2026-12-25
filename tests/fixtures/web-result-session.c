@@ -11,6 +11,8 @@ static char* WebSessionCopy(const char* Text)
     return Copy;
 }
 
+#include "model-peer.h"
+MDO_TEST_PEER(WebSessionModel)
 static xllm_result WebSessionModel(void* Data, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
@@ -65,6 +67,7 @@ static bool WebRecoveryEvent(void* Data, const xwork_event* Event)
     return true;
 }
 
+MDO_TEST_PEER(WebRecoveryModel)
 static xllm_result WebRecoveryModel(void* Data, const xllm_request* Request,
     const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
@@ -108,7 +111,7 @@ void ServiceInit(XS_HostInfo* Host)
     Create.Agent.AgentId = "mdo.default"; Create.Agent.ModelId = "ornith-1.5-35b";
     Create.Agent.Protocol = MDO_MODEL_PROTOCOL_OPENAI_RESPONSES;
     Create.Agent.ReasoningEffort = "medium"; Create.Agent.PermissionProfile = "full-access";
-    Create.Agent.OnModelComplete = WebSessionModel;
+    Create.Agent.OnAcquireModel = AcquireWebSessionModel;
     Session = MdoSessionCreate(&Create, &Error);
     Agent = Session ? MdoSessionAgentRef(Session) : NULL;
     MdoAgentRunOptionsInit(&Options); Options.Prompt = "Search and read the relevant result range";
@@ -120,7 +123,7 @@ void ServiceInit(XS_HostInfo* Host)
         xworkRunResultUnit(&Result); MdoAgentRunDestroy(Run); Run = NULL;
         MdoAgentSessionRelease(Agent); Agent = NULL; MdoSessionRelease(Session); Session = NULL;
         Create.RequestedId = Mode ? "read-io-session" : "read-stop-session";
-        Create.Agent.OnModelComplete = WebRecoveryModel; Create.Agent.OnEvent = WebRecoveryEvent;
+        Create.Agent.OnAcquireModel = AcquireWebRecoveryModel; Create.Agent.OnEvent = WebRecoveryEvent;
         Session = MdoSessionCreate(&Create, &Error);
         Agent = Session ? MdoSessionAgentRef(Session) : NULL;
         Run = Agent ? MdoAgentRunCreate(Agent, &Options, &Error) : NULL;
