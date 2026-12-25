@@ -35,8 +35,8 @@ export function createRemotePanel() {
     security.hidden = isRemoteTarget();
     const locked = snapshot.password_required;
     const unavailable = snapshot.password_unavailable || snapshot.persistence_available === false;
-    security.querySelector("[data-password-info]").textContent = t("devices.password." +
-      (unavailable ? "password_storage_failed" : locked ? "enabled" : "disabled"));
+    security.querySelector("[data-password-info]").textContent = unavailable ? t("devices.password.password_storage_failed") :
+      locked ? t("devices.password.enabled") : t("devices.password.disabled");
     for (const button of passwordButtons) {
       const action = button.dataset.passwordAction;
       button.hidden = action === "set" ? locked : !locked;
