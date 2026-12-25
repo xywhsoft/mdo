@@ -56,6 +56,8 @@ def faults(base):
     (home/f"data/remote/password-{ref}.bin").write_bytes(b"password-envelope")
     rejected(target, stage, "device identity")
     (home/"data/remote/accounts/42.bin").write_bytes(b"identity-envelope")
+    (home/"data/account").mkdir()
+    (home/"data/account/session.bin").write_bytes(b"opaque-account-envelope\x00\xff")
     (home/"hard").hardlink_to(config)
     rejected(target, stage, "hard links")
     (home/"hard").unlink()
@@ -111,7 +113,7 @@ def faults(base):
     with damaged.open("ab") as stream:
         stream.write(b"trailing change")
     damaged.chmod(0o400)
-    rollback = base/"rollback"
+    rollback = base/"credential-rollback"
     rejected(rollback, lambda: tool.prepare(home, binary, rollback, previous=damaged,
                                            checksum=info["snapshot_sha256"]), "checksum")
     bad = base/"malformed.zip"
@@ -122,6 +124,17 @@ def faults(base):
     rejected(rollback, lambda: tool.prepare(home, binary, rollback, previous=bad,
                                            checksum=tool.digest(bad)), "unsafe archive")
     assert tool.inventory(home) == before and not list(base.glob(".agent-stage-*"))
+    # Verify opaque credentials without relying on the test OS having a
+    # credential vault. Do not load synthetic envelopes in a live client.
+    migrated = target/"ready/home"
+    (migrated/"data/account/session.bin").write_bytes(b"rotated-envelope")
+    current = tool.inventory(migrated)
+    undo = tool.prepare(migrated, target/"ready/program"/new.name, rollback,
+                        previous=snapshot, checksum=info["snapshot_sha256"])
+    assert tool.inventory(rollback/"ready/home") == before
+    tool.unpack(rollback/"snapshot.zip", undo["snapshot_sha256"], base/"rotated")
+    assert tool.inventory(base/"rotated/home") == current
+    print("PASS opaque account, device, enabled remote configuration and rotated credential on rollback")
     print("PASS offline lease, paths, links, incomplete identity, concurrent mutation, interrupted restore and checksum")
 
 
