@@ -32,6 +32,9 @@ typedef struct MdoDtRpc {
     MdoAccountLease Lease;
     xcancel* Cancel;
     char Device[33], Runtime[33], Client[33], Request[33], Token[64];
+    char Peer[33], Expected[65], AuthRuntime[33];
+    uint64 AuthUntil;
+    bool Verified;
     char ErrorCode[65], ErrorMessage[513];
     uint64 Sequence, Sent, UploadAcked, Received;
     const uint8* Upload;
@@ -54,6 +57,10 @@ typedef struct MdoDtManager {
     char ActiveIncoming[33];
     uint64 Background, BackgroundUntil;
     bool Working;
+    xvalue* Challenge;
+    xvalue* Proof;
+    char Expected[65];
+    bool AuthCancelled;
     xvalue* IncomingManifest;
     char IncomingManifestId[33];
 } MdoDtManager;

@@ -70,6 +70,7 @@ static bool MdoDtRpcUploadProgress(MdoDtRpc* Rpc,bool Ready,const xvalue* Value)
     return Rpc->Sent==Rpc->UploadBytes || MdoDtRpcUpload(Rpc);
 }
 
+#include "password.inc.c"
 static bool MdoDtRpcMessage(MdoDtRpc* Rpc,bool Direct,bool Binary,xbytesview Message) {
     if (!Direct && Rpc->DirectReady && Binary) return true;
     if (Binary) {
@@ -89,12 +90,24 @@ static bool MdoDtRpcMessage(MdoDtRpc* Rpc,bool Direct,bool Binary,xbytesview Mes
     if (!Type) goto done;
     if (!Direct && !Rpc->Ready && !strcmp(Type,"ready")) {
         cstr Device=MdoAccountText(Value,"device_id",32u),Mode=MdoAccountText(Value,"mode",16u);
-        Rpc->Ready=Device && Mode && !strcmp(Device,Rpc->Device) && !strcmp(Mode,"control");
+        cstr Peer=MdoAccountText(Value,"peer_id",32);
+        Rpc->Ready=Device && Mode && MdoDtId(Peer) && !strcmp(Device,Rpc->Device) && !strcmp(Mode,"control");
+        if (Rpc->Ready) strcpy(Rpc->Peer,Peer);
         Ok=Rpc->Ready; goto done;
+    }
+    if (!Direct && Rpc->Ready && !Rpc->Hello && !strcmp(Type,"password_required")) {
+        Ok=MdoDtChallenge(Rpc,Value); goto done;
+    }
+    if (!Direct && Rpc->Ready && !Rpc->Hello && !strcmp(Type,"password_ok")) {
+        cstr Signature=MdoAccountText(Value,"signature",64);
+        Ok=!Rpc->Verified && Rpc->Expected[0] && MdoAccountHex(Signature,64) &&
+            xrtConstTimeEqual(Signature,Rpc->Expected,64);
+        Rpc->Verified=Ok; goto done;
     }
     if (!Direct && Rpc->Ready && !Rpc->Hello && !strcmp(Type,"hello")) {
         cstr Runtime=MdoAccountText(Value,"runtime_id",32u),Mode=MdoAccountText(Value,"mode",16u); uint64 Version=0;
         if (!MdoDtId(Runtime) || !Mode || strcmp(Mode,"control") ||
+            (Rpc->AuthUntil && (!Rpc->Verified || strcmp(Runtime,Rpc->AuthRuntime))) ||
             !MdoAccountGetUInt(xrtValueObjectGet(Value,XRT_STR_LITERAL("device_transfer")),&Version) || Version!=1u) {
             Rpc->Status=426u; goto done;
         }
@@ -172,13 +185,14 @@ static bool MdoDtRpcPoll(MdoDtRpc* Rpc) {
     return !Rpc->Direct || MdoRemoteSocketPoll(Rpc->Direct,MdoDtRpcDirectMessage,Rpc);
 }
 void MdoDtRpcClose(MdoDtRpc* Rpc) {
+    if (Rpc->AuthUntil) { xrtMutexLock(g_MdoDt.Lock); MdoDtAuthClear(); xrtMutexUnlock(g_MdoDt.Lock); }
     MdoRemoteSocketDestroy(Rpc->Direct); MdoRemoteSocketDestroy(Rpc->Socket);
 #if defined(XS_USE_XRUDP)
     MdoPeerSessionDestroy(Rpc->Rudp); MdoAccountSecretValueRelease(Rpc->RudpOffer);
 #endif
     MdoRemoteNetUnit(&Rpc->DirectNet); MdoRemoteNetUnit(&Rpc->Net);
     MdoAccountSecretValueRelease(Rpc->Offer); MdoAccountRelease(&Rpc->Lease);
-    xrtFree(Rpc->Response); memset(Rpc,0,sizeof(*Rpc));
+    xrtFree(Rpc->Response); xrtSecureZero(Rpc,sizeof(*Rpc));
 }
 
 #if defined(XS_USE_XRUDP)
@@ -225,8 +239,13 @@ bool MdoDtRpcConnect(MdoDtRpc* Rpc,XS_ServerInfo* Server,cstr Device,uint64 Memb
     MdoAccountSecretValueRelease(Ticket);
     if (!Rpc->Socket) return false;
     uint64 Until=MdoDeadlineAfterUs(10000000u);
-    while (!Rpc->Hello && !MdoDeadlineExpired(Until)) { if (!MdoDtRpcPoll(Rpc)) return false; xrtSleep(1u); }
+    while (!Rpc->Hello && !MdoDeadlineExpired(Rpc->AuthUntil?Rpc->AuthUntil:Until)) {
+        if (!MdoDtRpcPoll(Rpc)) return false;
+        if (Rpc->AuthUntil && !Rpc->Verified && !MdoDtSendProof(Rpc)) return false;
+        xrtSleep(Rpc->AuthUntil && !Rpc->Expected[0]?25u:1u);
+    }
     if (!Rpc->Hello) return false;
+    if (Rpc->AuthUntil) { Rpc->Status=0; Rpc->ErrorCode[0]=0; }
     if (Rpc->Offer) {
         Rpc->Direct=MdoLanConnectOffer(&Rpc->DirectNet,Server,Rpc->Offer,Rpc->Lease.Cancel);
         Until=MdoDeadlineAfterUs(2000000u);

@@ -291,6 +291,8 @@ bool MdoApiDeviceTransfersRoute(MdoApiContext* Context) {
     if (!Task || !MdoDtMember(Member)) { xrtValueRelease(Task); xrtMutexUnlock(g_MdoDt.Lock); return MdoApiReplyError(Context,404,"transfer_not_found","Transfer not found",NULL); }
     if (Read) {
         xvalue* Queue=MdoDtQueue(false); bool Queued=false;
+        if (!strcmp(g_MdoDt.Active,Id) && g_MdoDt.Challenge)
+            (void)xrtValueObjectSetNew(Task,XRT_STR_LITERAL("password_challenge"),xrtValueClone(g_MdoDt.Challenge));
         for (size_t i=0;i<xrtValueCount(Queue);i++) { xstrview Value; if (xrtValueGetString(xrtValueArrayGet(Queue,i),&Value) && Value.Size==32u && !memcmp(Value.Data,Id,32u)) Queued=true; }
         xrtValueRelease(Queue); MdoAccountSetBool(Task,"queued",Queued);
         xrtMutexUnlock(g_MdoDt.Lock); return MdoApiReplySuccessTake(Context,200,Task,NULL);
@@ -298,6 +300,12 @@ bool MdoApiDeviceTransfersRoute(MdoApiContext* Context) {
     MdoApiJsonBody Body; MdoApiBodyStatus BodyStatus=MdoApiJsonBodyRead(Context,&Body);
     cstr Action=BodyStatus==MDO_API_BODY_OK?MdoAccountText(Body.Value,"action",16u):NULL;
     cstr State=MdoAccountText(Task,"state",32u); bool Ok=false;
+    if (Action && (!strcmp(Action,"authorize") || !strcmp(Action,"skip_password"))) {
+        bool accepted=MdoDtAuthReply(Id,Body.Value,!strcmp(Action,"skip_password"));
+        MdoApiJsonBodyUnit(&Body); xrtValueRelease(Task); xrtMutexUnlock(g_MdoDt.Lock);
+        return accepted?MdoApiReplySuccessTake(Context,202,xrtValueObject(),NULL):
+            MdoApiReplyError(Context,409,"transfer_challenge_changed","Transfer password challenge changed",NULL);
+    }
     if (Action && !strcmp(Action,"cancel") && !MdoDtTerminal(State)) {
         bool Committing=false; (void)xrtValueGetBool(xrtValueObjectGet(Task,XRT_STR_LITERAL("commit_requested")),&Committing);
         if (Committing) {

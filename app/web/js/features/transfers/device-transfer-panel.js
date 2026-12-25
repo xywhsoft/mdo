@@ -1,6 +1,8 @@
 import { setUiText as writeUiText, uiMessage, t } from "../../i18n.js";
 
 import { apiRequest } from "../../api/client.js";
+import { passwordIdentity, passwordProof, validChallenge } from "../../api/remote-password.js";
+import { askDevicePassword } from "../../components/device-password.js";
 import { targetState, subscribeTarget, requestTargetSwitch } from "../../api/target.js";
 import { element, clear, errorMessage } from "../../utils/dom.js";
 
@@ -44,7 +46,35 @@ export function createDeviceTransferPanel({ beforeStart = async () => true } = {
     prepare.disabled = busy || !writable() || !devices.value || Boolean(job && !terminal(job.state));
     confirm.disabled = resume.disabled = cancel.disabled = busy || !writable();
   }
-  function stopReads() { clearTimeout(timer); controller?.abort(); controller = null; epoch++; }
+  let grant = null, grantTimer = 0, proofNonce = "";
+  function forgetPassword() {
+    grant?.key.fill(0); grant = null; clearTimeout(grantTimer);
+  }
+  function stopReads() {
+    forgetPassword(); proofNonce = "";
+    clearTimeout(timer); controller?.abort(); controller = null; epoch++;
+  }
+  async function authorize(value) {
+    const c = value.password_challenge;
+    if (!c || value.incoming || !writable() || proofNonce === c.nonce) return;
+    const signal = controller.signal, generation = epoch;
+    const path = `${root}/${value.id}`;
+    if (!validChallenge(c, { deviceId: value.device_id, owner: String(value.member_id), mode: "control", peer: c.peer_id }) ||
+        !globalThis.crypto?.subtle) throw new Error(t("devices.password.failed"));
+    if (grant?.identity !== passwordIdentity(c, value.id) || c.error) forgetPassword();
+    const password = grant ? null : await askDevicePassword(value.device_name || value.device_id, c, signal);
+    if (signal.aborted || generation !== epoch || job?.id !== value.id) return;
+    if (!grant && password == null) {
+      await call(path, { method: "POST", body: { action: "skip_password", nonce: c.nonce } });
+      return;
+    }
+    const reply = await passwordProof(c, password, grant, value.id);
+    if (signal.aborted || generation !== epoch || job?.id !== value.id) { reply.grant.key.fill(0); return; }
+    forgetPassword();
+    const { nonce, client_nonce, proof, resume } = reply.request;
+    await call(path, { method: "POST", body: { action: "authorize", nonce, client_nonce, proof, resume, expected: reply.expected } });
+    proofNonce = c.nonce; grant = reply.grant; grantTimer = setTimeout(forgetPassword, 60000);
+  }
   async function call(path, options = {}) {
     if (key !== sourceKey()) throw new DOMException("Device changed", "AbortError");
     const generation = epoch;
@@ -65,7 +95,9 @@ export function createDeviceTransferPanel({ beforeStart = async () => true } = {
     if (value.route === "lan") status.textContent += ` · ${text("lan", "局域网直连")}`;
     if (value.route === "xrudp") status.textContent += ` · ${t("devices.xrudp", {}, "设备直连")}`;
     if (value.route === "relay") status.textContent += ` · ${text("relay", "服务器中转")}`;
-    error.hidden = !value.error; writeUiText(error, value.error || "");
+    error.hidden = !value.error; writeUiText(error, state === "paused" && value.error_code === "transfer_password_required" ?
+      t("devices.password.transfer") : value.error || "");
+    if (terminal(state)) forgetPassword();
     const review = state === "awaiting_confirmation";
     destination.hidden = !review; confirm.hidden = !review;
     projects.hidden = selection?.kind === "project";
@@ -88,6 +120,7 @@ export function createDeviceTransferPanel({ beforeStart = async () => true } = {
     if (!dialog.open || !job) return;
     try {
       renderJob(await call(`${root}/${job.incoming ? "incoming/" : ""}${job.id}`));
+      if (job.password_challenge) await authorize(job);
       if (!terminal(job.state)) timer = setTimeout(poll, job.state === "awaiting_confirmation" ? 3000 : 1000);
       else await loadTasks();
     } catch (cause) {

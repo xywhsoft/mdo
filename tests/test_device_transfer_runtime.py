@@ -152,7 +152,7 @@ class Device:
         return self.api('GET','/remote')['device_id']
 
 def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=False,
-        relay_only=False, upload_window=None, xrudp=False):
+        relay_only=False, upload_window=None, xrudp=False, protected=False):
     site,port,user,password=remote_website_fixture()
     log=(site/'transfer-relay.log').open('ab')
     website=subprocess.Popen([str(website_host),str(site/'xs.json')],cwd=site,stdout=log,stderr=log)
@@ -173,6 +173,11 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
                           upload_window if name=='target' else None,xrudp)
             devices.append(device);device.start();device.login()
         a,b=devices; bid=b.api('GET','/remote')['device_id']
+        if protected:
+            from test_remote_password import answer
+            remote_password=uuid.uuid4().hex
+            b.api('POST','/connector/password',{'action':'set','password':remote_password})
+            b.wait(lambda:b.api('GET','/remote')['stage']=='online','protected remote online')
         assert not b.api('GET','/device-transfers/capabilities')['allow_receive']
         b.api('POST','/device-transfers/incoming/'+uuid.uuid4().hex,{},403)
         b.api('PUT','/device-transfers/policy',{'allow_receive':True})
@@ -216,17 +221,29 @@ def run(host, website_host, base, size_mib=65, interrupt=False, crash_commit=Fal
             for p in (a.home/'sessions/transfer-source').rglob('*') if p.is_file() and p.name!='.runtime.lock'}
         def transfer(kind, restart=False):
             identifier=uuid.uuid4().hex
+            grant=None
+            def authorize():
+                nonlocal grant
+                path='/device-transfers/'+identifier
+                challenge=a.wait(lambda:a.api('GET',path).get('password_challenge'),'transfer gate',15)
+                packet,expected,grant=answer(challenge,remote_password,grant,identifier)
+                proof={k:packet[k] for k in ('client_nonce','nonce','proof','resume')}
+                a.api('POST',path,dict(proof,action='authorize',expected=expected),202)
+                snapshot=a.api('GET',path)
+                assert not any(k in snapshot for k in ('password','proof','expected','client_nonce'))
             body={'id':identifier,'kind':kind,'project_id':'transfer-source','device_id':bid}
             if kind=='session':body['session_id']=sid
             a.api('POST','/device-transfers',body,202)
             assert a.api('POST','/device-transfers',body)['id']==identifier
             a.api('POST','/device-transfers',{**body,'title':'different identity'},409)
+            if protected: authorize()
             a.wait(lambda:(v if (v:=a.api('GET','/device-transfers/'+identifier))['state'] in ('awaiting_confirmation','paused') else None),'planning')
             state=a.api('GET','/device-transfers/'+identifier);assert state['state']=='awaiting_confirmation',state
             confirmation={'action':'confirm','target_project_id':'default','target_directory':''}
             a.api('POST','/device-transfers/'+identifier,confirmation,202)
             a.api('POST','/device-transfers/'+identifier,confirmation)
             a.api('POST','/device-transfers/'+identifier,{**confirmation,'target_directory':str(base)},409)
+            if protected: authorize()
             if restart:
                 progress=a.wait(lambda:(v if (v:=a.api('GET','/device-transfers/'+identifier)).get('current_file','').endswith('/large.bin') and v.get('current_file_bytes',0)>=1048576 else None),'partial upload',60)
                 assert progress['state']!='completed'
@@ -312,6 +329,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--host',type=Path,required=True);parser.add_argument('--website-host',type=Path,default=WEBSITE_HOST)
     parser.add_argument('--work',type=Path);parser.add_argument('--size-mib',type=int,default=65);parser.add_argument('--interrupt',action='store_true')
     parser.add_argument('--crash-commit',action='store_true')
+    parser.add_argument('--password',action='store_true')
     transport=parser.add_mutually_exclusive_group()
     transport.add_argument('--relay-only',action='store_true')
     transport.add_argument('--xrudp',dest='xrudp',action='store_const',const='direct')
@@ -321,4 +339,4 @@ if __name__=='__main__':
     base=args.work or Path(tempfile.mkdtemp(prefix='device-transfer-',dir=ROOT/'.build'))
     base.mkdir(parents=True,exist_ok=True)
     run(args.host.resolve(),args.website_host.resolve(),base.resolve(),args.size_mib,args.interrupt,args.crash_commit,
-        args.relay_only,args.upload_window,args.xrudp)
+        args.relay_only,args.upload_window,args.xrudp,args.password)
