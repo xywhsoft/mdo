@@ -171,6 +171,7 @@ PROBE_SOURCE = rf'''
 #include "generated/mdo_unity.c"
 #undef ServiceInit
 #undef ServiceUnit
+#include "model-peer.h"
 
 static const char sSkillV1[] = {c_literal(SKILL_V1)};
 static const char sSkillV2[] = {c_literal(SKILL_V2)};
@@ -224,6 +225,7 @@ static xllm_response *Response(const char *text) {{
     return response;
 }}
 
+MDO_TEST_PEER(Complete)
 static xllm_result Complete(void *data, const xllm_request *request,
     const xllm_stream_callbacks *callbacks, xllm_response **response,
     xllm_error *error) {{
@@ -371,7 +373,7 @@ void ServiceInit(XS_HostInfo *host) {{
     options.ProjectId = "project-alpha";
     options.ProductSessionId = "agent-runtime";
     options.WorkspaceRoot = ".";
-    options.OnModelComplete = Complete;
+    options.OnAcquireModel=AcquireComplete;
     options.ModelUserData = &owner;
     options.OwnerUserData = &owner;
     options.OnOwnerRetain = OwnerRetain;
@@ -413,7 +415,7 @@ void ServiceInit(XS_HostInfo *host) {{
     MdoAgentSessionOptionsInit(&options);
     options.AgentId = "probe.main";
     options.ReasoningEffort = "unsupported";
-    options.OnModelComplete = Complete;
+    options.OnAcquireModel=AcquireComplete;
     options.ModelUserData = &owner;
     invalid = MdoAgentSessionCreateWithRuntime(runtime, &options, &error);
     printf("invalid_reasoning=%d code:%d kind:%s\n", invalid != NULL ? 1 : 0,
@@ -422,7 +424,7 @@ void ServiceInit(XS_HostInfo *host) {{
 
     MdoAgentSessionOptionsInit(&options);
     options.AgentId = "probe.missing-tool";
-    options.OnModelComplete = Complete;
+    options.OnAcquireModel=AcquireComplete;
     options.ModelUserData = &owner;
     invalid = MdoAgentSessionCreateWithRuntime(runtime, &options, &error);
     printf("invalid_skill_tools=%d code:%d message:%s\n",
@@ -473,7 +475,7 @@ void ServiceInit(XS_HostInfo *host) {{
     options.JournalPath = "prompt-session.journal";
     /* Isolated in-process fixture; permit the bounded child lifetime probe. */
     options.PermissionProfile = "full-access";
-    options.OnModelComplete = Complete;
+    options.OnAcquireModel=AcquireComplete;
     options.ModelUserData = &owner;
     session = MdoAgentSessionCreateWithRuntime(runtime, &options, &error);
     if (session == NULL) {{ PrintRuntimeError("prompt_create_error", &error); goto done; }}
@@ -639,6 +641,7 @@ def write_site(site: Path, memory_enabled: bool = True) -> None:
         copy_app_source(relative, site)
     copy_echo_module(site)
     shutil.copy2(ROOT / "tests/fixtures/agent-capture.c", site / "agent-capture.c")
+    shutil.copy2(ROOT / "tests/fixtures/model-peer.h", site / "model-peer.h")
     for header in (ROOT / "app/include/mdo").glob("*.h"):
         shutil.copy2(header, site / "include/mdo" / header.name)
     shutil.copy2(

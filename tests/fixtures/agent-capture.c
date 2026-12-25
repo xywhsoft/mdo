@@ -3,6 +3,7 @@ typedef struct CaptureChildGate {
     xsem* Release;
 } CaptureChildGate;
 
+MDO_TEST_PEER(CaptureChildComplete)
 static xllm_result CaptureChildComplete(void* data, const xllm_request* request,
     const xllm_stream_callbacks* callbacks, xllm_response** response, xllm_error* error)
 {
@@ -21,11 +22,11 @@ static bool QuiescentCaptureProbe(MdoAgentSession* session)
     CheckpointReaderProbe reader = {0};
     xwork_scheduled_task_config scheduled;
     xwork_subagent_definition_config child;
-    xllm_executor executor = {0};
+    xwork_executor executor = {0};
     xllm_tool_call call = {0};
-    xllm_executor_result result = {0};
+    xwork_executor_result result = {0};
     CaptureChildGate gate = {0};
-    xwork_model_complete_fn old_complete = session->Owner->ExternalComplete;
+    xwork_model_acquire_fn old_acquire = session->Owner->ExternalAcquire;
     void* old_data = session->Owner->ExternalModelData;
     MdoAgentOwner* retained = NULL;
     uint64 task_id = 0u;
@@ -61,7 +62,7 @@ static bool QuiescentCaptureProbe(MdoAgentSession* session)
     child.uAllowedEffects = XWORK_TOOL_EFFECT_READ;
     child.uMaxTurns = 1u; child.uMaxDepth = 1u;
     if (!xworkAgentReplaceSubagentDefinitions(session->Agent, &child, 1u, &error)) goto done;
-    session->Owner->ExternalComplete = CaptureChildComplete;
+    session->Owner->ExternalAcquire = AcquireCaptureChildComplete;
     session->Owner->ExternalModelData = &gate;
     bound = xworkExecutorBind(&executor, session->Agent, &error);
     claim = bound && xworkAgentRunBegin(session->Agent, &error);
@@ -116,7 +117,7 @@ done:
     }
     MdoAgentOwnerRelease(retained);
     if (bound) xworkExecutorUnbind(&executor);
-    session->Owner->ExternalComplete = old_complete;
+    session->Owner->ExternalAcquire = old_acquire;
     session->Owner->ExternalModelData = old_data;
     xrtSemDestroy(gate.Ready); xrtSemDestroy(gate.Release);
     if (!ok) {

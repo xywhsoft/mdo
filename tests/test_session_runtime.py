@@ -32,6 +32,7 @@ PROBE_SOURCE = r'''
 #include "generated/mdo_unity.c"
 #undef ServiceInit
 #undef ServiceUnit
+#include "model-peer.h"
 #include "session-capture.c"
 #include "session-backup.c"
 
@@ -145,6 +146,7 @@ static xllm_response *Response(const char *text) {
     return response;
 }
 
+MDO_TEST_PEER(Complete)
 static xllm_result Complete(void *data, const xllm_request *request,
     const xllm_stream_callbacks *callbacks, xllm_response **response,
     xllm_error *error) {
@@ -333,7 +335,8 @@ static bool CorruptEventTail(const char *project, const char *session) {
     return ok;
 }
 
-static bool AppendLegacySchema2Event(const char *project, const char *session) {
+/* Complete the dangling opening brace with a deliberately obsolete event. */
+static bool FinishObsoleteEvents(const char *project, const char *session) {
     char path[MDO_SESSION_PATH_CAPACITY];
     char json[2048];
     xwork_error error;
@@ -363,7 +366,7 @@ static bool AppendLegacySchema2Event(const char *project, const char *session) {
             project, session) <= 0) return false;
     file = MdoHomeOpenWrite(path, XFILE_CREATE | XFILE_APPEND | XFILE_SYNC);
     if (file == NULL) return false;
-    ok = xrtWriteFull(file, json, (size_t)written, NULL);
+    ok = xrtWriteFull(file, json+1, (size_t)written-1, NULL);
     written = snprintf(json, sizeof(json),
         "{\"schema_version\":3,\"event_id\":%llu,\"source_event_id\":0,"
         "\"occurred_at_us\":1,\"project_id\":\"%s\",\"session_id\":\"%s\","
@@ -456,7 +459,7 @@ void ServiceInit(XS_HostInfo *host) {
     create.ProjectId = "project-alpha";
     create.Title = "Initial title";
     create.Agent.WorkspaceRoot = ".";
-    create.Agent.OnModelComplete = Complete;
+    create.Agent.OnAcquireModel=AcquireComplete;
     create.Agent.ModelUserData = &probe;
     session = MdoSessionCreate(&create, &error);
     if (session == NULL) { printf("create_error=%s\n", error.sMessage); goto done; }
@@ -485,7 +488,7 @@ void ServiceInit(XS_HostInfo *host) {
     printf("todo_invalid=%d\n", MdoSessionTodoProject(
         "project-alpha", session_id, 778u, &todo_event) ? 1 : 0);
     MdoSessionRuntimeOptionsInit(&open);
-    open.OnModelComplete = Complete;
+    open.OnAcquireModel=AcquireComplete;
     open.ModelUserData = &probe;
     blocked = MdoSessionOpen("project-alpha", session_id, &open, &error);
     printf("duplicate_open=%d code:%d\n", blocked != NULL ? 1 : 0,
@@ -545,10 +548,13 @@ void ServiceInit(XS_HostInfo *host) {
         (unsigned long long)info.Revision);
     MdoSessionRelease(session); session = NULL;
     Catalog("catalog_after_create");
-    if (!AppendLegacySchema2Event("project-alpha", session_id)) goto done;
     if (!CorruptEventTail("project-alpha", session_id)) goto done;
     (void)Events("events_during_append", "project-alpha", session_id,
         event_cursor, 100u);
+    if (!FinishObsoleteEvents("project-alpha", session_id)) goto done;
+    (void)Events("events_obsolete", "project-alpha", session_id,
+        event_cursor, 100u);
+    if (!CorruptEventTail("project-alpha", session_id)) goto done;
 
     session = MdoSessionOpen("project-alpha", session_id, &open, &error);
     if (session == NULL) { printf("recover_error=%s\n", error.sMessage); goto done; }
@@ -597,7 +603,7 @@ void ServiceInit(XS_HostInfo *host) {
     MdoSessionForkOptionsInit(&fork_options);
     fork_options.Title = "Forked durable session";
     fork_options.ThroughSequence = rewind_to;
-    fork_options.Runtime.OnModelComplete = Complete;
+    fork_options.Runtime.OnAcquireModel=AcquireComplete;
     fork_options.Runtime.ModelUserData = &fork_probe;
     forked = MdoSessionFork(session, &fork_options, &error);
     if (forked == NULL) {
@@ -828,6 +834,7 @@ def write_site(site: Path) -> None:
     )
     shutil.copy2(ROOT / "include/mdo/module.h", site / "generated/module-sdk/mdo/module.h")
     (site / "src/storage/home.c").write_bytes((ROOT / "app/src/storage/home.c").read_bytes())
+    shutil.copy2(ROOT / "tests/fixtures/model-peer.h",site / "model-peer.h")
     (site / "probe.c").write_text(PROBE_SOURCE, encoding="utf-8")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -1012,6 +1019,8 @@ def main() -> int:
         reopened = re.search(r"events_after_reopen=count:(\d+) next:(\d+) latest:(\d+) lost:1", output)
         assert first and int(first.group(1)) == 2 and int(first.group(3)) >= 2, output
         assert during_append and int(during_append.group(1)) > 0, output
+        obsolete = re.search(r"events_obsolete=count:(\d+) next:(\d+) latest:(\d+) lost:1", output)
+        assert obsolete and obsolete.group(1) == during_append.group(1), output
         assert reopened and int(reopened.group(1)) > 0, output
         assert int(reopened.group(3)) > int(first.group(3)), output
         assert "probe_done=1" in output, output

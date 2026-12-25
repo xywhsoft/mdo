@@ -30,6 +30,7 @@ PROBE_SOURCE = r'''
 #include "generated/mdo_unity.c"
 #undef ServiceInit
 #undef ServiceUnit
+#include "model-peer.h"
 static bool UpdateRequired;
 bool MdoUpdateBlocked(void) { return UpdateRequired; }
 bool MdoUpdateInstalling(void) { return false; }
@@ -77,6 +78,7 @@ static xllm_response *Response(const char *text) {
     return response;
 }
 
+MDO_TEST_PEER(Complete)
 static xllm_result Complete(void *data, const xllm_request *request,
     const xllm_stream_callbacks *callbacks, xllm_response **response,
     xllm_error *error) {
@@ -148,7 +150,7 @@ void ServiceInit(XS_HostInfo *host) {
     MdoSessionCreateOptionsInit(&create);
     create.ProjectId = "project-alpha";
     create.Title = "Interactive run probe";
-    create.Agent.OnModelComplete = Complete;
+    create.Agent.OnAcquireModel=AcquireComplete;
     create.Agent.ModelUserData = &owner;
     create.Agent.OwnerUserData = &owner;
     create.Agent.OnOwnerRetain = OwnerRetain;
@@ -167,7 +169,7 @@ void ServiceInit(XS_HostInfo *host) {
     manager.Automatic = false;
     manager.MaxActive = 1u;
     manager.MaxRetained = 2u;
-    manager.OnModelComplete = Complete;
+    manager.OnAcquireModel=AcquireComplete;
     manager.ModelUserData = &owner;
     manager.OwnerUserData = &owner;
     manager.OnOwnerRetain = OwnerRetain;
@@ -301,6 +303,7 @@ def write_site(site: Path) -> None:
     update = site / 'src/update/manager.c'
     text = update.read_text(encoding='utf-8').replace('bool MdoUpdateBlocked(void)', 'bool FixtureProductUpdateBlocked(void)').replace('bool MdoUpdateInstalling(void)', 'bool FixtureProductUpdateInstalling(void)')
     update.write_text(text,encoding='utf-8')
+    shutil.copy2(ROOT / "tests/fixtures/model-peer.h",site / "model-peer.h")
     (site / "probe.c").write_text(PROBE_SOURCE, encoding="utf-8")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
