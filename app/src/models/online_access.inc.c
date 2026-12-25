@@ -78,6 +78,33 @@ static void MdoModelsLoginRequired(const MdoModelOnlineAuthority* Authority,xllm
             "account credentials are temporarily unavailable");
 }
 
+void MdoModelUnbindOnline(MdoModelBinding* Binding)
+{
+    if (Binding->Release) Binding->Release(&Binding->Pin,0);
+    memset(Binding,0,sizeof(*Binding));
+}
+
+bool MdoModelBindOnline(MdoModelBinding* Binding,xllm_error* Error)
+{
+    MdoModelOnlineAuthority Authority=g_MdoModelsOnline;
+    if (Binding->Release) {
+        if (!xrtCancelRequested(Binding->Pin.Cancel)) return true;
+        Error->eCode=XLLM_ERROR_CANCELLED;
+        return false;
+    }
+    if (!Authority.Pin || !Authority.Release || !Authority.Pin(NULL,&Binding->Pin)) {
+        MdoModelsLoginRequired(&Authority,Error);
+        return false;
+    }
+    Binding->Release=Authority.Release;
+    if (!Binding->Pin.MemberId || !Binding->Pin.Cancel || Binding->Pin.Token) {
+        MdoModelUnbindOnline(Binding);
+        MdoModelsLoginRequired(&Authority,Error);
+        return false;
+    }
+    return true;
+}
+
 typedef struct MdoModelLease {
     MdoModelOnlineAuthority Authority;
     MdoModelOnlineAccess Access;
@@ -108,8 +135,8 @@ static void MdoModelLeaseRelease(void* Data, xllm_result Result,
                 !strcmp(Kind, "concurrency_limit") ? "" : Lease->Model, Now,
                 Now + (uint64)(Delay ? Delay : 1000u) * 1000u);
         }
-        if (!strcmp(Kind,"login_required")) Status=401;
-        else if (Status==401 && strcmp(Kind,"authentication_failed")) Status=0;
+        if (Status==403 && !strcmp(Kind,"login_required")) Status=401;
+        else if (Status==401 && strcmp(Kind,"authentication_failed") && strcmp(Kind,"login_required")) Status=0;
         Lease->Authority.Release(&Lease->Access,Status);
     }
     xrtSecureZero(Lease,sizeof(*Lease));

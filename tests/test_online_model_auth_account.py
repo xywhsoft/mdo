@@ -13,25 +13,12 @@ from pathlib import Path
 import tempfile
 import threading
 import time
-from test_model_runtime import ROOT, run_probe, write_site
-from runtime_sources import copy_app_source
+from test_agent_runtime import ROOT, write_site
+from test_model_runtime import run_probe
 
 PROBE = r'''
-#include <stdio.h>
-#include <string.h>
-#include <xsbase.h>
-#include "model-plugin-free.h"
-#define MDO_MODEL_RETRY_BASE_MS 10u
-#define MDO_MODEL_RETRY_MAX_MS 80u
 #define MDO_ACCOUNT_REFRESH_RETRY_BASE_MS 10u
-#include "src/storage/home.c"
-#include "src/config/config.c"
-#include "src/security/secrets.c"
-#include "src/models/catalog.c"
-#include "src/account/client.c"
-#include "src/account/credential.c"
-#include "src/account/authorization.c"
-#include "src/account/session.c"
+#include "online-model-run.h"
 static bool Idle(uint64 Member) {
     uint64 Until=MdoDeadlineAfterUs(2000000u);
     while(!MdoDeadlineExpired(Until)) {
@@ -44,7 +31,15 @@ static bool Idle(uint64 Member) {
     return false;
 }
 static int32 Transition(void* Data) {
-    xrtSleep(70u);
+    uint64 Until=MdoDeadlineAfterUs(3000000u);
+    while(!MdoDeadlineExpired(Until)){
+        xrtMutexLock(g_MdoAccount.Lock);
+        bool Waiting=g_MdoAccount.Busy&&g_MdoAccount.BusyKind==MDO_ACCOUNT_WORK_REFRESH;
+        xrtMutexUnlock(g_MdoAccount.Lock);
+        if(Waiting)break;
+        xrtSleep(2u);
+    }
+    xrtSleep(20u);
     if(!strcmp((const char*)Data,"account-switch"))
         MdoAccountLoginPassword("switched_member","Fixture-only-2026",false);
     else MdoAccountLogout();
@@ -52,7 +47,7 @@ static int32 Transition(void* Data) {
 }
 void ServiceInit(XS_HostInfo* Host) {
     (void)Host;
-    if(!MdoHomeInit()||!MdoConfigInit()||!MdoModelManagerInit()||!MdoAccountInit()) {
+    if(!MdoBootstrapInit(Host)) {
         printf("init_failed=1\nprobe_done=1\n");return;
     }
     const char* Names[]={"account-renew","account-deadline","account-logout","account-switch","account-business",
@@ -63,6 +58,7 @@ void ServiceInit(XS_HostInfo* Host) {
             printf("login_failed=1\nprobe_done=1\n");return;
         }
         MdoModelCatalog* Catalog=MdoModelCatalogSnapshot();
+        MdoAgentSession* Session=OnlineSession();
         if(!strncmp(Name,"account-initial",15)||!strcmp(Name,"account-background")){
             xrtMutexLock(g_MdoAccount.Lock);
             if(strcmp(Name,"account-background")){g_MdoAccount.Tokens.Access[0]=0;g_MdoAccount.Tokens.Expires=0;}
@@ -72,28 +68,23 @@ void ServiceInit(XS_HostInfo* Host) {
             if(!MdoModelCatalogProfile(Catalog,"mdo-online.ornith-1.5-35b",MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS,&Profile,&ProfileError))
                 printf("profile_blocked=1\n");
         }
-        MdoModelClientOptions Options;MdoModelClientOptionsInit(&Options);
-        Options.ModelId="mdo-online.ornith-1.5-35b";
-        Options.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;Options.MaxOutputTokens=64u;
-        xllm_request Request;xllmRequestInit(&Request);
-        xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,Name);Request.uMaxOutputTokens=64u;
-        Request.bStream=false;
+        OnlineObservation O={0};unsigned Calls=0;
         xthread* Thread=NULL;
         if(!strcmp(Name,"account-logout")||!strcmp(Name,"account-switch")||!strcmp(Name,"account-initial-logout")||!strcmp(Name,"account-initial-switch"))
             Thread=xrtThreadCreate(Transition,(void*)(!strcmp(Name,"account-initial-switch")?"account-switch":Name),0);
-        if(!strcmp(Name,"account-deadline"))Request.uDeadline=MdoDeadlineAfterUs(100000u);
-        xllm_response* Response=NULL;xllm_error Error;xllmErrorInit(&Error);
+        xllm_error Error;xllmErrorInit(&Error);
         uint64 Started=MdoMonotonicUs();
-        xllm_result Result=MdoModelOnlineComplete(Catalog,&Options,&Request,NULL,&Response,&Error);
+        uint64 Deadline=MdoDeadlineAfterUs(!strcmp(Name,"account-deadline")?230000u:8000000u);
+        int Result=OnlineRun(Session,Name,NULL,Deadline,&O,&Calls,&Error);
         uint64 Elapsed=(MdoMonotonicUs()-Started)/1000u;
         if(Thread){xrtThreadWait(Thread);xrtThreadDestroy(Thread);}
         if((!strcmp(Name,"account-switch")||!strcmp(Name,"account-initial-switch"))&&!Idle(2u))printf("switch_failed=1\n");
         printf("case=%s result=%d kind=%s attempts=%u acquirers=%zu failures=%u ms=%llu\n",Name,Result,
-            MdoModelErrorKind(&Error),Error.tDiagnostics.uAttemptCount,g_MdoAccount.Acquirers,g_MdoAccount.RefreshFailures,(unsigned long long)Elapsed);
-        xllmResponseDestroy(Response);xllmRequestUnit(&Request);MdoModelCatalogRelease(Catalog);
+            MdoModelErrorKind(&Error),Calls,g_MdoAccount.Acquirers,g_MdoAccount.RefreshFailures,(unsigned long long)Elapsed);
+        MdoAgentSessionRelease(Session);MdoModelCatalogRelease(Catalog);
         MdoAccountLogout();if(!Idle(0u))printf("logout_failed=1\n");
     }
-    MdoAccountUnit();MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
+
     printf("probe_done=1\n");
 }
 '''
@@ -141,7 +132,7 @@ class Identity(BaseHTTPRequestHandler):
                 "id":1,"token_type":"Bearer","expires_in":900}})
         if self.path=="/api/v1/logout":return self.reply(200,{"code":0,"data":None})
         if self.path=="/api/v1/ai/chat/completions":
-            name=body["messages"][0]["content"];self.calls[name]+=1
+            name=body["messages"][-1]["content"];self.calls[name]+=1
             if name=="account-business":
                 return self.reply(401,{"error":{"code":"upstream_configuration_error","message":"Fixture provider unavailable"}})
             token=self.headers.get("Authorization","")
@@ -163,25 +154,24 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="online-auth-account-",dir=ROOT/".build") as raw:
             base=Path(raw);site=base/"site";write_site(site)
-            for relative in ("src/account/client.c","src/account/credential.c","src/account/authorization.c","src/account/session.c"):
-                copy_app_source(relative,site)
+            (site/"online-model-run.h").write_bytes((ROOT/"tests/fixtures/online-model-run.h").read_bytes())
             origin=f"http://127.0.0.1:{server.server_port}"
             (site/"probe.c").write_text("#define MDO_ACCOUNT_SERVICE_ORIGIN "+json.dumps(origin)+"\n"+PROBE,encoding="utf-8")
-            output=run_probe(args.host.resolve(),site,base/"home")
+            output=run_probe(args.host.resolve(),site,base/"home",timeout_seconds=40)
         print(output[output.find("case="):output.find("probe_done=")])
-        assert "probe_done=1" in output and not any(key in output for key in ("init_failed","login_failed","switch_failed","logout_failed","profile_blocked")),output
-        expected={"account-renew":(0,"unknown",2),"account-deadline":(-2,"timeout",1),
-            "account-logout":(-3,"cancelled",1),"account-switch":(-3,"cancelled",1),
+        assert "probe_done=1" in output and not any(key in output for key in ("init_failed","login_failed","switch_failed","logout_failed","profile_blocked","client_failed","bad_result")),output
+        expected={"account-renew":(0,"unknown",2),"account-deadline":(-4,"timeout",1),
+            "account-logout":(-2,"unknown",1),"account-switch":(-2,"unknown",1),
             "account-business":(-1,"service_configuration",1),"account-background":(0,"unknown",2),
             "account-transient":(0,"unknown",2),"account-initial":(0,"unknown",1),
-            "account-initial-logout":(-3,"cancelled",0),"account-initial-switch":(-3,"cancelled",0),
+            "account-initial-logout":(-2,"unknown",0),"account-initial-switch":(-2,"unknown",0),
             "account-revoked":(-1,"profile_login_required",1)}
         for name,(result,kind,count) in expected.items():
             line=next(line for line in output.splitlines() if line.startswith(f"case={name} "))
             fields=dict(part.split("=",1) for part in line.split())
             assert (int(fields["result"]),fields["kind"],Identity.calls[name])==(result,kind,count),(line,Identity.calls)
             assert int(fields["attempts"])==count and fields["acquirers"]=="0",line
-            if name=="account-deadline":assert 80<=int(fields["ms"])<200,line
+            if name=="account-deadline":assert 200<=int(fields["ms"])<400,line
             assert Identity.renewals[name]==(0 if name=="account-business" else 3 if name in ("account-transient","account-initial") else 1),(name,Identity.renewals)
             if result==0:assert fields["failures"]=="0",line
         record={"passed":True,"model_requests":dict(Identity.calls),"token_refreshes":dict(Identity.renewals),

@@ -12,25 +12,17 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-from test_model_runtime import ROOT, run_probe, write_site
+from test_agent_runtime import ROOT, write_site
+from test_model_runtime import run_probe
 
 PROBE = r'''
-#include <stdio.h>
-#include <string.h>
-#include <xsbase.h>
-#include "model-plugin-free.h"
-#define MDO_MODEL_RETRY_BASE_MS 10u
-#define MDO_MODEL_RETRY_MAX_MS 80u
-#include "src/storage/home.c"
-#include "src/config/config.c"
-#include "src/security/secrets.c"
-#include "src/models/catalog.c"
+#include "online-model-run.h"
 
 typedef struct Lease { xcancel* Cancel; xcancelwatch* Watch; } Lease;
 static const char* Case;
 static xcancel* AccountCancel;
 static bool Fresh;
-static unsigned Acquired, Released, Deltas, Retries, Waits;
+static unsigned Acquired, Released, Waits;
 static uint64 RequestDeadline;
 static void CancelLease(void* Data) { xrtCancelRequest((xcancel*)Data); }
 static MdoModelLoginState State(void) {
@@ -76,19 +68,9 @@ static void Release(MdoModelOnlineAccess* Access,int Status) {
     xrtCancelUnwatch(L->Watch); xrtCancelDestroy(L->Cancel); xrtFree(L);
     memset(Access,0,sizeof(*Access)); ++Released;
 }
-static bool Event(void* Data,const xllm_event* E) {
-    (void)Data;
-    if (E->eKind==XLLM_EVENT_TEXT_DELTA) ++Deltas;
-    return true;
-}
-static bool Retry(xllm_client* Client,const xllm_diagnostics* Diagnostics,uint32 Next,void* Data) {
-    (void)Client;(void)Data;
-    if (Next!=Diagnostics->uAttemptCount+1u || Diagnostics->uMaxAttempts!=11u) return false;
-    ++Retries; return strcmp(Case,"hook-stop")!=0;
-}
 void ServiceInit(XS_HostInfo* Host) {
     (void)Host;
-    if (!MdoHomeInit() || !MdoConfigInit() || !MdoModelManagerInit()) {
+    if (!MdoBootstrapInit(Host)) {
         printf("init_failed=1\nprobe_done=1\n"); return;
     }
     MdoModelOnlineAuthority Authority={getenv("MDO_AUTH_FIXTURE_ORIGIN"),Acquire,Release,State,Pin,RecoveryFacts};
@@ -103,32 +85,42 @@ void ServiceInit(XS_HostInfo* Host) {
         "cancel","deadline","partial","hook-stop","preexpired","cancelled","nullable-error",
         "wait-recover","wait-exhausted","wait-reset","wait-unavailable","wait-ready","login-code-403"};
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
-        Case=Names[i];Fresh=false;Acquired=Released=Deltas=Retries=Waits=0u;
+        Case=Names[i];Fresh=false;Acquired=Released=Waits=0u;
         AccountCancel=xrtCancelCreate();xcancel* UserCancel=xrtCancelCreate();
-        xllm_request Request;xllmRequestInit(&Request);
-        xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,Case);Request.uMaxOutputTokens=64u;
-        Request.pCancel=UserCancel;RequestDeadline=MDO_DEADLINE_NEVER;
-        if (!strcmp(Case,"deadline")) RequestDeadline=MdoDeadlineAfterUs(100000u);
-        if (!strcmp(Case,"preexpired")) RequestDeadline=MdoMonotonicUs()-1u;
-        if (!strcmp(Case,"cancelled")) xrtCancelRequest(UserCancel);
-        Request.uDeadline=RequestDeadline;
-        xllm_stream_callbacks Callbacks={0};Callbacks.OnEvent=Event;
-        xllm_hooks Hooks={0};Hooks.pOnRetry=Retry;Request.pHooks=&Hooks;
-        Request.bStream=!strcmp(Case,"partial");
-        xllm_response* Response=NULL;xllm_error Error;xllmErrorInit(&Error);
+        xllm_error Error;xllmErrorInit(&Error);
+        int Result=-1;
+        unsigned Calls=0;
+        OnlineObservation O={0};O.Stop=!strcmp(Case,"hook-stop");
         uint64 Started=MdoMonotonicUs();
-        xllm_result Result=MdoModelOnlineComplete(Catalog,&Options,&Request,&Callbacks,&Response,
-            !strcmp(Case,"nullable-error")?NULL:&Error);
-        printf("case=%s result=%d kind=%s attempts=%u acquired=%u released=%u deltas=%u retries=%u waits=%u exhausted=%d ms=%llu\n",
-            Case,Result,MdoModelErrorKind(&Error),Error.tDiagnostics.uAttemptCount,Acquired,Released,
-            Deltas,Retries,Waits,Error.tDiagnostics.bRetryExhausted,(unsigned long long)((MdoMonotonicUs()-Started)/1000u));
-        if(Request.pCancel!=UserCancel || Request.uDeadline!=RequestDeadline || Request.iMessageCount!=1u || Request.uMaxOutputTokens!=64u)
-            printf("request_mutated=1\n");
-        xllmResponseDestroy(Response);xllmRequestUnit(&Request);
+        if (!strcmp(Case,"partial") || !strcmp(Case,"nullable-error") ||
+            !strcmp(Case,"preexpired") || !strcmp(Case,"cancelled")) {
+            xllm_request Request;xllmRequestInit(&Request);
+            xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,Case);Request.uMaxOutputTokens=64u;
+            Request.bStream=!strcmp(Case,"partial");
+            Request.pCancel=UserCancel;RequestDeadline=MDO_DEADLINE_NEVER;
+            if(!strcmp(Case,"preexpired"))RequestDeadline=MdoMonotonicUs()-1u;
+            if(!strcmp(Case,"cancelled"))xrtCancelRequest(UserCancel);
+            Request.uDeadline=RequestDeadline;
+            xllm_response* Response=NULL;
+            Result=MdoModelGenerate(Catalog,NULL,&Options,&Request,NULL,&Response,
+                !strcmp(Case,"nullable-error")?NULL:&Error);
+            Calls=Error.tDiagnostics.uAttemptCount;
+            if(Request.pCancel!=UserCancel || Request.uDeadline!=RequestDeadline ||
+               Request.iMessageCount!=1u || Request.uMaxOutputTokens!=64u)printf("request_mutated=1\n");
+            xllmResponseDestroy(Response);xllmRequestUnit(&Request);
+        } else {
+            MdoAgentSession* S=OnlineSession();
+            uint64 Deadline=MdoDeadlineAfterUs(!strcmp(Case,"deadline")?350000u:8000000u);
+            Result=OnlineRun(S,Case,UserCancel,Deadline,&O,&Calls,&Error);
+            MdoAgentSessionRelease(S);
+        }
+        printf("case=%s result=%d kind=%s attempts=%u acquired=%u released=%u deltas=%u retries=%u waits=%u login=%u ms=%llu\n",
+            Case,Result,MdoModelErrorKind(&Error),Calls,Acquired,Released,
+            O.Deltas,O.Retries,Waits,O.Waits,(unsigned long long)((MdoMonotonicUs()-Started)/1000u));
         xrtCancelDestroy(UserCancel);xrtCancelDestroy(AccountCancel);
     }
     MdoModelCatalogRelease(Catalog);MdoModelManagerSetOnlineAuthority(NULL);
-    MdoModelManagerUnit();MdoConfigUnit();MdoHomeUnit();
+
     printf("probe_done=1\n");
 }
 '''
@@ -143,7 +135,7 @@ class Model(BaseHTTPRequestHandler):
         except (ConnectionResetError, BrokenPipeError): pass
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        name = body["messages"][0]["content"]
+        name = body["messages"][-1]["content"]
         self.calls[name] += 1
         attempt = self.calls[name]
         token = self.headers.get("Authorization", "")
@@ -159,7 +151,7 @@ class Model(BaseHTTPRequestHandler):
         status, code = 200, ""
         if name == "business": status, code = 401, "upstream_configuration_error"
         elif name == "login-code-403" and token != "Bearer fresh-fixture-token": status, code = 403, "login_required"
-        elif name == "budget": status, code = (503,"unavailable") if attempt < 6 else (401,"invalid_token")
+        elif name == "budget": status, code = (503,"unavailable") if attempt < 3 else (401,"invalid_token")
         elif name == "expired-again": status, code = 401, "invalid_token"
         elif name == "backoff-expiry":
             if attempt == 1: status, code = 503, "unavailable"
@@ -184,17 +176,22 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="online-auth-retry-",dir=ROOT/".build") as raw:
             base=Path(raw);site=base/"site";write_site(site)
+            defaults=site/"default-home/config/defaults.json"
+            config=json.loads(defaults.read_bytes())
+            config["settings"]["agent"]["recovery_retries"]=3
+            defaults.write_text(json.dumps(config),encoding="utf8")
+            (site/"online-model-run.h").write_bytes((ROOT/"tests/fixtures/online-model-run.h").read_bytes())
             (site/"probe.c").write_text(PROBE,encoding="utf-8")
             output=run_probe(args.host.resolve(),site,base/"home",{
                 "MDO_AUTH_FIXTURE_ORIGIN":f"http://127.0.0.1:{server.server_port}"},timeout_seconds=30)
         print(output[output.find("case="):output.find("probe_done=")])
-        assert "init_failed" not in output and "catalog_failed" not in output and "probe_done=1" in output and "request_mutated=1" not in output,output
-        expected={"renew":(0,"unknown",2),"expired-again":(-1,"login_required",11),
+        assert "init_failed" not in output and "catalog_failed" not in output and "probe_done=1" in output and not any(key in output for key in ("request_mutated=1","client_failed","bad_result")),output
+        expected={"renew":(0,"unknown",2),"expired-again":(-1,"authentication_failed",2),
             "backoff-expiry":(0,"unknown",2),"business":(-1,"service_configuration",1),
-            "budget":(-1,"login_required",11),"cancel":(-3,"cancelled",1),
-            "deadline":(-2,"timeout",1),"partial":(-1,"network",1),
-            "hook-stop":(-1,"login_required",1),"preexpired":(-2,"timeout",0),
-            "cancelled":(-3,"cancelled",0),"nullable-error":(0,"unknown",2),
+            "budget":(-1,"authentication_failed",4),"cancel":(-2,"unknown",1),
+            "deadline":(-4,"timeout",1),"partial":(-1,"network",1),
+            "hook-stop":(-2,"unknown",1),"preexpired":(-2,"timeout",0),
+            "cancelled":(-3,"cancelled",0),"nullable-error":(-1,"unknown",1),
             "wait-recover":(0,"unknown",1),"wait-exhausted":(-1,"profile_login_pending",0),
             "wait-reset":(0,"unknown",1),"wait-unavailable":(0,"unknown",1),
             "wait-ready":(0,"unknown",1),"login-code-403":(0,"unknown",2)}
@@ -204,14 +201,15 @@ def main():
             assert (int(fields["result"]),fields["kind"],Model.calls[name])==(result,kind,count),(line,Model.calls)
             assert fields["acquired"]==fields["released"],line
             if name != "nullable-error": assert int(fields["attempts"])==count,line
-            if name in ("expired-again","budget","wait-exhausted"):
-                assert fields["retries"]=="10" and fields["exhausted"]=="1",line
-            if name=="wait-exhausted":assert fields["waits"]=="11",line
-            if name in ("wait-recover","wait-reset"):
-                assert fields["retries"]=="3" and fields["waits"]=="4" and fields["exhausted"]=="0",line
-        for name in ("renew","nullable-error","backoff-expiry"):
+            if name in ("budget","wait-exhausted"):
+                assert fields["retries"]=="3",line
+            if name=="expired-again":assert fields["retries"]=="1",line
+            if name.startswith("wait-"):
+                assert fields["waits"]=="4" and fields["login"]=="3",line
+            if name=="renew":assert fields["login"]=="1",line
+        for name in ("renew","backoff-expiry","login-code-403"):
             assert Model.tokens[name]==["Bearer expired-fixture-token","Bearer fresh-fixture-token"],name
-        assert Model.tokens["expired-again"]==["Bearer expired-fixture-token"]+["Bearer fresh-fixture-token"]*10
+        assert Model.tokens["expired-again"]==["Bearer expired-fixture-token"]+["Bearer fresh-fixture-token"]
         record={"passed":True,"cases":expected,"http_requests":dict(Model.calls),"output":output[output.find("case="):output.find("probe_done=")],
             "scope":"loopback HTTP, real product completion, simulated authority; no website or private credentials"}
         if args.record:

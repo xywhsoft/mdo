@@ -161,7 +161,7 @@ static bool MdoAccountModelAccess(xcancel* Cancel,uint64 Deadline,MdoModelOnline
 static void MdoAccountModelRelease(MdoModelOnlineAccess* Access,int Status)
 {
     MdoAccountLease* Lease=Access->Handle;if(Status==401)(void)MdoAccountRejectAccess(Lease);
-    if(Lease&&g_MdoAccount.Initialized&&Status!=401){
+    if(Lease&&Lease->AccessToken&&g_MdoAccount.Initialized&&Status!=401){
         xrtMutexLock(g_MdoAccount.Lock);
         if(Lease->Generation==g_MdoAccount.Epoch&&Lease->MemberId==g_MdoAccount.Tokens.MemberId){
             MdoAccountRequestReadLocked(MDO_ACCOUNT_READ_ALLOWANCE);

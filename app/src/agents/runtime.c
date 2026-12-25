@@ -176,7 +176,7 @@ typedef struct MdoAgentOwner {
     MdoAgentResolvedModel NextModel;
     bool ModelChangePending;
     MdoAgentRoute LiveRoute;
-    uint64 OnlineMember;
+    MdoModelBinding OnlineBinding;
     uint64 GoalAgentId;
     uint64 GoalRemaining, GoalUsed;
     bool GoalBound;
@@ -243,7 +243,13 @@ struct MdoAgentRun {
  * available before permission discovery, unlike workspace-based guesses. */
 static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,void* Data,const xwork_event* Event){
     xwork_event Recovery;
-    if(Event->eKind==XWORK_EVENT_RECOVERY_WAIT){Recovery=*Event;Recovery.eKind=MDO_AGENT_EVENT_MODEL_RETRY;Event=&Recovery;}
+    if(Event->eKind==XWORK_EVENT_RECOVERY_WAIT){
+        Recovery=*Event;
+        Recovery.eKind=MDO_AGENT_EVENT_MODEL_RETRY;
+        Recovery.sFinishReason=Event->sFinishReason && !strcmp(Event->sFinishReason,"reacquire") ?
+            "waiting_account" : "waiting_network";
+        Event=&Recovery;
+    }
     if (Owner->GoalToolInstalled && (Event->eKind == XWORK_EVENT_AGENT_START ||
         Event->eKind == XWORK_EVENT_MODEL_DONE)) {
         xrtMutexLock(Owner->InstanceLock);
@@ -506,6 +512,7 @@ static void MdoAgentOwnerRelease(MdoAgentOwner* Owner)
     Previous = xrtAtomic32FetchSub(&Owner->Refs, 1u, XMEMORY_ACQ_REL);
     if ( Previous > 1u ) return;
     if ( Previous == 0u ) abort();
+    MdoModelUnbindOnline(&Owner->OnlineBinding);
     MdoModuleAgentIdentityEnd(Owner,0);
     while(Owner->Instances){MdoAgentInstance* I=Owner->Instances;Owner->Instances=I->Next;xrtValueRelease(I->ExtensionSettings);xrtValueRelease(I->Configuration);xrtValueRelease(I->Plan);xrtValueRelease(I->SourcePlan);xrtFree(I->PendingRoleContext);xrtValueRelease(I->State);xrtValueRelease(I->RequestPreview);xrtValueRelease(I->RevokedTools);xrtFree(I);}
     if(Owner->ReviewLock)xrtMutexDestroy(Owner->ReviewLock);
@@ -641,7 +648,13 @@ static bool MdoAgentOwnerEnsureRouteLocked(MdoAgentOwner* Owner,
 static bool MdoAgentOwnerEnsureRoute(MdoAgentOwner* Owner,const MdoAgentResolvedModel* Model,xwork_error* Error)
 {
     xrtMutexLock(Owner->RouteLock);
-    bool Ok=Owner->RouteCount<4096u && MdoAgentOwnerEnsureRouteLocked(Owner,Model,Error);
+    /* Bind at selection time. The first request may be delayed by tools,
+     * session restoration, approvals, or switching the signed-in member. */
+    xllm_error BindingError={0};
+    bool Ok=!Owner->ExternalAcquire && MdoModelIsOnline(Owner->Models,Model->Info.Id) ?
+        MdoModelBindOnline(&Owner->OnlineBinding,&BindingError) : true;
+    if (!Ok) MdoAgentsModelError(Error,&BindingError,"cannot bind online account");
+    if (Ok) Ok=Owner->RouteCount<4096u && MdoAgentOwnerEnsureRouteLocked(Owner,Model,Error);
     xrtMutexUnlock(Owner->RouteLock);return Ok;
 }
 

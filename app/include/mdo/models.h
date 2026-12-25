@@ -144,12 +144,20 @@ typedef struct MdoModelOnlineAuthority {
     void (*Release)(MdoModelOnlineAccess*,int);
     MdoModelLoginState (*State)(void);
     /* Pin identity/cancellation even while no usable bearer is available.
-     * Optional for custom authorities; Release owns this tokenless lease too. */
+     * Required for online Agent sessions. Release owns this tokenless lease too. */
     bool (*Pin)(xcancel*,MdoModelOnlineAccess*);
     /* Changes only when recoverable account conditions (not poll timestamps)
      * change. Nonsecret, allocation-free readiness hint; not an access grant. */
     void (*RecoveryFacts)(const char* ModelId, MdoModelAccountFacts*);
 } MdoModelOnlineAuthority;
+/* A session-wide, tokenless account binding. A login change cancels it
+ * even between model leases and while no access token is available. */
+typedef struct MdoModelBinding {
+    MdoModelOnlineAccess Pin;
+    void (*Release)(MdoModelOnlineAccess*,int);
+} MdoModelBinding;
+bool MdoModelBindOnline(MdoModelBinding*, xllm_error*);
+void MdoModelUnbindOnline(MdoModelBinding*);
 void MdoModelManagerSetOnlineAuthority(const MdoModelOnlineAuthority* Authority);
 bool MdoModelManagerSetOnlineCatalog(const xvalue* Catalog);
 MdoModelLoginState MdoModelCatalogLoginState(const MdoModelCatalog*);

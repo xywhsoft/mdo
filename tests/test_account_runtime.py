@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 XADMIN = Path(os.environ.get('MDO_XADMIN_ROOT',str(ROOT.parent / 'x-admin'))).resolve()
 sys.path.insert(0, str(XADMIN / 'tests'))
-from smoke import fixture, PASSWORD
+from smoke import PASSWORD
 
 
 def free_port():
@@ -56,7 +56,13 @@ static int32 AccountTestSearch(void* data) {
 }
 static bool AccountTestRoute(MdoApiContext* c) {
     xvalue* out = xrtValueObject();
-    if (c->Target.Query.Size == 8 && !memcmp(c->Target.Query.Data,"fault503",8)) {
+    if (c->Target.Query.Size == 7 && !memcmp(c->Target.Query.Data,"restore",7)) {
+        xrtMutexLock(g_MdoAccount.Lock);
+        uint64 Member=g_MdoAccount.Tokens.MemberId,Revision=g_MdoAccount.ModelCredentialRevision;
+        xrtMutexUnlock(g_MdoAccount.Lock);
+        MdoAccountSetBool(out,"valid",MdoAccountCanRestore(Member));
+        MdoAccountSetUInt(out,"revision",Revision);
+    } else if (c->Target.Query.Size == 8 && !memcmp(c->Target.Query.Data,"fault503",8)) {
         xrtAtomic32Store(&AccountFault,1,XMEMORY_RELEASE);
         MdoAccountSetBool(out,"set",true);
     } else if (c->Target.Query.Size == 9 && !memcmp(c->Target.Query.Data,"faultlost",9)) {
@@ -158,9 +164,12 @@ xvalue* MdoAccountClientDetailed(cstr Origin,cstr Path,cstr Method,const xvalue*
 
 def run(host):
     (ROOT / '.build').mkdir(exist_ok=True)
-    website_port, app_port = free_port(), free_port()
+    # The mdo website negotiates persistent renewal at refresh. Standalone
+    # xadmin instead requires opting in at issuance, including the PKCE exchange.
+    from remote_website_fixture import remote_website_fixture, WEBSITE_HOST
+    website, website_port, _, _ = remote_website_fixture()
+    app_port = free_port()
     origin = f'http://127.0.0.1:{website_port}'
-    website = fixture(website_port, register_interval=0)
     config = json.loads((website / 'xs.json').read_text())
     # The website fixture owns its source tree; keep compilation inside AppRoot.
     config['services'][0]['host_default']['devfile'] = 'main.c'
@@ -251,7 +260,7 @@ def run(host):
         return browser_tokens, callback
 
     try:
-        web_process = launch(website, website/'xs.json', executable=XADMIN/'xs.exe'); ready(website_port, web_process, '/api/v1/auth/providers')
+        web_process = launch(website, website/'xs.json', executable=WEBSITE_HOST); ready(website_port, web_process, '/api/v1/auth/providers')
         for user in ('mdo_login_test', 'mdo_other_test'):
             call(website_port, 'POST', '/api/v1/register', {'username': user, 'password': PASSWORD}, status=201)
         with nullcontext(tempfile.mkdtemp(prefix='account-', dir=ROOT/'.build')) as raw:
@@ -308,10 +317,15 @@ def run(host):
             saved = home/'data/account/session.bin'; encrypted = saved.read_bytes()
             assert browser_tokens['refresh_token'].encode() not in encrypted and b'"refresh_token"' not in encrypted
             assert search_take()
-            # Multiple refresh requests coalesce into a single rotation.
-            before = state['revision']; app('POST','/account/refresh',{}); app('POST','/account/refresh',{})
-            state = wait_state('signed_in'); assert state['revision'] > before and saved.read_bytes() != encrypted
-            # Restart preserves the refresh, rotates once and restores profile.
+            # The server retains a persistent device credential across access-token renewals.
+            before = app('GET','/test-account?restore')
+            assert before['valid']
+            app('POST','/account/refresh',{}); app('POST','/account/refresh',{})
+            state = wait_state('signed_in')
+            renewed = app('GET','/test-account?restore')
+            assert renewed['valid'] and renewed['revision'] > before['revision']
+            assert saved.read_bytes() != encrypted  # Re-sealed with a fresh nonce.
+            # Restart renews access and restores the remembered profile.
             running.terminate(); running.wait(timeout=15)
             running = launch(site, site/'xs.json', home); ready(app_port, running, '/api/v1/account')
             state = wait_state('signed_in'); assert state['profile']['username'] == 'mdo_login_test', state
@@ -331,7 +345,7 @@ def run(host):
                 running.terminate(); running.wait(timeout=15)
             running = launch(site, site/'xs.json', home); ready(app_port, running, '/api/v1/account')
             state = wait_state('refreshing'); assert state['remembered'], state
-            web_process = launch(website, website/'xs.json', executable=XADMIN/'xs.exe')
+            web_process = launch(website, website/'xs.json', executable=WEBSITE_HOST)
             ready(website_port, web_process, '/api/v1/auth/providers')
             state = wait_state('signed_in'); assert state['profile']['username'] == 'mdo_login_test', state
             assert saved.exists() and search_take()

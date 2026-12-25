@@ -5,7 +5,7 @@ typedef struct MdoAgentModelLease {
     MdoAgentInstance* Instance;
     xwork_model_route Provider;
     char* Extra;
-    bool Root, Summary, Retry, Reserved;
+    bool Root, Summary, Retry, Reserved, Online;
     uint64 Input, Output;
 } MdoAgentModelLease;
 
@@ -101,17 +101,30 @@ static bool MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error*
     return Ok;
 }
 
-static bool MdoAgentsAllowRetry(void* Data, const xllm_error* Error)
+static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchanged,
+    xwork_model_failure* Failure)
 {
     MdoAgentModelLease* Lease=Data;
     cstr Kind=MdoModelErrorKind(Error);
     cstr Action=MdoModelRecoveryAction(Kind);
-    /* HTTP 429 also carries permanent account refusals. Keep the decision
-     * about transient transport failures and incomplete drafts in xwork. */
+    snprintf(Failure->sCategory,sizeof(Failure->sCategory),"%s",Kind);
+    if (Lease->Provider.OnFailure) {
+        Lease->Provider.OnFailure(Lease->Provider.pLease,Error,Exchanged,Failure);
+        if (Failure->eMode==XWORK_MODEL_RETRY_DENY) return;
+    }
+    /* Only a managed account can replace a rejected credential. API keys,
+     * allowance refusals and business errors never trigger account renewal. */
+    if (Lease->Online && Lease->Owner->OnlineBinding.Release &&
+        !xrtCancelRequested(Lease->Owner->OnlineBinding.Pin.Cancel) &&
+        ((!Exchanged && (!strcmp(Kind,"profile_login_pending") || !strcmp(Kind,"profile_login_unavailable"))) ||
+         (Exchanged && (!strcmp(Kind,"login_required") ||
+            (Error->iHttpStatus==401 && !strcmp(Kind,"authentication_failed")))))) {
+        Failure->eMode=XWORK_MODEL_RETRY_REACQUIRE;
+        return;
+    }
     if (!strcmp(Action,"check_allowance") || !strcmp(Action,"check_account") ||
         !strcmp(Action,"check_request") || !strcmp(Kind,"daily_request_limit") ||
-        !strcmp(Kind,"global_daily_request_limit")) return false;
-    return !Lease->Provider.AllowRetry || Lease->Provider.AllowRetry(Lease->Provider.pLease,Error);
+        !strcmp(Kind,"global_daily_request_limit")) Failure->eMode=XWORK_MODEL_RETRY_DENY;
 }
 
 static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
@@ -165,6 +178,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Lease->Summary=Attempt->ePurpose==XWORK_MODEL_SUMMARY;
     Lease->Retry=Attempt->bRetry;
     Route->Release=MdoAgentsReleaseModel;
+    Route->OnFailure=MdoAgentsModelFailure;
     Route->pLease=Lease;
     xrtMutexLock(Owner->InstanceLock);
     for (MdoAgentInstance* I=Owner->Instances;I;I=I->Next)
@@ -224,7 +238,12 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Options.ReasoningEffort=Match->ReasoningEffort;
     Options.MaxOutputTokens=Match->MaxOutputTokens;
     cstr WireModel=Match->WireModel;
-    bool Cache=!Owner->ExternalAcquire && Configured && !MdoModelIsOnline(Owner->Models,Options.ModelId) &&
+    Lease->Online=!Owner->ExternalAcquire && MdoModelIsOnline(Owner->Models,Options.ModelId);
+    if (Lease->Online && !MdoModelBindOnline(&Owner->OnlineBinding,Error)) {
+        xrtMutexUnlock(Owner->RouteLock);
+        return false;
+    }
+    bool Cache=!Owner->ExternalAcquire && Configured && !Lease->Online &&
         !MdoLocalModelOwned(Options.ModelId) && !MdoModelUsesSystemProxy(Owner->Models,Options.ModelId);
     if (Cache && !Match->Client) {
         Match->Client=MdoModelClientCreate(Owner->Models,&Options,NULL,Error);
@@ -236,20 +255,22 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     uint64 Member=0;
     if (Owner->ExternalAcquire) {
         if (!Owner->ExternalAcquire(Owner->ExternalModelData,Attempt,&Lease->Provider,Error)) return false;
-    } else if (!MdoModelAcquireRoute(Owner->Models,Client,&Options,Attempt->pCancel,Attempt->uDeadline,
-                                    &Member,&Lease->Provider,Error)) return false;
-    if (Member) {
-        xrtMutexLock(Owner->InstanceLock);
-        if (!Owner->OnlineMember) Owner->OnlineMember=Member;
-        bool Same=Owner->OnlineMember==Member;
-        xrtMutexUnlock(Owner->InstanceLock);
-        if (!Same) return MdoAgentsRouteError(Error,"login_required","Account changed during the task.");
+    } else {
+        bool Bound=MdoModelAcquireRoute(Owner->Models,Client,&Options,Attempt->pCancel,Attempt->uDeadline,
+                                       &Member,&Lease->Provider,Error);
+        if (Lease->Online && (xrtCancelRequested(Owner->OnlineBinding.Pin.Cancel) ||
+            (Bound && Member!=Owner->OnlineBinding.Pin.MemberId))) {
+            MdoAgentsRouteError(Error,"account_changed","Account changed during the task.");
+            Error->eCode=XLLM_ERROR_CANCELLED;
+            return false;
+        }
+        if (!Bound) return false;
     }
     *Route=Lease->Provider;
     Route->pLease=Lease;
     Route->Release=MdoAgentsReleaseModel;
     Route->OnReady=MdoAgentsAdmit;
-    Route->AllowRetry=MdoAgentsAllowRetry;
+    Route->OnFailure=MdoAgentsModelFailure;
     if (Route->IncludeTool || (Instance && xrtValueCount(Instance->RevokedTools)))
         Route->IncludeTool=MdoAgentsIncludeTool;
     if (!Route->sModel) Route->sModel=WireModel;
