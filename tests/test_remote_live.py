@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from test_remote_bridge import Rpc
 from test_remote_manager import run, ROOT, XADMIN
 from remote_website_fixture import WEBSITE_HOST
+from model_fixture import conversation_catalog
 
 
 class Model(BaseHTTPRequestHandler):
@@ -30,6 +31,10 @@ class Model(BaseHTTPRequestHandler):
         if not tool_done and 'remote ask' in prompt:
             output = [{'tool_calls':[{'index':0,'id':'remote-ask','type':'function','function':{
                 'name':'ask_user','arguments':json.dumps({'question':'Remote question?','options':['Yes','No']})}}]}]
+            finish = 'tool_calls'
+        elif not tool_done and messages[-1].get('content') == 'remote delegate':
+            output = [{'tool_calls':[{'index':0,'id':'remote-delegate','type':'function','function':{
+                'name':'agent','arguments':json.dumps({'name':'subagent.general','prompt':'Check the local fixture.'})}}]}]
             finish = 'tool_calls'
         elif not tool_done and 'remote approval' in prompt:
             output = [{'tool_calls':[{'index':0,'id':'remote-write','type':'function','function':{
@@ -136,12 +141,14 @@ def exercise(*, client, hello, app, device, call, bearer, website_port, clients)
     # just to make a local transport fixture pass.
     value,model_headers,status,_ = rpc.json('GET','/api/v1/models/config')
     assert status == 200,value
-    config = value['data']; config.pop('runtime_override',None)
-    provider = json.loads(json.dumps(config['providers'][0]))
+    config = {name:value['data'][name] for name in ('providers','items','default_model')}
+    # A new Home can legitimately have no personal connections yet.
+    fixture = conversation_catalog()
+    provider = fixture['providers'][0]
     provider.update(id='remote-fixture',name='Remote loopback fixture',builtin=False,
         editable=True,removable=True,endpoints={'chat_completions':os.environ['MDO_REMOTE_FIXTURE_URL']},
         credential={'secret_ref':'env:MDO_REMOTE_FIXTURE_KEY'})
-    item = json.loads(json.dumps(config['items'][0]))
+    item = fixture['items'][0]
     item.update(id='remote-fixture',name='Remote loopback fixture',provider='remote-fixture',
         builtin=False,free=False,editable=True,removable=True,
         protocols=['openai-chat-completions'],default_protocol='openai-chat-completions')
@@ -199,10 +206,34 @@ def exercise(*, client, hello, app, device, call, bearer, website_port, clients)
     json_call('PUT',f'/api/v1/approvals/{approval["id"]}',{'decision':'deny'})
     rpc.until(lambda e:e['type']=='events' and any(i['kind']=='agent_done' for i in e['items']))
 
+    child_sid = session('full-access')
+    child_path = f'/api/v1/projects/default/sessions/{child_sid}'
+    rpc.select(child_sid,selection=4)
+    json_call('POST',child_path+'/runs',{'prompt':'remote delegate','timeout_ms':10000})
+    delegated = []
+    def root_finished(event):
+        if event['type'] != 'events': return False
+        delegated.extend(row for row in event['items'] if row['agent_depth'])
+        return any(not row['agent_depth'] and row['kind']=='agent_done' for row in event['items'])
+    rpc.until(root_finished)
+    history = json_call('GET',child_path+'/events?after=0&limit=32')['items']
+    assert delegated and delegated == [row for row in history if row['agent_depth']]
+    assert all(row['delegation_id'] == delegated[0]['delegation_id'] and
+               row['parent_agent_turn'] > 0 for row in delegated)
+
     assert rpc.largest > 262123,'event must exceed a single relay message'
     # Actual manager Unit joins an open native live worker while API remains.
-    if app()['persistent']: app(path='/test-remote-lifecycle')
-    print('PASS remote live token, stream/cursor resume, HTTP parity, ask/approval, large Unicode event and open-channel Unit')
+    if app()['persistent']:
+        restored = app(path='/test-remote-lifecycle')
+        assert restored['allow_remote']
+        # Init queues the reconnect. Wait for it before the manager probe
+        # checks whether a device-list refresh preserves an online connection.
+        deadline = time.monotonic() + 12
+        while restored['stage'] != 'online' and time.monotonic() < deadline:
+            time.sleep(.04)
+            restored = app()
+        assert restored['stage'] == 'online' and restored['device_id'] == device, restored
+    print('PASS remote live token, stream/cursor resume, HTTP parity, ask/approval, delegation replay, large Unicode event and open-channel Unit')
     return client
 
 
