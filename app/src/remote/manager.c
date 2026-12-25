@@ -82,14 +82,19 @@ bool MdoRemoteCanRestart(void)
      * revoked identity. Verify the files that startup will actually read. */
     MdoRemoteConfig config = {0};
     MdoRemoteIdentity identity = {0};
+    MdoRemoteVerifier verifier = {0};
     if (!g_MdoRemote.Lock || !MdoRemoteConfigLoad(&config) || !config.AllowRemote ||
         !MdoAccountCanRestore(config.MemberId) ||
         !MdoRemoteIdentityLoad(config.MemberId,false,&identity)) return false;
+    bool readable = MdoRemoteVerifierRead(&config,&verifier);
     xrtMutexLock(g_MdoRemote.Lock);
-    bool ok = !g_MdoRemote.Stopping && g_MdoRemote.Config.AllowRemote &&
+    bool ok = readable && !g_MdoRemote.Stopping && !g_MdoRemote.PasswordBusy && g_MdoRemote.Config.AllowRemote &&
+        !strcmp(config.PasswordRef,g_MdoRemote.Config.PasswordRef) &&
+        xrtConstTimeEqual(&verifier,&g_MdoRemote.Verifier,sizeof(verifier)) &&
         g_MdoRemote.Config.MemberId == config.MemberId && g_MdoRemote.Identity.Persistent &&
         !strcmp(g_MdoRemote.Identity.Id,identity.Id) && !strcmp(g_MdoRemote.Identity.Secret,identity.Secret);
     xrtMutexUnlock(g_MdoRemote.Lock);
+    xrtSecureZero(&verifier,sizeof(verifier));
     MdoRemoteIdentityClear(&identity);
     return ok;
 }
