@@ -218,9 +218,14 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
     }
     if (Ok && Event->GoalContinuation)
         Ok = MdoApiValueSetBool(Item, "goal_continuation", true);
-    if (Ok) Ok = MdoApiValueSetUInt(Item, "input_tokens", Event->InputTokens) &&
-        MdoApiValueSetUInt(Item, "output_tokens", Event->OutputTokens) &&
-        MdoApiValueSetUInt(Item, "total_tokens", Event->TotalTokens);
+    uint32 Reported = Event->UsageReported;
+    if (Ok && (Reported & XLLM_USAGE_INPUT))
+        Ok = MdoApiValueSetUInt(Item, "input_tokens", Event->InputTokens);
+    if (Ok && (Reported & XLLM_USAGE_OUTPUT))
+        Ok = MdoApiValueSetUInt(Item, "output_tokens", Event->OutputTokens);
+    if (Ok && ((Reported & XLLM_USAGE_TOTAL) ||
+        (Reported & (XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT)) == (XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT)))
+        Ok = MdoApiValueSetUInt(Item, "total_tokens", Event->TotalTokens);
     if(Ok&&Event->Source.Member[0]){
         xvalue* Source=xrtValueObject();
         Ok=Source&&MdoApiValueSetString(Source,"namespace",Event->Source.Namespace)&&
@@ -238,7 +243,7 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetTake(Item, "context", &Usage);
         xrtValueRelease(Usage);
     }
-    if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE && Event->SchemaVersion >= 7u)
+    if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE)
         Ok = MdoApiValueSetString(Item, "model_request_id", Event->ModelRequestId) &&
             MdoApiValueSetString(Item, "model_finish_reason", Event->ModelFinishReason) &&
             MdoApiValueSetUInt(Item, "model_tool_call_count", Event->ModelToolCallCount) &&
@@ -247,9 +252,7 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
     if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE && Event->HasModelUsage) {
         const MdoModelInputEstimate* Parts = &Event->InputEstimate;
         xvalue* Usage = xrtValueObject();
-        /* The SDK folds absent counters into zero. Only positive cache
-         * reads establish a known split; never bill missing data as a miss. */
-        Ok = Usage &&
+        Ok = Usage && MdoApiValueSetUInt(Usage,"reported",Reported) &&
             MdoApiValueSetUInt(Usage,"system_estimate",Parts->System) &&
             MdoApiValueSetUInt(Usage,"user_estimate",Parts->User) &&
             MdoApiValueSetUInt(Usage,"assistant_estimate",Parts->Assistant) &&
@@ -263,17 +266,23 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
                  MdoApiValueSetString(Usage,"tool_change",Parts->ToolChange) &&
                  MdoApiValueSetBool(Usage,"goal_present",Parts->GoalPresent) &&
                  MdoApiValueSetBool(Usage,"goal_bound",Parts->GoalBound);
-        if (Ok && Event->CachedInputTokens && Event->CachedInputTokens <= Event->InputTokens)
-            Ok = MdoApiValueSetUInt(Usage,"cached_input_tokens",Event->CachedInputTokens) &&
-                 MdoApiValueSetUInt(Usage,"non_cached_input_tokens",Event->InputTokens - Event->CachedInputTokens);
-        if (Ok && Event->CacheWriteTokens)
+        /* xllm normalizes input to include both cache reads and writes.
+         * Expose disjoint counts and preserve explicit zero counters. */
+        if (Ok && (Reported & XLLM_USAGE_CACHE_READ)) {
+            Ok = MdoApiValueSetUInt(Usage,"cached_input_tokens",Event->CachedInputTokens);
+            if (Ok && (Reported & XLLM_USAGE_INPUT) && Event->CachedInputTokens <= Event->InputTokens &&
+                Event->CacheWriteTokens <= Event->InputTokens - Event->CachedInputTokens)
+                Ok = MdoApiValueSetUInt(Usage,"non_cached_input_tokens",
+                    Event->InputTokens - Event->CachedInputTokens - Event->CacheWriteTokens);
+        }
+        if (Ok && (Reported & XLLM_USAGE_CACHE_WRITE))
             Ok = MdoApiValueSetUInt(Usage,"cache_write_tokens",Event->CacheWriteTokens);
-        if (Ok && Event->ReasoningTokens)
+        if (Ok && (Reported & XLLM_USAGE_REASONING))
             Ok = MdoApiValueSetUInt(Usage,"reasoning_tokens",Event->ReasoningTokens);
         if (Ok) Ok = MdoApiValueSetTake(Item,"model_usage",&Usage);
         xrtValueRelease(Usage);
     }
-    if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE && Event->SchemaVersion >= 10u) {
+    if (Ok && Event->Kind == XWORK_EVENT_MODEL_DONE) {
         xvalue* Timing = xrtValueObject();
         Ok = Timing && MdoApiValueSetUInt(Timing,"first_byte_ms",Event->ModelFirstByteMs) &&
             MdoApiValueSetUInt(Timing,"first_token_ms",Event->ModelFirstTokenMs) &&

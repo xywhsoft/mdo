@@ -3,7 +3,17 @@
 #include "../../include/mdo/model_sampling.h"
 #include "../../include/mdo/time.h"
 static xvalue* SdkUsageValue(const xllm_usage* U){
-    xvalue* V=xrtValueObject();SdkPutUInt(V,"input_tokens",U->uInputTokens);SdkPutUInt(V,"output_tokens",U->uOutputTokens);SdkPutUInt(V,"total_tokens",U->uTotalTokens);SdkPutUInt(V,"cached_input_tokens",U->uCachedInputTokens);SdkPutUInt(V,"cache_write_tokens",U->uCacheWriteTokens);SdkPutUInt(V,"reasoning_tokens",U->uReasoningTokens);return V;
+    xvalue* V=xrtValueObject();
+    SdkPutUInt(V,"reported",U->uReported);
+    if(U->uReported & XLLM_USAGE_INPUT) SdkPutUInt(V,"input_tokens",U->uInputTokens);
+    if(U->uReported & XLLM_USAGE_OUTPUT) SdkPutUInt(V,"output_tokens",U->uOutputTokens);
+    if((U->uReported & XLLM_USAGE_TOTAL) ||
+       (U->uReported & (XLLM_USAGE_INPUT|XLLM_USAGE_OUTPUT))==(XLLM_USAGE_INPUT|XLLM_USAGE_OUTPUT))
+        SdkPutUInt(V,"total_tokens",U->uTotalTokens);
+    if(U->uReported & XLLM_USAGE_CACHE_READ) SdkPutUInt(V,"cached_input_tokens",U->uCachedInputTokens);
+    if(U->uReported & XLLM_USAGE_CACHE_WRITE) SdkPutUInt(V,"cache_write_tokens",U->uCacheWriteTokens);
+    if(U->uReported & XLLM_USAGE_REASONING) SdkPutUInt(V,"reasoning_tokens",U->uReasoningTokens);
+    return V;
 }
 typedef struct SdkModelStream {const mdo_sdk_context_v1* Context;cstr Handle;bool Overflow;} SdkModelStream;
 static bool SdkModelEvent(void* User,const xllm_event* Event){

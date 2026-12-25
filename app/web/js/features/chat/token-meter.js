@@ -34,7 +34,7 @@ export function contextCheckpoint(events, target = null) {
     ? event.source?.namespace === target.namespace && event.source?.member === target.id
     : !event.source?.member));
   const latestCall = retained.findLast(event => event.kind === "model_done" &&
-    event.success !== false && (event.input_tokens || event.output_tokens));
+    event.success !== false);
   const contextEvent = retained.findLast(event => event.context &&
     ["estimated_input_tokens", "input_budget_tokens", "compact_threshold_tokens"].every(key =>
       Number.isSafeInteger(event.context[key]) && event.context[key] >= 0));
@@ -59,14 +59,15 @@ export function tokenBreakdown(call) {
   if (!usage || typeof usage !== "object") return null;
   const count = value => Number.isSafeInteger(value) && value >= 0;
   const input = call.input_tokens, cached = usage.cached_input_tokens;
-  const split = count(input) && input > 0 && count(cached) && cached <= input &&
-    (usage.non_cached_input_tokens === undefined || usage.non_cached_input_tokens === input - cached);
+  const written = usage.cache_write_tokens ?? 0;
+  const split = count(input) && count(cached) && count(written) && cached <= input && written <= input - cached &&
+    (usage.non_cached_input_tokens === undefined || usage.non_cached_input_tokens === input - cached - written);
   const sources = ["system", "user", "assistant", "results", "tools"].map(key =>
     ({ key, value: usage[key + "_estimate"] }));
   const total = sources.reduce((sum, part) => sum + (count(part.value) ? part.value : 0), 0);
   return {
     cached: split ? cached : null,
-    uncached: split ? input - cached : null,
+    uncached: split ? input - cached - written : null,
     written: count(usage.cache_write_tokens) ? usage.cache_write_tokens : null,
     reasoning: count(usage.reasoning_tokens) ? usage.reasoning_tokens : null,
     sources: total > 0 && count(total) && sources.every(part => count(part.value))
@@ -198,8 +199,8 @@ export function createTokenMeter({ root, trigger, ring, panel, estimate, prompt,
         [t("token.lastContextLimit", {}, "上次调用上下文上限"),
           lastWindowTokens ? number(lastWindowTokens) : "—"],
       ] : []),
-      [t("token.lastInput", {}, "上次模型输入"), latestInput ? number(latestInput) : "—"],
-      [t("token.lastOutput", {}, "上次模型输出"), latestOutput ? number(latestOutput) : "—"],
+      [t("token.lastInput", {}, "上次模型输入"), Number.isSafeInteger(latestCall?.input_tokens) ? number(latestInput) : "—"],
+      [t("token.lastOutput", {}, "上次模型输出"), Number.isSafeInteger(latestCall?.output_tokens) ? number(latestOutput) : "—"],
       [t("token.nextInput", {}, "预计下次输入"), `~${number(nextInput)}`],
       ...(bytes || unknown ? [[t("token.draftBytes"), (unknown ? "≥ " : "~") +
         number(Math.ceil(bytes / 1024)) + " KiB"]] : []),

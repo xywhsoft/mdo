@@ -237,6 +237,7 @@ typedef struct MdoSessionEventInfo {
     uint64 StreamFirstId, StreamThroughId;
     bool StreamVolatile;
     uint64 ModelRequestBytes;
+    uint32 UsageReported;
     uint64 CachedInputTokens, CacheWriteTokens, ReasoningTokens;
     MdoModelInputEstimate InputEstimate;
     bool HasModelUsage;

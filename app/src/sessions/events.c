@@ -9,8 +9,7 @@
 #include "../../include/mdo/home.h"
 #include "../../include/mdo/models.h"
 
-/* Keep non-delegated records readable by schema-14 clients. */
-#define MDO_SESSION_EVENT_SCHEMA 15u
+#define MDO_SESSION_EVENT_SCHEMA 16u
 #define MDO_SESSION_EVENT_RECORD_LIMIT MDO_SESSION_EVENT_MAX_BYTES
 #define MDO_SESSION_EVENT_NORMAL_BYTES (96u * 1024u)
 
@@ -269,7 +268,7 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
          !MdoEventsBoundedView(Event->sModel, SIZE_MAX,
             MDO_SESSION_EVENT_METADATA_LIMIT, &Model, &Truncated) ||
          !MdoEventsObjectTake(Object, "schema_version",
-            xrtValueUInt(Event->uAgentDepth && Event->uDelegationId ? MDO_SESSION_EVENT_SCHEMA : 14u)) ||
+            xrtValueUInt(MDO_SESSION_EVENT_SCHEMA)) ||
          !MdoEventsObjectTake(Object, "event_id", xrtValueUInt(EventId)) ||
          !MdoEventsObjectTake(Object, "source_event_id",
             xrtValueUInt(Event->uEventId)) ||
@@ -366,9 +365,13 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
         const MdoModelInputEstimate* Parts = &Bridge->Estimate;
         xvalue* Usage = xrtValueObject();
         if (!Usage ||
-            !MdoEventsObjectTake(Usage, "cached_input_tokens", xrtValueUInt(Event->tUsage.uCachedInputTokens)) ||
-            !MdoEventsObjectTake(Usage, "cache_write_tokens", xrtValueUInt(Event->tUsage.uCacheWriteTokens)) ||
-            !MdoEventsObjectTake(Usage, "reasoning_tokens", xrtValueUInt(Event->tUsage.uReasoningTokens)) ||
+            !MdoEventsObjectTake(Usage, "reported", xrtValueUInt(Event->tUsage.uReported)) ||
+            ((Event->tUsage.uReported & XLLM_USAGE_CACHE_READ) &&
+             !MdoEventsObjectTake(Usage, "cached_input_tokens", xrtValueUInt(Event->tUsage.uCachedInputTokens))) ||
+            ((Event->tUsage.uReported & XLLM_USAGE_CACHE_WRITE) &&
+             !MdoEventsObjectTake(Usage, "cache_write_tokens", xrtValueUInt(Event->tUsage.uCacheWriteTokens))) ||
+            ((Event->tUsage.uReported & XLLM_USAGE_REASONING) &&
+             !MdoEventsObjectTake(Usage, "reasoning_tokens", xrtValueUInt(Event->tUsage.uReasoningTokens))) ||
             !MdoEventsObjectTake(Usage, "system_estimate", xrtValueUInt(Parts->System)) ||
             !MdoEventsObjectTake(Usage, "user_estimate", xrtValueUInt(Parts->User)) ||
             !MdoEventsObjectTake(Usage, "assistant_estimate", xrtValueUInt(Parts->Assistant)) ||
@@ -652,21 +655,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     const xvalue* UsageDetails = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_usage"));
     if (UsageDetails) --FieldCount;
     if ( Root == NULL || xrtValueType(Root) != XVALUE_OBJECT ||
-         (FieldCount != 25u && FieldCount != 28u &&
-          FieldCount != 29u && FieldCount != 31u &&
-          FieldCount != 32u && FieldCount != 35u && FieldCount != 36u &&
-          FieldCount != 37u && FieldCount != 38u) ||
-         !MdoEventsValueUInt(Root, "schema_version", &Schema) ||
-         !((Schema == 1u && FieldCount == 25u) ||
-           (Schema == 2u && FieldCount == 28u) ||
-           (Schema == 3u && FieldCount == 29u) ||
-           (Schema == 4u && FieldCount == 31u) ||
-           (Schema == 5u && FieldCount == 32u) ||
-           (Schema == 6u && (FieldCount == 32u || FieldCount == 35u)) ||
-           ((Schema >= 7u && Schema <= MDO_SESSION_EVENT_SCHEMA) &&
-            (FieldCount == 32u || FieldCount == 35u || FieldCount == 37u ||
-             (Schema >= 9u && Schema < 12u && FieldCount == 36u) ||
-             (Schema >= 12u && FieldCount == 38u)))) ||
+         !MdoEventsValueUInt(Root, "schema_version", &Schema) || Schema != MDO_SESSION_EVENT_SCHEMA ||
+         (FieldCount != 32u && FieldCount != 35u && FieldCount != 37u && FieldCount != 38u) ||
          !MdoEventsValueUInt(Root, "event_id", &Result->Info.EventId) ||
          Result->Info.EventId == 0u ||
          !MdoEventsValueUInt(Root, "source_event_id",
@@ -681,15 +671,13 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
          !MdoEventsValueUInt(Root, "kind", &Kind) ||
          Kind > (uint64)MDO_AGENT_EVENT_MODEL_RETRY ||
          !MdoEventsValueUInt(Root, "agent_turn", &Result->Info.AgentTurn) ||
-         (Schema >= 3u && !MdoEventsValueUInt(Root,
-            "user_message_sequence", &Result->Info.UserMessageSequence)) ||
+         !MdoEventsValueUInt(Root,
+            "user_message_sequence", &Result->Info.UserMessageSequence) ||
          !MdoEventsValueUInt(Root, "agent_depth", &AgentDepth) ||
          AgentDepth > UINT32_MAX || (HasDelegation && !AgentDepth) ||
-         ((Schema >= 15u) != HasDelegation) ||
          !MdoEventsValueUInt(Root, "agent_id", &Result->Info.AgentId) ||
          !MdoEventsValueUInt(Root, "run_id", &Result->Info.RunId) ||
-         (Schema >= 5u &&
-          !MdoEventsValueString(Root, "queue_item_id", &QueueItemId)) ||
+         !MdoEventsValueString(Root, "queue_item_id", &QueueItemId) ||
          (QueueItemId.Size != 0u &&
           (QueueItemId.Size != 32u ||
            Kind != (uint64)XWORK_EVENT_AGENT_START || AgentDepth != 0u)) ||
@@ -702,13 +690,12 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
          TaskState > UINT32_MAX ||
          !MdoEventsValueUInt(Root, "task_revision",
             &Result->Info.TaskRevision) ||
-         (Schema >= 2u &&
-          (!MdoEventsValueUInt(Root, "input_tokens",
+         !MdoEventsValueUInt(Root, "input_tokens",
              &Result->Info.InputTokens) ||
-           !MdoEventsValueUInt(Root, "output_tokens",
+         !MdoEventsValueUInt(Root, "output_tokens",
              &Result->Info.OutputTokens) ||
-           !MdoEventsValueUInt(Root, "total_tokens",
-             &Result->Info.TotalTokens))) ||
+         !MdoEventsValueUInt(Root, "total_tokens",
+             &Result->Info.TotalTokens) ||
          !MdoEventsValueBool(Root, "success", &Result->Info.Success) ||
          !MdoEventsValueBool(Root, "effect_applied",
             &Result->Info.EffectApplied) ||
@@ -719,14 +706,12 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
          !MdoEventsValueString(Root, "tool_call_id", &ToolCallId) ||
          !MdoEventsValueString(Root, "artifact_path", &ArtifactPath) ||
          !MdoEventsValueString(Root, "model", &Model) ||
-         (Schema >= 4u &&
-          (!MdoEventsValueString(Root, "model_id", &ModelId) ||
-           !MdoEventsValueUInt(Root, "context_window_tokens",
-              &Result->Info.ContextWindowTokens))) ) goto done;
+         !MdoEventsValueString(Root, "model_id", &ModelId) ||
+         !MdoEventsValueUInt(Root, "context_window_tokens",
+              &Result->Info.ContextWindowTokens)) goto done;
     {
         const xvalue* Stream = xrtValueObjectGet(Root, XRT_STR_LITERAL("stream"));
-        if (Stream && (Schema < 11u ||
-            (Kind != XWORK_EVENT_MODEL_TEXT_DELTA && Kind != XWORK_EVENT_MODEL_REASONING_DELTA) ||
+        if (Stream && ((Kind != XWORK_EVENT_MODEL_TEXT_DELTA && Kind != XWORK_EVENT_MODEL_REASONING_DELTA) ||
             xrtValueType(Stream) != XVALUE_OBJECT || xrtValueCount(Stream) != 3u ||
             !MdoEventsValueUInt(Stream,"first",&Result->Info.StreamFirstId) ||
             !MdoEventsValueUInt(Stream,"through",&Result->Info.StreamThroughId) ||
@@ -738,7 +723,7 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         const xvalue* Source=xrtValueObjectGet(Root,XRT_STR_LITERAL("source"));
         if(Source){
             xstrview Namespace,Member,Agent;
-            if(Schema<8u||xrtValueType(Source)!=XVALUE_OBJECT||xrtValueCount(Source)!=3||
+            if(xrtValueType(Source)!=XVALUE_OBJECT||xrtValueCount(Source)!=3||
                 !MdoEventsValueString(Source,"namespace",&Namespace)||Namespace.Size>=sizeof(Result->Info.Source.Namespace)||
                 !MdoEventsValueString(Source,"member",&Member)||!Member.Size||Member.Size>=sizeof(Result->Info.Source.Member)||
                 !MdoEventsValueString(Source,"agent",&Agent)||Agent.Size>=sizeof(Result->Info.Source.Agent))goto done;
@@ -749,7 +734,7 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     {
         const xvalue* Usage = xrtValueObjectGet(Root, xrtStrView("context"));
         if (Usage != NULL) {
-            if (Schema < 7u || AgentDepth != 0u ||
+            if (AgentDepth != 0u ||
                 xrtValueType(Usage) != XVALUE_OBJECT || xrtValueCount(Usage) != 6u ||
                 !MdoEventsValueBool(Usage, "exact", &Result->Info.ContextExact) ||
                 !MdoEventsValueUInt(Usage, "fill_tokens", &Result->Info.ContextFillTokens) ||
@@ -764,7 +749,7 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
             Result->Info.ContextAvailable = true;
         }
     }
-    if (Schema >= 7u && Kind == (uint64)XWORK_EVENT_MODEL_DONE) {
+    if (Kind == (uint64)XWORK_EVENT_MODEL_DONE) {
         xstrview RequestId, FinishReason;
         uint64 HttpStatus, Attempts, ToolCalls;
         if (FieldCount != 37u ||
@@ -779,10 +764,17 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         Result->Info.ModelHttpStatus = (uint32)HttpStatus;
         Result->Info.ModelAttempts = (uint32)Attempts;
     } else if (FieldCount == 37u) goto done;
-    if ((UsageDetails != NULL) != (Schema >= 13u && Kind == (uint64)XWORK_EVENT_MODEL_DONE)) goto done;
+    if ((UsageDetails != NULL) != (Kind == (uint64)XWORK_EVENT_MODEL_DONE)) goto done;
     if (UsageDetails) {
         MdoModelInputEstimate* Parts = &Result->Info.InputEstimate;
-        if (Schema>=14u && xrtValueCount(UsageDetails)==15u) {
+        uint64 Reported;
+        if (!MdoEventsValueUInt(UsageDetails,"reported",&Reported) ||
+            Reported > (XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | XLLM_USAGE_TOTAL |
+                        XLLM_USAGE_CACHE_READ | XLLM_USAGE_CACHE_WRITE | XLLM_USAGE_REASONING)) goto done;
+        Result->Info.UsageReported = (uint32)Reported;
+        size_t Expected = 6u + !!(Reported & XLLM_USAGE_CACHE_READ) +
+            !!(Reported & XLLM_USAGE_CACHE_WRITE) + !!(Reported & XLLM_USAGE_REASONING);
+        if (xrtValueCount(UsageDetails)==Expected+7u) {
             xstrview Tools,System,Change;
             if (!MdoEventsValueUInt(UsageDetails,"tool_count",&Parts->ToolCount) ||
                 !MdoEventsValueUInt(UsageDetails,"mcp_count",&Parts->McpCount) || Parts->McpCount>Parts->ToolCount ||
@@ -794,10 +786,13 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
             memcpy(Parts->ToolHash,Tools.Data,Tools.Size);
             memcpy(Parts->SystemHash,System.Data,System.Size);
             memcpy(Parts->ToolChange,Change.Data,Change.Size);
-        } else if (xrtValueCount(UsageDetails)!=8u) goto done;
-        if (!MdoEventsValueUInt(UsageDetails,"cached_input_tokens",&Result->Info.CachedInputTokens) ||
-            !MdoEventsValueUInt(UsageDetails,"cache_write_tokens",&Result->Info.CacheWriteTokens) ||
-            !MdoEventsValueUInt(UsageDetails,"reasoning_tokens",&Result->Info.ReasoningTokens) ||
+        } else if (xrtValueCount(UsageDetails)!=Expected) goto done;
+        if (((Reported & XLLM_USAGE_CACHE_READ) &&
+             !MdoEventsValueUInt(UsageDetails,"cached_input_tokens",&Result->Info.CachedInputTokens)) ||
+            ((Reported & XLLM_USAGE_CACHE_WRITE) &&
+             !MdoEventsValueUInt(UsageDetails,"cache_write_tokens",&Result->Info.CacheWriteTokens)) ||
+            ((Reported & XLLM_USAGE_REASONING) &&
+             !MdoEventsValueUInt(UsageDetails,"reasoning_tokens",&Result->Info.ReasoningTokens)) ||
             !MdoEventsValueUInt(UsageDetails,"system_estimate",&Parts->System) ||
             !MdoEventsValueUInt(UsageDetails,"user_estimate",&Parts->User) ||
             !MdoEventsValueUInt(UsageDetails,"assistant_estimate",&Parts->Assistant) ||
@@ -806,11 +801,11 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         Result->Info.HasModelUsage = true;
     }
     const xvalue* Timing = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_timing"));
-    if (Timing && (Schema < 10u || Kind != (uint64)XWORK_EVENT_MODEL_DONE || xrtValueCount(Timing) != 3u ||
+    if (Timing && (Kind != (uint64)XWORK_EVENT_MODEL_DONE || xrtValueCount(Timing) != 3u ||
         !MdoEventsValueUInt(Timing,"first_byte_ms",&Result->Info.ModelFirstByteMs) ||
         !MdoEventsValueUInt(Timing,"first_token_ms",&Result->Info.ModelFirstTokenMs) ||
         !MdoEventsValueUInt(Timing,"request_duration_ms",&Result->Info.ModelRequestDurationMs))) goto done;
-    if (Schema >= 6u && FieldCount == 35u) {
+    if (FieldCount == 35u) {
         xstrview ErrorKind;
         uint64 HttpStatus, Attempts;
         if (Kind != (uint64)XWORK_EVENT_ERROR ||
@@ -823,11 +818,11 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         memcpy(Result->Info.ModelErrorKind, ErrorKind.Data, ErrorKind.Size);
         Result->Info.ModelHttpStatus = (uint32)HttpStatus;
         Result->Info.ModelAttempts = (uint32)Attempts;
-    } else if (Schema >= 6u && Kind == (uint64)XWORK_EVENT_ERROR) goto done;
+    } else if (Kind == (uint64)XWORK_EVENT_ERROR) goto done;
     if (Kind == (uint64)MDO_AGENT_EVENT_MODEL_RETRY) {
         xstrview ErrorKind;
         uint64 HttpStatus, Attempts, Delay;
-        if (Schema < 9u || FieldCount != (Schema >= 12u ? 38u : 36u) ||
+        if (FieldCount != 38u ||
             !MdoEventsValueString(Root, "model_error_kind", &ErrorKind) ||
             ErrorKind.Size >= sizeof(Result->Info.ModelErrorKind) ||
             !MdoEventsValueUInt(Root, "model_http_status", &HttpStatus) || HttpStatus > 599u ||
@@ -837,7 +832,7 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         Result->Info.ModelHttpStatus = (uint32)HttpStatus;
         Result->Info.ModelAttempts = (uint32)Attempts;
         Result->Info.ModelRetryAfterMs = (uint32)Delay;
-        if (Schema >= 12u) {
+        {
             xstrview WaitKind, RequestId;
             if (!MdoEventsValueString(Root, "model_wait_kind", &WaitKind) ||
                 WaitKind.Size >= sizeof(Result->Info.ModelWaitKind) ||
@@ -846,7 +841,7 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
             memcpy(Result->Info.ModelWaitKind, WaitKind.Data, WaitKind.Size);
             memcpy(Result->Info.ModelRequestId, RequestId.Data, RequestId.Size);
         }
-    } else if (FieldCount == 36u || FieldCount == 38u) goto done;
+    } else if (FieldCount == 38u) goto done;
     if (RequestBytes && (Kind != (uint64)MDO_AGENT_EVENT_MODEL_RETRY ||
         !MdoEventsValueUInt(Root, "model_request_bytes", &Result->Info.ModelRequestBytes))) goto done;
     const xvalue* Goal = xrtValueObjectGet(Root, XRT_STR_LITERAL("goal_continuation"));
@@ -1202,6 +1197,7 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         Event.uEffects = Entry.Info.Effects;
         Event.eTaskState = Entry.Info.TaskState;
         Event.uTaskRevision = Entry.Info.TaskRevision;
+        Event.tUsage.uReported = Entry.Info.UsageReported;
         Event.tUsage.uInputTokens = Entry.Info.InputTokens;
         Event.tUsage.uOutputTokens = Entry.Info.OutputTokens;
         Event.tUsage.uTotalTokens = Entry.Info.TotalTokens;

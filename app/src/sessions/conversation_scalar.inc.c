@@ -47,7 +47,7 @@ static xjsonvisitaction MdoConversationScalarVisit(const xjsonevent* E, void* Da
     else if(E->Type==XJSON_EVENT_INT&&E->Value.Integer>=0)N=(uint64)E->Value.Integer;
     else return XJSON_VISIT_FAIL;
     switch(I){
-    case 0: if(!N||N>MDO_SESSION_EVENT_SCHEMA)return XJSON_VISIT_FAIL;S->Info.SchemaVersion=(uint32)N;break;
+    case 0: if(N!=MDO_SESSION_EVENT_SCHEMA)return XJSON_VISIT_FAIL;S->Info.SchemaVersion=(uint32)N;break;
     case 1: if(!N)return XJSON_VISIT_FAIL;S->Info.EventId=N;break;
     case 5: if(N>MDO_AGENT_EVENT_MODEL_RETRY)return XJSON_VISIT_FAIL;S->Info.Kind=(xwork_event_kind)N;break;
     case 6:S->Info.AgentTurn=N;break;
@@ -80,7 +80,7 @@ static bool MdoConversationReasoningHeader(xstrview Json,MdoConversationScalar* 
 {
     const char* P=Json.Data;const char* End=P+Json.Size;
     uint64 Schema,Id,Unused,Time,Kind;
-    if(!MdoConversationLiteral(&P,End,"{\"schema_version\":")||!MdoConversationNumber(&P,End,&Schema)||!Schema||Schema>MDO_SESSION_EVENT_SCHEMA||
+    if(!MdoConversationLiteral(&P,End,"{\"schema_version\":")||!MdoConversationNumber(&P,End,&Schema)||Schema!=MDO_SESSION_EVENT_SCHEMA||
        !MdoConversationLiteral(&P,End,",\"event_id\":")||!MdoConversationNumber(&P,End,&Id)||!Id||
        !MdoConversationLiteral(&P,End,",\"source_event_id\":")||!MdoConversationNumber(&P,End,&Unused)||
        !MdoConversationLiteral(&P,End,",\"occurred_at_us\":")||!MdoConversationNumber(&P,End,&Time)||Time>INT64_MAX||
@@ -100,6 +100,5 @@ static bool MdoConversationScalarRead(const char* Project,const char* Session,xs
     C.MaxValues=96u;C.MaxContainerItems=48u;
     if(xrtJsonVisit(Json,&C,MdoConversationScalarVisit,S)!=XJSON_VISIT_DONE)return false;
     uint32 Required=(1u<<12u)-1u;
-    if(S->Info.SchemaVersion<3u)Required&=~(1u<<7u);
     return (S->Seen&Required)==Required;
 }

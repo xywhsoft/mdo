@@ -283,7 +283,7 @@ def check(packed, previous=None, report=None):
             assert child_start['delegation_id'] > 0 and child_start['agent_id'] != call['agent_id']
             assert child_start['parent_run_id'] == call['run_id']
             assert bool(child_start['task_id']) == (mode in ('background', 'notify', 'interrupted'))
-            assert all(event['schema_version'] == 15 and event['delegation_id'] == child_start['delegation_id']
+            assert all(event['schema_version'] == 16 and event['delegation_id'] == child_start['delegation_id']
                        and event['parent_agent_turn'] == call['agent_turn'] for event in delegated)
             assert all('delegation_id' not in event for event in rows if not event['agent_depth'])
             if mode == 'interrupted':

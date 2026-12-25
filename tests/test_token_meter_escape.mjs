@@ -333,8 +333,14 @@ test("input sources stay separate from provider totals and missing cache data", 
   assert.equal(tokenBreakdown(call).written, 50);
   assert.equal(tokenBreakdown(call).reasoning, 72);
   assert.deepEqual(tokenBreakdown(call).sources.map(s => s.fraction), [.2, .02, 0, .5, .28]);
+  usage.cached_input_tokens = 0;
+  assert.equal(tokenBreakdown(call).cached, 0);
+  assert.equal(tokenBreakdown(call).uncached, 1350);
+  assert.equal(tokenBreakdown({ ...call, input_tokens: undefined }).uncached, null);
+  const unknown = { kind: "model_done", model_usage: { reported: 0 } };
+  assert.equal(contextCheckpoint([call, unknown]).latestCall, unknown);
   usage.cached_input_tokens = 1000;
-  assert.equal(tokenBreakdown(call).uncached, 400);
+  assert.equal(tokenBreakdown(call).uncached, 350);
   usage.non_cached_input_tokens = 1400;
   assert.equal(tokenBreakdown(call).cached, null);
   delete usage.non_cached_input_tokens;
@@ -354,7 +360,7 @@ test("the open context meter renders only the selected call, preserving a cache 
   root.append(trigger, panel);
   const session = { project_id: "p", id: "s" };
   const call = { kind: "model_done", input_tokens: 800, output_tokens: 91, model_usage: {
-    cached_input_tokens: 650, non_cached_input_tokens: 150, cache_write_tokens: 12, reasoning_tokens: 51,
+    cached_input_tokens: 650, non_cached_input_tokens: 138, cache_write_tokens: 12, reasoning_tokens: 51,
     system_estimate: 210, user_estimate: 20, assistant_estimate: 50, results_estimate: 300, tools_estimate: 20 } };
   const events = [call, { ...call, agent_depth: 1, model_usage: { cached_input_tokens: 111 } }];
   globalThis.document = document;
@@ -368,7 +374,7 @@ test("the open context meter renders only the selected call, preserving a cache 
     const section = () => panel.children.find(child => child.className === "context-meter-breakdown");
     const details = section().children;
     assert.deepEqual(details[1].children.filter((_, index) => index % 2).map(node => node.textContent),
-      ["650", "150", "12", "51"]);
+      ["650", "138", "12", "51"]);
     assert.equal(details[3].children[7].children[0].getAttribute("value"), "0.5");
     events.push({ kind: "model_done", input_tokens: 120 });
     meter.refresh();

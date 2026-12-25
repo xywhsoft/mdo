@@ -63,6 +63,12 @@ class Peer(BaseHTTPRequestHandler):
             self.server.before_response(n)
         obj = response(n, self.server.batches[n-1] if n <= len(self.server.batches) else [])
         obj["model"] = body["model"]
+        if getattr(self.server, "usage_script", None):
+            usage = self.server.usage_script[n - 1]
+            if usage is None:
+                del obj["usage"]
+            else:
+                obj["usage"] = usage
         data = stream(obj) if body.get("stream") else compact(obj).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream" if body.get("stream") else "application/json")
@@ -161,6 +167,37 @@ def run_case(server, port, home, project, files, width):
     return calls
 
 
+def check_usage_presence(peer, port, home, project):
+    (project / "presence.txt").write_text("usage fixture", encoding="utf-8")
+    peer.usage_script = [
+        dict(input_tokens=50, output_tokens=3, input_tokens_details=dict(cached_tokens=0),
+             output_tokens_details=dict(reasoning_tokens=0)),
+        dict(input_tokens=60, output_tokens=0),
+        None,
+    ]
+    try:
+        sid, _ = submit(peer, port, "Report three observations.", [["presence.txt"]] * 2)
+    finally:
+        peer.usage_script = None
+    journal = next(home.glob(f"sessions/*/{sid}/ui-events.jsonl"))
+    records = [v for line in journal.read_bytes().splitlines() if (v := json.loads(line))["kind"] == 4]
+    assert len(records) == 3 and all(e["schema_version"] == 16 for e in records)
+    status, view = request(port, "GET", f"/api/v1/projects/tester/sessions/{sid}/events")
+    assert status == 200, status
+    calls = [v for v in view["data"]["items"] if v["kind"] == "model_done"]
+    assert len(calls) == 3
+    for rows in (records, calls):
+        zero, missing, unknown = (e["model_usage"] for e in rows)
+        assert zero["cached_input_tokens"] == zero["reasoning_tokens"] == 0 and zero["reported"] == 43
+        assert missing["reported"] == 3 and unknown["reported"] == 0
+        assert all("cached_input_tokens" not in row and "non_cached_input_tokens" not in row and
+                   "reasoning_tokens" not in row for row in (missing, unknown))
+    assert calls[0]["model_usage"]["non_cached_input_tokens"] == 50
+    assert calls[0]["total_tokens"] == 53 and calls[1]["output_tokens"] == 0
+    assert all(field not in calls[2] for field in ("input_tokens", "output_tokens", "total_tokens"))
+    print("Reported zero, absent cache, derived total and absent usage: PASS")
+
+
 def check_repeated_reads(peer, port, project):
     source = project/"source.txt"
     original = "".join(f"原始内容 {i:03d}\n" for i in range(1, 81))
@@ -206,6 +243,7 @@ def exercise(packed, base, peer):
         for width in (1, 4):
             run_case(peer,port,home,project,files,width)
         check_repeated_reads(peer, port, project)
+        check_usage_presence(peer, port, home, project)
     finally:
         stop(process)
 
