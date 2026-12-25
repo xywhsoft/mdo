@@ -1,9 +1,9 @@
-from model_fixture import conversation_catalog
-"""Retained summary recovery, cancellation and continuation on real packs.
+"""Bounded summary recovery, cancellation and continuation on real packs.
 
 Three serial cases use only a synthetic loopback model and disposable Home.
 No production credentials, paid models, tools, stress or high-load tests.
 """
+from model_fixture import conversation_catalog
 import argparse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,8 +71,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packed", type=Path, required=True)
     parser.add_argument("--record", type=Path)
-    parser.add_argument("--quality-timer", action="store_true",
-                        help="Wait for a real recovery interval after an invalid summary with short retries off")
     parser.add_argument("--serve-ui", action="store_true", help="Keep the passing fixture open until its stop file is created")
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
@@ -125,11 +123,11 @@ def main():
                 settings["items"].append(model)
                 settings.pop("runtime_override", None)
                 call("PUT", "/settings/models", {"schema_version": 1, "patch": settings}, {"If-Match": fields["etag"]})
-                if args.quality_timer:
+                for mode in ("quality", "no-retries", "quota", "wait"):
                     _, fields = call("GET", "/settings")
+                    limit = 0 if mode == "no-retries" else 2
                     call("PATCH", "/settings/settings", {"schema_version": 1, "patch": {
-                        "agent": {"recovery_retries": 0}}}, {"If-Match": fields["etag"]})
-                for mode in (("quality",) if args.quality_timer else ("quality", "quota", "wait")):
+                        "agent": {"recovery_retries": limit}}}, {"If-Match": fields["etag"]})
                     Model.mode = "valid"
                     Model.calls = Counter()
                     Model.requests = []
@@ -142,80 +140,51 @@ def main():
                     prompt = "PIXEL_KEEP: dimensions32 palette8 output pixels.png. " + "history-note " * 1000
                     run, _ = call("POST", path + "/runs", {"prompt": prompt}, status=202)
                     assert wait(run)["state"] == "succeeded"
-                    Model.mode = mode
+                    Model.mode = "quality" if mode == "no-retries" else mode
                     run, _ = call("POST", path + "/runs", {"prompt": "Continue the original task. " + prompt}, status=202)
-                    expected_calls = 11 if mode == "quality" and not args.quality_timer else 1
-                    deadline = time.monotonic() + 10
-                    while Model.calls["summary"] < expected_calls:
-                        assert time.monotonic() < deadline, Model.calls
-                        time.sleep(.02)
-                    if mode == "quality":
-                        while not any(e["kind"] == "model_retry" and
-                                      e.get("model_error_kind") == "waiting_compaction"
+                    expected_calls = limit + 1 if Model.mode == "quality" else 1
+                    if mode == "wait":
+                        deadline = time.monotonic() + 10
+                        while not any(e["kind"] == "model_retry" and e.get("model_retry_after_ms") == 10000
                                       for e in session_events(port, "/api/v1" + path)):
                             assert time.monotonic() < deadline, Model.calls
                             time.sleep(.02)
-                    # Exhausted quality attempts and business blockers retain
-                    # the original run, rather than publishing a final error.
-                    time.sleep(.15)
-                    retained, _ = call("GET", "/runs/" + run["id"])
-                    assert not retained["terminal"], retained
-                    events = session_events(port, "/api/v1" + path)
-                    assert not any(e["kind"] == "error" for e in events), events
-                    assert Model.calls == Counter(normal=1, summary=expected_calls), Model.calls
-                    if mode == "quota":
-                        assert any(e.get("model_wait_kind") == "waiting_quota_reset" and
-                                   e.get("model_error_kind") == "daily_token_limit" for e in events), events
-                    if mode == "wait":
                         cancelled_at = time.monotonic()
                         call("DELETE", "/runs/" + run["id"])
                         cancelled = wait(run)
                         cancel_ms = int((time.monotonic() - cancelled_at) * 1000)
                         assert cancelled["state"] == "cancelled", cancelled
-                        recovery, _ = call("GET", path + "/recovery")
-                        assert recovery["resume_required"] and recovery["items"] == [], recovery
-                        Model.mode = "valid"
-                        resumed, _ = call("POST", path + "/resume", {"recovery_token": recovery["recovery_token"],
-                            "decisions": [], "client_resume_id": "a" * 32}, status=202)
-                        resumed = wait(resumed)
-                        assert resumed["state"] == "succeeded" and resumed["resume"], resumed
                     else:
-                        Model.mode = "valid"
-                        if args.quality_timer:
-                            wait_event = next(e for e in events if e.get("model_error_kind") == "waiting_compaction")
-                            delay = wait_event["model_retry_after_ms"] / 1000
-                            assert delay > 0, wait_event
-                            started = time.monotonic()
-                            print("Waiting for the advertised summary retry interval", delay, flush=True)
-                        elif mode == "quality":
-                            current, fields = call("GET", "/models/config")
-                            current.pop("runtime_override", None)
-                            # A cosmetic revision must not spend another summary attempt.
-                            next(p for p in current["providers"] if p["id"] == "context-fixture")["name"] += " repaired"
-                            call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
-                            time.sleep(1.3)
-                            assert Model.calls["summary"] == expected_calls, Model.calls
-                            current, fields = call("GET", "/models/config")
-                            current.pop("runtime_override", None)
-                            route = next(p for p in current["providers"] if p["id"] == "context-fixture")
-                            route["endpoints"]["chat_completions"] = f"http://127.0.0.1:{server.server_port}/repaired/v1"
-                            call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
-                        resumed = wait(run, delay + 20 if args.quality_timer else 20)
-                        if args.quality_timer:
-                            assert time.monotonic() - started >= delay - 1
-                            assert Model.calls["summary"] == 2, Model.calls
-                        assert resumed["state"] == "succeeded" and not resumed["resume"], resumed
+                        failed = wait(run)
+                        assert failed["state"] == "failed" and not failed["turn_retry_at"], failed
+                        assert failed["recovery_action"] == ("check_allowance" if mode == "quota" else "repair_context"), failed
+                        # Neither the passage of time nor a cosmetic route edit
+                        # may spend another summary request without a decision.
+                        current, fields = call("GET", "/models/config")
+                        current.pop("runtime_override", None)
+                        next(p for p in current["providers"] if p["id"] == "context-fixture")["name"] += " repaired"
+                        call("PUT", "/settings/models", {"schema_version": 1, "patch": current}, {"If-Match": fields["etag"]})
+                        time.sleep(.2)
+                    assert Model.calls == Counter(normal=1, summary=expected_calls), Model.calls
+                    recovery, _ = call("GET", path + "/recovery")
+                    assert recovery["resume_required"] and recovery["items"] == [], recovery
+                    Model.mode = "valid"
+                    resumed, _ = call("POST", path + "/resume", {"recovery_token": recovery["recovery_token"],
+                        "decisions": [], "client_resume_id": "a" * 32}, status=202)
+                    resumed = wait(resumed)
+                    assert resumed["state"] == "succeeded" and resumed["resume"], resumed
+                    assert Model.calls["summary"] == expected_calls + 1, Model.calls
                     recovery, _ = call("GET", path + "/recovery")
                     assert not recovery["resume_required"], recovery
                     followup, _ = call("POST", path + "/runs", {"prompt": "Continue; recall the original dimensions and filename."}, status=202)
                     assert wait(followup)["state"] == "succeeded"
                     events = session_events(port, "/api/v1" + path)
                     assert sum(e["kind"] == "agent_start" and e["user_message_sequence"] > 0 for e in events) == 3, events
-                    assert not any(e["kind"] == "error" for e in events), events
+                    assert sum(e["kind"] == "error" for e in events) == int(mode != "wait"), [(e["kind"],e.get("model_error_kind")) for e in events]
                     assert Model.calls["normal"] == 3 and all(r["has_marker"] for r in Model.requests), Model.requests
                     assert all(r["tools"] == 0 for r in Model.requests if r["kind"] == "summary"), Model.requests
-                    record = {"mode": mode, "calls": dict(Model.calls), "final_errors": 0,
-                        "retained_before_repair": True, "automatic_recovery": mode != "wait",
+                    record = {"mode": mode, "calls": dict(Model.calls), "initial_errors": int(mode != "wait"),
+                        "retained_before_repair": True, "automatic_recovery": False,
                         "resume_and_followup": True}
                     if mode == "wait":
                         record["cancel_ms"] = cancel_ms

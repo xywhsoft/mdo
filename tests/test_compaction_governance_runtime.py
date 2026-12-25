@@ -87,18 +87,18 @@ def main():
                 prompt='Continue with exactly one write.' if mode.startswith('overflow') else 'Continue. '+'history-note '*1300
                 run,_=call('POST',path+'/runs',{'prompt':prompt},status=202)
                 if mode=='wait':
-                    until=time.monotonic()+12
-                    while not any(e['kind']=='model_retry' for e in session_events(port,'/api/v1'+path)):
-                        assert time.monotonic()<until,(mode,Model.records)
-                        time.sleep(.04)
-                    notice=next(e for e in session_events(port,'/api/v1'+path) if e['kind']=='model_retry')
-                    assert notice['model_error_kind']=='daily_token_limit' and notice['model_wait_kind']=='waiting_quota_reset',notice
-                    state,_=call('GET','/runs/'+run['id']);assert not state['terminal'],state
-                    started=time.monotonic();call('DELETE','/runs/'+run['id']);assert wait(run)['state']=='cancelled';assert time.monotonic()-started<2
+                    failed=wait(run)
+                    assert failed["state"]=="failed" and failed["recovery_action"]=="check_allowance",failed
+                    assert not failed["turn_retry_at"] and Model.summaries==1 and Model.normal==1,Model.records
+                    recovery,_=call("GET",path+"/recovery")
+                    assert recovery["resume_required"] and not recovery["items"],recovery
+                    Model.mode="valid"
+                    resumed,_=call("POST",path+"/resume",dict(recovery_token=recovery["recovery_token"],decisions=[]),status=202)
+                    assert wait(resumed)["state"]=="succeeded" and Model.summaries==2,Model.records
                 else:
                     result=wait(run);assert result['state']=='succeeded',(mode,result,Model.records)
                 events=session_events(port,'/api/v1'+path)
-                assert not any(e['kind']=='error' for e in events),(mode,events)
+                assert sum(e['kind']=='error' for e in events)==int(mode=='wait'),(mode,[(e['kind'],e.get('model_error_kind')) for e in events])
                 assert Model.summaries>0,(mode,Model.records)
                 if mode.startswith('overflow'):
                     writes=[e for e in events if e['kind']=='tool_done' and e.get('tool_name')=='write']
