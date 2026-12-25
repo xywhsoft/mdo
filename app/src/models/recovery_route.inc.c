@@ -79,15 +79,6 @@ bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XR
     return memcmp(Stamp, Empty, sizeof(Empty)) != 0;
 }
 
-static bool MdoModelsAccountConditionChanged(const char* Kind,
-    const MdoModelAccountFacts* Before, const MdoModelAccountFacts* Now)
-{
-    if (!strcmp(Kind, "insufficient_balance")) return Now->Balance > Before->Balance;
-    if (!strcmp(Kind, "membership_required")) return Now->Membership != Before->Membership;
-    return Now->AvailableTokens > Before->AvailableTokens ||
-        (Before->QuotaReset && Now->QuotaReset > Before->QuotaReset);
-}
-
 static bool MdoModelsRateLimited(const char* Kind)
 {
     return !strcmp(Kind, "rate_limited") || !strcmp(Kind, "upstream_rate_limited") ||

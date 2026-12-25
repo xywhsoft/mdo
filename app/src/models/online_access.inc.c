@@ -117,6 +117,20 @@ typedef struct MdoModelLease {
     char Identity[65];
 } MdoModelLease;
 
+static uint32 MdoModelLimitDelay(const xllm_error* Error)
+{
+    return Error->tDiagnostics.uRetryAfterMs ? Error->tDiagnostics.uRetryAfterMs : 1000u;
+}
+
+static void MdoModelLeaseFailure(void* Data, const xllm_error* Error, bool Exchanged,
+    xwork_model_failure* Failure)
+{
+    const MdoModelLease* Lease=Data;
+    /* Match the shared member/model admission window. Only xwork waits. */
+    if (Lease->Online && Exchanged && MdoModelsRateLimited(MdoModelErrorKind(Error)))
+        Failure->uMinimumDelayMs=MdoModelLimitDelay(Error);
+}
+
 static void MdoModelLeaseRelease(void* Data, xllm_result Result,
     const xllm_usage* Usage, uint64_t EstimatedOutput, const xllm_error* Error)
 {
@@ -130,10 +144,10 @@ static void MdoModelLeaseRelease(void* Data, xllm_result Result,
         int Status = Error ? Error->iHttpStatus : 0;
         if (!Lease->Cooling && MdoModelsRateLimited(Kind)) {
             uint64 Now = xllmClockUs();
-            uint32 Delay = Error->tDiagnostics.uRetryAfterMs;
+            uint32 Delay = MdoModelLimitDelay(Error);
             (void)MdoModelsCooldown(Lease->Access.MemberId,
                 !strcmp(Kind, "concurrency_limit") ? "" : Lease->Model, Now,
-                Now + (uint64)(Delay ? Delay : 1000u) * 1000u);
+                Now + (uint64)Delay * 1000u);
         }
         if (Status==403 && !strcmp(Kind,"login_required")) Status=401;
         else if (Status==401 && strcmp(Kind,"authentication_failed") && strcmp(Kind,"login_required")) Status=0;
@@ -168,6 +182,7 @@ bool MdoModelAcquireRoute(const MdoModelCatalog* Catalog, xllm_client* Borrowed,
     if (!Lease) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return false; }
     Route->pLease=Lease;
     Route->Release=MdoModelLeaseRelease;
+    Route->OnFailure=MdoModelLeaseFailure;
     Route->bAllowOptionalControls=true;
     Route->bHasTemperature=Model->HasTemperature;
     Route->fTemperature=Model->Temperature;

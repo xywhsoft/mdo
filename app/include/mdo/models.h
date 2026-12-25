@@ -123,14 +123,6 @@ typedef struct MdoModelOnlineAccess {
     uint64 MemberId;
 } MdoModelOnlineAccess;
 
-typedef struct MdoModelAccountFacts {
-    uint64 LoginRevision;
-    uint64 Balance;
-    uint64 Membership;
-    uint64 AvailableTokens;
-    uint64 QuotaReset;
-} MdoModelAccountFacts;
-
 typedef enum MdoModelLoginState {
     MDO_MODEL_LOGIN_READY,
     MDO_MODEL_LOGIN_PENDING,
@@ -146,9 +138,6 @@ typedef struct MdoModelOnlineAuthority {
     /* Pin identity/cancellation even while no usable bearer is available.
      * Required for online Agent sessions. Release owns this tokenless lease too. */
     bool (*Pin)(xcancel*,MdoModelOnlineAccess*);
-    /* Changes only when recoverable account conditions (not poll timestamps)
-     * change. Nonsecret, allocation-free readiness hint; not an access grant. */
-    void (*RecoveryFacts)(const char* ModelId, MdoModelAccountFacts*);
 } MdoModelOnlineAuthority;
 /* A session-wide, tokenless account binding. A login change cancels it
  * even between model leases and while no access token is available. */

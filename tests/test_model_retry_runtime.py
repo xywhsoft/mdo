@@ -155,6 +155,7 @@ class Model(BaseHTTPRequestHandler):
     calls: Counter[str] = Counter()
     lock = threading.Lock()
     requests = {}
+    ids = {}
 
     def log_message(self, *_args):
         pass
@@ -171,6 +172,7 @@ class Model(BaseHTTPRequestHandler):
         name = next(m['content'] for m in body['messages'] if m['role'] == 'user' and isinstance(m['content'],str) and not m['content'].startswith('<'))
         with self.lock:
             self.requests.setdefault(name, []).append(body)
+            self.ids.setdefault(name, []).append(self.headers.get("X-Trace"))
             self.calls[name] += 1
             attempt = self.calls[name]
         if name.startswith('sse-') and attempt <= 1:
@@ -309,6 +311,7 @@ def main():
     worker.start()
     Model.calls = Counter()
     Model.requests = {}
+    Model.ids = {}
     try:
         with tempfile.TemporaryDirectory(prefix='model-retry-', dir=ROOT / '.build') as raw:
             base = Path(raw)
@@ -320,10 +323,13 @@ def main():
             defaults_path.write_text(json.dumps(defaults),encoding="utf-8")
             (site / 'probe.c').write_text(PROBE, encoding='utf-8')
             endpoint = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
-            output = run_probe(host, site, base / 'home', {
-                'MDO_ORNITH_CHAT_COMPLETIONS_URL': endpoint,
-                'MDO_ORNITH_API_KEY': 'fixture-only-key',
-            }, timeout_seconds=55.0)
+            from model_fixture import conversation_catalog
+            from test_model_runtime import write_models
+            catalog=conversation_catalog({"MDO_ORNITH_CHAT_COMPLETIONS_URL":endpoint})
+            catalog["providers"][0].update(credential={"secret_ref":"env:MDO_TEST_MODEL_KEY"},
+                headers=[{"name":"X-Trace","value":"${request.id}"}])
+            write_models(base/'home',catalog)
+            output = run_probe(host, site, base / 'home', timeout_seconds=55.0)
 
             assert 'init_failed' not in output and 'client_failed' not in output, output
             expected = {
@@ -367,6 +373,9 @@ def main():
                 assert row["retries"]==max(0,count-1), (name,row)
                 if count<2:
                     continue
+                ids=Model.ids[name]
+                assert all(value and len(value)==32 for value in ids),name
+                assert len(set(ids))==(2 if name in ('output-recover','output-exhausted') else 1),name
                 first,*later=Model.requests[name]
                 for call in later:
                     if name in ('output-recover','output-exhausted'):

@@ -183,7 +183,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Lease->Owner=Owner;
     Lease->Root=Attempt->pAgent==Owner->RootAgent;
     Lease->Summary=Attempt->ePurpose==XWORK_MODEL_SUMMARY;
-    Lease->Retry=Attempt->bRetry;
+    Lease->Retry=Attempt->eKind!=XWORK_MODEL_INITIAL;
     Route->Release=MdoAgentsReleaseModel;
     Route->OnFailure=MdoAgentsModelFailure;
     Route->pLease=Lease;
@@ -214,7 +214,7 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
      * request identifiers. A new prompt, including a repair, starts a new id. */
     char* Id=Lease->Root ? Owner->RootRequestId : Instance ? Instance->ModelRequestId : NULL;
     if (Id) {
-        if ((!Attempt->bRetry || !Id[0]) && !MdoModelRequestId(Id))
+        if ((Attempt->eKind!=XWORK_MODEL_RETRY || !Id[0]) && !MdoModelRequestId(Id))
             return MdoAgentsRouteError(Error,"profile_headers_invalid","Cannot generate a model request identifier.");
         Options.RequestId=Id;
     }

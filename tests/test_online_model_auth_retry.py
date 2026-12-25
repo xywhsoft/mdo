@@ -30,11 +30,6 @@ static MdoModelLoginState State(void) {
     if(Case&&!strcmp(Case,"wait-unavailable"))return MDO_MODEL_LOGIN_UNAVAILABLE;
     return Case&&!strncmp(Case,"wait-",5)?MDO_MODEL_LOGIN_PENDING:MDO_MODEL_LOGIN_READY;
 }
-static void RecoveryFacts(const char* ModelId, MdoModelAccountFacts* Facts) {
-    (void)ModelId;
-    memset(Facts, 0, sizeof(*Facts));
-    Facts->LoginRevision = Fresh ? 2u : 1u;
-}
 static bool Pin(xcancel* Cancel,MdoModelOnlineAccess* Access) {
     Lease* L=xrtCalloc(1u,sizeof(*L));if(!L)return false;
     L->Cancel=xrtCancelChild(Cancel);L->Watch=xrtCancelWatch(AccountCancel,CancelLease,L->Cancel);
@@ -73,7 +68,7 @@ void ServiceInit(XS_HostInfo* Host) {
     if (!MdoBootstrapInit(Host)) {
         printf("init_failed=1\nprobe_done=1\n"); return;
     }
-    MdoModelOnlineAuthority Authority={getenv("MDO_AUTH_FIXTURE_ORIGIN"),Acquire,Release,State,Pin,RecoveryFacts};
+    MdoModelOnlineAuthority Authority={getenv("MDO_AUTH_FIXTURE_ORIGIN"),Acquire,Release,State,Pin};
     MdoModelManagerSetOnlineAuthority(&Authority);
     xvalue* Online=xrtJsonParse(xrtStrView("{\"version\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"models\":[{\"id\":\"ornith-1.5-35b\",\"title\":\"Fixture\",\"available\":true,\"member_only\":true,\"free\":false,\"vision\":false,\"output_limit_field\":\"max_tokens\",\"tool_calling\":true,\"context_window\":240128,\"max_output\":16384,\"reasoning_efforts\":\"none\",\"default_protocol\":\"chat\",\"protocols\":[\"chat\"]}]}"));
     if(!MdoModelManagerSetOnlineCatalog(Online))printf("catalog_failed=1\n");xrtValueRelease(Online);
