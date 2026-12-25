@@ -18,10 +18,23 @@ export function elapsedLabel(start, end = 0) {
 export function sessionJobs(route, tasks, agents = []) {
   if (route.view !== "workspace" || !route.sessionId) return [];
   const list = tasks.filter(row => taskBelongsToSession(row, route.projectId, route.sessionId));
-  const linked = new Set();
+  const linked = new Set(), byTask = new Map();
+  for (const agent of agents) {
+    if (!agent.taskId) continue;
+    const id = String(agent.taskId);
+    if (!byTask.has(id)) byTask.set(id, []);
+    byTask.get(id).push(agent);
+  }
   const rows = list.map(task => {
+    const candidates = byTask.get(String(task.id));
+    if (!candidates) return task;
+    // The runtime can recycle task numbers after a restart. An unfinished
+    // historical transcript must not add a phantom job beside the new one.
+    for (const prior of candidates) {
+      if (prior.start && task.created_at > prior.start) linked.add(prior.key);
+    }
     if (task.kind !== "agent") return task;
-    const agent = agents.find(a => a.taskId && String(a.taskId) === String(task.id) &&
+    const agent = candidates.findLast(a =>
       (!task.owner_run_id || !a.parentRun || String(task.owner_run_id) === String(a.parentRun)) &&
       (!task.created_at || !a.start || task.created_at <= a.start));
     if (!agent) return task;
@@ -64,7 +77,7 @@ export function createTaskPopover({ navigation, tasksStore, anchors, onOpen, onA
     });
     return trigger;
   });
-  const rows = new Map(), seen = new Set();
+  const rows = new Map(), seen = new Set(), observed = new Set(), linkedTasks = new Map();
   let scope, active, previous, finished = 0, clock = 0, agents = [];
   function position() {
     if (!active) return;
@@ -87,8 +100,10 @@ export function createTaskPopover({ navigation, tasksStore, anchors, onOpen, onA
     if (focus && !opener.hidden) opener.focus({ preventScroll: true });
   }
   function newRow() {
-    const name = element("span"), meta = element("small");
-    const row = { name, meta, node: button("jobs-row", [element("span", {}, [name, meta]), menuIcon("chevron-right")]) };
+    const name = element("span"), meta = element("span");
+    const time = element("span");
+    const row = { name, meta, time, node: button("jobs-row", [
+      element("span", {}, [name, element("small", {}, [meta, time])]), menuIcon("chevron-right")]) };
     row.node.addEventListener("click", () => {
       const task = row.task;
       close();
@@ -101,32 +116,46 @@ export function createTaskPopover({ navigation, tasksStore, anchors, onOpen, onA
     const route = navigation.get();
     const key = JSON.stringify([route.view, route.projectId, route.sessionId]);
     if (key !== scope) {
-      scope = key; previous = null; agents = []; seen.clear();
+      scope = key; previous = null; agents = []; seen.clear(); observed.clear();
       clearTimeout(finished); finished = 0;
       close(false, false);
     }
     const snapshot = tasksStore.get();
     const jobs = sessionJobs(route, snapshot.data?.items ?? [], agents);
+    linkedTasks.clear();
+    for (const job of jobs) if (job.child && job.id !== job.child) linkedTasks.set(job.child, job.id);
     const live = jobs.filter(j => !j.terminal);
+    // Loading a history page must not resurface failures from past sessions.
+    for (const job of jobs) {
+      if (job.child && job.id === job.child) {
+        if (!job.terminal) observed.add(job.id);
+        else if (failed(job) && !observed.has(job.id)) seen.add(identity(job));
+      }
+    }
     const failures = jobs.filter(j => failed(j) && !seen.has(identity(j)));
     const pending = live.filter(needsAnswer).length;
-    if (previous?.size && !live.length && jobs.some(job => job.state === "succeeded" &&
-        previous.has(identity(job))) && !failures.length && snapshot.status !== "error") {
+    if (finished && (live.length || failures.length)) { clearTimeout(finished); finished = 0; }
+    if (previous?.size && !live.length && !failures.length && snapshot.status !== "error" &&
+        jobs.filter(job => job.state === "succeeded" && previous.has(identity(job))).length === previous.size) {
       clearTimeout(finished);
       finished = setTimeout(() => { finished = 0; render(); }, 3500);
     }
     previous = new Set(live.map(identity));
     const label = pending ? t("jobs.attention", { count: pending }) :
       failures.length ? t("jobs.failed", { count: failures.length }) :
-        live.length ? t("jobs.running", { count: live.length }) : t("jobs.complete");
+        live.length ? t("jobs.running", { count: live.length }) :
+          t(finished ? "jobs.complete" : "task.list.empty");
     for (const trigger of triggers) {
       trigger.hidden = !live.length && !failures.length && !finished && !active;
       trigger.dataset.tone = pending ? "pending" : failures.length ? "failed" : live.length ? "running" : "done";
-      trigger.setAttribute("aria-label", pending || failures.length ?
+      trigger.setAttribute("aria-label", live.length && (pending || failures.length) ?
         label + " · " + t("jobs.running", { count: live.length }) : label);
       trigger.title = trigger.getAttribute("aria-label");
-      trigger.children[1].textContent = !live.length && !failures.length ? label : t("timeline.running");
-      trigger.lastChild.textContent = live.length ? String(live.length) : failures.length ? "!" : "✓";
+      trigger.children[1].textContent = live.length ?
+        (pending || failures.length ? label + " · " : "") + t("timeline.running") :
+        failures.length ? t("task.state.failed") : label;
+      trigger.lastChild.textContent = live.length || failures.length ? String(live.length || failures.length) :
+        finished ? "✓" : "";
     }
     if (!active) return;
     title.textContent = t("jobs.current") + " · " + label;
@@ -149,15 +178,23 @@ export function createTaskPopover({ navigation, tasksStore, anchors, onOpen, onA
       row.node.title = name;
       row.node.dataset.tone = needsAnswer(item) ? "pending" : failed(item) ? "failed" : "";
       const status = needsAnswer(item) ? t("task.awaitingAnswer") :
-        item.stop_requested && !item.terminal ? t("task.stopping") : t("task.state." + item.state);
-      row.meta.textContent = [t("task.kind." + item.kind), status,
-        elapsedLabel(item.started_at || item.created_at, item.ended_at)].filter(Boolean).join(" · ");
+        item.stop_requested && !item.terminal ? t("task.stopping") : t(`task.state.${item.state}`);
+      const detail = [t(`task.kind.${item.kind}`), status].join(" · ");
+      const elapsed = elapsedLabel(item.started_at || item.created_at, item.ended_at);
+      const label = detail + (elapsed ? " · " : "");
+      if (row.meta.textContent !== label) row.meta.textContent = label;
+      if (row.time.textContent !== elapsed) row.time.textContent = elapsed;
       ordered.push(row.node);
     }
     for (const id of rows.keys()) if (!kept.has(id)) rows.delete(id);
     reconcileCards(list, ordered);
     if (focused && !list.contains(document.activeElement)) all.focus({ preventScroll: true });
-    if (!clock) clock = setInterval(render, 1000);
+    if (!clock) clock = setInterval(() => {
+      for (const { task, time } of rows.values()) {
+        if (task.terminal || !task.created_at) continue;
+        time.textContent = elapsedLabel(task.started_at || task.created_at);
+      }
+    }, 1000);
   }
   all.addEventListener("click", () => { close(); onOpen(); });
   function outside(e) {
@@ -165,7 +202,7 @@ export function createTaskPopover({ navigation, tasksStore, anchors, onOpen, onA
   }
   function escape(e) {
     if (active && e.key === "Escape" && !e.isComposing) {
-      e.preventDefault(); e.stopPropagation(); close();
+      e.preventDefault(); e.stopImmediatePropagation(); close();
     }
   }
   document.addEventListener("pointerdown", outside, true);
@@ -176,6 +213,7 @@ export function createTaskPopover({ navigation, tasksStore, anchors, onOpen, onA
   render();
   return {
     setAgents(value) { agents = value; render(); },
+    taskId(key) { return linkedTasks.get(key); },
     destroy() {
       for (const fn of off) fn();
       clearTimeout(finished); clearInterval(clock);

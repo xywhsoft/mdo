@@ -38,22 +38,21 @@ createConversationDocks({
 function check() {
   const root = document.querySelector("#conversation-docks");
   const option = root.querySelector(".ask-dock-options button");
-  const task = root.querySelector(".conversation-dock-list li span:last-child");
+  const tasksMoved = !root.querySelector(".conversation-dock-list");
   const targets = root.querySelectorAll(".todo-toggle, .conversation-dock-actions button, .ask-dock-options button, .ask-dock-free button");
   const width = document.documentElement.scrollWidth;
   const minimumHeight = Math.min(...[...targets].map((node) =>
     node.getBoundingClientRect().height));
   const optionFits = option.getBoundingClientRect().right <=
     option.closest(".ask-dock").getBoundingClientRect().right;
-  const taskFits = task.getBoundingClientRect().right <=
-    task.closest(".conversation-dock").getBoundingClientRect().right;
-  const passed = width <= innerWidth && optionFits && taskFits &&
+
+  const passed = width <= innerWidth && optionFits && tasksMoved &&
     minimumHeight >= 40;
   const result = document.querySelector("#result");
   result.dataset.passed = innerWidth <= 420 ? String(passed) : "waiting";
   result.dataset.decisionPriority = String(decisionKind === "approval");
   result.textContent = JSON.stringify({ viewport: innerWidth, document: width,
-    optionFits, taskFits, minimumHeight, decisionKind, passed }, null, 2);
+    optionFits, tasksMoved, minimumHeight, decisionKind, passed }, null, 2);
 }
 window.addEventListener("resize", () => requestAnimationFrame(check));
 requestAnimationFrame(check);

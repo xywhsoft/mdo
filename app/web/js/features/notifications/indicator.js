@@ -140,6 +140,10 @@ export function createNoticeIndicators({ hosts, copy, onOpen }) {
     }
   }
   const reposition = () => { if (!bubble.hidden) position(); };
+  function dismissOverlappingPreview(event) {
+    if (!bubble.hidden && event.target.closest?.(".jobs-toggle, .agent-node")) hide();
+  }
+  document.addEventListener("click", dismissOverlappingPreview, true);
   window.addEventListener("resize", reposition); window.addEventListener("scroll", reposition, true);
-  return { render, hide, destroy() { destroyed = true; hide(); bubble.remove(); for (const host of hosts) host.replaceChildren(); window.removeEventListener("resize", reposition); window.removeEventListener("scroll", reposition, true); } };
+  return { render, hide, destroy() { document.removeEventListener("click", dismissOverlappingPreview, true); destroyed = true; hide(); bubble.remove(); for (const host of hosts) host.replaceChildren(); window.removeEventListener("resize", reposition); window.removeEventListener("scroll", reposition, true); } };
 }

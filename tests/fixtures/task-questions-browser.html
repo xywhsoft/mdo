@@ -44,7 +44,7 @@ window.fetch = async (input, options = {}) => {
     tasks.get(id).pending_questions = 0;
     questions.set(id, []);
     if (id === 1) failDetail = true;
-    return reply(replies.at(-1));
+    return reply({ ...replies.at(-1), id: replies.at(-1).ask });
   }
   if (suffix === "/asks") return reply({ total: questions.get(id).length, items: questions.get(id) });
   if (!suffix) {
@@ -69,11 +69,18 @@ async function until(predicate) {
 }
 try {
   await loadLocale("zh-CN");
-  createTaskPanel({ container: document.querySelector("#tasks"),
+  let writable = false, onTarget;
+  createTaskPanel({ canControl: () => writable, subscribeTarget(fn) { onTarget = fn; fn(); return () => {}; },
+    container: document.querySelector("#tasks"),
     detailContainer: document.querySelector("#task-detail"),
     store: tasksStore,
     detailStore: taskDetailStore, previewStore: artifactPreviewStore });
   await loadTasks(); await selectTask(1);
+  checks.readOnly = document.querySelector(".task-questions").inert &&
+    !document.querySelector("[data-task-cancel]");
+  writable = true; onTarget();
+  checks.control = !document.querySelector(".task-questions").inert &&
+    Boolean(document.querySelector("[data-task-cancel]"));
   const original = input();
   original.focus(); original.value = "中文草稿";
   original.dispatchEvent(new Event("input")); original.setSelectionRange(1, 3);

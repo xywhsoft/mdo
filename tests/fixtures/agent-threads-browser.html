@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delegated chat, task popover and return anchor</title>
+<link rel="stylesheet" href="/app/web/css/app.css">
+<style>
+.workspace {grid-column:1 / -1}
+#result { position:fixed; top:0; left:0; z-index:99; pointer-events:none; font-size:11px; }
+</style>
+<div class="app-shell">
+  <header class="mobile-bar"><span>测试会话</span><button id="mobile">…</button></header>
+  <main class="workspace">
+    <header class="workspace-header"><span class="session-heading">测试会话</span><button id="desktop">…</button></header>
+    <section class="conversation">
+      <ol id="timeline" class="timeline"></ol>
+      <button class="to-bottom" id="bottom">↓</button>
+    </section>
+    <section class="composer-region">
+      <div class="conversation-docks" hidden><button id="approval" class="conversation-dock">允许</button></div>
+      <div class="composer"><textarea id="prompt">Keep my draft</textarea></div>
+    </section>
+  </main>
+</div>
+<output id="result"></output>
+<script type="module">
+import { createResourceStore } from "/app/web/js/state/store.js";
+import { createTimelineView } from "/app/web/js/features/chat/timeline.js";
+import { createAgentThreads } from "/app/web/js/features/chat/agent-threads.js";
+import { createTaskPopover } from "/app/web/js/features/tasks/task-popover.js";
+import { loadLocale } from "/app/web/js/i18n.js";
+const q = selector => document.querySelector(selector);
+const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+function check(value, name) { if (!value) throw new Error(name); }
+try {
+  await loadLocale("zh-CN");
+  const route = { projectId:"p", sessionId:"s", view:"workspace" };
+  const navigation = {get:()=>route, subscribe: fn=>{fn(route); return ()=>{};}};
+  const store = createResourceStore();
+  const task = {id:10,kind:"agent",state:"running",terminal:false,owner_run_id:1,
+    owner_session:"/sessions/p/s/snapshot.json",label:"agent"};
+  const tasksStore = createResourceStore({items:[task,{...task,id:11,kind:"process",label:"npm test"}]});
+  let opened;
+  const jobs = createTaskPopover({navigation,tasksStore,anchors:[q("#mobile"),q("#desktop")],
+    onAgent:key=>threads.open(key),onOpen:id=>opened=id});
+  const threads = createAgentThreads({workspace:q(".workspace"),navigation,createView:createTimelineView,
+    onJobs:rows=>jobs.setAgents(rows),canStopRoot:()=>false,taskIdFor:jobs.taskId,onTask:id=>opened=id});
+  tasksStore.subscribe(threads.refreshAction);
+  const view = createTimelineView({container:q("#timeline"),welcome:document.createElement("div"),
+    toBottom:q("#bottom"),store,onAgent:threads.open,onDelegations:threads.update});
+  const now = Date.now()*1000;
+  const events = [];
+  function emit(kind,id,extra={}) {
+    events.push({kind,event_id:events.length+1,agent_id:id,run_id:1,agent_turn:1,
+      agent_depth:id===1?0:1,time:now-3000000+events.length,...extra});
+  }
+  emit("agent_start",1,{text:("历史记录 "+String.fromCharCode(10)).repeat(58)+"分析重复请求",user_message_sequence:1});
+  emit("agent_start",2,{text:"检查服务端",task_id:10});
+  emit("model_text_delta",2,{text:"第一段"});
+  emit("agent_start",3,{text:"检查客户端"});
+  emit("tool_start",3,{tool_name:"agent",tool_call_id:"inner",text:JSON.stringify({name:"verify",prompt:"验证缓存"})});
+  emit("agent_start",7,{agent_depth:2,text:"验证缓存",delegation_id:2,parent_agent_turn:1});
+  emit("agent_done",7,{agent_depth:2,success:true,delegation_id:2,text:"缓存正常"});
+  emit("tool_done",3,{tool_name:"agent",tool_call_id:"inner",success:true});
+  for(let i=4;i<=5;i++){
+    emit("agent_start",i,{text:"测试 "+i});
+    emit("agent_done",i,{success:true,text:"completed"});
+  }
+  const publish=()=>store.setData({...route,events:[...events]});
+  publish();
+  await frame();
+  const trigger=[...document.querySelectorAll(".jobs-toggle")].find(b=>b.offsetWidth);
+  check(trigger.lastElementChild.textContent==="3","foreground/background count");
+  check(document.querySelectorAll("#timeline .agent-node").length===3,"collapsed group");
+  q(".agent-more").click();
+  check(document.querySelectorAll("#timeline .agent-node").length===4,"expanded group");
+  const main=q(".conversation");
+  main.scrollTop=main.scrollHeight-main.clientHeight-120;
+  await frame();
+  const original=main.scrollTop;
+  trigger.click();
+  check(document.querySelectorAll(".jobs-row").length===3,"deduped list");
+  q(".jobs-row").click();
+  await frame();
+  check(q(".agent-thread").innerText.includes("第一段"),"open from job");
+  emit("model_text_delta",2,{text:"第二段"});
+  publish();
+  await frame();await frame();
+  check(q(".agent-thread").innerText.includes("第一段第二段"),"live stream");
+  check(!q(".agent-thread").innerText.includes("缓存正常"),"sibling isolation");
+  q(".agent-action").click();
+  check(opened===10,"task target");
+  tasksStore.setData({items:[{...task,created_at:now+1}]});
+  check(q(".agent-action").hidden,"a recycled task ID cannot target an old child");
+  check(trigger.lastElementChild.textContent==="2","a recycled task does not duplicate a stale job");
+  tasksStore.setData({items:[task,{...task,id:11,kind:"process",label:"npm test"}]});
+  check(!q(".agent-action").hidden,"verified task link restored");
+  q(".composer-region").setAttribute("data-decision-pending","");
+  q(".conversation-docks").hidden=false;
+  await frame();
+  const b=q("#approval").getBoundingClientRect();
+  check(document.elementFromPoint(b.x+5,b.y+5)===q("#approval"),"pending approval reachable");
+  q(".composer-region").removeAttribute("data-decision-pending");
+  q(".conversation-docks").hidden=true;
+  const peers=q(".agent-peers");
+  peers.selectedIndex=1;
+  peers.dispatchEvent(new Event("change"));
+  await frame();
+  q(".agent-thread .agent-node").click();
+  await frame();
+  check(q(".agent-thread").innerText.includes("缓存正常"),"nested navigation");
+  q(".agent-back").click();
+  await frame();
+  check(q(".agent-heading strong").textContent==="检查客户端","return to parent");
+  q(".agent-back").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+  await frame();
+  check(q(".agent-thread").hidden,"Escape returns to primary");
+  check(q("#prompt").value==="Keep my draft","draft");
+  check(Math.abs(main.scrollTop-original)<2,"return scroll "+original+" vs "+main.scrollTop);
+  check(document.querySelectorAll("#timeline .agent-node").length===4,"preserve expanded state");
+  trigger.click();
+  q(".jobs-row:nth-child(2)").click();
+  check(opened===11,"shell target");
+  tasksStore.setData({items:Array.from({length:128},(_,i)=>({...task,id:i+40,kind:"process",label:"shell "+i}))});
+  trigger.click();
+  check(q(".jobs-list").children.length===130,"128 jobs plus 2 agents");
+  check(q(".jobs-panel").getBoundingClientRect().bottom<=innerHeight,"panel bounded");
+  check(document.documentElement.scrollWidth<=innerWidth,"narrow layout");
+  emit("agent_done",2,{success:true,task_id:10});
+  emit("agent_done",3,{success:true});
+  publish();
+  await frame();
+  tasksStore.setData({items:[{...task,terminal:true,state:"failed"}]});
+  check(trigger.lastElementChild.textContent==="1" && trigger.textContent.includes("失败"),"failure count");
+  trigger.click();
+  check(trigger.hidden,"acknowledged failure leaves the header");
+  tasksStore.setData({items:[task]});
+  trigger.click();
+  tasksStore.setData({items:[{...task,state:"cancelled",terminal:true}]});
+  check(q(".jobs-panel strong").textContent.includes("暂无后台任务"),"stopped does not mean successful");
+  jobs.destroy();threads.destroy();view.destroy();
+  q("#result").dataset.passed="true";
+} catch(e) {
+  q("#result").textContent=e.message;
+  q("#result").dataset.passed="false";
+  throw e;
+}
+</script>
+</html>

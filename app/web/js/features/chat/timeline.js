@@ -16,6 +16,8 @@ import { labelImageName } from "./image-names.js";
 import { toolCallSummary, toolFileTarget, toolSectionNode } from "./tool-content.js";
 import { createFileEvidence } from "./reply-files.js";
 import { interruptedToolNotice } from "./tool-recovery.js";
+import { indexDelegations, insertAgentNodes } from "./delegations.js";
+import { agentGroupNode, refreshDurations } from "./agent-threads.js";
 import { conversationGroups, conversationProcessSummary } from "./conversation-history.js";
 import { insertConversationNotices } from "./conversation-notices.js";
 import { createHistoryWindow } from "./history-window.js";
@@ -927,6 +929,11 @@ function timelineActionsNode(item, handlers, projectId, sessionId, writable) {
 
 function timelineNode(item, handlers, projectId, sessionId, writable,
   openState, previewOpen, previewScroll, toolTextCache, folds = null) {
+  if (item.kind === "agent-group") {
+    const row = agentGroupNode(item, handlers.onAgent);
+    liveRowUpdates.set(row.node, row.update);
+    return row.node;
+  }
   if (item.kind === "turn-actions") return element("li", {
     className: "timeline-item timeline-turn-actions", attrs: { "data-kind": item.kind, "data-state": item.state },
   }, [timelineActionsNode(item, handlers, projectId, sessionId, writable)]);
@@ -1032,6 +1039,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
   const time = timeNode(item.time);
   const source = item.executionSource;
   const header = element("div", { className: "timeline-item-header" }, [
+    item.assignment ? element("span", { className: "timeline-role", text: t("branch.assigned") }) :
     item.kind === "user" && item.serviceApplication ? element("span", { className: "service-origin",
       text: t("service.title") + " · " + item.serviceApplication.slice(0, 8), attrs: { title: item.serviceApplication } }) :
     source?.member && item.kind === "assistant" ? element("span", { className: "timeline-role",
@@ -1128,7 +1136,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
     if (images.childElementCount) children.push(images);
   }
   if (item.meta) children.push(element("div", { className: "timeline-meta", text: item.meta }));
-  if (item.kind === "user" && (item.text || item.attachments?.length))
+  if (!item.assignment && item.kind === "user" && (item.text || item.attachments?.length))
     children.push(timelineActionsNode(item, handlers, projectId, sessionId, writable));
   return element("li", {
     className: "timeline-item",
@@ -1138,7 +1146,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
 
 export function createTimelineView({ container, welcome, toBottom, store, sessionStore = null,
   onFork, onTruncate, onEdit, onRetry, onUseDraft, onSearchCount, onLoadOlder, onLoadIndex, onRevealTurn, onReload, onOpenChanges,
-  showReadError = true, getSubmissions = () => [], canEditMessages = () => true }) {
+  onAgent, onDelegations, showReadError = true, getSubmissions = () => [], canEditMessages = () => true }) {
   const busySessions = new Set();
   const renderedRows = new Map();
   let projection;
@@ -1148,12 +1156,13 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
     update(); if (follow) scroller.scrollTop = scroller.scrollHeight;
   } });
   function syncRetryCountdowns() {
-    if (updateModelRetryCountdowns(container)) {
+    const timers = refreshDurations(container);
+    if (updateModelRetryCountdowns(container) || timers) {
       if (!retryTimer) retryTimer = setInterval(syncRetryCountdowns, 1000);
     } else if (retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
   }
   const handlers = {
-    onFork, onTruncate, onEdit, onRetry, onUseDraft, changes,
+    onAgent, onFork, onTruncate, onEdit, onRetry, onUseDraft, changes,
     isBusy: (key) => busySessions.has(key),
     async runAction(key, action) {
       if (busySessions.has(key)) return;
@@ -1300,7 +1309,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
     const state = pendingState;
     const data = state.data;
     if (scroller.scrollTop !== adjustedScrollTop) anchorRemainder = 0;
-    const sessionKey = `${data?.projectId ?? ""}/${data?.sessionId ?? ""}`;
+    const sessionKey = `${data?.projectId ?? ""}/${data?.sessionId ?? ""}` + (data?.thread?.key || "");
     let anchor = null;
     let anchorTop = 0;
     let anchorSource = "";
@@ -1373,8 +1382,23 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       const noticeText = code => t(code === "scan_limit" ? "timeline.historyScanLimited" :
         code === "text_limit" ? "timeline.historyTextLimited" : code === "event_limit"
           ? "timeline.historySectionLimited" : "timeline.historySectionUnreadable");
-      const items = appendTurnChanges(insertConversationNotices(eventsToTimeline(events ?? [], historyLost,
-        { showHistoryTruncations: false, historyNotices }), historyNotices, noticeText));
+      const branch = data?.thread;
+      const tree = branch || indexDelegations(events ?? []);
+      if (!branch) onDelegations?.(tree, data);
+      const rows = eventsToTimeline(tree.events, historyLost, { showHistoryTruncations: false, historyNotices });
+      if (branch) {
+        for (const row of rows) {
+          row.agentDepth = 0;
+          row.historyReadOnly = true;
+          if (row.key === "subagent-" + branch.events[0].event_id) {
+            const first = branch.events[0];
+            Object.assign(row, { kind: "user", assignment: true, state: "done", meta: "",
+              textTruncated: first.text_truncated, copySpans: first.text_truncated ? [completeTextSpan(first)] : [] });
+          } else if (row.kind === "task" && row.state === "failed") row.kind = "error";
+        }
+      }
+      const body = insertAgentNodes(rows, tree.children);
+      const items = branch ? body : appendTurnChanges(insertConversationNotices(body, historyNotices, noticeText));
       const groups = conversationGroups(items);
       projection = { data, events, eventCount: events?.length, lastEvent: events?.at(-1),
         historyLost, historyNotices, items, groups,
@@ -1393,7 +1417,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       for (const entry of group.entries) {
         projected.push(entry);
       }
-      const actions = conversationTurnActions(group, groups[groupIndex + 1]);
+      const actions = !data?.thread && conversationTurnActions(group, groups[groupIndex + 1]);
       if (actions) projected.push(actions);
     }
     const foldKeys = new Set([...items.filter((item) =>
@@ -1431,8 +1455,8 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
     }
     {
       const session = sessionStore?.get().data;
-      const writable = !sessionStore || (session?.status === "active" &&
-        session.project_id === data?.projectId && session.id === data?.sessionId);
+      const writable = !data?.thread && (!sessionStore || (session?.status === "active" &&
+        session.project_id === data?.projectId && session.id === data?.sessionId));
       const editable = writable && canEditMessages();
       for (const item of visible) {
         const canTruncate = editable && item.kind === "turn-actions" &&
@@ -1532,10 +1556,11 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
     if (action) previewScroll.set(action, content.scrollTop);
   }
   container.addEventListener("scroll", rememberContentScroll, { capture: true, passive: true });
-  toBottom.addEventListener("click", () => {
+  function scrollToBottom() {
     followTail = true;
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
-  });
+  }
+  toBottom.addEventListener("click", scrollToBottom);
 
   const unsubscribe = store.subscribe(queueRender);
   const unsubscribeSession = sessionStore?.subscribe(() => queueRender(store.get()));
@@ -1564,6 +1589,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
       queueRender(store.get());
     },
     destroy() {
+      toBottom.removeEventListener("click", scrollToBottom);
       changes.destroy();
       destroyed = true;
       markdown.destroy();

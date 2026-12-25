@@ -19,6 +19,7 @@ body { height: auto; overflow: auto; padding: 12px; }
 import { loadLocale } from "/app/web/js/i18n.js";
 import { createResourceStore } from "/app/web/js/state/store.js";
 import { createTaskPanel } from "/app/web/js/features/tasks/task-panel.js";
+import { createTaskPopover } from "/app/web/js/features/tasks/task-popover.js";
 import { createConversationDocks } from "/app/web/js/features/chat/conversation-docks.js";
 import { loadTasks, tasksStore, taskDetailStore, artifactPreviewStore,
   selectTask, refreshSelectedTask } from "/app/web/js/state/tasks.js";
@@ -77,10 +78,16 @@ stoppingButton.click();
 document.querySelector('#tasks [data-task-cancel]').click();
 const stoppingGuard = deletes === 1 && stoppingButton.getAttribute("aria-disabled") === "true";
 const focusKept = document.activeElement === stoppingButton;
+const anchor = document.createElement("button");
+document.body.prepend(anchor);
+createTaskPopover({ navigation, tasksStore, anchors:[anchor], onOpen() {} });
+document.querySelector(".jobs-toggle").click();
 const truthfulState = taskDetailStore.get().data.detail.state === "running" &&
   !taskDetailStore.get().data.detail.terminal &&
   stoppingButton.textContent === "正在停止…" &&
-  document.querySelector(".conversation-dock-state").textContent === "正在停止…";
+  document.querySelector(".jobs-row small").textContent.includes("正在停止…") &&
+  document.querySelector("#conversation-docks").hidden;
+document.querySelector(".jobs-toggle").click();
 const result = document.querySelector("#result");
 function report(extra = {}) {
   const passed = pendingGuard && stoppingGuard && focusKept && truthfulState &&
@@ -95,7 +102,7 @@ document.querySelector("#finish").addEventListener("click", async () => {
   task.state = "cancelled"; task.terminal = true; task.revision += 1;
   await loadTasks(); await refreshSelectedTask();
   const finished = !document.querySelector('[data-task-cancel]') &&
-    !document.querySelector(".conversation-dock-state") &&
+    document.querySelector(".jobs-toggle").hidden &&
     document.querySelector("#task-detail").textContent.includes("已停止");
   report({ finished });
 });

@@ -79,7 +79,8 @@ function restoreView(container, view, fallback = null) {
   if (view.panel) view.panel.scrollTop = view.panelScroll;
 }
 
-export function createTaskPanel({ container, detailContainer, store, detailStore, previewStore, onChanged }) {
+export function createTaskPanel({ container, detailContainer, store, detailStore, previewStore, onChanged,
+  canControl = () => true, subscribeTarget }) {
   let listState = store.get();
   let detailState = detailStore.get();
   let previewState = previewStore.get();
@@ -114,7 +115,7 @@ export function createTaskPanel({ container, detailContainer, store, detailStore
 
   async function cancel(item) {
     const id = String(item.id);
-    if (pendingCancels.has(id) || stopping(item)) return;
+    if (!canControl() || pendingCancels.has(id) || stopping(item)) return;
     pendingCancels.add(id);
     syncCancelButtons();
     try {
@@ -195,6 +196,7 @@ export function createTaskPanel({ container, detailContainer, store, detailStore
     }
     detailContainer.hidden = !selected;
     const snapshot = detailState.data?.id === selected ? detailState.data : null;
+    questions.node.inert = !canControl();
     questions.sync(selected, snapshot && ACTIVE_STATES.has(snapshot.detail.state)
       && !stopping(snapshot.detail) ? snapshot.asks?.items ?? [] : [],
       detailState.status === "ready" || !selected || detailState.error?.code === "task_not_found");
@@ -242,7 +244,7 @@ export function createTaskPanel({ container, detailContainer, store, detailStore
       headerActions.push(retry);
       detailBody.append(lastKnownNotice());
     }
-    if (ACTIVE_STATES.has(task.state)) {
+    if (canControl() && ACTIVE_STATES.has(task.state)) {
       const stop = element("button", { className: "task-cancel",
         text: stopping(task) ? uiMessage("task.stopping", {}, "正在停止…") : uiMessage("task.stop", {}, "停止"), attrs: { type: "button",
           "data-task-focus": "stop", "data-task-cancel": String(task.id),
@@ -346,7 +348,7 @@ export function createTaskPanel({ container, detailContainer, store, detailStore
         }
       });
       const headerChildren = [open];
-      if (ACTIVE_STATES.has(item.state)) {
+      if (canControl() && ACTIVE_STATES.has(item.state)) {
         const cancelButton = element("button", { className: "task-cancel",
           text: stopping(item) ? uiMessage("task.stopping", {}, "正在停止…") : uiMessage("task.stop", {}, "停止"), attrs: { type: "button",
             "data-task-focus": `cancel/${item.id}`, "data-task-cancel": String(item.id),
@@ -374,5 +376,12 @@ export function createTaskPanel({ container, detailContainer, store, detailStore
     previewStore.subscribe((state) => { previewState = state; renderDetail(); }),
     subscribeLocale(() => { renderList(); renderDetail(); }),
   ];
+  if (subscribeTarget) {
+    let writable = canControl();
+    unsubscribers.push(subscribeTarget(() => {
+      const next = canControl();
+      if (writable !== next) { writable = next; renderList(); renderDetail(); }
+    }));
+  }
   return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
 }

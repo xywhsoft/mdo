@@ -94,6 +94,7 @@ async function check() {
     maxHeight: getComputedStyle(prompt).maxHeight };
   const restoredDraft = restoredHeight >= 120 &&
     prompt.value.endsWith("draft line 20");
+  dock.querySelector(".todo-toggle").click();
   dock.querySelector(".todo-toggle").focus();
   runsStore.setData({ items: [{ agent_run_id: 3, project_id: "qa", session_id: "seat" }] });
   approvalsStore.setData({ items: [{ id: 7, run_id: 3, tool: "exec",
@@ -103,9 +104,9 @@ async function check() {
   const approvalFocusRestored = document.activeElement?.dataset.dockFocus ===
     "approval/7/title";
   await nextFrame();
-  const approvalBeforeTodo = dock.querySelector(".conversation-dock")
+  const approvalBeforeTodo = dock.querySelector(".conversation-dock:not([hidden])")
     ?.dataset.approvalId === "7";
-  const title = dock.querySelector(".conversation-dock h3").getBoundingClientRect();
+  const title = dock.querySelector(".conversation-dock:not([hidden]) h3").getBoundingClientRect();
   const approvalReadable = title.top >= dock.getBoundingClientRect().top &&
     title.bottom <= dock.getBoundingClientRect().bottom;
   const scrollDockToEnd = () => {
@@ -170,29 +171,34 @@ async function check() {
   await nextFrame();
   const todoChangeUpdated = statusRoot.querySelector(".todo-dock") === todoNode &&
     statusRoot.querySelector(".todo-dock-list")?.textContent.includes("Inspect UI updated");
-  const task = { id: 11, state: "running", label: "Check files", terminal: false,
+  const task = { id: 11, kind: "process", state: "running", label: "Check files", terminal: false,
     owner_session: "C:/qa/sessions/qa/seat/snapshot.json" };
   tasksStore.setData({ items: [task] });
   await nextFrame();
-  const taskNode = statusRoot.querySelector(".conversation-dock:not(.todo-dock)");
-  const taskText = taskNode.querySelector(".conversation-dock-list li span:last-child");
+  const { createTaskPopover } = await import("/app/web/js/features/tasks/task-popover.js");
+  const anchor = document.createElement("button");
+  document.body.prepend(anchor);
+  createTaskPopover({ tasksStore, navigation, anchors: [anchor], onOpen() {} });
+  document.querySelector(".jobs-toggle").click();
+  const taskNode = document.querySelector(".jobs-row");
+  const taskText = taskNode.querySelector("span:nth-child(2) > span");
   range.selectNodeContents(taskText);
   selection.addRange(range);
   tasksStore.setData({ items: [{ ...task, updated_at: "later" }] });
   await nextFrame();
-  const taskSelectionStable = statusRoot.querySelector(".conversation-dock:not(.todo-dock)") ===
+  const taskSelectionStable = document.querySelector(".jobs-row") ===
     taskNode && selection.toString() === "Check files";
   todoStore.setData({ projectId: "qa", sessionId: "seat",
     items: [{ text: "Inspect UI again", done: true }] });
   await nextFrame();
   const taskSelectionAfterTodoChange =
-    statusRoot.querySelector(".conversation-dock:not(.todo-dock)") === taskNode &&
+    document.querySelector(".jobs-row") === taskNode &&
     selection.toString() === "Check files";
   selection.removeAllRanges();
   tasksStore.setData({ items: [{ ...task, state: "pending" }] });
   await nextFrame();
-  const taskChangeUpdated = statusRoot.querySelector(".conversation-dock:not(.todo-dock)") ===
-    taskNode && statusRoot.querySelector(".conversation-dock:not(.todo-dock)")
+  const taskChangeUpdated = document.querySelector(".jobs-row") ===
+    taskNode && document.querySelector(".jobs-row")
       ?.textContent.includes("Check files");
   const currentTodo = statusRoot.querySelector(".todo-dock");
   range.selectNodeContents(currentTodo.querySelector(".todo-dock-list li span:last-child"));
@@ -202,12 +208,12 @@ async function check() {
   const todoSelectionAfterTaskChange = statusRoot.querySelector(".todo-dock") === currentTodo &&
     selection.toString() === "Inspect UI again";
   selection.removeAllRanges();
-  const survivingTask = statusRoot.querySelector(".conversation-dock:not(.todo-dock)");
-  range.selectNodeContents(survivingTask.querySelector(".conversation-dock-list li span:last-child"));
+  const survivingTask = document.querySelector(".jobs-row");
+  range.selectNodeContents(survivingTask.querySelector("span:nth-child(2) > span"));
   selection.addRange(range);
   todoStore.setData({ projectId: "qa", sessionId: "seat", items: [] });
   await nextFrame();
-  const taskSelectionAfterTodoRemoved = statusRoot.firstElementChild === survivingTask &&
+  const taskSelectionAfterTodoRemoved = document.querySelector(".jobs-row") === survivingTask && !statusRoot.querySelector(".conversation-dock-list") &&
     selection.toString() === "Check files";
   selection.removeAllRanges();
   const passed = askReadable && restoredDraft && approvalReadable && actionVisible &&

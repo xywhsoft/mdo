@@ -49,6 +49,7 @@ import { createDirectoryPicker } from "./features/sessions/directory-picker.js";
 import { timelineStore, selectTimeline, clearTimeline, refreshSelectedTimeline, reloadSelectedTimeline, watchTimelineRun,
   loadOlderTimeline, loadOlderConversationIndex, revealConversationTurn, readConversation } from "./features/chat/timeline-store.js";
 import { todoStore, selectTodo, clearTodo, refreshSelectedTodo } from "./state/todo.js";
+import { createAgentThreads } from "./features/chat/agent-threads.js";
 import { createTimelineView } from "./features/chat/timeline.js";
 import { createQueueGate } from "./features/chat/queue-gate.js";
 import { runAwaitingRelease, runStorageWaitKey } from "./features/chat/run-finishing.js";
@@ -754,6 +755,8 @@ export async function boot() {
     }
   }
   const timelineView = createTimelineView({
+    onAgent: (key, node) => agentThreads.open(key, node),
+    onDelegations: (tree, snapshot) => agentThreads.update(tree, snapshot),
     getSubmissions: () => submissionTimeline?.projection() ?? [],
     canEditMessages: () => !activeRun && !submissionTimeline?.busy(),
     container: $("#timeline"), welcome: $("#welcome"),
@@ -882,6 +885,7 @@ export async function boot() {
     openButtons: [$("#open-find"), $("#open-find-mobile")],
     navigation, prompt, onQuery: (query) => timelineView.search(query),
     onOpen() {
+      agentThreads.close(false);
       closeDrawers();
       conversationDocks.setSearchActive(true);
     },
@@ -901,12 +905,29 @@ export async function boot() {
     container: $("#task-list"),
     detailContainer: $("#task-detail"),
     store: tasksStore,
+    canControl: () => !isRemoteTarget() || (targetState().selected.mode === "control" &&
+      targetState().connected && !targetState().runtimeChanged),
+    subscribeTarget,
     detailStore: taskDetailStore,
     previewStore: artifactPreviewStore,
     onChanged: () => void loadRuns(),
   });
   const taskPopover = createTaskPopover({ navigation, tasksStore,
-    anchors: [$("#open-find"), $("#open-find-mobile")], onOpen: id => taskDialog.open(id) });
+    anchors: [$("#open-find"), $("#open-find-mobile")], onOpen: id => taskDialog.open(id),
+    onAgent: key => agentThreads.open(key) });
+  const agentThreads = createAgentThreads({
+    workspace: $(".workspace"), navigation, createView: createTimelineView, subscribeTarget,
+    beforeOpen: () => conversationSearch.close(), loadOlder: loadOlderTimeline,
+    onJobs: rows => taskPopover.setAgents(rows),
+    taskIdFor: taskPopover.taskId, onTask: id => taskDialog.open(id),
+    canStopRoot: agent => Boolean(activeRun && activeRun.agent_run_id === agent.parentRun &&
+      agent.start >= (activeRun.started_at || activeRun.created_at) &&
+      activeRun.session_id === navigation.get().sessionId && activeRun.project_id === navigation.get().projectId &&
+      (!isRemoteTarget() || targetState().connected) && !activeRun.cancel_requested &&
+      !composerStopDisabled() && !runStops.phase(activeRun.id)),
+    stopRoot: () => stopComposer(),
+  });
+  tasksStore.subscribe(agentThreads.refreshAction);
   let promptQueue;
   function sessionContinuing(projectId, sessionId) {
     return conversationContinuing(promptQueue?.snapshot(projectId, sessionId),
@@ -1799,6 +1820,7 @@ export async function boot() {
   }
 
   function renderRunStatus() {
+    agentThreads.refreshAction();
     const shown = displayedRun ?? { state: sessionWritable ? "idle" : selectedSessionStatus };
     const stopPhase = runStops.phase(activeRun?.id);
     const recovery = composerRecovery();
@@ -2140,11 +2162,6 @@ export async function boot() {
       });
     }
     targetConnected = state.connected;
-  });
-
-  tasksStore.subscribe((state) => {
-    const active = (state.data?.items ?? []).some((item) => !item.terminal);
-    mobileActivity.hidden = !active && !activeRun;
   });
 
   function confirmMissingRun(owner) {
@@ -3591,7 +3608,7 @@ export async function boot() {
       : $("#close-settings").click(),
     onToggleTheme: toggleTheme,
     onSessionSearch: () => sessionSearch.open(),
-    onStop: stopComposer, isRunning: () => Boolean(activeRun),
+    onStop: stopComposer, isRunning: () => Boolean(activeRun) && !agentThreads.isOpen(),
     isDrawerOpen: () => mobileLayout.matches && shell.dataset.sidebar === "open",
     closeDrawers,
   });

@@ -1,4 +1,4 @@
-.jobs-toggle, .jobs-panel button, .agent-thread button, .agent-node, .agent-more {
+.jobs-toggle, .jobs-panel button {
   font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer;
 }
 .jobs-toggle { display: flex; flex: none; align-items: center; gap: 6px; border-radius: 20px;

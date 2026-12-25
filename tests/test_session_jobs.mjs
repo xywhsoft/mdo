@@ -12,6 +12,9 @@ test("task badge isolates projects, includes foreground delegations and links a 
   const jobs = sessionJobs(route, [task, { ...task, owner_session: "/sessions/other/chat/snapshot.json" }], agents);
   assert.deepEqual(jobs.map(item => [item.id, item.child]), [[8, "one"], ["two", "two"]]);
   assert.deepEqual(sessionJobs({ ...route, view: "settings" }, [task], agents), []);
-  assert.equal(sessionJobs(route, [{ ...task, created_at: 15 }], agents)[0].child, undefined);
+  for (const kind of ["process", "agent"]) {
+    const recycled = sessionJobs(route, [{ ...task, kind, created_at: 15 }], agents);
+    assert.deepEqual(recycled.map(item => [item.id, item.child]), [[8, undefined], ["two", "two"]]);
+  }
   assert.equal(elapsedLabel(1000000, 63000000), "1:02");
 });

@@ -1,4 +1,4 @@
-import { clearSelectedTask, loadTasks, selectTask } from "../../state/tasks.js";
+import { clearSelectedTask, loadTasks, selectTask, selectedTask } from "../../state/tasks.js";
 import { createTaskPanel } from "./task-panel.js";
 
 // Keep operational task inspection out of the persistent chat layout.
@@ -33,7 +33,10 @@ export function createTaskDialog({ dialog, closeButton, navigation, fallbackFocu
     open(taskId) {
       owner = routeKey(navigation.get());
       if (!dialog.open) dialog.showModal();
-      if (taskId != null) void selectTask(taskId);
+      if (taskId != null) void selectTask(taskId).then(() => {
+        if (dialog.open && selectedTask() === String(taskId))
+          panelOptions.detailContainer.scrollIntoView({ block: "start" });
+      });
       closeButton.focus({ preventScroll: true });
       void loadTasks({ retry: true });
     },

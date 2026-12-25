@@ -64,6 +64,10 @@ export function conversationGroups(items) {
       if (item.kind !== "history-notice" && !(item.agentDepth > 0)) turn.state = item.turnState ?? "running";
       // Normal main-Agent text is public conversation, even when tools or
       // another reply follow it. Only explicit execution records are folded.
+      if (item.kind === "agent-group") {
+        turn.entries.push(item);
+        continue;
+      }
       if (item.executionDetail || item.agentDepth > 0 ||
           ["reasoning", "tool", "task", "retry"].includes(item.kind)) {
         let process = turn.entries.at(-1);
