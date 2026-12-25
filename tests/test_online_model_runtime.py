@@ -49,11 +49,11 @@ HOOK=r'''
 static bool OnlineTestRoute(MdoApiContext* Context) {
     MdoModelCatalog* Catalog=MdoModelCatalogSnapshot();
     MdoModelClientOptions Options;MdoModelClientOptionsInit(&Options);
-    Options.ModelId=Context->Target.Query.Size==3?"mdo-online.glm-test":"ornith-1.5-35b";
+    Options.ModelId=Context->Target.Query.Size==3?"mdo-online.glm-test":"mdo-online.ornith-1.5-35b";
     Options.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;Options.MaxOutputTokens=64;
     xllm_request Request;xllmRequestInit(&Request);xllmRequestAddTextMessage(&Request,XLLM_ROLE_USER,"normal");Request.bStream=false;
     xllm_response* Response=NULL;xllm_error Error;xllmErrorInit(&Error);
-    xllm_result Result=MdoModelOnlineComplete(Catalog,&Options,&Request,NULL,&Response,&Error);
+    xllm_result Result=MdoModelGenerate(Catalog,NULL,&Options,&Request,NULL,&Response,&Error);
     xvalue* Out=xrtValueObject();MdoApiValueSetBool(Out,"success",Result==XLLM_RESULT_OK);
     MdoApiValueSetUInt(Out,"error_code",Error.eCode);MdoApiValueSetString(Out,"error",Error.sMessage);
     xllmResponseDestroy(Response);xllmRequestUnit(&Request);MdoModelCatalogRelease(Catalog);
@@ -173,7 +173,7 @@ def run(host, website_host):
                 time.sleep(.1)
             assert result['state']=='succeeded',(result,app('GET',route+'/events?after=0&limit=32'))
             glm_requests=[body for _,body,_ in Upstream.calls if body.get('model')=='glm-test']
-            assert all(body.get('thinking',{}).get('type')=='enabled' and body.get('reasoning_effort')=='high' for body in glm_requests)
+            assert all(body.get('thinking',{}).get('type')=='enabled' and body.get('reasoning_effort')=='high' for body in glm_requests), [(v.get("thinking"),v.get("reasoning_effort"),v.get("stream")) for v in glm_requests]
             assert any(m.get('role')=='assistant' and m.get('reasoning_content')=='agent fixture thought' for m in glm_requests[-1]['messages'])
             assert any(m.get('role')=='tool' and m.get('tool_call_id')=='fixture-ls' for m in glm_requests[-1]['messages'])
             assert any(body.get('tool_stream') is True for body in glm_requests)

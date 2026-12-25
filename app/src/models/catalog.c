@@ -1047,6 +1047,13 @@ bool MdoModelCatalogProfile(const MdoModelCatalog* pCatalog,
          !strncmp(pModel->WireModel, "glm-", 4u) )
         pProfile->eProvider = XLLM_PROVIDER_GLM;
     pProfile->uCapabilities = pModel->Capabilities;
+    if (pProfile->eProvider == XLLM_PROVIDER_GLM) {
+        for (size_t i=0; i<pModel->ReasoningEffortCount; ++i) {
+            cstr Effort=pModel->ReasoningEfforts[i];
+            if (strcmp(Effort,"default") && strcmp(Effort,"none"))
+                pProfile->uCapabilities |= XLLM_CAP_GLM_REASONING_EFFORT;
+        }
+    }
     pProfile->eWindowMode = pModel->WindowMode;
     pProfile->uContextWindowTokens = pModel->ContextWindowTokens;
     pProfile->uMaxInputTokens = pModel->MaxInputTokens;
