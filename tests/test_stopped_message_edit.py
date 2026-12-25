@@ -52,7 +52,7 @@ def main():
         log = evidence / 'runtime.log'
         try:
             probe.write_text((ROOT / 'tests/fixtures/stopped-message-edit.c')
-                .read_text(encoding='utf-8').replace('#include "generated/mdo_unity.c"',
+                .read_text(encoding='utf-8').replace('#include "model-peer.h"', (ROOT/'tests/fixtures/model-peer.h').read_text(encoding='utf-8')).replace('#include "generated/mdo_unity.c"',
                     '#include "mdo_unity.c"'), encoding='utf-8')
             config.write_text(json.dumps({'engine': {'workers': 4}, 'services': [{
                 'enabled': True, 'class': 'http', 'name': 'edit-qa', 'ip': '127.0.0.1',

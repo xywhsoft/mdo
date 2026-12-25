@@ -4,6 +4,8 @@
 static unsigned ModelCalls;
 static bool HoldFirst = true;
 static bool HoldAll;
+#include "model-peer.h"
+MDO_TEST_PEER(EditQaModel)
 static xllm_result EditQaModel(void* User,const xllm_request* Request,const xllm_stream_callbacks* Stream,xllm_response** Out,xllm_error* Error){
     (void)User;(void)Stream;unsigned Call=++ModelCalls;printf("EDIT_MODEL_CALL=%u\n",Call);fflush(stdout);
     if(HoldFirst && (Call==1 || HoldAll)){
@@ -21,7 +23,7 @@ void ServiceInit(XS_HostInfo* Host){
     EditQaProductInit(Host);if(!MdoBootstrapRuntime())return;
     (void)MdoConfigImport(MDO_CONFIG_SETTINGS,XRT_STR_LITERAL("{\"schema_version\":1,\"patch\":{\"agent\":{\"memory\":false,\"web_search\":false}}}"));
     void(*Observer)(void*)=g_MdoRuns.Observer;void* Data=g_MdoRuns.ObserverData;
-    MdoRunManagerUnit();MdoRunManagerOptions Manager;MdoRunManagerOptionsInit(&Manager);Manager.OnModelComplete=EditQaModel;xwork_error E;
+    MdoRunManagerUnit();MdoRunManagerOptions Manager;MdoRunManagerOptionsInit(&Manager);Manager.OnAcquireModel=AcquireEditQaModel;xwork_error E;
     if(!MdoRunManagerInit(MdoBootstrapRuntime(),&Manager,&E)){printf("EDIT_INIT_FAILED=%s\n",E.sMessage);return;}MdoRunObserve(Observer,Data);
     char* Workspace=xrtEnvGet("MDO_EDIT_WORKSPACE");MdoProjectCreateOptions P;MdoProjectCreateOptionsInit(&P);P.Id="edit-qa";P.Name="Edit QA";P.WorkspaceRoot=Workspace;
     if(!MdoProjectCreate(&P,NULL,&E)){printf("EDIT_INIT_FAILED=%s\n",E.sMessage);return;}

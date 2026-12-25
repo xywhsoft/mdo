@@ -82,6 +82,17 @@ const assert=require('node:assert/strict');const fs=require('node:fs');
     await page.waitForTimeout(50);
   }
   assert.equal(third.status(),202,await third.text());
+  const thirdId=(await third.json()).data.id;
+  let external;
+  for(let attempt=0;attempt<150;attempt++){
+    const status=await page.request.get(origin+'/api/v1/runs/'+thirdId);
+    assert.equal(status.status(),200,await status.text());
+    external=(await status.json()).data;
+    if(external.terminal)break;
+    await page.waitForTimeout(50);
+  }
+  assert.equal(external.state,'succeeded');
+  await page.locator('#timeline .timeline-item[data-kind="assistant"]').filter({hasText:'Edited reply accepted.'}).nth(1).waitFor();
   await page.locator('#timeline .timeline-item[data-kind="user"]').filter({hasText:'new message from another window'}).waitFor();
   await page.waitForFunction(()=>!document.querySelector('#send[data-action="stop"]'));
   await page.locator('#message-edit-form button[type="submit"]').click();
