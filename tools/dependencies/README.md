@@ -1,20 +1,17 @@
 # mdo 的 XS 依赖基线
 
-## 当前基线，2026-12-24
+## 当前基线，2026-12-25
 
-`deps.lock` 将 XRT 2.1.0、xllm、xllm-session、xwork 和 XRUDP 锁定在
-`3cc46e0536962555bf8e6f89a727ada13505118d`。XS 主线提交为
-`cdd36033a36a31b3324c66e8d81683805c4a1200`。mdo 的紧凑宿主
-`9350eaa74eb2e6eeaf5a73ef7f9963d0f039c323` 直接以该提交为父提交。
-构建机上的相邻 xserver 仓库只需包含 `21918199b9e91d45cd99ff43abd41f1bbb269e4a`，
-即可通过 `xs-compact-9350eaa74eb2.bundle` 还原本次提交链，无需切换分支或导入旧产品快照。
+以 [deps.lock](../../deps.lock) 为准。构建工具校验 XRT 提交、XS 主线、
+紧凑宿主、增量包及三库生产树。可在相邻 xserver 仓库运行
+`git bundle verify <增量包绝对路径>` 核对构建机是否包含前置提交。
 
 - XS 主线通过 `tools/sync_xrt.py` 接收模块化源码和 TCC 符号。紧凑宿主通过
   XRT 的 `tools/export_agent_libraries.py` 导出同一提交的三个库。
   应用 `xs-host.patch` 前后均检查生产源码哈希。该补丁仅用于平台、传输和宿主适配。
-- xwork 3.12.0 使用 ABI 11。必须一起重编宿主与依赖公开结构体的调用方。
-  mdo 负责选择系统换行策略、传入记忆挂载别名以及配置重复调用保护。
-  xllm-session 的持久化格式保持版本 4。
+- 三库统一使用 4.0.0。xllm-session 使用 ABI 3、持久化格式 5，
+  xwork 使用 ABI 12、事件格式 4。必须一起重编宿主与依赖公开结构体的调用方。
+  旧会话文件只在独立归档目录保留，不能交给新宿主写入。
 - 紧凑宿主保留 XRTPACK、Application/SDK 双 VFS、原生 WebView 和 Android 嵌入模式。
   Windows 下用 `xs.exe --version` 核对提交号，通用 XS 和产品宿主都会显示 1.0.0。
 

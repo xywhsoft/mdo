@@ -34,19 +34,20 @@ void ServiceInit(XS_HostInfo* host) {
     profile.uContextWindowTokens=100000;profile.uMaxInputTokens=100000;profile.uMaxOutputTokens=10000;
     CHECK(xllmSessionConfigInitFromProfile(&config,&profile,&error));
     config.uOutputReserveTokens=10000;config.uSafetyReserveTokens=3000;
-    config.uUserMessageCapBytes=0;config.uToolResultCapBytes=16384;config.uToolResultTotalCapBytes=65536;
+    config.uUserMessageCapBytes=0;
     session=xllmSessionCreateForProfile(&config,&profile,&error);CHECK(session);
     CHECK(xllmSessionEnableJournal(session,"journal.jsonl",&error));
     CHECK(xllmSessionSave(session,"before.json",&error));
     CHECK(xllmSessionSetSystemPrompt(session,"System fixture",&error));
     turn=xllmSessionBeginTurn(session);CHECK(turn);
     CHECK(xllmSessionAddText(session,turn,XLLM_ROLE_USER,"seed",0));
+    response.tUsage.uReported=XLLM_USAGE_INPUT|XLLM_USAGE_OUTPUT;
     response.sContent="seed answer";response.tUsage.uInputTokens=60000;response.tUsage.uOutputTokens=1000;
     CHECK(xllmSessionAddAssistantResponse(session,turn,&response));
     CHECK(xllmSessionGetStats(session,&stats));
     CHECK(stats.bFillExactValid && stats.uFillExact==61000 && stats.uIncrementMax==0);
     CHECK(stats.ePressure<XLLM_SESSION_PRESSURE_COMPACT);
-    { xllm_usage incomplete={0};incomplete.uTotalTokens=500;
+    { xllm_usage incomplete={0};incomplete.uReported=XLLM_USAGE_TOTAL;incomplete.uTotalTokens=500;
       CHECK(xllmSessionRecordUsage(session,&incomplete));
       CHECK(xllmSessionGetStats(session,&stats));CHECK(stats.uFillExact==61000); }
     text=xrtMalloc(120001);CHECK(text);
@@ -65,11 +66,11 @@ void ServiceInit(XS_HostInfo* host) {
     CHECK(xllmSessionGetStats(loaded,&stats));
     CHECK(stats.bFillExactValid && stats.ePressure==XLLM_SESSION_PRESSURE_OVERFLOW);
     recovered=xllmSessionRecover("before.json","journal.jsonl",&config,&error);CHECK(recovered);
-    config.uToolResultCapBytes=144u*1024u;config.uToolResultTotalCapBytes=128u*1024u;
+
     CHECK(xllmSessionApplyProfile(recovered,&config,&profile,&error));
     CHECK(xllmSessionGetStats(recovered,&stats));
     CHECK(stats.bFillExactValid && stats.uIncrementMax==30012 && stats.ePressure==XLLM_SESSION_PRESSURE_OVERFLOW);
-    config.uToolResultCapBytes=16384;config.uToolResultTotalCapBytes=65536;
+
     snapshot=xrtFileReadAll("before.json",&snapshot_size);journal=xrtFileReadAll("journal.jsonl",&journal_size);
     CHECK(snapshot && journal);
     restored=xllmSessionRestore(snapshot,snapshot_size,journal,journal_size,NULL,&error);CHECK(restored);
@@ -83,7 +84,7 @@ void ServiceInit(XS_HostInfo* host) {
       xllm_response invoke={0};invoke.sContent="";invoke.pToolCalls=&large;invoke.iToolCallCount=1;
       CHECK(xllmSessionAddAssistantResponse(recovered,turn,&invoke));
       char previous=text[32768];text[32768]=0;
-      CHECK(xllmSessionAddToolResult(recovered,turn,large.sId,text));text[32768]=previous; }
+      CHECK(xllmSessionAddToolResult(recovered,turn,large.sId,text,NULL));text[32768]=previous; }
     xrtFree(snapshot);xrtFree(journal);
     snapshot=xrtFileReadAll("before.json",&snapshot_size);journal=xrtFileReadAll("journal.jsonl",&journal_size);
     CHECK(snapshot&&journal);
@@ -96,7 +97,7 @@ void ServiceInit(XS_HostInfo* host) {
     CHECK(!stats.bFillExactValid && stats.ePressure==XLLM_SESSION_PRESSURE_OVERFLOW);
     CHECK(xllmSessionClear(loaded,&error));
     CHECK(xllmSessionGetStats(loaded,&stats));
-    CHECK(!stats.bFillExactValid && stats.uRenderedActiveTokens==0 && stats.ePressure==XLLM_SESSION_PRESSURE_NONE);
+    CHECK(!stats.bFillExactValid && stats.uActiveTokens==0 && stats.ePressure==XLLM_SESSION_PRESSURE_NONE);
 
     profile.sId="context-fixture";config.uContextWindowTokens=100000;config.uMaxInputTokens=100000;
     tools=xllmSessionCreateForProfile(&config,&profile,&error);CHECK(tools);
@@ -106,15 +107,20 @@ void ServiceInit(XS_HostInfo* host) {
     response.tUsage.uInputTokens=80000;
     CHECK(xllmSessionAddAssistantResponse(tools,turn,&response));
     text[16000]=0;
-    CHECK(xllmSessionAddToolResult(tools,turn,"tool1",text));
+    CHECK(xllmSessionAddToolResult(tools,turn,"tool1",text,NULL));
     CHECK(xllmSessionGetStats(tools,&stats));
     CHECK(stats.uIncrementMax>=4012 && stats.ePressure>=XLLM_SESSION_PRESSURE_COMPACT);
     response.sContent="done";response.pToolCalls=NULL;response.iToolCallCount=0;
     response.tUsage.uInputTokens=65000;response.tUsage.uOutputTokens=50;
     CHECK(xllmSessionAddAssistantResponse(tools,turn,&response));
     CHECK(xllmSessionGetStats(tools,&stats));CHECK(stats.uFillExact==65050 && stats.uIncrementMax==0);
+    uint64_t previous_window=stats.uWindowGeneration;
     CHECK(xllmSessionSetSystemPrompt(tools,"Changed system context",&error));
-    CHECK(xllmSessionGetStats(tools,&stats));CHECK(stats.uIncrementMax>0);
+    CHECK(xllmSessionGetStats(tools,&stats));
+    CHECK(!stats.bFillExactValid && stats.uWindowGeneration>previous_window && stats.uDemandTokens==stats.uActiveTokens);
+    previous_window=stats.uWindowGeneration;
+    CHECK(xllmSessionSetSystemPrompt(tools,"Changed system context",&error));
+    CHECK(xllmSessionGetStats(tools,&stats));CHECK(stats.uWindowGeneration==previous_window);
     xllm_part parts[2]={{0},{0}};
     parts[0].eKind=XLLM_PART_TEXT;parts[0].sText="中文🙂";parts[1].eKind=XLLM_PART_IMAGE;
     xllm_message message={0};message.eRole=XLLM_ROLE_USER;message.pParts=parts;message.iPartCount=2;
@@ -136,8 +142,8 @@ void ServiceInit(XS_HostInfo* host) {
         turn=xllmSessionBeginTurn(history);
         CHECK(xllmSessionAddText(history,turn,XLLM_ROLE_USER,"read",0));
         CHECK(xllmSessionAddAssistantResponse(history,turn,&invoke));
-        CHECK(xllmSessionAddToolResult(history,turn,"right","right output"));
-        CHECK(xllmSessionAddToolResult(history,turn,"left","left output"));
+        CHECK(xllmSessionAddToolResult(history,turn,"right","right output",NULL));
+        CHECK(xllmSessionAddToolResult(history,turn,"left","left output",NULL));
         CHECK(xllmSessionAddAssistantResponse(history,turn,&reply));
     }
     plan=xllmSessionPrepareCompactionWithBudget(history,true,8192,&error);CHECK(plan);

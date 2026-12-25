@@ -26,6 +26,29 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=repo, encoding="utf-8").strip()
 
 
+def update_compact_registry(stage: Path, xs: Path, upstream: str) -> None:
+    """Keep compact compile flags and the reviewed native source layout."""
+    registry = stage / "tools/extensions.json"
+    entries = build.load_object(registry)
+    external = build.load_object(xs / "tools/extensions.json")
+    previous = json.loads(git(xs, "show", upstream + ":tools/extensions.json"))
+    for name in sorted(set(external) | set(previous)):
+        if name not in LIBS and previous.get(name) != external.get(name):
+            raise ValueError(f"review non-agent XS registry entry before refresh: {name}")
+    # This retired standalone header is absent from both v4 include graphs.
+    obsolete = entries["xllm"]["headers"].pop("xllm-executor.h", None)
+    if obsolete is not None:
+        if obsolete != "lib/xllm/xllm-executor.h" or "xllm/executor.h" in external["xllm"]["headers"]:
+            raise ValueError("inconsistent executor header layout")
+        (stage / obsolete).unlink()
+        registry.write_text(json.dumps(entries, indent=1, ensure_ascii=False) + "\n",
+                            encoding="utf-8", newline="\n")
+    for name in LIBS:
+        for header in entries[name]["headers"].values():
+            if not (stage / header).is_file():
+                raise ValueError(f"missing compact SDK header: {header}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xs", type=Path, default=ROOT.parent / "xserver")
@@ -52,8 +75,15 @@ def main() -> None:
         if build.source_file_sha256(xs / "lib" / relative) != core[key]:
             raise ValueError("XRT core changed. Review the native platform overlay first.")
     copied = ["lib/xrt_sources.lock.json", "lib/xrt_version.txt", "src/script/import_xrt.inc", *IMPORTS]
+    # The public suffix context ownership change was reviewed alongside the
+    # new XRT snapshot. Only replace unmodified copies of those exact files.
+    policy = {"lib/xhttp-policy/include/xrt/cookie_jar.h", "lib/xhttp-policy/src/http/cookie_jar.c",
+              "lib/xhttp-policy/src/internal/xrt_cookie_jar.h", "src/script/import_xhttp_policy.inc"}
     for path in git(xs, "diff", "--name-only", server["upstream_commit"], xs_head).splitlines():
-        if path in copied or path in (".gitattributes", "tools/sync_xrt.py", "tools/test_sync_xrt.py", "tools/test_xrt_sync.py"):
+        if path in policy:
+            copied.append(path)
+            continue
+        if path in copied or path in ("tools/extensions.json", ".gitattributes", "tools/sync_xrt.py", "tools/test_sync_xrt.py", "tools/test_xrt_sync.py"):
             continue
         if path.startswith(tuple("lib/" + name + "/" for name in (*LIBS, "xcp936"))):
             continue
@@ -70,10 +100,14 @@ def main() -> None:
         if git(stage, "rev-parse", "FETCH_HEAD") != server["commit"]:
             raise ValueError("wrong compact template commit")
         git(stage, "checkout", "-q", "--detach", "FETCH_HEAD")
+        for path in policy.intersection(copied):
+            if git(stage, "rev-parse", "HEAD:" + path) != git(xs, "rev-parse", server["upstream_commit"] + ":" + path):
+                raise ValueError(f"review compact changes to {path} first")
         git(stage, "restore", "--source", xs_head, "--", *copied)
         export = [sys.executable, str(xrt / "tools/export_agent_libraries.py"),
                   "--revision", xrt_head, "--xserver", str(stage)]
         subprocess.run(export, check=True)
+        update_compact_registry(stage, xs, server["upstream_commit"])
         subprocess.run([*export, "--check"], check=True)
 
         for name in LIBS:
@@ -81,15 +115,20 @@ def main() -> None:
             root = stage / "lib" / name
             record["source_commit"] = xrt_head
             record["production_tree_sha256"] = build.production_tree_sha256(root)
-        header = (stage / "lib/xwork/xwork.h").read_text(encoding="utf-8")
-        lock["libraries"]["xwork"].update(
-            version=build.macro(header, "XWORK_VERSION_TEXT"),
-            abi_version=int(build.macro(header, "XWORK_ABI_VERSION").rstrip("uU")))
+            header = (root / f"{name}.h").read_text(encoding="utf-8")
+            prefix = name.upper().replace("-", "_")
+            record["version"] = ".".join(build.macro(header, f"{prefix}_VERSION_{part}").rstrip("uU")
+                                         for part in ("MAJOR", "MINOR", "PATCH"))
+            if name in ("xllm-session", "xwork"):
+                record["abi_version"] = int(build.macro(header, f"{prefix}_ABI_VERSION").rstrip("uU"))
+                kind = "EVENT" if name == "xwork" else "PERSISTENCE"
+                record[f"{kind.lower()}_schema_version"] = int(
+                    build.macro(header, f"{prefix}_{kind}_SCHEMA_VERSION").rstrip("uU"))
         core["commit"] = xrt_head
         server["native_extensions"]["xrudp"].update(
             source_commit=xrt_head, snapshot_manifest_sha256=build.source_file_sha256(
                 stage / "lib/xrt_sources.lock.json"))
-        git(stage, "add", "-A", "--", "lib", "src/script/import_xrt.inc", *IMPORTS)
+        git(stage, "add", "-A", "--", "lib", "tools/extensions.json", *copied)
         tree = git(stage, "write-tree")
         if tree == git(stage, "rev-parse", "HEAD^{tree}") and git(stage, "rev-parse", "HEAD~1") == xs_head:
             current = build.load_object(build.LOCK_PATH)
