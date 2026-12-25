@@ -34,7 +34,7 @@ typedef struct Observer {
 static bool Observe(void* Data,const xwork_event* Event)
 {
     Observer* O=Data;
-    if (Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY) {
+    if (Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY && Event->tDiagnostics.uRetryAfterMs) {
         if (!O->Retries) O->FirstDelay=Event->tDiagnostics.uRetryAfterMs;
         O->LastDelay=Event->tDiagnostics.uRetryAfterMs;
         ++O->Retries;

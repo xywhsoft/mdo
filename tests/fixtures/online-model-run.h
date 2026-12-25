@@ -16,7 +16,7 @@ typedef struct OnlineObservation {
 static bool OnlineObserve(void* Data,const xwork_event* Event)
 {
     OnlineObservation* O=Data;
-    if(Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY){
+    if(Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY && Event->tDiagnostics.uRetryAfterMs){
         if(O->Stop)return false;
         if(Event->sFinishReason && !strcmp(Event->sFinishReason,"waiting_account"))++O->Waits;
         ++O->Retries;
