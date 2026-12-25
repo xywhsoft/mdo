@@ -24,7 +24,7 @@ static xwork_result MdoAgentsRecoveryPolicy(MdoAgentOwner* Owner, xwork_agent_ex
     if (Native->bRecoveryProbe || !strcmp(Stage, "compaction_quality") ||
         !strcmp(Stage, "verification") || !strcmp(Stage, "context")) {
         xrtMutexLock(Owner->InstanceLock);
-        MdoAgentRoute* Route = Owner->LiveRoute;
+        MdoAgentRoute* Route = Owner->LiveRoute.ModelId ? &Owner->LiveRoute : NULL;
         cstr Model = Route ? Route->ModelId : Owner->RootModel.Info.Id;
         MdoModelProtocol Protocol = Route ? Route->Protocol : Owner->RootModel.Protocol;
         bool Pending = Owner->ModelChangePending;

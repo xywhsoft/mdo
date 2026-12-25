@@ -2,7 +2,7 @@
 #define MDO_MODELS_H
 
 #include <xsbase.h>
-#include <xllm.h>
+#include <xwork.h>
 #include "model_http_sdk.h"
 
 typedef struct MdoModelCatalog MdoModelCatalog;
@@ -78,32 +78,12 @@ typedef struct MdoModelInfo {
     MdoModelAttachmentFlags Attachments;
 } MdoModelInfo;
 
-/* Product-only progress; never inserted into the provider's messages. A zero
- * delay means the scheduled next attempt is starting, not that it succeeded. */
-typedef struct MdoModelRetryObserver {
-    bool (*Notify)(void*, const xllm_error*, const char* WaitKind,
-        uint32 NextAttempt, uint32 DelayMs);
-    void* UserData;
-    bool WaitForRecovery; /* Long-running Agent; probes keep their bounded result. */
-    bool (*ReplaceRequest)(void*); /* Leave recovery so the caller can select a new route. */
-    bool DeferRejected; /* durable interactive turn, no hard deadline */
-    bool Delegate; /* surface blocked child tasks to their parent */
-    bool RetryFromTimer; /* don't repeat the original burst of retries */
-    bool WaitForTransport; /* service jobs can reconnect without waiting on interactive config */
-    /* One reservation per transport attempt, including retries of a draft. */
-    bool (*BeginAttempt)(void*, xllm_request*, bool Retry, xllm_error*);
-    void (*EndAttempt)(void*, const xllm_response*, const xllm_error*);
-    bool* RejectedWithoutDelivery; /* set only at a safe transport handoff */
-} MdoModelRetryObserver;
-
 typedef struct MdoModelClientOptions {
     uint32 Size;
     const char* ModelId;          /* NULL or empty selects the catalog default. */
     MdoModelProtocol Protocol;    /* zero selects the model default. */
     const char* ReasoningEffort;  /* NULL or empty selects the model default. */
     uint32 MaxOutputTokens;       /* zero selects the model request budget. */
-    bool RestartableStream;       /* Agent drafts can be replaced on recovery. */
-    const MdoModelRetryObserver* RetryObserver;
     const char* ProjectId;
     const char* SessionId;
     uint64 ChildAgent;
@@ -112,14 +92,12 @@ typedef struct MdoModelClientOptions {
 bool MdoModelRequestId(char Id[33]);
 bool MdoModelDiscoveryUsesKey(const xvalue*, cstr Protocol);
 bool MdoModelDiscoveryHeaders(xhttprequest*, const xvalue*, cstr Protocol, cstr Key);
-xllm_result MdoModelPinnedComplete(const MdoModelCatalog*,xllm_client*,const MdoModelClientOptions*,
-    const xllm_request*,const xllm_stream_callbacks*,xllm_response**,xllm_error*);
-
-/* Agent recovery reopens a configured client after a failed attempt so edited
- * credentials/endpoints can take effect without replaying its tool history.
- * First is borrowed; replacement clients remain owned by this call. */
-xllm_result MdoModelConfiguredComplete(const MdoModelCatalog* Pinned, xllm_client* First,const MdoModelClientOptions*,
-    const xllm_request*,const xllm_stream_callbacks*,xllm_response**,xllm_error*);
+/* One attempt. A successful or partially acquired route must be released.
+ * The caller owns any cached configured client supplied as Borrowed. */
+bool MdoModelAcquireRoute(const MdoModelCatalog*, xllm_client* Borrowed,
+    const MdoModelClientOptions*, xcancel*, uint64, uint64* Member, xwork_model_route*, xllm_error*);
+xllm_result MdoModelGenerate(const MdoModelCatalog*, xllm_client*, const MdoModelClientOptions*,
+    const xllm_request*, const xllm_stream_callbacks*, xllm_response**, xllm_error*);
 
 /* Apply captured model defaults only where a request has no explicit value.
  * Agent, Application SDK and verification use this same allocation-free seam. */
@@ -180,19 +158,6 @@ bool MdoModelIsOnline(const MdoModelCatalog*,const char* ModelId);
 bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE]);
 uint64 MdoModelRouteRevision(cstr Model, MdoModelProtocol Protocol);
 cstr MdoModelRecoveryAction(cstr Kind);
-xllm_result MdoModelOnlineComplete(const MdoModelCatalog*,const MdoModelClientOptions*,
-    const xllm_request*,const xllm_stream_callbacks*,xllm_response**,xllm_error*);
-/* Clients created by the product perform one transport attempt. This boundary
- * retries transient failures before content delivery and returns one final
- * structured error. Cancellation and request deadlines remain authoritative. */
-xllm_result MdoModelComplete(xllm_client*, const xllm_request*,
-    const xllm_stream_callbacks*, xllm_response**, xllm_error*);
-/* Only for consumers that replace their draft after RESPONSE_START. Tools
- * must be dispatched after this function successfully returns a response. */
-xllm_result MdoModelCompleteRestartable(xllm_client*, const xllm_request*,
-    const xllm_stream_callbacks*, xllm_response**, xllm_error*);
-xllm_result MdoModelCompleteRestartableObserved(xllm_client*, const xllm_request*,
-    const xllm_stream_callbacks*, xllm_response**, xllm_error*, const MdoModelRetryObserver*);
 const char* MdoModelErrorKind(const xllm_error*);
 const char* MdoModelErrorMessage(const xllm_error*);
 /* Local profile validation keeps a stable kind without parsing diagnostic

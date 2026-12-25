@@ -234,7 +234,7 @@ static bool MdoHeadersReplayIdentity(const MdoModelHeaderSet* Set,const MdoProvi
 }
 
 static bool MdoHeadersPrepare(const MdoModelCatalog* Catalog, const MdoModelClientOptions* Options,
-    char RequestId[33], xllm_request* Request, MdoModelHeaderSet* Set, xllm_error* Error)
+    char Identity[65], MdoModelHeaderSet* Set, xllm_error* Error)
 {
     const MdoModelEntry* Model=Options->ModelId && *Options->ModelId ?
         MdoModelsLookup(Catalog,Options->ModelId) : Catalog->DefaultModelIndex<Catalog->ModelCount ?
@@ -243,11 +243,9 @@ static bool MdoHeadersPrepare(const MdoModelCatalog* Catalog, const MdoModelClie
     if (!Provider) return false;
     if ((!Provider->Http && !Model->Headers) || MdoModelsLocalOwned(Model->Id) ||
         MdoModelIsOnline(Catalog,Model->Id)) return true;
-    char Session[33];
-    if ((!RequestId[0] && !MdoModelRequestId(RequestId)) ||
+    char RequestId[33],Session[33];
+    if (!MdoModelRequestId(RequestId) ||
         !MdoHeadersSession(Options,Provider->Id,RequestId,Session)) goto invalid;
-    if (Request->iExtraHeaderCount>6) goto invalid;
-    for (size_t i=0; i<Request->iExtraHeaderCount; ++i) Set->Fields[Set->Count++]=Request->pExtraHeaders[i];
     char* Secret=NULL;
     MdoHeaderContext C={Provider->Id,Model->WireModel,
         MdoModelProtocolName(Options->Protocol ? Options->Protocol : Model->DefaultProtocol),
@@ -258,28 +256,12 @@ static bool MdoHeadersPrepare(const MdoModelCatalog* Catalog, const MdoModelClie
         C.Key=Secret;
     }
     bool Ok=MdoHeadersBuild(Set,Provider->Http,Model->Headers,&C) &&
-        MdoHeadersReplayIdentity(Set,Provider,Model,&C,Request->sReplayIdentity);
+        MdoHeadersReplayIdentity(Set,Provider,Model,&C,Identity);
     MdoSecretRelease(&Secret);
     if (!Ok) goto invalid;
-    Request->pExtraHeaders=Set->Fields;
-    Request->iExtraHeaderCount=Set->Count;
     return true;
 invalid:
     MdoModelProfileErrorInit(Error,"profile_headers_invalid",
         "Check HTTP header templates, credential references and authentication mode");
     return false;
-}
-
-xllm_result MdoModelPinnedComplete(const MdoModelCatalog* Catalog,xllm_client* Client,
-    const MdoModelClientOptions* Options,const xllm_request* Request,
-    const xllm_stream_callbacks* Callbacks,xllm_response** Response,xllm_error* Error)
-{
-    char Id[33]={0};
-    xllm_request View=*Request;
-    MdoModelHeaderSet Set={0};
-    xllm_result Result=XLLM_RESULT_ERROR;
-    if (MdoHeadersPrepare(Catalog,Options,Id,&View,&Set,Error))
-        Result=MdoModelComplete(Client,&View,Callbacks,Response,Error);
-    MdoHeadersRelease(&Set);
-    return Result;
 }

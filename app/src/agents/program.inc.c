@@ -89,7 +89,6 @@ static bool MdoAgentsProgramEvent(MdoAgentOwner* Owner,MdoAgentInstance* Instanc
     return MdoModuleCatalogAgentEvent(Owner->Modules,Instance->Definition.Id,Phase,&Frame,Error);
 }
 static bool MdoAgentsRefreshContext(MdoAgentOwner*,MdoAgentInstance*,xwork_agent_extension_context*,bool,xwork_error*);
-static bool MdoAgentsHistoryConfigure(MdoAgentInstance*,xwork_agent_extension_context*,bool);
 static void MdoAgentsLifecycleNotify(MdoAgentOwner* Owner,MdoAgentActiveFrame* Active,mdo_agent_phase Phase,const xwork_event* Event){
     mdo_agent_context_v1 Frame;MdoAgentsFrame(Owner,Active->Instance,Active->Native,Active->Instance->Plan,&Frame);Frame.Event=Event;
     if((Phase>=MDO_AGENT_RUN_FINISHED&&Phase<=MDO_AGENT_RUN_CANCELLED)||Phase==MDO_AGENT_DELEGATE_FINISHED){
@@ -145,7 +144,7 @@ static xwork_result MdoAgentsLifecycleRun(MdoAgentOwner* Owner,MdoAgentInstance*
         if(Instance->Observations.Stopped[0])Instance->Observations.Repeats=4;
     }
     if(MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_RUN_PREPARE,Error)&&
-        MdoAgentsHistoryConfigure(Instance,Native,true)&&MdoAgentsRefreshContext(Owner,Instance,Native,true,Error)){
+        MdoAgentsRefreshContext(Owner,Instance,Native,true,Error)){
         if(Instance->Definition.HasDriver){
             Active.Started=true;if(Instance->Agent!=Owner->RootAgent)MdoAgentsLifecycleNotify(Owner,&Active,MDO_AGENT_DELEGATE_ACCEPTED,NULL);MdoAgentsLifecycleNotify(Owner,&Active,MDO_AGENT_RUN_STARTED,NULL);
             mdo_agent_context_v1 Frame;MdoAgentsFrame(Owner,Instance,Native,Instance->Plan,&Frame);
@@ -180,10 +179,28 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
     xvalue* SourcePlan=MdoAgentConfigClone(Plan);
     if(!SourcePlan){xrtValueRelease(Plan);return false;}
     if(!MdoAgentsProgramEvent(Owner,Instance,Native,Plan,MDO_AGENT_CONTEXT,Error)){xrtValueRelease(SourcePlan);xrtValueRelease(Plan);return false;}
-    char* System=MdoAgentsContextRenderBase(Plan,"system",Error);
-    char* User=System?MdoAgentsContextRenderBase(Plan,"user",Error):NULL;
+    char* System=MdoAgentsContextRender(Plan,"system",Error);
+    char* User=System?MdoAgentsContextRender(Plan,"user",Error):NULL;
     xllm_error ModelError;
     bool Ok=System && User && xllmSessionSetSystemPrompt(Native->pSession,System,&ModelError);
+    if(Ok && User[0]) {
+        /* Keep user-role contributions separate from the pinned instructions.
+         * Honor the latest durable contribution across resumes and restarts. */
+        char* Note=xrtFormat("<role_context>\n%s\n</role_context>",User);
+        bool Same=false;
+        for(size_t i=xllmSessionEntryCount(Native->pSession);Note && i;){
+            xllm_session_entry_view Entry={0};Entry.iSize=sizeof(Entry);
+            if(!xllmSessionEntryAt(Native->pSession,--i,&Entry)){Ok=false;break;}
+            const xllm_message* M=Entry.pMessage;
+            if(!(Entry.uFlags&XLLM_SESSION_ENTRY_SYNTHETIC) || !M || M->eRole!=XLLM_ROLE_USER ||
+               !M->sContent || strncmp(M->sContent,"<role_context>\n",15))continue;
+            Same=!strcmp(M->sContent,Note);
+            break;
+        }
+        if(Ok && !Same)Ok=Note && xllmSessionAddText(Native->pSession,xllmSessionCurrentTurn(Native->pSession),
+            XLLM_ROLE_USER,Note,XLLM_SESSION_ENTRY_SYNTHETIC);
+        xrtFree(Note);
+    }
     if(Ok){
         memcpy(Instance->MemoryIndexes,Next,sizeof(Next));
         xrtValueRelease(Instance->SourcePlan);Instance->SourcePlan=SourcePlan;SourcePlan=NULL;
@@ -191,78 +208,8 @@ static bool MdoAgentsRefreshContext(MdoAgentOwner* Owner,MdoAgentInstance* Insta
     } else if(Error && Error->eCode==XWORK_ERROR_NONE)MdoAgentsModelError(Error,&ModelError,"cannot apply the role context plan");
     xrtFree(System);xrtFree(User);xrtValueRelease(SourcePlan);xrtValueRelease(Plan);return Ok;
 }
-static uint32 MdoAgentsReadBatch(const MdoAgentOwner* Owner,const MdoAgentInstance* Instance,
-    const xllm_request* Request)
-{
-    const xvalue* Options=MdoAgentConfigGet(Instance->Configuration,"model_options");
-    if(Owner->ReadBatchWidth<2 || !(Instance->Model.Info.Capabilities & XLLM_CAP_PARALLEL_TOOL_CALL) ||
-       !MdoAgentConfigBool(Options,"parallel_tool_calls",Request->bParallelToolCalls) ||
-       MdoAgentConfigText(Options,"tool_choice"))return 0;
-    return Owner->ReadBatchWidth;
-}
-
 #include "mcp_pins.inc.c"
 
-/* History remains useful for direct references and old sessions, but a
- * verified load also survives a summary replacing the original receipt. */
-static bool MdoAgentsMcpReferenced(const xllm_request* Source,const char* Name)
-{
-    const xllm_message* Batch=NULL;
-    size_t N=strlen(Name);
-    for(size_t I=0;I<Source->iMessageCount;I++){
-        const xllm_message* M=&Source->pMessages[I];
-        if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
-        if(M->eRole==XLLM_ROLE_USER && M->sContent && strstr(M->sContent,Name))return true;
-        for(size_t J=0;J<M->iToolCallCount;J++)
-            if(M->pToolCalls[J].sName && !strcmp(M->pToolCalls[J].sName,Name))return true;
-        if(M->eRole!=XLLM_ROLE_TOOL)continue;
-        const char* Report=MdoHistoryPayload(M->sContent,"load");
-        if(!Report || strncmp(Report,"loaded=",7))continue;
-        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
-        if(Call && !strcmp(Call->sName,"load") && !strncmp(Report+7,Name,N) &&
-           (Report[7+N]=='\n' || Report[7+N]==0))return true;
-    }
-    return false;
-}
-
-static int MdoAgentsSchemaOrder(const void* Left,const void* Right)
-{
-    const xllm_tool* A=Left;
-    const xllm_tool* B=Right;
-    bool DynamicA=!strncmp(A->sName,"mcp__",5),DynamicB=!strncmp(B->sName,"mcp__",5);
-    if(DynamicA!=DynamicB)return DynamicA?1:-1;
-    return strcmp(A->sName,B->sName);
-}
-
-static void MdoAgentsSchemaReceipts(xllm_request* Copy)
-{
-    const xllm_message* Batch=NULL;
-    for(size_t I=0;I<Copy->iMessageCount;I++){
-        xllm_message* M=&Copy->pMessages[I];
-        if(M->eRole!=XLLM_ROLE_TOOL)Batch=M->eRole==XLLM_ROLE_ASSISTANT?M:NULL;
-        if((Copy->pbMessageBorrowed && Copy->pbMessageBorrowed[I]) ||
-           M->eRole!=XLLM_ROLE_TOOL || M->iPartCount || M->sNative)continue;
-        const char* Report=MdoHistoryPayload(M->sContent,"load");
-        if(!Report || strncmp(Report,"loaded=mcp__",12))continue;
-        const xllm_tool_call* Call=MdoHistoryCall(Batch,M);
-        if(!Call || strcmp(Call->sName,"load"))continue;
-        const char* End=strchr(Report,'\n');
-        const char* Schema=strstr(Report,"\ninput_schema=");
-        if(!End || !Schema)continue;
-        for(size_t J=0;J<Copy->iToolCount;J++){
-            const xllm_tool* T=&Copy->pTools[J];
-            if(strlen(T->sName)!=(size_t)(End-Report-7) ||
-               strncmp(T->sName,Report+7,strlen(T->sName)) ||
-               !T->sParametersJson || strcmp(T->sParametersJson,Schema+14))continue;
-            char* Receipt=xrtStrDupN(M->sContent,Schema-M->sContent);
-            if(Receipt)(void)xllmMessageSetContent(M,Receipt);
-            xrtFree(Receipt);break;
-        }
-    }
-}
-
-/* Keep new code out of a running role. Revocation takes effect at the next
- * request and is checked independently at execution by the tool provider. */
 static bool MdoAgentsRefreshRevocations(MdoAgentOwner* Owner,MdoAgentInstance* Instance,xwork_error* Error)
 {
     MdoModuleCatalog* Live=MdoModuleCatalogSnapshot();
@@ -314,90 +261,22 @@ static bool MdoAgentsRefreshRevocations(MdoAgentOwner* Owner,MdoAgentInstance* I
     return true;
 }
 
-static bool MdoAgentsPrepareToolView(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,
-    bool PlanTools,const MdoAgentInstance* Instance,const xvalue* Loaded)
-{
-    *Copy=*Source;Copy->pMessages=NULL;Copy->iMessageCount=Copy->iMessageCap=0;
-    Copy->pTools=NULL;Copy->iToolCount=Copy->iToolCap=0;
-    Copy->pbMessageBorrowed=NULL;Copy->pbToolBorrowed=NULL;
-    Copy->sModel=Copy->sReasoningEffort=Copy->sNamedTool=Copy->sStop=Copy->sExtraBodyJson=NULL;
-    Copy->pStablePrefixOwner=NULL;Copy->uStablePrefixStamp=0;Copy->iStableMessages=0;
-    if((Source->sModel&&!xllmRequestSetModel(Copy,Source->sModel)) ||
-        (Source->sReasoningEffort&&!xllmRequestSetReasoningEffort(Copy,Source->sReasoningEffort)) ||
-        (Source->sNamedTool&&!xllmRequestSetToolChoice(Copy,Source->eToolChoice,Source->sNamedTool)) ||
-        (Source->sStop&&!xllmRequestSetStop(Copy,Source->sStop)) ||
-        (Source->sExtraBodyJson&&!xllmRequestSetExtraBody(Copy,Source->sExtraBodyJson)))return false;
-    for(size_t I=0;I<Source->iMessageCount;I++)if(!xllmRequestAddMessage(Copy,&Source->pMessages[I]))return false;
-    bool Discover=false,Load=false;
-    if(PlanTools && Source->eToolChoice==XLLM_TOOL_CHOICE_AUTO){
-        for(size_t I=0;I<Source->iToolCount;I++){
-            if(Instance && xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Source->pTools[I].sName)))continue;
-            if(!strcmp(Source->pTools[I].sName,"tools"))Discover=true;
-            if(!strcmp(Source->pTools[I].sName,"load"))Load=true;
-        }
-    }
-    for(size_t I=0;I<Source->iToolCount;I++){
-        const xllm_tool* Tool=&Source->pTools[I];
-        if(Instance && xrtValueObjectHas(Instance->RevokedTools,xrtStrView(Tool->sName)))continue;
-        if(Discover && Load && !strncmp(Tool->sName,"mcp__",5) &&
-           Tool->sParametersJson && strlen(Tool->sParametersJson)>4096u &&
-           !MdoAgentsMcpPinned(Loaded,Tool) && !MdoAgentsMcpReferenced(Source,Tool->sName))continue;
-        /* Pin this guidance to the existing read schema. The native batch
-         * executor still approves and records each call independently. */
-        char* Hint=NULL;
-        if(ReadBatch>1 && !strcmp(Tool->sName,"read"))
-            Hint=xrtFormat("%s For independent files, issue up to %u read calls in one response. "
-                "Wait for dependencies and writes before reading their outputs.",
-                Tool->sDescription?Tool->sDescription:"",(unsigned)ReadBatch);
-        bool Added=xllmRequestAddTool(Copy,Tool->sName,Hint?Hint:Tool->sDescription,
-            Tool->sParametersJson,Tool->bStrict);
-        xrtFree(Hint);
-        if(!Added)return false;
-    }
-    if(PlanTools && Copy->iToolCount>1)
-        qsort(Copy->pTools,Copy->iToolCount,sizeof(*Copy->pTools),MdoAgentsSchemaOrder);
-    return true;
-}
-static bool MdoAgentsPrepareCopy(const xllm_request* Source,xllm_request* Copy,uint32 ReadBatch,bool PlanTools)
-{
-    return MdoAgentsPrepareToolView(Source,Copy,ReadBatch,PlanTools,NULL,NULL);
-}
-static bool MdoAgentsRequestCopy(const xllm_request* Source,xllm_request* Copy)
-{
-    return MdoAgentsPrepareCopy(Source,Copy,0,false);
-}
-static bool MdoAgentsRequestContext(MdoAgentInstance* Instance,xllm_request* Request,xwork_error* Error)
-{
-    char* User=Instance->Plan?MdoAgentsContextRenderBase(Instance->Plan,"user",Error):xrtStrDup("");
-    if(!User)return false;
-    if(!User[0]){xrtFree(User);return true;}
-    xllm_request Copy;if(!MdoAgentsRequestCopy(Request,&Copy)){xllmRequestUnit(&Copy);xrtFree(User);return false;}
-    for(size_t I=0;
-    I<Copy.iMessageCount;
-    I++)xllmMessageUnit(&Copy.pMessages[I]);
-    Copy.iMessageCount=0;
-    bool Added=false,Ok=true;
-    for(size_t I=0;Ok && I<Request->iMessageCount;I++){
-        if(!Added && Request->pMessages[I].eRole!=XLLM_ROLE_SYSTEM){Ok=xllmRequestAddTextMessage(&Copy,XLLM_ROLE_USER,User);Added=true;}
-        if(Ok)Ok=xllmRequestAddMessage(&Copy,&Request->pMessages[I]);
-    }
-    if(Ok&&!Added)Ok=xllmRequestAddTextMessage(&Copy,XLLM_ROLE_USER,User);
-    xrtFree(User);if(!Ok){xllmRequestUnit(&Copy);return false;}
-    xllmRequestUnit(Request);*Request=Copy;return true;
-}
-#include "plugin_prompt_request.inc.c"
-static bool MdoAgentsRequestOptions(MdoAgentInstance* Instance,xllm_request* Request,xwork_error* Error)
+static bool MdoAgentsRequestOptions(MdoAgentInstance* Instance,xwork_model_route* Request,char** Extra,xwork_error* Error)
 {
     const xvalue* Options=MdoAgentConfigGet(Instance->Configuration,"model_options");
     const xvalue* Value=MdoAgentConfigGet(Options,"temperature");
     if(Value){double Number=0;int64 Integer=0;if(!xrtValueGetFloat(Value,&Number)){if(!xrtValueGetInt(Value,&Integer))goto invalid;Number=(double)Integer;}if(Number<0||Number>2)goto invalid;Request->bHasTemperature=true;Request->fTemperature=Number;}
     Value=MdoAgentConfigGet(Options,"top_p");
     if(Value){double Number=0;int64 Integer=0;if(!xrtValueGetFloat(Value,&Number)){if(!xrtValueGetInt(Value,&Integer))goto invalid;Number=(double)Integer;}if(Number<0||Number>1)goto invalid;Request->bHasTopP=true;Request->fTopP=Number;}
-    Request->bParallelToolCalls=MdoAgentConfigBool(Options,"parallel_tool_calls",Request->bParallelToolCalls);
+    if (!MdoAgentConfigBool(Options,"parallel_tool_calls",true)) Request->bDisableParallel=true;
     Value=MdoAgentConfigGet(Options,"extra_body");
-    if(Value){char* Json=xrtJsonStringify(Value,false,NULL);bool Ok=Json&&xllmRequestSetExtraBody(Request,Json);xrtFree(Json);if(!Ok)goto invalid;}
+    if(Value){
+        *Extra=xrtJsonStringify(Value,false,NULL);
+        if(!*Extra)goto invalid;
+        Request->sExtraBodyJson=*Extra;
+    }
     cstr Choice=MdoAgentConfigText(Options,"tool_choice");
-    if(Choice){if(!strcmp(Choice,"auto"))Request->eToolChoice=XLLM_TOOL_CHOICE_AUTO;else if(!strcmp(Choice,"none"))Request->eToolChoice=XLLM_TOOL_CHOICE_NONE;else if(!strcmp(Choice,"required"))Request->eToolChoice=XLLM_TOOL_CHOICE_REQUIRED;else if(!xllmRequestSetToolChoice(Request,XLLM_TOOL_CHOICE_NAMED,Choice))goto invalid;}
+    if(Choice){if(!strcmp(Choice,"auto"))Request->eToolChoice=XLLM_TOOL_CHOICE_AUTO;else if(!strcmp(Choice,"none"))Request->eToolChoice=XLLM_TOOL_CHOICE_NONE;else if(!strcmp(Choice,"required"))Request->eToolChoice=XLLM_TOOL_CHOICE_REQUIRED;else {Request->eToolChoice=XLLM_TOOL_CHOICE_NAMED;Request->sNamedTool=Choice;}}
     return true;
 invalid:MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"invalid model_options in role configuration");return false;
 }
@@ -417,13 +296,13 @@ static bool MdoAgentsShortHash(xsha256* Hash,char Text[17])
 /* Compare the actual ordered model input, without retaining prompts, tool
  * parameters or results. These local digests are not provider cache keys. */
 static void MdoAgentsMeasureCatalog(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
-    const xllm_request* Request,MdoModelInputEstimate* Result,bool Replacement)
+    const xwork_model_view* Request,MdoModelInputEstimate* Result,bool Replacement)
 {
     xsha256 Tools,System,Mcp;
     xrtSha256Init(&Tools);xrtSha256Init(&System);xrtSha256Init(&Mcp);
     Result->ToolCount=Request->iToolCount;
     for(size_t i=0;i<Request->iToolCount;i++){
-        const xllm_tool* T=&Request->pTools[i];
+        const xwork_model_tool_view* T=&Request->pTools[i];
         if(!strcmp(T->sName,"goal"))Result->GoalPresent=true;
         if(!MdoAgentRecoveryHashString(&Tools,T->sName) ||
            !MdoAgentRecoveryHashString(&Tools,T->sDescription?T->sDescription:"") ||
@@ -436,12 +315,10 @@ static void MdoAgentsMeasureCatalog(MdoAgentOwner* Owner,MdoAgentInstance* Insta
         }
     }
     for(size_t i=0;i<Request->iMessageCount;i++){
-        const xllm_message* M=&Request->pMessages[i];
+        const xwork_model_message_view* M=&Request->pMessages[i];
         if(M->eRole!=XLLM_ROLE_SYSTEM)continue;
         if(!MdoAgentRecoveryHashString(&System,M->sContent?M->sContent:"") ||
            !MdoAgentRecoveryHashUInt64(&System,M->iPartCount))return;
-        for(size_t j=0;j<M->iPartCount;j++)
-            if(!MdoAgentRecoveryHashString(&System,M->pParts[j].sText?M->pParts[j].sText:""))return;
     }
     if(!MdoAgentsShortHash(&System,Result->SystemHash) || !MdoAgentsShortHash(&Mcp,Result->McpHash) ||
        !MdoAgentsShortHash(&Tools,Result->ToolHash))return;
@@ -456,17 +333,16 @@ static void MdoAgentsMeasureCatalog(MdoAgentOwner* Owner,MdoAgentInstance* Insta
     xrtMutexUnlock(Owner->InstanceLock);
 }
 
-static xvalue* MdoAgentsMeasuredPreview(const xllm_request* Request,MdoModelInputEstimate* Estimate)
+static xvalue* MdoAgentsMeasuredPreview(const xwork_model_view* Request,MdoModelInputEstimate* Estimate)
 {
     memset(Estimate,0,sizeof(*Estimate));
     xvalue* Data=xrtValueObject(),*Messages=xrtValueArray(),*Tools=xrtValueArray();
-    uint64 Tokens=0;size_t Budget=1024u*1024u;bool Truncated=false;
+    size_t Budget=1024u*1024u;bool Truncated=false;
     bool Ok=Data && Messages && Tools && MdoAgentsPlanPut(Data,"model",Request->sModel) &&
         MdoAgentsPlanPut(Data,"reasoning_effort",Request->sReasoningEffort);
     for(size_t I=0;Ok && I<Request->iMessageCount;I++){
-        const xllm_message* Message=&Request->pMessages[I];
-        uint64 Count=xllmEstimateMessageTokens(Message);
-        Tokens+=Count;
+        const xwork_model_message_view* Message=&Request->pMessages[I];
+        uint64 Count=Message->uTokens;
         switch(Message->eRole){
         case XLLM_ROLE_SYSTEM: Estimate->System+=Count; break;
         case XLLM_ROLE_USER: Estimate->User+=Count; break;
@@ -482,25 +358,24 @@ static xvalue* MdoAgentsMeasuredPreview(const xllm_request* Request,MdoModelInpu
         xrtValueRelease(Item);
     }
     for(size_t I=0;Ok && I<Request->iToolCount;I++){
-        const xllm_tool* Tool=&Request->pTools[I];
-        uint64 Count=xllmEstimateTextTokens(Tool->sDescription)+xllmEstimateTextTokens(Tool->sParametersJson)+16u;
-        Tokens+=Count; Estimate->Tools+=Count;
+        const xwork_model_tool_view* Tool=&Request->pTools[I];
         Ok=xrtValueArrayAppendNew(Tools,xrtValueString(xrtStrView(Tool->sName)));
     }
+    Estimate->Tools=Request->uToolTokens;
     if(Ok)Ok=xrtValueObjectSet(Data,XRT_STR_LITERAL("messages"),Messages) && xrtValueObjectSet(Data,XRT_STR_LITERAL("tools"),Tools) &&
-        xrtValueObjectSetNew(Data,XRT_STR_LITERAL("estimated_input_tokens"),xrtValueUInt(Tokens)) &&
+        xrtValueObjectSetNew(Data,XRT_STR_LITERAL("estimated_input_tokens"),xrtValueUInt(Request->uDemandTokens)) &&
         xrtValueObjectSetNew(Data,XRT_STR_LITERAL("max_output_tokens"),xrtValueUInt(Request->uMaxOutputTokens)) &&
         xrtValueObjectSetNew(Data,XRT_STR_LITERAL("preview_truncated"),xrtValueBool(Truncated));
     xrtValueRelease(Messages);xrtValueRelease(Tools);if(!Ok){xrtValueRelease(Data);Data=NULL;}return Data;
 }
 /* Check the delivered request after the driver and role hooks, separately
  * from execution-time permissions. Compaction meta-requests have no tools. */
-static cstr MdoAgentsGoalContract(const MdoAgentOwner* Owner, const xllm_request* Request,
+static cstr MdoAgentsGoalContract(const MdoAgentOwner* Owner, const xwork_model_view* Request,
     const xwork_tool_info* Native, bool Capable)
 {
-    const xllm_tool* Goal = NULL;
+    const xwork_model_tool_view* Goal = NULL;
     for (size_t i = 0; i < Request->iToolCount; ++i) {
-        const xllm_tool* Tool = &Request->pTools[i];
+        const xwork_model_tool_view* Tool = &Request->pTools[i];
         if (!Tool->sName || !Tool->sName[0]) return "invalid_tool_name";
         if (strcmp(Tool->sName, "goal")) continue;
         if (Goal) return "duplicate_goal_tool";
@@ -522,7 +397,7 @@ static cstr MdoAgentsGoalContract(const MdoAgentOwner* Owner, const xllm_request
 }
 
 static bool MdoAgentsValidateTools(MdoAgentOwner* Owner,MdoAgentInstance* Instance,
-    const xllm_request* Request,xwork_error* Error)
+    const xwork_model_view* Request,xwork_error* Error)
 {
     xwork_tool_catalog* Catalog = xworkAgentToolCatalogSnapshot(Instance->Agent);
     if (!Catalog) {
@@ -577,9 +452,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         Owner->TaskCalls=Owner->Turn.Calls;
         xrtMutexUnlock(Owner->InstanceLock);
     }
-    if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT ||
-       Native->ePhase==XWORK_AGENT_EXTENSION_REQUEST ||
-       Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH){
+    if(Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT){
         xrtMutexLock(Owner->InstanceLock);
         if (Owner->TaskTokenLimit && Owner->Turn.Tokens >= Owner->TaskTokenLimit) {
             xrtMutexUnlock(Owner->InstanceLock);
@@ -593,8 +466,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
                 "Shared task model-call limit reached across the main agent and subagents. Review progress before continuing.");
         }
     }
-    if (Owner->GoalToolInstalled && (Native->ePhase == XWORK_AGENT_EXTENSION_REQUEST ||
-        Native->ePhase == XWORK_AGENT_EXTENSION_MODEL_DISPATCH)) {
+    if (Owner->GoalToolInstalled && Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT) {
         xrtMutexLock(Owner->InstanceLock);
         bool Available = Owner->GoalRemaining != 0u;
         xrtMutexUnlock(Owner->InstanceLock);
@@ -610,14 +482,6 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
     if(!Native->sDefinitionId || !MdoModuleCatalogAgentFind(Owner->Modules,Native->sDefinitionId,&Known))return XWORK_RESULT_OK;
     MdoAgentInstance* Instance=MdoAgentsInstance(Owner,Native,Error);
     if(!Instance)return XWORK_RESULT_ERROR;
-    if(Native->ePhase==XWORK_AGENT_EXTENSION_MODEL_DISPATCH){
-        if(!MdoAgentsLiveRequest(Owner,Instance,Native->pRequest,Error))return XWORK_RESULT_ERROR;
-        if(!MdoAgentsCheckDependencies(Owner,&Instance->Definition,Native->pAgent,Error))return XWORK_RESULT_ERROR;
-        /* Includes compaction meta-requests, which must use the same role's
-         * provider even when two profiles share a wire model name. */
-        xrtMutexLock(Owner->InstanceLock);Instance->CurrentRequest=Native->pRequest;xrtMutexUnlock(Owner->InstanceLock);
-        return XWORK_RESULT_OK;
-    }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_CHILD){
         if(!MdoAgentsDelegationContext(Owner,Instance,Native,Error))return XWORK_RESULT_ERROR;
         Native->pDelegationTools=Owner->DelegationTools;Native->pDelegationToolOwner=Owner->RootAgent;
@@ -661,18 +525,11 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             Instance->RestoreReports=false;
         }
         if(!MdoAgentsApplyPendingModel(Owner,Instance,Native->pSession,Error))return XWORK_RESULT_ERROR;
-        /* Root creation/run preparation and CHILD configure the scope before
-         * the Agent starts. Context refresh runs under the active run claim;
-         * changing its scope here is forbidden by xwork. */
-        if(!MdoAgentsHistoryConfigure(Instance,Native,false))return XWORK_RESULT_ERROR;
+        if(!MdoAgentsRefreshRevocations(Owner,Instance,Error))return XWORK_RESULT_ERROR;
         return MdoAgentsRefreshContext(Owner,Instance,Native,false,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RELEASE){
         (void)MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_INSTANCE_RELEASE,Error);
-        if(Instance->HistoryConfigured)xllmSessionSetHooks(Native->pSession,NULL);
-        MdoHistoryDigestRelease(Instance->HistoryDigests);
-        MdoContextCacheFree(Instance->ContextCache);
-        xrtValueRelease(Instance->VisibleSkills);
         xrtMutexLock(Owner->InstanceLock);MdoAgentInstance** At=&Owner->Instances;
         while(*At && *At!=Instance)At=&(*At)->Next;
         if(*At)*At=Instance->Next;
@@ -682,107 +539,6 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
         return XWORK_RESULT_OK;
     }
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RUN)return MdoAgentsLifecycleRun(Owner,Instance,Native,Error);
-    if(Native->ePhase==XWORK_AGENT_EXTENSION_REQUEST){
-        if(!MdoAgentsLiveRequest(Owner,Instance,Native->pRequest,Error))return XWORK_RESULT_ERROR;
-        uint64 Limit=0;
-        if(!MdoAgentConfigNumber(MdoAgentConfigGet(Instance->Configuration,"runtime"),"max_model_calls",0,100000,&Limit) || (Limit && Instance->RunModelCalls>=Limit)){
-            MdoAgentsError(Error,XWORK_ERROR_LIMIT,"role model-call budget exhausted");return XWORK_RESULT_LIMIT;
-        }
-        xllm_request Copy;uint32 PrepareAttempt=0;
-        uint32 ReadBatch=MdoAgentsReadBatch(Owner,Instance,Native->pRequest);
-        const xvalue* ModelOptions=MdoAgentConfigGet(Instance->Configuration,"model_options");
-        bool PlanTools=!MdoAgentConfigText(ModelOptions,"tool_choice") && !Instance->Definition.HasDriver;
-        if(!MdoAgentsRefreshRevocations(Owner,Instance,Error))return XWORK_RESULT_ERROR;
-        const xvalue* Loaded=Native->pAgent==Owner->RootAgent?Owner->McpActive:NULL;
-        while(!MdoAgentsPrepareToolView(Native->pRequest,&Copy,ReadBatch,PlanTools,Instance,Loaded)){
-            xllmRequestUnit(&Copy);MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot copy the role request");
-            if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
-        }
-        xllmRequestUnit(Native->pRequest);*Native->pRequest=Copy;
-        if(Owner->ReadBatchWidth==1)Native->pRequest->bParallelToolCalls=false;
-        xllm_session_budget WorkingBudget;
-        xllmSessionBudgetInit(&WorkingBudget);
-        bool HasBudget=xllmSessionGetBudget(Native->pSession,&WorkingBudget);
-        MdoContextPrepare(Owner,Instance,Native->pRequest,HasBudget?WorkingBudget.uInputBudgetTokens:0);
-        PrepareAttempt=0;xworkErrorInit(Error);
-        while(!MdoAgentsRequestContext(Instance,Native->pRequest,Error)){
-            /* This helper is transactional and has not called a C hook. */
-            if(Error&&Error->eCode!=XWORK_ERROR_NONE&&Error->eCode!=XWORK_ERROR_OUT_OF_MEMORY)return XWORK_RESULT_ERROR;
-            if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
-            xworkErrorInit(Error);
-        }
-        MdoAgentPluginMessage PluginMessage={0};
-        PrepareAttempt=0;
-        while(!MdoAgentsPluginRequest(Owner,Instance,Native,&PluginMessage,false,Error)){
-            if(Error&&Error->eCode!=XWORK_ERROR_OUT_OF_MEMORY)return XWORK_RESULT_ERROR;
-            if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
-            xworkErrorInit(Error);
-        }
-        if(!MdoAgentsRequestOptions(Instance,Native->pRequest,Error) ||
-            !MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_BEFORE_REQUEST,Error)){
-            xrtFree(PluginMessage.Text);return XWORK_RESULT_ERROR;
-        }
-        PrepareAttempt=0;
-        while(!MdoAgentsPluginRequest(Owner,Instance,Native,&PluginMessage,true,Error)){
-            if((Error&&Error->eCode!=XWORK_ERROR_OUT_OF_MEMORY)||!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt)){
-                xrtFree(PluginMessage.Text);return XWORK_RESULT_ERROR;
-            }
-            xworkErrorInit(Error);
-        }
-        xrtFree(PluginMessage.Text);
-        if(Instance->Observations.Repeats>=4 &&
-            !MdoAgentsPluginMessageWrite(Native->pRequest,SIZE_MAX,
-                "Repeated tool results without progress. Use the observations already available. "
-                "Take a different useful step, finish, or report a concrete blocker. "
-                "Further unchanged checks will stop this run.",XLLM_ROLE_SYSTEM)){
-            MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot prepare tool repetition warning");
-            return XWORK_RESULT_ERROR;
-        }
-        /* An imported text or vision model can have no tool capability.
-         * Exclude schemas before estimating the request and sending it. */
-        if (MdoLocalModelOwned(Instance->Model.Info.Id) &&
-            !(Instance->Model.Info.Capabilities & XLLM_CAP_TOOL_CALL_OUT)) {
-            xllmRequestSetToolsView(Native->pRequest,NULL,0);
-            xllmRequestSetToolChoice(Native->pRequest,XLLM_TOOL_CHOICE_NONE,NULL);
-            Native->pRequest->bParallelToolCalls=false;
-        }
-        PrepareAttempt=0;
-        while(!MdoAgentsValidateTools(Owner,Instance,Native->pRequest,Error)){
-            if(!Error || Error->eCode!=XWORK_ERROR_OUT_OF_MEMORY ||
-               !xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
-            xworkErrorInit(Error);
-        }
-        /* A role may remove or replace a schema. Only collapse the exact
-         * receipt when the final owned request still contains that schema. */
-        if(PlanTools)MdoAgentsSchemaReceipts(Native->pRequest);
-        MdoContextSkills(Instance,Native->pRequest);
-        MdoMemoryReadStats MemoryReads={0};
-        MdoContextMemory(Instance,Native->pRequest,&MemoryReads);
-        xvalue* Preview=NULL;PrepareAttempt=0;
-        MdoModelInputEstimate Estimate;
-        while(!(Preview=MdoAgentsMeasuredPreview(Native->pRequest,&Estimate))){
-            MdoAgentsError(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot retain the prepared request preview");
-            /* The completed BEFORE_REQUEST callback is never run again. */
-            if(!xworkAgentWaitRecovery(Native->pAgent,"resource",Error,++PrepareAttempt))return XWORK_RESULT_ERROR;
-        }
-        xllm_session_budget Budget;xllmSessionBudgetInit(&Budget);uint64 Input=0;
-        if(!xllmSessionGetBudget(Native->pSession,&Budget) ||
-           !MdoAgentConfigNumber(Preview,"estimated_input_tokens",0,UINT64_MAX,&Input)){
-            xrtValueRelease(Preview);MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"cannot inspect the role request budget");return XWORK_RESULT_ERROR;
-        }
-        if(Native->pRequest->uMaxOutputTokens>Instance->Model.MaxOutputTokens){
-            xrtValueRelease(Preview);MdoAgentsError(Error,XWORK_ERROR_LIMIT,"role request exceeds its model output limit");return XWORK_RESULT_LIMIT;
-        }
-        if(Input>Budget.uInputBudgetTokens){
-            Native->bCompactAndRetry=true;xrtValueRelease(Preview);return XWORK_RESULT_OK;
-        }
-        MdoContextMemoryPreview(Preview,&MemoryReads);
-        MdoAgentsMeasureCatalog(Owner,Instance,Native->pRequest,&Estimate,false);
-        xrtMutexLock(Owner->InstanceLock);xvalue* Old=Instance->RequestPreview;Instance->RequestPreview=Preview;Instance->InputEstimate=Estimate;Instance->CurrentRequest=Native->pRequest;++Instance->ModelCalls;++Instance->RunModelCalls;xrtMutexUnlock(Owner->InstanceLock);xrtValueRelease(Old);
-        return XWORK_RESULT_OK;
-    }
-    if(Native->ePhase==XWORK_AGENT_EXTENSION_RESPONSE)
-        return MdoAgentsProgramEvent(Owner,Instance,Native,Instance->Plan,MDO_AGENT_AFTER_RESPONSE,Error)?XWORK_RESULT_OK:XWORK_RESULT_ERROR;
     if(Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL || Native->ePhase==XWORK_AGENT_EXTENSION_AFTER_TOOL){
         bool Before=Native->ePhase==XWORK_AGENT_EXTENSION_BEFORE_TOOL;
         bool Unchanged=false;
@@ -805,13 +561,6 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
             xrtMutexUnlock(Owner->ReviewLock);
         }
         MdoObservationTool(&Instance->Observations,Native->pToolEvent,Unchanged);
-        /* Last consumer under the agent callback lock. Observers above see
-         * the real result, so a receipt never resets the repetition guard.
-         * Same-batch Skill calls are ordered by their serial group. */
-        if(!Before && Native->pToolEvent && !strcmp(Native->pToolEvent->sToolName,"skill") &&
-           Native->pToolEvent->bSuccess && Native->pToolOutput && Native->pToolOutput->bSuccess &&
-           MdoSkillAlreadyVisible(Instance,Native->pToolOutput->sContent))
-            xworkToolOutputSet(Native->pToolOutput,true,MDO_SKILL_RECEIPT);
     }
     return XWORK_RESULT_OK;
 }

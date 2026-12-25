@@ -154,7 +154,7 @@ typedef struct MdoScheduleExecutorOptions {
     void* HookUserData;
     xwork_event_fn OnEvent;
     void* EventUserData;
-    xwork_model_complete_fn OnModelComplete;
+    xwork_model_acquire_fn OnAcquireModel;
     void* ModelUserData;
     void* OwnerUserData;
     xwork_agent_owner_retain_fn OnOwnerRetain;

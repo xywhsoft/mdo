@@ -224,7 +224,7 @@ bool MdoApplicationMemberTurnFinish(MdoApplicationMemberTurn* T,xwork_result Sta
                 const xllm_session_stats* S=&W->Context;uint64 Fill=S->bFillExactValid?S->uFillExact:0,Growth=S->bFillExactValid?S->uIncrementMax:0;
                 xvalue* Stats=xrtValueObject();xrtValueObjectSetNew(Stats,XRT_STR_LITERAL("exact"),xrtValueBool(S->bFillExactValid));
                 SdkPutUInt(Stats,"fill_tokens",Fill);SdkPutUInt(Stats,"growth_tokens",Growth);
-                SdkPutUInt(Stats,"estimated_input_tokens",S->bFillExactValid?(Fill>UINT64_MAX-Growth?UINT64_MAX:Fill+Growth):S->uRenderedActiveTokens);
+                SdkPutUInt(Stats,"estimated_input_tokens",S->uDemandTokens);
                 SdkPutUInt(Stats,"input_budget_tokens",S->uInputBudgetTokens);SdkPutUInt(Stats,"compact_threshold_tokens",S->uCompactThresholdTokens);
                 xrtValueObjectSetNew(Context,XRT_STR_LITERAL("context"),Stats);
             }

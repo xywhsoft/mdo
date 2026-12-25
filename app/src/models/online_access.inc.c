@@ -64,14 +64,7 @@ bool MdoModelIsOnline(const MdoModelCatalog* Catalog,const char* ModelId)
 }
 
 xllm_client* MdoModelClientCreate(const MdoModelCatalog* Catalog,const MdoModelClientOptions* Options,MdoModelClientInfo* Info,xllm_error* Error)
-{return MdoModelClientCreateAuth(Catalog,Options,Info,Error,NULL,NULL,NULL);}
-
-typedef struct MdoModelsOnlineCall {
-    const MdoModelCatalog* Catalog;
-    const MdoModelClientOptions* Options;
-    MdoModelOnlineAuthority Authority;
-    xllm_client* Client;
-} MdoModelsOnlineCall;
+{return MdoModelClientCreateAuth(Catalog,Options,Info,Error,NULL,NULL);}
 
 static void MdoModelsLoginRequired(const MdoModelOnlineAuthority* Authority,xllm_error* Error)
 {
@@ -85,143 +78,145 @@ static void MdoModelsLoginRequired(const MdoModelOnlineAuthority* Authority,xllm
             "account credentials are temporarily unavailable");
 }
 
-/* Acquire a fresh bearer for every HTTP attempt, including after backoff.
- * The enclosing call keeps its first account lease alive: this cancel parent
- * prevents a retry from acquiring a different account after logout/switch. */
-static xllm_result MdoModelsOnlineAttempt(void* Data,xllm_client** Client,
-    const xllm_request* Request,const xllm_stream_callbacks* Callbacks,
-    xllm_response** Response,xllm_error* Error)
+typedef struct MdoModelLease {
+    MdoModelOnlineAuthority Authority;
+    MdoModelOnlineAccess Access;
+    MdoModelHeaderSet Headers;
+    MdoModelManagedEndpoint Endpoint;
+    void* Local;
+    xllm_client* Owned;
+    bool Online, Cooling;
+    const char* Model;
+    char Identity[65];
+} MdoModelLease;
+
+static void MdoModelLeaseRelease(void* Data, xllm_result Result,
+    const xllm_usage* Usage, const xllm_error* Error)
 {
-    MdoModelsOnlineCall* Call=Data;
-    MdoModelOnlineAccess Access={0};xllm_result Result=XLLM_RESULT_ERROR;
+    MdoModelLease* Lease = Data;
+    (void)Result; (void)Usage;
+    xllmClientDestroy(Lease->Owned);
+    MdoHeadersRelease(&Lease->Headers);
+    if (Lease->Local) g_MdoModelsLocal.End(Lease->Local);
+    if (Lease->Online) {
+        cstr Kind = MdoModelErrorKind(Error);
+        int Status = Error ? Error->iHttpStatus : 0;
+        if (!Lease->Cooling && MdoModelsRateLimited(Kind)) {
+            uint64 Now = xllmClockUs();
+            uint32 Delay = Error->tDiagnostics.uRetryAfterMs;
+            (void)MdoModelsCooldown(Lease->Access.MemberId,
+                !strcmp(Kind, "concurrency_limit") ? "" : Lease->Model, Now,
+                Now + (uint64)(Delay ? Delay : 1000u) * 1000u);
+        }
+        if (!strcmp(Kind,"login_required")) Status=401;
+        else if (Status==401 && strcmp(Kind,"authentication_failed")) Status=0;
+        Lease->Authority.Release(&Lease->Access,Status);
+    }
+    xrtSecureZero(Lease,sizeof(*Lease));
+    xrtFree(Lease);
+}
+
+bool MdoModelAcquireRoute(const MdoModelCatalog* Catalog, xllm_client* Borrowed,
+    const MdoModelClientOptions* Options, xcancel* Cancel, uint64 Deadline, uint64* Member,
+    xwork_model_route* Route, xllm_error* Error)
+{
     xllmErrorInit(Error);
-    xllmClientDestroy(Call->Client);Call->Client=NULL;*Client=NULL;
-    if(!Call->Authority.Acquire(Request->pCancel,Request->uDeadline,&Access)){
-        Result=MdoModelsScope(Request,Error);
-        if(Result==XLLM_RESULT_OK){MdoModelsLoginRequired(&Call->Authority,Error);Result=XLLM_RESULT_ERROR;}
-        return Result;
+    if (!Route || !Options || !Catalog) {
+        MdoModelsProfileError(Error,"model route requires catalog and options");
+        return false;
     }
-    MdoModelCatalog* Current=MdoModelCatalogSnapshot();
-    uint32 StreamWaitMs=0;
-    Call->Client=MdoModelClientCreateAuth(Current?Current:Call->Catalog,Call->Options,NULL,Error,
-        Access.Token,NULL,Request->bStream ? &StreamWaitMs : NULL);
-    xllm_request Defaulted=*Request;
-    MdoModelApplyRequestDefaults(Current?Current:Call->Catalog,Call->Options->ModelId,&Defaulted);
-    MdoModelCatalogRelease(Current);
-    *Client=Call->Client;
-    if(Call->Client){
-        xllm_request Borrowed=Defaulted;Borrowed.pCancel=Access.Cancel;
-        /* A refreshed bearer belongs to the same pinned member. Keep the
-         * raw bearer out of the replay identity and change scope on logout. */
-        if(Access.MemberId)snprintf(Borrowed.sReplayIdentity,sizeof(Borrowed.sReplayIdentity),
-            "mdo-online/member/%llu",(unsigned long long)Access.MemberId);
-        /* Match the mdo gateway's request body limit after wire serialization. */
-        Result=MdoModelsClientCompleteInner(Call->Client,&Borrowed,Callbacks,Response,Error,
-            32u * 1024u * 1024u,StreamWaitMs);
-        if(Error->iHttpStatus==401 &&
-            !strcmp(MdoModelErrorKind(Error),"authentication_failed")){
-            /* Online account authentication is distinct from a user-entered
-             * provider key. Preserve status/diagnostics and business codes. */
-            snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"%s","login_required");
+    const MdoModelEntry* Model = Options->ModelId && Options->ModelId[0] ?
+        MdoModelsLookup(Catalog,Options->ModelId) : Catalog->DefaultModelIndex < Catalog->ModelCount ?
+            &Catalog->Models[Catalog->DefaultModelIndex] : NULL;
+    if (!Model) {
+        MdoModelProfileErrorInit(Error,"profile_model_missing","model was not found");
+        return false;
+    }
+    if (Cancel && xrtCancelRequested(Cancel)) { Error->eCode=XLLM_ERROR_CANCELLED; return false; }
+    if (Deadline && Deadline!=XLLM_DEADLINE_NEVER && xllmClockUs()>=Deadline) {
+        Error->eCode=XLLM_ERROR_TIMEOUT;
+        return false;
+    }
+    MdoModelLease* Lease=xrtCalloc(1,sizeof(*Lease));
+    if (!Lease) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return false; }
+    Route->pLease=Lease;
+    Route->Release=MdoModelLeaseRelease;
+    Route->bAllowOptionalControls=true;
+    Route->bHasTemperature=Model->HasTemperature;
+    Route->fTemperature=Model->Temperature;
+    Lease->Model=Model->Id;
+    if (MdoModelIsOnline(Catalog,Model->Id)) {
+        Lease->Authority=g_MdoModelsOnline;
+        if (!Lease->Authority.Release || !Lease->Authority.Acquire(Cancel,Deadline,&Lease->Access)) {
+            if (Cancel && xrtCancelRequested(Cancel)) Error->eCode=XLLM_ERROR_CANCELLED;
+            else if (Deadline && xllmClockUs()>=Deadline) Error->eCode=XLLM_ERROR_TIMEOUT;
+            else MdoModelsLoginRequired(&Lease->Authority,Error);
+            return false;
         }
+        Lease->Online=true;
+        if (Member) *Member=Lease->Access.MemberId;
+        uint64 Now=xllmClockUs();
+        uint64 Ready=MdoModelsCooldown(Lease->Access.MemberId,Model->Id,Now,0);
+        uint64 Shared=MdoModelsCooldown(Lease->Access.MemberId,"",Now,0);
+        if (Shared>Ready) Ready=Shared;
+        if (Ready>Now) {
+            Lease->Cooling=true;
+            Error->eCode=XLLM_ERROR_RATE_LIMIT;
+            Error->tDiagnostics.uRetryAfterMs=(uint32)((Ready-Now+999u)/1000u);
+            return false;
+        }
+        if (Lease->Access.MemberId)
+            snprintf(Lease->Identity,sizeof(Lease->Identity),"mdo-online/member/%llu",
+                (unsigned long long)Lease->Access.MemberId);
+        Route->pCancel=Lease->Access.Cancel;
+        Route->iMaxRequestBodyBytes=32u*1024u*1024u;
+        Route->pClient=Lease->Owned=MdoModelClientCreateAuth(Catalog,Options,NULL,Error,Lease->Access.Token,NULL);
+    } else if (MdoModelsLocalOwned(Model->Id)) {
+        char Why[512]={0};
+        if (!g_MdoModelsLocal.Begin(Model->Id,Cancel,Deadline,&Lease->Endpoint,&Route->pCancel,&Lease->Local,Why)) {
+            MdoModelProfileErrorInit(Error,"profile_local_model_stopped",Why);
+            return false;
+        }
+        Route->pClient=Lease->Owned=MdoModelClientCreateAuth(Catalog,Options,NULL,Error,NULL,&Lease->Endpoint);
+        xrtSecureZero(Lease->Endpoint.Key,sizeof(Lease->Endpoint.Key));
+        Route->sModel=Lease->Endpoint.Alias;
+    } else {
+        if (!MdoHeadersPrepare(Catalog,Options,Lease->Identity,&Lease->Headers,Error)) return false;
+        Route->pHeaders=Lease->Headers.Fields;
+        Route->iHeaderCount=Lease->Headers.Count;
+        Route->pClient=Borrowed;
+        if (!Borrowed) Route->pClient=Lease->Owned=MdoModelClientCreate(Catalog,Options,NULL,Error);
     }
-    /* A specific provider/business error can also carry HTTP 401. It does not
-     * invalidate the member bearer or justify rotating the login session. */
-    int Status=Error->iHttpStatus;
-    if(!strcmp(MdoModelErrorKind(Error),"login_required"))Status=401;
-    else if(Status==401)Status=0;
-    Call->Authority.Release(&Access,Status);
-    return Result;
+    if (Lease->Identity[0]) Route->sReplayIdentity=Lease->Identity;
+    return Route->pClient!=NULL;
 }
 
-/* The account lease covers renewal, all attempts, and request cancellation.
- * Generation retries use the same persistent connection recovery and bounded
- * draft repair as configured providers, with no nested completion loop. */
-xllm_result MdoModelOnlineComplete(const MdoModelCatalog* Catalog,const MdoModelClientOptions* Options,
-    const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Response,xllm_error* Error)
+/* Non-agent operations such as the settings probe perform one exchange. */
+xllm_result MdoModelGenerate(const MdoModelCatalog* Catalog, xllm_client* Borrowed,
+    const MdoModelClientOptions* Options, const xllm_request* Request,
+    const xllm_stream_callbacks* Callbacks, xllm_response** Response, xllm_error* Error)
 {
-    if(Response)*Response=NULL;
-    xllm_error LocalError;if(!Error)Error=&LocalError;xllmErrorInit(Error);
-    MdoModelOnlineAccess Pinned={0};xllm_result Result=XLLM_RESULT_ERROR;
-    MdoModelsOnlineCall Call={Catalog,Options,g_MdoModelsOnline,NULL};
-    if(!Request||!Response||!Options||!g_MdoModelsOnline.Acquire||!g_MdoModelsOnline.Release)return Result;
-    Result=MdoModelsScope(Request,Error);if(Result!=XLLM_RESULT_OK)return Result;
-    if(!(Call.Authority.Pin?Call.Authority.Pin(Request->pCancel,&Pinned):
-            Call.Authority.Acquire(Request->pCancel,Request->uDeadline,&Pinned))){
-        Result=MdoModelsScope(Request,Error);
-        if(Result==XLLM_RESULT_OK){MdoModelsLoginRequired(&Call.Authority,Error);Result=XLLM_RESULT_ERROR;}
-        return Result;
-    }
-    {
-        xllm_request Borrowed=*Request;Borrowed.pCancel=Pinned.Cancel;
-        xllm_model_profile Profile;char* ExtraJson=NULL;bool Ready=true;
-        Ready=MdoModelCatalogProfile(Catalog,Options->ModelId,Options->Protocol,&Profile,Error);
-        if(Ready&&Profile.eProvider==XLLM_PROVIDER_GLM){
-            /* xllm's GLM dialect preserves reasoning_content and enables
-             * thinking. GLM-5.3 additionally accepts low/high/max effort;
-             * merge this without losing the caller's other extra fields. */
-            const MdoModelEntry* Model=MdoModelsLookup(Catalog,Profile.sId);
-            const char* Effort=Options->ReasoningEffort&&Options->ReasoningEffort[0]?Options->ReasoningEffort:Model->DefaultReasoningEffort;
-            /* An empty effort is meaningful: do not send an unsupported
-             * reasoning_effort field to non-reasoning GLM profiles. */
-            if(Model->ReasoningEffortCount){
-                xvalue* Extra=Request->sExtraBodyJson?xrtJsonParse(xrtStrView(Request->sExtraBodyJson)):xrtValueObject();
-                Ready=xrtValueType(Extra)==XVALUE_OBJECT&&xrtValueObjectSetNew(Extra,XRT_STR_LITERAL("reasoning_effort"),xrtValueString(xrtStrView(Effort)));
-                if(Ready)ExtraJson=xrtJsonStringify(Extra,false,NULL);
-                xrtValueRelease(Extra);Ready=Ready&&ExtraJson!=NULL;Borrowed.sExtraBodyJson=ExtraJson;
-                if(!Ready)MdoModelsProfileError(Error,"cannot prepare GLM reasoning controls");
-            }
-        }
-        if(Ready)Result=MdoModelsComplete(NULL,&Borrowed,Callbacks,Response,Error,
-            Options->RestartableStream,MdoModelsOnlineAttempt,&Call,Options->RetryObserver,
-            Options,Pinned.MemberId);
-        else {Result=MdoModelsScope(&Borrowed,Error);if(Result==XLLM_RESULT_OK)Result=XLLM_RESULT_ERROR;}
-        xrtFree(ExtraJson);xllmClientDestroy(Call.Client);
-    }
-    /* The per-attempt lease already reports authentication failures. Releasing
-     * the pinned lease must not schedule a second renewal for the same reply. */
-    Call.Authority.Release(&Pinned,0);return Result;
-}
-
-typedef struct MdoModelsConfiguredCall {
-    const MdoModelCatalog* Pinned;
-    xllm_client* First;
-    xllm_client* Replacement;
-    const MdoModelClientOptions* Options;
-    bool Attempted;
-    char RequestId[33];
-} MdoModelsConfiguredCall;
-
-static xllm_result MdoModelsConfiguredAttempt(void* Data,xllm_client** Client,
-    const xllm_request* Request,const xllm_stream_callbacks* Callbacks,
-    xllm_response** Response,xllm_error* Error)
-{
-    MdoModelsConfiguredCall* Call=Data;
-    MdoModelCatalog* Current=MdoModelCatalogSnapshot();
-    if(!Call->Attempted&&Call->First&&(!Current||Current==Call->Pinned)){*Client=Call->First;Call->Attempted=true;}
-    else{
-        Call->Attempted=true;
-        xllmClientDestroy(Call->Replacement);Call->Replacement=NULL;*Client=NULL;
-        if(Current)Call->Replacement=MdoModelClientCreate(Current,Call->Options,NULL,Error);
-        *Client=Call->Replacement;
-    }
-    xllm_request Defaulted=*Request;MdoModelApplyRequestDefaults(Current?Current:Call->Pinned,Call->Options->ModelId,&Defaulted);
-    MdoModelHeaderSet Headers={0};
+    xllm_error Detail;
+    xwork_model_route Route={0};
     xllm_result Result=XLLM_RESULT_ERROR;
-    if (*Client && MdoHeadersPrepare(Current?Current:Call->Pinned,Call->Options,
-            Call->RequestId,&Defaulted,&Headers,Error))
-        Result=MdoModelsClientComplete(*Client,&Defaulted,Callbacks,Response,Error);
-    MdoHeadersRelease(&Headers);
-    MdoModelCatalogRelease(Current);
+    if (!Error) Error=&Detail;
+    if (Response) *Response=NULL;
+    if (!Request || !Response) {
+        MdoModelsProfileError(Error,"model request and response are required");
+        return Result;
+    }
+    if (MdoModelAcquireRoute(Catalog,Borrowed,Options,Request->pCancel,Request->uDeadline,NULL,&Route,Error)) {
+        xllm_request View=*Request;
+        if (Route.sModel) View.sModel=(char*)Route.sModel;
+        if (Route.pCancel) View.pCancel=Route.pCancel;
+        if (Route.sReplayIdentity) snprintf(View.sReplayIdentity,sizeof(View.sReplayIdentity),"%s",Route.sReplayIdentity);
+        if (Route.iHeaderCount) { View.pExtraHeaders=Route.pHeaders; View.iExtraHeaderCount=Route.iHeaderCount; }
+        View.iMaxRequestBodyBytes=Route.iMaxRequestBodyBytes;
+        View.bAllowOptionalControls=true;
+        View.uAttemptLimit=1;
+        Result=xllmClientComplete(Route.pClient,&View,Callbacks,Response,Error);
+    } else if (Error->eCode==XLLM_ERROR_CANCELLED) Result=XLLM_RESULT_CANCELLED;
+    else if (Error->eCode==XLLM_ERROR_TIMEOUT) Result=XLLM_RESULT_TIMEOUT;
+    if (Route.Release) Route.Release(Route.pLease,Result,*Response?&(*Response)->tUsage:NULL,Error);
     return Result;
-}
-
-xllm_result MdoModelConfiguredComplete(const MdoModelCatalog* Pinned,xllm_client* First,const MdoModelClientOptions* Options,
-    const xllm_request* Request,const xllm_stream_callbacks* Callbacks,xllm_response** Response,xllm_error* Error)
-{
-    if(!Options)return XLLM_RESULT_ERROR;
-    MdoModelsConfiguredCall Call={Pinned,First,NULL,Options,false,{0}};
-    xllm_result Result=MdoModelsComplete(First,Request,Callbacks,Response,Error,
-        Options->RestartableStream,MdoModelsConfiguredAttempt,&Call,Options->RetryObserver,Options,0);
-    xllmClientDestroy(Call.Replacement);return Result;
 }

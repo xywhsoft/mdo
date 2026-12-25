@@ -9,9 +9,9 @@ typedef struct SdkToolExecution {const mdo_sdk_context_v1* Caller;const xvalue* 
 static bool SdkToolDrive(void* User,const MdoAgentNativeContext* Native,xwork_error* Error){
     SdkToolExecution* Execution=User;const mdo_sdk_context_v1* C=Execution->Caller;
     cstr Tool=SdkField(Execution->Params,"tool");char* Args=SdkGet(Execution->Params,"arguments")?SdkJson(SdkGet(Execution->Params,"arguments")):xrtStrDup("{}");
-    xllm_tool_call Call={(char*)C->InvocationId,(char*)Tool,Args};xllm_executor_ctx Context={0};MdoApplicationInvocation* I=C->Opaque;Context.pCancel=I?I->Cancel:NULL;Context.uDeadline=C->Deadline;
-    xllm_executor_result Result={0};bool Ok=Args&&Native->Executor->pExecute(Native->Executor->pUserData,&Call,&Context,&Result);xrtFree(Args);
-    if(Ok){Execution->Result=xrtValueObject();SdkPut(Execution->Result,"text",Result.sContent);xrtValueObjectSetNew(Execution->Result,XRT_STR_LITERAL("success"),xrtValueBool(Result.bSuccess));xrtValueObjectSetNew(Execution->Result,XRT_STR_LITERAL("effect_applied"),xrtValueBool((Result.uFlags&XLLM_EXECUTOR_RESULT_EFFECT_APPLIED)!=0));
+    xllm_tool_call Call={(char*)C->InvocationId,(char*)Tool,Args};xwork_executor_ctx Context={0};MdoApplicationInvocation* I=C->Opaque;Context.pCancel=I?I->Cancel:NULL;Context.uDeadline=C->Deadline;
+    xwork_executor_result Result={0};bool Ok=Args&&Native->Executor->pExecute(Native->Executor->pUserData,&Call,&Context,&Result);xrtFree(Args);
+    if(Ok){Execution->Result=xrtValueObject();SdkPut(Execution->Result,"text",Result.sContent);xrtValueObjectSetNew(Execution->Result,XRT_STR_LITERAL("success"),xrtValueBool(Result.bSuccess));xrtValueObjectSetNew(Execution->Result,XRT_STR_LITERAL("effect_applied"),xrtValueBool((Result.uFlags&XWORK_EXECUTOR_RESULT_EFFECT_APPLIED)!=0));
         if(Result.pImageBytes){xvalue* Image=xrtValueObject();SdkByteValue(Image,Result.pImageBytes,Result.iImageSize);SdkPut(Image,"media_type",Result.sImageMime);xrtValueObjectSetNew(Execution->Result,XRT_STR_LITERAL("image"),Image);}}
     else {xworkErrorInit(Error);Error->eCode=XWORK_ERROR_TOOL;snprintf(Error->sMessage,sizeof(Error->sMessage),"Managed tool executor could not complete the call");}
     return Ok;

@@ -323,7 +323,7 @@ static int MdoAgentsContextCompare(const void* A,const void* B)
     cstr L=MdoAgentConfigText(*(const xvalue**)A,"id"),R=MdoAgentConfigText(*(const xvalue**)B,"id");
     return strcmp(L?L:"",R?R:"");
 }
-static char* MdoAgentsContextRenderFiltered(const xvalue* Plan,cstr Role,bool BaseOnly,xwork_error* Error)
+static char* MdoAgentsContextRender(const xvalue* Plan,cstr Role,xwork_error* Error)
 {
     const xvalue* Sources=MdoAgentConfigGet(Plan,"sources");const xvalue* Sorted[128];size_t N=xrtValueCount(Sources);
     if(xrtValueType(Sources)!=XVALUE_ARRAY || N>128){MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"Agent context requires at most 128 sources");return NULL;}
@@ -340,7 +340,6 @@ static char* MdoAgentsContextRenderFiltered(const xvalue* Plan,cstr Role,bool Ba
     qsort(Sorted,N,sizeof(*Sorted),MdoAgentsContextCompare);
     char* Text=xrtStrDup("");
     for(size_t I=0;Text && I<N;I++){
-        if(BaseOnly&&!strcmp(MdoAgentConfigText(Sorted[I],"id"),"plugins.instructions"))continue;
         cstr SourceRole=MdoAgentConfigText(Sorted[I],"role"),Body=MdoAgentConfigText(Sorted[I],"text");
         if(!SourceRole || (strcmp(SourceRole,"system") && strcmp(SourceRole,"user")) || !Body || !xrtUtf8Valid(xrtStrView(Body),NULL)){
             xrtFree(Text);MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"invalid context source role or UTF-8 text");return NULL;
@@ -351,5 +350,3 @@ static char* MdoAgentsContextRenderFiltered(const xvalue* Plan,cstr Role,bool Ba
     }
     return Text;
 }
-static char* MdoAgentsContextRender(const xvalue* Plan,cstr Role,xwork_error* Error){return MdoAgentsContextRenderFiltered(Plan,Role,false,Error);}
-static char* MdoAgentsContextRenderBase(const xvalue* Plan,cstr Role,xwork_error* Error){return MdoAgentsContextRenderFiltered(Plan,Role,true,Error);}

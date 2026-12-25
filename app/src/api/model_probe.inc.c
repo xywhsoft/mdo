@@ -336,8 +336,7 @@ static bool MdoApiModelProbeTrace(MdoApiContext* Context, MdoModelCatalog* Catal
         snprintf(Error->sMessage, sizeof(Error->sMessage), "Model verification tool descriptors are unavailable"); }
     if (Prepared && (Client || Online) && xllmRequestAddTextMessage(&Request, XLLM_ROLE_USER,
         Tools ? "Call only mdo_connection_probe exactly once with empty arguments {}. Do not call other tools or answer in text before this call." : "Reply briefly with OK."))
-        Ok = (Online ? MdoModelOnlineComplete(Catalog, &Options, &Request, NULL, &Response, Error) :
-            MdoModelPinnedComplete(Catalog, Client, &Options, &Request, NULL, &Response, Error)) == XLLM_RESULT_OK;
+        Ok = MdoModelGenerate(Catalog, Client, &Options, &Request, NULL, &Response, Error) == XLLM_RESULT_OK;
     Ok = Ok && (Tools ? MdoApiModelProbeToolReply(Response) : MdoApiModelProbeVisibleReply(Response));
     if (Ok && Tools) {
         Trace->FirstMs = (MdoMonotonicUs() - Started) / 1000u;
@@ -350,8 +349,7 @@ static bool MdoApiModelProbeTrace(MdoApiContext* Context, MdoModelCatalog* Catal
             xllmRequestAddTextMessage(&Request, XLLM_ROLE_USER, "The connection check succeeded. Reply briefly with OK without calling any tool.") &&
             xllmRequestSetToolChoice(&Request, XLLM_TOOL_CHOICE_AUTO, NULL);
         xllmMessageUnit(&Assistant); xllmResponseDestroy(Response); Response = NULL;
-        if (Ok) Ok = (Online ? MdoModelOnlineComplete(Catalog, &Options, &Request, NULL, &Response, Error) :
-            MdoModelPinnedComplete(Catalog, Client, &Options, &Request, NULL, &Response, Error)) == XLLM_RESULT_OK;
+        if (Ok) Ok = MdoModelGenerate(Catalog, Client, &Options, &Request, NULL, &Response, Error) == XLLM_RESULT_OK;
         Ok = Ok && MdoApiModelProbeVisibleReply(Response) && Response->iToolCallCount == 0u;
     }
     *Latency = (MdoMonotonicUs() - Started) / 1000u;

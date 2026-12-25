@@ -27,7 +27,7 @@ typedef struct MdoRunManagerOptions {
     void* HookUserData;
     xwork_event_fn OnEvent;
     void* EventUserData;
-    xwork_model_complete_fn OnModelComplete;
+    xwork_model_acquire_fn OnAcquireModel;
     void* ModelUserData;
     /* When supplied, the manager pins this aggregate for its full lifetime;
      * each open managed session takes an additional temporary reference. */

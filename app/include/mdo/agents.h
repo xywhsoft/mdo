@@ -60,7 +60,7 @@ typedef struct MdoAgentSessionOptions {
     void* EventUserData;
     /* Optional injectable boundary for offline hosts/tests. When supplied,
      * endpoint and credential resolution are skipped after profile validation. */
-    xwork_model_complete_fn OnModelComplete;
+    xwork_model_acquire_fn OnAcquireModel;
     void* ModelUserData;
     /* Optional aggregate pin for all caller-owned callback state above. */
     void* OwnerUserData;
@@ -198,9 +198,7 @@ typedef struct MdoAgentNativeContext {
     xwork_runtime* Runtime;
     xwork_agent* Agent;
     xllm_session* History;
-    xllm_executor* Executor;
-    void* ModelUserData;
-    xwork_model_complete_fn Complete;
+    xwork_executor* Executor;
 } MdoAgentNativeContext;
 typedef bool (*MdoAgentNativeDriveFn)(void*,const MdoAgentNativeContext*,xwork_error*);
 bool MdoAgentSessionDriveNative(MdoAgentSession*,MdoAgentNativeDriveFn,void*,xwork_error*);

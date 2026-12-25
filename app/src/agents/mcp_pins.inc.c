@@ -9,16 +9,8 @@ static char* MdoAgentsMcpPinPath(const MdoAgentOwner* Owner)
 {
     char Key[65];
     if (Owner->MemberId[0] || Owner->Namespace[0] ||
-        !MdoExtensionHash("mdo.main.mcp.loaded.v1",Key)) return NULL;
+        !MdoExtensionHash("mdo.main.mcp.selection.v2",Key)) return NULL;
     return MdoToolHistoryPath(Owner->ProductProject,Owner->ProductSession,Key);
-}
-
-static bool MdoAgentsMcpPinned(const xvalue* Loaded,const xllm_tool* Tool)
-{
-    if (!Loaded || !Tool->sParametersJson) return false;
-    cstr Expected=MdoExtensionText(xrtValueObjectGet(Loaded,xrtStrView(Tool->sName)),"schema",64);
-    char Digest[65];
-    return Expected && MdoExtensionHash(Tool->sParametersJson,Digest) && !strcmp(Expected,Digest);
 }
 
 /* A disabled or replaced connection cannot stay in the advertised set
@@ -47,33 +39,26 @@ static bool MdoAgentsMcpDescriptor(const xwork_tool_catalog* Catalog,cstr Wire,x
 
 static void MdoAgentsRememberMcp(MdoAgentOwner* Owner,const xwork_hook_event* Event)
 {
-    cstr Receipt=Event->sOutput;
-    if (!Receipt || strncmp(Receipt,"loaded=mcp__",12) || !Event->sArgumentsJson) return;
-    const char* End=strchr(Receipt,'\n');
-    if (!End || End-Receipt>135) return;
-    char Wire[129]={0};
-    memcpy(Wire,Receipt+7,(size_t)(End-Receipt-7));
+    if (!Event->sArgumentsJson) return;
     char* Path=MdoAgentsMcpPinPath(Owner);
     if (!Path) return;
     xvalue* Args=xrtJsonParse(xrtStrView(Event->sArgumentsJson));
     cstr Server=MdoExtensionText(Args,"server",96),Remote=MdoExtensionText(Args,"tool",256);
-    xwork_tool_catalog* Catalog=xworkAgentToolCatalogSnapshot(Owner->RootAgent);
-    xwork_tool_info Info={0};
-    char Schema[65],Connection[65];
+    xwork_mcp_selection Selection={0};
+    char Connection[65];
     xvalue* Row=xrtValueObject();
-    bool Ok=Server && Remote && Row && MdoAgentsMcpDescriptor(Catalog,Wire,&Info) &&
-        Info.sSource && MdoMcpReadyIdentity(Server,Owner->Workspace,Info.sSource,Connection) &&
-        MdoExtensionHash(Info.sParametersJson,Schema) &&
-        xrtValueObjectSetNew(Row,XRT_STR_LITERAL("server"),xrtValueString(xrtStrView(Server))) &&
-        xrtValueObjectSetNew(Row,XRT_STR_LITERAL("tool"),xrtValueString(xrtStrView(Remote))) &&
+    bool Ok=Server && Remote && Row &&
+        xworkAgentFindMcpSelection(Owner->RootAgent,Server,Remote,&Selection) &&
+        MdoMcpReadyIdentity(Server,Owner->Workspace,NULL,Connection) &&
+        xrtValueObjectSetNew(Row,XRT_STR_LITERAL("server"),xrtValueString(xrtStrView(Selection.Server))) &&
+        xrtValueObjectSetNew(Row,XRT_STR_LITERAL("tool"),xrtValueString(xrtStrView(Selection.Remote))) &&
         xrtValueObjectSetNew(Row,XRT_STR_LITERAL("connection"),xrtValueString(xrtStrView(Connection))) &&
-        xrtValueObjectSetNew(Row,XRT_STR_LITERAL("schema"),xrtValueString(xrtStrView(Schema)));
-    xworkToolCatalogRelease(Catalog);
+        xrtValueObjectSetNew(Row,XRT_STR_LITERAL("definition"),xrtValueString(xrtStrView(Selection.Definition)));
     xrtValueRelease(Args);
     if (Ok && xrtMutexLock(Owner->LifecycleLock)) {
         if (!Owner->McpPins) Owner->McpPins=xrtValueObject();
         if (!Owner->McpActive) Owner->McpActive=xrtValueObject();
-        xstrview Name=xrtStrView(Wire);
+        xstrview Name=xrtStrView(Selection.Wire);
         xrtValueObjectRemove(Owner->McpPins,Name);
         if (xrtValueCount(Owner->McpPins)>=MDO_MCP_PIN_COUNT) {
             xstrview First;
@@ -118,36 +103,31 @@ static void MdoAgentsRestoreMcp(MdoAgentOwner* Owner,xwork_agent* Agent,
         xstrview Wire;
         const xvalue* Row=xrtValueObjectAt(Pins,i-1,&Wire);
         cstr Server=MdoExtensionText(Row,"server",96),Remote=MdoExtensionText(Row,"tool",256);
-        cstr Expected=MdoExtensionText(Row,"schema",64),Revision=MdoExtensionText(Row,"connection",64);
-        char Current[65],Digest[65],Why[512]={0};
+        cstr Expected=MdoExtensionText(Row,"definition",64),Revision=MdoExtensionText(Row,"connection",64);
+        char Current[65],Why[512]={0};
         if (!Server || !Remote || !Expected || !Revision || Wire.Size<6 || Wire.Size>128 ||
             memchr(Wire.Data,0,Wire.Size) || strncmp(Wire.Data,"mcp__",5) ||
             !MdoAgentsToolSelected(Definition,Wire.Data) ||
             !MdoMcpReadyIdentity(Server,Owner->Workspace,NULL,Current) || strcmp(Current,Revision)) continue;
         xwork_error Ignored={0};
-        xwork_tool_catalog* Before=xworkAgentToolCatalogSnapshot(Agent);
-        if (!Before || !xworkAgentLoadMcpTool(Agent,Server,Remote,&Ignored)) {
-            xworkToolCatalogRelease(Before);
-            continue;
-        }
-        xwork_tool_catalog* After=xworkAgentToolCatalogSnapshot(Agent);
-        for (size_t j=0;j<xworkToolCatalogCount(After);j++) {
-            xwork_tool_info Tool={0},Old={0};
-            if (!xworkToolCatalogToolAt(After,j,&Tool) || strncmp(Tool.sName,"mcp__",5)) continue;
-            bool Known=MdoAgentsMcpDescriptor(Before,Tool.sName,&Old);
-            if (Known && strcmp(Tool.sName,Wire.Data)) continue;
-            size_t Bytes=Tool.sParametersJson?strlen(Tool.sParametersJson):0;
-            if (!strcmp(Tool.sName,Wire.Data) && Bytes && Bytes<=Remaining && !(Tool.uEffects&~Effects) &&
-                Tool.sSource && MdoMcpReadyIdentity(Server,Owner->Workspace,Tool.sSource,Current) &&
-                !strcmp(Current,Revision) && MdoExtensionHash(Tool.sParametersJson,Digest) &&
-                !strcmp(Expected,Digest) &&
-                MdoMcpCheckTool(Agent,Tool.sName,NULL,Owner->Workspace,Owner->ProductProject,Why)) {
-                xrtValueObjectSet(Owner->McpActive,Wire,Row);
-                Remaining-=Bytes;
-            } else if (!Known) (void)xworkAgentUnregisterTool(Agent,Tool.sName,&Ignored);
-        }
-        xworkToolCatalogRelease(After);
-        xworkToolCatalogRelease(Before);
+        xwork_mcp_selection Selection={0};
+        memcpy(Selection.Wire,Wire.Data,Wire.Size);
+        snprintf(Selection.Server,sizeof(Selection.Server),"%s",Server);
+        snprintf(Selection.Remote,sizeof(Selection.Remote),"%s",Remote);
+        snprintf(Selection.Definition,sizeof(Selection.Definition),"%s",Expected);
+        if (!xworkAgentRestoreMcpTool(Agent,&Selection,Effects,Remaining,NULL,
+                xllmDeadlineAfterUs(5000000u),&Ignored)) continue;
+        xwork_tool_catalog* Catalog=xworkAgentToolCatalogSnapshot(Agent);
+        xwork_tool_info Info={0};
+        if (Catalog && MdoAgentsMcpDescriptor(Catalog,Selection.Wire,&Info) && Info.sSource &&
+            MdoMcpReadyIdentity(Server,Owner->Workspace,Info.sSource,Current) &&
+            !strcmp(Current,Revision) && MdoMcpCheckTool(Agent,Selection.Wire,NULL,
+                Owner->Workspace,Owner->ProductProject,Why) &&
+            xrtValueObjectSet(Owner->McpActive,Wire,Row)) {
+            size_t Bytes=Info.sParametersJson?strlen(Info.sParametersJson):0;
+            Remaining=Bytes<Remaining ? Remaining-Bytes : 0;
+        } else (void)xworkAgentUnregisterTool(Agent,Selection.Wire,&Ignored);
+        xworkToolCatalogRelease(Catalog);
     }
     xrtClearError();
 }

@@ -1057,7 +1057,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     RuntimeOptions.HookUserData = g_MdoRuns.Options.HookUserData;
     RuntimeOptions.OnEvent = g_MdoRuns.Options.OnEvent;
     RuntimeOptions.EventUserData = g_MdoRuns.Options.EventUserData;
-    RuntimeOptions.OnModelComplete = g_MdoRuns.Options.OnModelComplete;
+    RuntimeOptions.OnAcquireModel = g_MdoRuns.Options.OnAcquireModel;
     RuntimeOptions.ModelUserData = g_MdoRuns.Options.ModelUserData;
     RuntimeOptions.OwnerUserData = g_MdoRuns.Options.OwnerUserData;
     RuntimeOptions.OnOwnerRetain = g_MdoRuns.Options.OnOwnerRetain;
@@ -1128,7 +1128,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         }
         RunOptions.Turn = &Reserved.Turn;
         RunOptions.SaveTurn = MdoTurnSave;
-        RunOptions.DeferRejected = !Options->TimeoutMilliseconds && !RuntimeOptions.OnModelComplete &&
+        RunOptions.DeferRejected = !Options->TimeoutMilliseconds && !RuntimeOptions.OnAcquireModel &&
             !Reserved.GoalContinuation && (Options->Origin == MDO_ORIGIN_USER || Options->Origin == MDO_ORIGIN_SERVICE || Options->TimerRecovery);
         RunOptions.RetryFromTimer = Options->TimerRecovery;
     }
@@ -1194,7 +1194,7 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     }
     /* From this call onward a worker may have crossed the execution
      * boundary, including when Start itself reports failure. */
-    MdoApplicationRunRouteCaptureChanges(Route,ImageRunId,Agent,RuntimeOptions.OnModelComplete!=NULL);
+    MdoApplicationRunRouteCaptureChanges(Route,ImageRunId,Agent,RuntimeOptions.OnAcquireModel!=NULL);
     if ( MayHaveExecuted != NULL ) *MayHaveExecuted = true;
     Entered = true;
     if ( !MdoAgentRunStart(Run, Error) ) {

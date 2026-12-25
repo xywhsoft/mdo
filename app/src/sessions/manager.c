@@ -1037,7 +1037,7 @@ static void MdoSessionsRuntimeApply(MdoAgentSessionOptions* Agent,
     Agent->HookUserData = Runtime->HookUserData;
     Agent->OnEvent = Runtime->OnEvent;
     Agent->EventUserData = Runtime->EventUserData;
-    Agent->OnModelComplete = Runtime->OnModelComplete;
+    Agent->OnAcquireModel = Runtime->OnAcquireModel;
     Agent->ModelUserData = Runtime->ModelUserData;
     Agent->OwnerUserData = Runtime->OwnerUserData;
     Agent->OnOwnerRetain = Runtime->OnOwnerRetain;

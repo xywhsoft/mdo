@@ -76,7 +76,7 @@ static bool SdkModelCall(const mdo_sdk_context_v1* C,const xvalue* P,xvalue** R,
     MdoApplicationInvocation* Invocation=C->Opaque;xllmRequestSetCancel(&Request,Invocation?Invocation->Cancel:NULL);xllmRequestSetDeadline(&Request,C->Deadline?C->Deadline:MdoDeadlineAfterUs(600000000));
     SdkModelStream Stream={C,Handle,false};xllm_stream_callbacks Callbacks={&Stream,SdkModelEvent};
     if(Ok&&!MdoModelIsOnline(Catalog,Info.Id)){Client=MdoModelClientCreate(Catalog,&Options,NULL,&Error);Ok=Client!=NULL;}
-    if(Ok){Dispatched=true;Ok=(MdoModelIsOnline(Catalog,Info.Id)?MdoModelOnlineComplete(Catalog,&Options,&Request,Handle?&Callbacks:NULL,&Response,&Error):MdoModelPinnedComplete(Catalog,Client,&Options,&Request,Handle?&Callbacks:NULL,&Response,&Error))==XLLM_RESULT_OK;}
+    if(Ok){Dispatched=true;Ok=MdoModelGenerate(Catalog,Client,&Options,&Request,Handle?&Callbacks:NULL,&Response,&Error)==XLLM_RESULT_OK;}
     if(Stream.Overflow){Ok=MdoApplicationError(E,"sdk_stream_overflow","Model stream consumer did not drain its buffer; call cancelled without dropping deltas","stream",409,false);}
     if(Ok&&Response){
         *R=xrtValueObject();SdkPut(*R,"id",Response->sId);SdkPut(*R,"model",Response->sModel);SdkPut(*R,"text",Response->sContent);SdkPut(*R,"reasoning",Response->sReasoningContent);SdkPut(*R,"finish_reason",Response->sFinishReason);SdkPut(*R,"request_id",Response->sRequestId);SdkPutUInt(*R,"http_status",Response->uHttpStatus);

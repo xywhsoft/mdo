@@ -268,8 +268,8 @@ static bool MdoScheduleExecutorStart(const MdoScheduleClaim* Claim,
     SessionOptions.HookUserData = g_MdoScheduleExecutor.Options.HookUserData;
     SessionOptions.OnEvent = g_MdoScheduleExecutor.Options.OnEvent;
     SessionOptions.EventUserData = g_MdoScheduleExecutor.Options.EventUserData;
-    SessionOptions.OnModelComplete =
-        g_MdoScheduleExecutor.Options.OnModelComplete;
+    SessionOptions.OnAcquireModel =
+        g_MdoScheduleExecutor.Options.OnAcquireModel;
     SessionOptions.ModelUserData = g_MdoScheduleExecutor.Options.ModelUserData;
     SessionOptions.OwnerUserData = g_MdoScheduleExecutor.Options.OwnerUserData;
     SessionOptions.OnOwnerRetain =

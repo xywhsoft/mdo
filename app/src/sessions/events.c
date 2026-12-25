@@ -350,8 +350,7 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
         const xllm_session_stats* Stats = &Event->tSessionStats;
         uint64 Fill = Stats->bFillExactValid ? Stats->uFillExact : 0u;
         uint64 Growth = Stats->bFillExactValid ? Stats->uIncrementMax : 0u;
-        uint64 Input = Stats->bFillExactValid ?
-            (Fill > UINT64_MAX - Growth ? UINT64_MAX : Fill + Growth) : Stats->uRenderedActiveTokens;
+        uint64 Input = Stats->uDemandTokens;
         xvalue* Usage = xrtValueObject();
         if (!Usage || !MdoEventsObjectTake(Usage, "exact", xrtValueBool(Stats->bFillExactValid)) ||
             !MdoEventsObjectTake(Usage, "fill_tokens", xrtValueUInt(Fill)) ||

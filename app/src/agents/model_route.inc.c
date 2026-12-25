@@ -1,0 +1,245 @@
+/* xwork owns each attempt. The host lends a route until settlement and
+ * admits the final, read-only model input against shared product budgets. */
+typedef struct MdoAgentModelLease {
+    MdoAgentOwner* Owner;
+    MdoAgentInstance* Instance;
+    xwork_model_route Provider;
+    char* Extra;
+    bool Root, Summary, Retry, Reserved;
+    uint64 Input, Output;
+} MdoAgentModelLease;
+
+static bool MdoAgentsRouteError(xllm_error* Error, cstr Code, cstr Message)
+{
+    xllmErrorInit(Error);
+    Error->eCode=XLLM_ERROR_HOOK;
+    snprintf(Error->sProviderCode,sizeof(Error->sProviderCode),"%s",Code);
+    snprintf(Error->sMessage,sizeof(Error->sMessage),"%s",Message);
+    return false;
+}
+
+static bool MdoAgentsIncludeTool(void* Data, cstr Name)
+{
+    MdoAgentModelLease* Lease=Data;
+    if (Lease->Instance && xrtValueObjectHas(Lease->Instance->RevokedTools,xrtStrView(Name))) return false;
+    return !Lease->Provider.IncludeTool || Lease->Provider.IncludeTool(Lease->Provider.pLease,Name);
+}
+
+static bool MdoAgentsAdmit(void* Data, const xwork_model_view* View, xllm_error* Error)
+{
+    MdoAgentModelLease* Lease=Data;
+    MdoAgentOwner* Owner=Lease->Owner;
+    MdoAgentInstance* Instance=Lease->Instance;
+    MdoModelInputEstimate Estimate={0};
+    xvalue* Preview=NULL;
+    if (Lease->Provider.OnReady && !Lease->Provider.OnReady(Lease->Provider.pLease,View,Error)) return false;
+    if (MdoServiceReservedSession(Owner->ProductSession)) {
+        char Job[33]={0};
+        bool Storage=false;
+        xrtMutexLock(Owner->InstanceLock);
+        if (MdoServiceReservedRun(Owner->Turn.Id)) memcpy(Job,Owner->Turn.Id,33);
+        xrtMutexUnlock(Owner->InstanceLock);
+        if (Job[0] && !MdoServiceWorkActive(Job,&Storage)) {
+            MdoAgentsRouteError(Error,Storage?"mdo_retry_storage":"service_access_changed",
+                Storage?"Cannot read service authorization.":"Service authorization no longer available.");
+            if (!Storage) Error->eCode=XLLM_ERROR_CANCELLED;
+            return false;
+        }
+    }
+    if (Instance && !Lease->Summary) {
+        xwork_error Check={0};
+        if (!MdoAgentsValidateTools(Owner,Instance,View,&Check))
+            return MdoAgentsRouteError(Error,"tool_policy",Check.sMessage);
+        Preview=MdoAgentsMeasuredPreview(View,&Estimate);
+        if (!Preview) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return false; }
+        MdoAgentsMeasureCatalog(Owner,Instance,View,&Estimate,false);
+    }
+    xrtMutexLock(Owner->InstanceLock);
+    MdoTurnRecovery* Turn=&Owner->Turn;
+    uint64 Total=MdoTokenSum(View->uDemandTokens,View->uMaxOutputTokens);
+    bool Ok=false;
+    if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
+        MdoAgentsRouteError(Error,"mdo_task_call_limit","Shared task model-call limit reached.");
+    else if ((Owner->GoalToolInstalled && !Owner->GoalRemaining) ||
+             (Owner->TaskTokenLimit && MdoTokenSum(Turn->Tokens,Total)>Owner->TaskTokenLimit))
+        MdoAgentsRouteError(Error,"mdo_task_token_limit","The remaining task budget cannot cover this request.");
+    else {
+        MdoTurnRecovery Next=*Turn;
+        Next.Calls=Owner->TaskCalls;
+        if (Next.Calls<UINT32_MAX) ++Next.Calls;
+        if (Lease->Retry && Next.Retries<UINT32_MAX) ++Next.Retries;
+        Next.Limit=Owner->TaskCallLimit;
+        Next.Tokens=MdoTokenSum(Next.Tokens,Total);
+        Next.TokenLimit=Owner->TaskTokenLimit;
+        if (Owner->SaveTurn && !Owner->SaveTurn(Owner->ProductProject,Owner->ProductSession,&Next))
+            MdoAgentsRouteError(Error,"mdo_retry_storage","Cannot reserve the shared token budget.");
+        else {
+            *Turn=Next;
+            Owner->TaskCalls=Next.Calls;
+            Lease->Reserved=true;
+            Lease->Input=View->uDemandTokens;
+            Lease->Output=View->uMaxOutputTokens;
+            if (Lease->Root) {
+                Owner->RejectedWithoutDelivery=false;
+                ++Owner->LiveModels;
+                if (!Lease->Summary && !Lease->Retry) ++Owner->LiveTurns;
+            }
+            if (Instance && !Lease->Summary) {
+                ++Instance->ModelCalls;
+                ++Instance->RunModelCalls;
+                xvalue* Old=Instance->RequestPreview;
+                Instance->RequestPreview=Preview;
+                Instance->InputEstimate=Estimate;
+                Preview=Old;
+            }
+            Ok=true;
+        }
+    }
+    xrtMutexUnlock(Owner->InstanceLock);
+    xrtValueRelease(Preview);
+    return Ok;
+}
+
+static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
+    const xllm_usage* Usage, const xllm_error* Error)
+{
+    MdoAgentModelLease* Lease=Data;
+    MdoAgentOwner* Owner=Lease->Owner;
+    if (Lease->Provider.Release) Lease->Provider.Release(Lease->Provider.pLease,Result,Usage,Error);
+    if (Lease->Reserved) {
+        uint64 Reserved=MdoTokenSum(Lease->Input,Lease->Output), Used=0, Estimated=0;
+        if (Usage) {
+            if (Usage->uReported & XLLM_USAGE_TOTAL) Used=Usage->uTotalTokens;
+            else {
+                if (Usage->uReported & XLLM_USAGE_INPUT) Used=Usage->uInputTokens;
+                else Estimated=Lease->Input;
+                if (Usage->uReported & XLLM_USAGE_OUTPUT) Used=MdoTokenSum(Used,Usage->uOutputTokens);
+                else Estimated=MdoTokenSum(Estimated,Lease->Output);
+                Used=MdoTokenSum(Used,Estimated);
+            }
+        } else if (Error && (Error->tDiagnostics.bModelDataDelivered ||
+                   Error->eCode==XLLM_ERROR_OUTPUT_LIMIT || Error->eCode==XLLM_ERROR_TIMEOUT ||
+                   Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE)) Used=Estimated=Reserved;
+        xrtMutexLock(Owner->InstanceLock);
+        MdoTurnRecovery* Turn=&Owner->Turn;
+        Turn->Tokens=MdoTokenSum(Turn->Tokens>=Reserved?Turn->Tokens-Reserved:0,Used);
+        Turn->EstimatedTokens=MdoTokenSum(Turn->EstimatedTokens,Estimated);
+        if (Usage) {
+            Owner->InputTokens=MdoTokenSum(Owner->InputTokens,Usage->uInputTokens);
+            Owner->OutputTokens=MdoTokenSum(Owner->OutputTokens,Usage->uOutputTokens);
+        }
+        if (Lease->Root && Owner->DeferRejected && Result==XLLM_RESULT_ERROR && Error &&
+            !Error->tDiagnostics.bModelDataDelivered && Error->iHttpStatus>=400 &&
+            !xllmErrorIsContextLimit(Error)) Owner->RejectedWithoutDelivery=true;
+        /* Failure leaves the conservative checkpoint. A paid reply is final. */
+        if (Owner->SaveTurn && !Owner->SaveTurn(Owner->ProductProject,Owner->ProductSession,Turn))
+            xrtClearError();
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
+    xrtFree(Lease->Extra);
+    xrtFree(Lease);
+}
+
+static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
+    xwork_model_route* Route,xllm_error* Error)
+{
+    MdoAgentOwner* Owner=Data;
+    MdoAgentModelLease* Lease=xrtCalloc(1,sizeof(*Lease));
+    if (!Lease) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return false; }
+    Lease->Owner=Owner;
+    Lease->Root=Attempt->pAgent==Owner->RootAgent;
+    Lease->Summary=Attempt->ePurpose==XWORK_MODEL_SUMMARY;
+    Lease->Retry=Attempt->bRetry;
+    Route->Release=MdoAgentsReleaseModel;
+    Route->pLease=Lease;
+    xrtMutexLock(Owner->InstanceLock);
+    for (MdoAgentInstance* I=Owner->Instances;I;I=I->Next)
+        if (I->Agent==Attempt->pAgent) { Lease->Instance=I; break; }
+    MdoAgentInstance* Instance=Lease->Instance;
+    const MdoAgentResolvedModel* Model=Instance ? &Instance->Model : Lease->Root ? &Owner->RootModel : NULL;
+    uint64 Left=Owner->TaskTokenLimit ?
+        (Owner->Turn.Tokens<Owner->TaskTokenLimit ? Owner->TaskTokenLimit-Owner->Turn.Tokens : 0) : UINT64_MAX;
+    xrtMutexUnlock(Owner->InstanceLock);
+    xwork_error Check={0};
+    if (Instance) {
+        uint64 Limit=0;
+        if (!Lease->Summary && (!MdoAgentConfigNumber(MdoAgentConfigGet(Instance->Configuration,"runtime"),
+            "max_model_calls",0,100000,&Limit) || (Limit && Instance->RunModelCalls>=Limit)))
+            return MdoAgentsRouteError(Error,"mdo_task_call_limit","Role model-call budget exhausted.");
+        if (!MdoAgentsCheckDependencies(Owner,&Instance->Definition,Attempt->pAgent,&Check))
+            return MdoAgentsRouteError(Error,"role_dependency",Check.sMessage);
+    }
+    MdoModelClientOptions Options;
+    MdoModelClientOptionsInit(&Options);
+    Options.ProjectId=Owner->ProductProject;
+    Options.SessionId=Owner->ProductSession;
+    Options.ChildAgent=Lease->Root?0:Attempt->uAgentId;
+    MdoConfigTransportSettings Transport={0};
+    Transport.Size=sizeof(Transport);
+    bool Configured=MdoConfigGetTransportSettings(&Transport);
+    xllm_client* Client=NULL;
+    size_t Matches=0;
+    xrtMutexLock(Owner->RouteLock);
+    MdoAgentRoute* Match=NULL;
+    for (size_t i=0;i<Owner->RouteCount;i++) {
+        MdoAgentRoute* Candidate=&Owner->Routes[i];
+        if (Model) {
+            if (strcmp(Model->Info.Id,Candidate->ModelId) || Model->Protocol!=Candidate->Protocol ||
+                strcmp(Model->ReasoningEffort,Candidate->ReasoningEffort)) continue;
+        } else {
+            if (Attempt->sModel && strcmp(Attempt->sModel,Candidate->WireModel)) continue;
+            if (Attempt->sReasoningEffort && strcmp(Attempt->sReasoningEffort,Candidate->ReasoningEffort)) continue;
+        }
+        Match=Candidate;
+        ++Matches;
+    }
+    if (Matches!=1) {
+        xrtMutexUnlock(Owner->RouteLock);
+        return MdoAgentsRouteError(Error,"model_route",Matches?"Ambiguous model route.":"Model route unavailable.");
+    }
+    Options.ModelId=Match->ModelId;
+    Options.Protocol=Match->Protocol;
+    Options.ReasoningEffort=Match->ReasoningEffort;
+    Options.MaxOutputTokens=Match->MaxOutputTokens;
+    cstr WireModel=Match->WireModel;
+    bool Cache=!Owner->ExternalAcquire && Configured && !MdoModelIsOnline(Owner->Models,Options.ModelId) &&
+        !MdoLocalModelOwned(Options.ModelId) && !MdoModelUsesSystemProxy(Owner->Models,Options.ModelId);
+    if (Cache && !Match->Client) {
+        Match->Client=MdoModelClientCreate(Owner->Models,&Options,NULL,Error);
+        Match->ClientTransportRevision=Transport.Revision;
+    }
+    if (Cache && Match->ClientTransportRevision==Transport.Revision) Client=Match->Client;
+    xrtMutexUnlock(Owner->RouteLock);
+    if (Cache && !Client && Error->eCode!=XLLM_ERROR_NONE) return false;
+    uint64 Member=0;
+    if (Owner->ExternalAcquire) {
+        if (!Owner->ExternalAcquire(Owner->ExternalModelData,Attempt,&Lease->Provider,Error)) return false;
+    } else if (!MdoModelAcquireRoute(Owner->Models,Client,&Options,Attempt->pCancel,Attempt->uDeadline,
+                                    &Member,&Lease->Provider,Error)) return false;
+    if (Member) {
+        xrtMutexLock(Owner->InstanceLock);
+        if (!Owner->OnlineMember) Owner->OnlineMember=Member;
+        bool Same=Owner->OnlineMember==Member;
+        xrtMutexUnlock(Owner->InstanceLock);
+        if (!Same) return MdoAgentsRouteError(Error,"login_required","Account changed during the task.");
+    }
+    *Route=Lease->Provider;
+    Route->pLease=Lease;
+    Route->Release=MdoAgentsReleaseModel;
+    Route->OnReady=MdoAgentsAdmit;
+    if (Route->IncludeTool || (Instance && xrtValueCount(Instance->RevokedTools)))
+        Route->IncludeTool=MdoAgentsIncludeTool;
+    if (!Route->sModel) Route->sModel=WireModel;
+    if (!Lease->Summary) {
+        Route->sReasoningEffort=Options.ReasoningEffort;
+        if (Owner->ReadBatchWidth==1) Route->bDisableParallel=true;
+        if (Model && !(Model->Info.Capabilities&XLLM_CAP_TOOL_CALL_OUT)) Route->bDisableTools=true;
+        if (Instance && !MdoAgentsRequestOptions(Instance,Route,&Lease->Extra,&Check))
+            return MdoAgentsRouteError(Error,"role_options",Check.sMessage);
+    }
+    uint32 Cap=Model?Model->MaxOutputTokens:Options.MaxOutputTokens;
+    if (Left>Attempt->uEstimatedInputTokens && Left-Attempt->uEstimatedInputTokens<Cap)
+        Cap=(uint32)(Left-Attempt->uEstimatedInputTokens);
+    if (!Route->uOutputLimit || Cap<Route->uOutputLimit) Route->uOutputLimit=Cap;
+    return true;
+}
