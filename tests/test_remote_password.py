@@ -6,9 +6,10 @@ import hmac
 import json
 from pathlib import Path
 import secrets
+import subprocess
 import time
 
-from test_remote_manager import run, ROOT, WebSocket, WEBSITE_HOST
+from test_remote_manager import run, ROOT, WebSocket, WEBSITE_HOST, PASSWORD
 from test_remote_bridge import Rpc
 
 
@@ -32,7 +33,7 @@ def answer(challenge, password=None, grant=None, transfer=''):
                 resume=grant_id,transfer=transfer), signature, grant
 
 
-def exercise(client,hello,app,device,call,bearer,website_port,clients):
+def exercise(client,hello,app,device,call,bearer,website_port,clients,browser=None):
     password='本机设备验证密码 '+secrets.token_hex(8)
     def change(action,status=200,**fields):
         return app('POST','/connector/password',{'action':action,**fields},status)
@@ -76,6 +77,7 @@ def exercise(client,hello,app,device,call,bearer,website_port,clients):
     client.close(); clients.remove(client)
     wait()
     assert app(path='/test-remote-lifecycle')['password_required']
+    if browser: browser(device,str(wait()['member_id']),password)
     rpc,c=connect()
     # Until the challenge is satisfied, no business request or signaling is accepted.
     rpc.send({'type':'live_open'})
@@ -131,8 +133,49 @@ def exercise(client,hello,app,device,call,bearer,website_port,clients):
     return rpc.socket
 
 
+def damaged(app, home):
+    secret=secrets.token_hex(18)
+    app('POST','/connector/password',{'action':'set','password':secret})
+    config=(home/'config/remote.json').read_text()
+    ref=json.loads(config)['password_ref']
+    blob=home/f'data/remote/password-{ref}.bin'
+    assert secret not in config and all(k not in blob.read_bytes() for k in (secret.encode(),b'stored_key',b'server_key'))
+    blob.write_bytes(b'corrupt fixture')
+    state=app(path='/test-remote-lifecycle')
+    assert not state['allow_remote'] and state['password_required'] and state['password_unavailable']
+    app('POST','/remote',{'allow_remote':True,'name':'broken'},409)
+    app('POST','/connector/password',{'action':'begin_reset'})
+    app('POST','/connector/password',{'action':'reset'},409)
+    app('POST','/account/login',{'identifier':'remote_manager_two','password':PASSWORD,'remember':True})
+    end=time.monotonic()+10
+    while time.monotonic()<end:
+        account=app(path='/account')
+        if account['state']=='signed_in' and not account['busy']: break
+        time.sleep(.04)
+    state=app('POST','/connector/password',{'action':'reset'})
+    assert not state['allow_remote'] and not state['password_required'] and not blob.exists()
+    print('PASS unreadable verifier blocks re-enable, fresh owner login reset leaves listener disabled')
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--host',type=Path,default=ROOT/'.build/host/xs.exe')
+    parser.add_argument('--browser',type=Path)
+    parser.add_argument('--playwright',type=Path)
     args=parser.parse_args()
-    run(args.host.resolve(),WEBSITE_HOST.resolve(),exercise)
+    fixture={}
+    def setup(site,home):
+        fixture.update(site=site,home=home)
+        if args.browser:
+            html=(site/'web/index.html').read_text(encoding='utf8')
+            start=html.index('<section class="settings-section resource-section" id="remote-panel"')
+            part=html[start:html.index('</aside>',start)+8].replace('data-settings-panel="remote" hidden','data-settings-panel="remote"')
+            (site/'web/__qa_password.html').write_text('<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/css/remote.css">'+part+'</section>',encoding='utf8')
+    def browser(device,owner,password):
+        port=json.loads((fixture['site']/'xs.json').read_text(encoding='utf8'))['services'][0]['port']
+        options=dict(deviceId=device,password=password,owner=owner,browser=str(args.browser.resolve()),
+                     playwright=str(args.playwright.resolve()),url=f'http://127.0.0.1:{port}/__qa_password.html')
+        subprocess.run(['node',str(ROOT/'tests/fixtures/remote-password-browser.mjs')],
+                       input=json.dumps(options),text=True,check=True,timeout=65)
+    run(args.host.resolve(),WEBSITE_HOST.resolve(),lambda **kw:exercise(**kw,browser=browser if args.browser else None),
+        site_setup=setup,before_logout=lambda app:damaged(app,fixture['home']))
