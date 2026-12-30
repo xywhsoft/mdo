@@ -2773,12 +2773,12 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->TurnCalls = Owner->TaskCalls;
     Info->TurnRetries = Owner->Turn.Retries;
     Info->TurnStreamRetries = Owner->Turn.StreamRetries;
-    if (Size >= sizeof(*Info)) {
+    if (Size >= offsetof(MdoAgentRunInfo, TurnStreamBase)) {
         Info->TurnRetryBase = Owner->Turn.RetryBase;
         Info->TurnAutomaticBase = Owner->Turn.AutomaticBase;
         Info->TurnChildStreams = Owner->Turn.ChildStreams;
-        Info->TurnStreamBase = Owner->Turn.StreamBase;
     }
+    if (Size >= sizeof(*Info)) Info->TurnStreamBase = Owner->Turn.StreamBase;
     Info->TurnArgumentCorrections = Owner->Turn.ArgumentCorrections;
     Info->TurnTokens = Owner->Turn.Tokens;
     Info->TurnEstimatedTokens = Owner->Turn.EstimatedTokens;

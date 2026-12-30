@@ -55,6 +55,27 @@ class Provider(BaseHTTPRequestHandler):
         if key == 'header-after-write' and n > 1:
             results = [item for item in request['input'] if item.get('type') == 'function_call_output']
             assert [item['call_id'] for item in results] == ['before-header'], results
+        if key.startswith('tool-draft-'):
+            assert 'partial-write' not in str(request)
+            if n == 1 or key == 'tool-draft-persistent':
+                code = {'tool-draft-quota':'insufficient_quota','tool-draft-invalid':'invalid_request_error',
+                        'tool-draft-number':'1313'}.get(key,'temporary_relay_fault')
+                frames = [
+                    dict(type='response.output_item.added',output_index=0,item=dict(type='function_call',
+                         id='fn',call_id='partial-write',name='write',arguments='')),
+                    dict(type='response.function_call_arguments.delta',item_id='fn',output_index=0,
+                         delta='{"path":"partial.txt","content":"never'),
+                    dict(type='error',error=dict(type='server_error',code=code,message='private-fixture-detail'))]
+                raw = b''.join(('data: '+json.dumps(f)+'\n\n').encode() for f in frames)
+                self.send_response(200)
+                self.send_header('Content-Type','text/event-stream')
+                self.send_header('Content-Length',str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+        if key == 'streak' and n >= 3:
+            results = [item['call_id'] for item in request['input'] if item.get('type') == 'function_call_output']
+            assert results == ['durable-write'], results
         if key == 'header-partial':
             self.wfile.write(b'HTTP/1.1 403 Forbidden\r\nContent-')
             self.close_connection = True
@@ -66,11 +87,15 @@ class Provider(BaseHTTPRequestHandler):
         if key == 'written-before-cut' and n > 1:
             results = [item for item in request['input'] if item.get('type') == 'function_call_output']
             assert [item['call_id'] for item in results] == ['prior-write'], results
-        if ((key in ('stream-stall','stream-wrapped','stream-internal','stream-body','body-independent') and n==1)
+        stall = ((key == 'stream-stall' and n == 1) or (key == 'streak' and n in (3,4)) or
+                 (key == 'idle-receive' and n == 1))
+        if (stall or (key == 'streak' and n == 1) or (key in ('stream-wrapped','stream-internal','stream-body','body-independent') and n==1)
                 or key.startswith('stream-broken-') or (key=='written-before-cut' and n==2)):
             # The forwarder started an output item, but never sent text.
             raw = b'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","content":[]}}\n\n'
-            if key == 'stream-wrapped':
+            if key == 'idle-receive':
+                raw = b': heartbeat\n\n'
+            if key == 'stream-wrapped' or (key == 'streak' and n == 1):
                 raw += b'data: {"type":"response.failed","response":{"error":{"type":"api_error","code":"server_error","message":"private-fixture-detail"}}}\n\n'
             if key == 'stream-internal':
                 raw += b'data: {"type":"response.failed","response":{"error":{"type":"relay_failure","code":"internal_server_error","message":"private-fixture-detail"}}}\n\n'
@@ -80,11 +105,11 @@ class Provider(BaseHTTPRequestHandler):
                 self.close_connection = True
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Content-Length', str(len(raw) + (100 if broken or key=='stream-stall' else 0)))
+            self.send_header('Content-Length', str(len(raw) + (100 if broken or stall else 0)))
             self.end_headers()
             self.wfile.write(raw)
             self.wfile.flush()
-            if key=='stream-stall':
+            if stall:
                 time.sleep(6)  # fixture supplier timeout is 5 seconds
             return
         if key.startswith('stream-') and (key not in ('stream-once','stream-stall','stream-wrapped','stream-internal','stream-body') or n == 1):
@@ -140,6 +165,9 @@ class Provider(BaseHTTPRequestHandler):
             body['usage'] = dict(input_tokens=99999, output_tokens=1, total_tokens=100000)
             body['output'] = [dict(type='function_call', name='write', call_id='token-marker',
                 arguments=json.dumps(dict(path='budget.txt', content='x', mode='append')))]
+        elif key == 'streak' and n == 2:
+            body['output'] = [dict(type='function_call', name='write', call_id='durable-write',
+                arguments=json.dumps(dict(path='streak.txt', content='x', mode='append')))]
         elif key == 'header-after-write' and n == 1:
             body['output'] = [dict(type='function_call', name='write', call_id='before-header',
                 arguments=json.dumps(dict(path='before-header.txt', content='x', mode='append')))]
@@ -327,6 +355,8 @@ def check_streams(port, home):
         return path, terminal(port, run)
 
     configure(0, 0)
+    _, disabled = submit('tool-draft-disabled')
+    assert disabled['recovery_reason']=='stream_disabled' and Provider.calls['tool-draft-disabled']==1
     _, corrected = submit('args-once')
     assert corrected['turn_state'] == 'completed' and Provider.calls['args-once'] == 3, corrected
     assert (home/'workspace/prior.txt').read_bytes() == b'x'
@@ -350,6 +380,37 @@ def check_streams(port, home):
     assert not capped['turn_argument_corrections'] and not (home/'workspace/must-not-exist.txt').exists()
     print('PASS malformed tool batch suppressed, one correction, manual resume and task cap', flush=True)
     configure(0, 1)
+    for key in ('tool-draft-recover','tool-draft-persistent','tool-draft-quota','tool-draft-invalid','tool-draft-number'):
+        path, result = submit(key)
+        events, _ = api(port,'GET',path+'/events?after=0&limit=32')
+        assert not result['tool_calls'] and not (home/'workspace/partial.txt').exists()
+        assert 'private-fixture-detail' not in str(events) and 'temporary_relay_fault' not in str(events)
+        assert not any(e['kind']=='tool_start' for e in events['items'])
+        failures = [e['model_failure'] for e in events['items'] if e.get('model_failure')]
+        if key in ('tool-draft-recover','tool-draft-persistent'):
+            assert Provider.calls[key]==2 and result['turn_stream_retries']==1 and not result['turn_retries'], result
+            assert failures[0]['progress']=='tool' and failures[0]['retry']['decision']=='stream_wait'
+            if key=='tool-draft-recover':
+                assert result['state']=='succeeded' and not result['turn_stream_retry_streak']
+            else:
+                assert result['recovery_reason']=='stream_exhausted' and not result['turn_retry_at']
+                assert failures[-1]['retry']['stream_used']==1 and failures[-1]['reason']=='stream_exhausted'
+        else:
+            assert Provider.calls[key]==1 and not result['turn_stream_retries'] and not result['turn_retry_at'], result
+    print('PASS partial tool server fault, refusals, opt-out and exhaustion',flush=True)
+    configure(10,2)
+    path, done = submit('streak')
+    assert done['state']=='succeeded' and done['turn_stream_retries']==3 and not done['turn_stream_retry_streak'], done
+    assert Provider.calls['streak']==5 and done['tool_calls']==1 and not done['turn_retries']
+    assert (home/'workspace/streak.txt').read_bytes()==b'x'
+    events,_=api(port,'GET',path+'/events?after=0&limit=32')
+    waits=[e for e in events['items'] if e.get('model_retry_after_ms')]
+    assert [e['model_failure']['retry']['stream_used'] for e in waits]==[0,0,1]
+    assert [e['model_retry_after_ms'] for e in waits[-2:]]==[1000,2000]
+    _,done=submit('idle-receive')
+    assert done['state']=='succeeded' and done['turn_stream_retries']==1 and Provider.calls['idle-receive']==2,done
+    print('PASS success replenishes stream streak, idle HTTP 200 recovers, committed tool runs once',flush=True)
+    configure(0,1)
     _, done = submit('stream-once')
     assert done['turn_retries'] == 0 and done['turn_stream_retries'] == 1, done
     assert done['turn_state'] == 'completed' and Provider.calls['stream-once'] == 2, done

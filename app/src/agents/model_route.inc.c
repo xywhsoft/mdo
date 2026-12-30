@@ -7,7 +7,7 @@ typedef struct MdoAgentModelLease {
     char* Extra;
     xwork_model_attempt_kind Kind;
     bool Root, Summary, Reserved, Online, TimerAttempt, Exchanged;
-    bool HeaderEof, HeaderEofDisabled;
+    bool HeaderEof, HeaderEofDisabled, ToolDraft, IdleStream;
     uint64 Input, Output, Deadline;
 } MdoAgentModelLease;
 
@@ -236,14 +236,21 @@ static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Excha
     }
     /* xwork may replace only the current generation before tool dispatch.
      * A new lease must pass budget, goal and permission checks again. */
-    bool Stalled=Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft;
+    bool Direct=Exchanged && !Lease->Summary && !Lease->Online && !Lease->Owner->ExternalAcquire &&
+        Lease->Kind!=XWORK_MODEL_CORRECTION && Lease->Kind!=XWORK_MODEL_ARGUMENT_CORRECTION &&
+        Failure->eMode==XWORK_MODEL_RETRY_DEFAULT;
+    /* Require parser evidence, never infer a safe replacement from HTTP 200,
+     * free-form provider text, or a normalized "other" tag. */
+    Lease->ToolDraft=Direct && !strcmp(Kind,"service_unavailable") && xworkModelToolDraftFault(Error);
+    Lease->IdleStream=Direct && xworkModelIdleStream(Error);
+    bool Stalled=Lease->IdleStream || (Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft);
     bool Broken=MdoAgentsBrokenBody(Lease,Error);
-    if (Exchanged && (Lease->HeaderEof || Stalled || Broken || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    if (Exchanged && (Lease->HeaderEof || Lease->ToolDraft || Stalled || Broken || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered))) {
         if (!Lease->Summary) {
             if (Failure->eMode!=XWORK_MODEL_RETRY_DEFAULT) return;
             if ((!Error->tDiagnostics.bModelDataDelivered && Lease->Online) ||
-                (!Stalled && strcmp(Kind,"network") && strcmp(Kind,"invalid_response"))) {
+                (!Stalled && !Lease->ToolDraft && strcmp(Kind,"network") && strcmp(Kind,"invalid_response"))) {
                 Failure->eMode=XWORK_MODEL_RETRY_DENY;
                 return;
             }
@@ -254,7 +261,8 @@ static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Excha
             xrtMutexUnlock(Lease->Owner->InstanceLock);
             Failure->eMode=Used>=Limit ? XWORK_MODEL_RETRY_DENY :
                 Lease->HeaderEof ? XWORK_MODEL_RETRY_HEADER_EOF_STEP : XWORK_MODEL_RETRY_STREAM_STEP;
-            if (Lease->HeaderEof && Used<Limit) {
+            if ((Lease->HeaderEof || Lease->ToolDraft ||
+                 (Stalled && !Error->tDiagnostics.uLastProgressKind)) && Used<Limit) {
                 uint32 Delay=1000u << (Used<5u ? Used : 5u);
                 if (Failure->uMinimumDelayMs<Delay) Failure->uMinimumDelayMs=Delay;
             }
@@ -312,7 +320,8 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     strcpy(T.Code,MdoSessionFailureTag(Error->sProviderCode));
     strcpy(T.Type,MdoSessionFailureTag(Error->sProviderType));
     uint32 Normal=MdoRecoveryRetryLimit(),Stream=MdoStreamRetryLimit();
-    bool Draft=L->HeaderEof || MdoAgentsBrokenBody(L,Error) || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    bool Draft=L->HeaderEof || L->ToolDraft || L->IdleStream || MdoAgentsBrokenBody(L,Error) ||
+        Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft) ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered);
     uint32 Delay=Error->tDiagnostics.uRetryAfterMs;
@@ -324,6 +333,8 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     uint32 Streams=MdoAgentsStreamUsed(L);
     T.OrdinaryLeft=Used<Normal ? Normal-(uint32)Used : 0;
     T.StreamLeft=Streams<Stream ? Stream-Streams : 0;
+    T.StreamUsed=Streams;
+    T.HasStreamUsed=!L->Summary && Draft;
     cstr Decision="not_retryable";
     if (O->TaskCallLimit && O->TaskCalls>=O->TaskCallLimit) Decision="task_call_limit";
     else if (!strcmp(Action,"check_request")) Decision="check_request";

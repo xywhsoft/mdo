@@ -18,7 +18,8 @@ typedef struct MdoModelInputEstimate {
 /* Only local identifiers, enumerated tags and pre-admission balances. */
 typedef struct MdoRetryTrace {
     uint64 StartedMs; /* match a live attempt, never used as a stored identifier */
-    uint32 OrdinaryLeft, StreamLeft;
+    uint32 OrdinaryLeft, StreamLeft, StreamUsed;
+    bool HasStreamUsed;
     char LocalId[33], Code[40], Type[40], Decision[32];
 } MdoRetryTrace;
 const char* MdoSessionFailureTag(const char* Tag);

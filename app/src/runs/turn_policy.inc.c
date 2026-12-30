@@ -29,7 +29,7 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
     }
     if (State == XWORK_RUN_TIMED_OUT || Error->eCode == XWORK_ERROR_TIMEOUT) {
         bool StreamTimeout=Error->tModelError.eCode==XLLM_ERROR_TIMEOUT &&
-            Error->tModelError.tDiagnostics.bModelDataDelivered;
+            (Error->tModelError.tDiagnostics.bModelDataDelivered || xworkModelIdleStream(&Error->tModelError));
         MdoTurnDisposition(Turn, "paused", "continue", StreamTimeout ? "stream_timeout" : "deadline");
         return;
     }
@@ -72,6 +72,13 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
             uint32 Limit=MdoStreamRetryLimit();
             if (!MdoRegenerateOnHeaderEof()) Reason="header_eof_disabled";
             else if (Used>=Limit) Reason=Limit ? "stream_exhausted" : "stream_disabled";
+        }
+        if (!strcmp(Kind,"service_unavailable") && xworkModelToolDraftFault(&Error->tModelError)) {
+            uint32 Limit=MdoStreamRetryLimit();
+            if (Used>=Limit) {
+                MdoTurnDisposition(Turn,"waiting","retry_model",Limit ? "stream_exhausted" : "stream_disabled");
+                return;
+            }
         }
         if (Reason && (!strcmp(Kind,"network") || !strcmp(Kind,"invalid_response"))) {
             MdoTurnDisposition(Turn,"waiting","retry_model",Reason);

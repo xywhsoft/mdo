@@ -321,7 +321,8 @@ static bool MdoEventsWriteRetry(xvalue* Object,const MdoRetryTrace* T)
         !MdoEventsObjectString(V,"decision",T->Decision,strlen(T->Decision)) ||
         !MdoEventsObjectString(V,"local_id",T->LocalId,strlen(T->LocalId)) ||
         !MdoEventsObjectTake(V,"ordinary_left",xrtValueUInt(T->OrdinaryLeft)) ||
-        !MdoEventsObjectTake(V,"stream_left",xrtValueUInt(T->StreamLeft))) {
+        !MdoEventsObjectTake(V,"stream_left",xrtValueUInt(T->StreamLeft)) ||
+        (T->HasStreamUsed && !MdoEventsObjectTake(V,"stream_used",xrtValueUInt(T->StreamUsed)))) {
         xrtValueRelease(V);
         return false;
     }
@@ -603,7 +604,7 @@ static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
         if (!History && Bridge->Retry) {
             Failure.Retry=*Bridge->Retry;
             /* Match the actual policy decision even before the first model event. */
-            if (Event->eKind==XWORK_EVENT_ERROR && !Failure.Delivered && !Failure.Reason[0] &&
+            if (Event->eKind==XWORK_EVENT_ERROR && !Failure.Reason[0] &&
                 (!strcmp(Failure.Retry.Decision,"stream_exhausted") ||
                  !strcmp(Failure.Retry.Decision,"stream_disabled") ||
                  !strcmp(Failure.Retry.Decision,"header_eof_disabled")))
@@ -778,8 +779,10 @@ static bool MdoEventsReadFailure(const xvalue* V, MdoModelFailureInfo* F)
         !MdoEventsValueUInt(V,"last_progress_ms",&F->LastProgressMs) || F->LastProgressMs>UINT32_MAX) return false;
     if (R) {
         MdoRetryTrace* T=&F->Retry;
-        uint64 Ordinary,Stream;
-        if (xrtValueType(R)!=XVALUE_OBJECT || xrtValueCount(R)!=6u ||
+        uint64 Ordinary,Stream,Used=0;
+        T->HasStreamUsed=xrtValueObjectGet(R,XRT_STR_LITERAL("stream_used"))!=NULL;
+        if (xrtValueType(R)!=XVALUE_OBJECT || xrtValueCount(R)!=(T->HasStreamUsed ? 7u : 6u) ||
+            (T->HasStreamUsed && (!MdoEventsValueUInt(R,"stream_used",&Used) || Used>UINT32_MAX)) ||
             !MdoEventsValueString(R,"code",&S) || !MdoEventsLabel(T->Code,sizeof(T->Code),S) ||
             strcmp(T->Code,MdoSessionFailureTag(T->Code)) ||
             !MdoEventsValueString(R,"type",&S) || !MdoEventsLabel(T->Type,sizeof(T->Type),S) ||
@@ -791,6 +794,7 @@ static bool MdoEventsReadFailure(const xvalue* V, MdoModelFailureInfo* F)
             !MdoEventsValueUInt(R,"stream_left",&Stream) || Stream>10u) return false;
         T->OrdinaryLeft=(uint32)Ordinary;
         T->StreamLeft=(uint32)Stream;
+        T->StreamUsed=(uint32)Used;
     }
     F->TransportStatus=(int32)Status;
     F->SystemError=(int32)System;
