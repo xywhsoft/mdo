@@ -86,7 +86,7 @@ static int OnlineRun(MdoAgentSession* S,cstr Name,xcancel* Cancel,uint64 Deadlin
     *Error=E.tModelError;*Calls=(unsigned)R.uModelCalls;
 #ifdef MDO_STREAM_FIXTURE
     T=S->Owner->Turn;
-    MdoTurnDecide(&T,Result==XWORK_RESULT_OK?XWORK_RUN_SUCCEEDED:XWORK_RUN_FAILED,&E,false,true,true);
+    MdoTurnDecide(&T,Result==XWORK_RESULT_OK?XWORK_RUN_SUCCEEDED:XWORK_RUN_FAILED,&E,false,true,true,NULL);
     MdoModelFailureInfo* F=&O->Failure;
     printf("draft=%s streams=%u ordinary=%u resets=%u tools=%u reason=%s cause=%s receipt=%s status=%u transport=%d phase=%s error=%s progress=%s last=%llu total=%llu timeout=%llu\n",
         Name,T.StreamRetries,T.Retries,O->Restarts,(unsigned)R.uToolCalls,T.Reason,F->Reason,F->RequestId,
