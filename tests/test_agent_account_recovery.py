@@ -243,6 +243,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 events_source.write_text(code,encoding='utf-8')
             defaults=site/'default-home/config/defaults.json'
             settings=json.loads(defaults.read_text(encoding='utf-8'));settings['settings']['agent']['recovery_retries']=args.retries
+            if args.stream_failure:
+                settings['settings']['agent']['stream_retries']=min(args.retries,2)
             if args.stream_failure=='timeout':
                 settings['settings']['agent']['model_request_timeout_seconds']=1
             defaults.write_text(json.dumps(settings),encoding='utf-8')
@@ -331,10 +333,14 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 mode=args.stream_failure
                 stopping=mode=='stop' and args.retries>0
                 correcting=mode in ('repeat','output','thought','thought-length') and args.retries>0
-                automatic=mode in ('network','early','eof','overload','stop') and args.retries>0
+                # A cleanly ended response containing only a comment has no unfinished draft.
+                stream=mode in ('network','eof','stop')
+                automatic=(stream or mode=='overload') and args.retries>0
+                argument_fix=mode=='malformed'
                 if automatic:
+                    waiting=('waiting_stream',) if stream else ('waiting_response','waiting_network')
                     live=until(lambda:(r if (r:=current())['terminal'] or
-                               r['execution_state'] in ('waiting_response','waiting_network') else None))
+                               r['execution_state'] in waiting else None))
                     assert not live['terminal'],(live['state'],live.get('recovery_reason'),RecoveryService.calls)
                     if stopping:call('DELETE','/runs/'+run['id'])
                 done=until(lambda:(r if (r:=current())['terminal'] else None))
@@ -344,7 +350,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 assert any(e['kind'] in ('model_text_delta','model_reasoning_delta') and
                            (e.get('text') or '').startswith(('discarded draft','partial reply')) for e in events)==delivered
                 waits=[e for e in events if e.get('model_retry_after_ms')]
-                retries=min(RecoveryService.stream_drops, args.retries) if automatic else int(correcting)
+                limit=min(args.retries,2) if stream else args.retries
+                retries=min(RecoveryService.stream_drops, limit) if automatic else int(correcting or argument_fix)
                 expected=2+retries-int(stopping)
                 assert RecoveryService.calls==expected,(mode,done['state'],RecoveryService.calls,expected)
                 if automatic:
@@ -365,6 +372,7 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                     assert done['state'] in ('failed','timed_out') and done['resume_required'],done
                     assert not done['turn_retry_at'] and not done['turn_auto_resumes'],done
                     if mode=='repeat':assert done['recovery_reason']=='repeated_output',done
+                    if mode=='early':assert done['recovery_reason']=='invalid_response',done
                     if mode=='timeout':
                         queued=call('GET',path+'/queue')
                         assert len(queued['items'])==1 and queued['paused'],queued
@@ -382,8 +390,11 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                         assert RecoveryService.calls==expected+1
                     assert sum(e['kind']=='tool_done' for e in session_events(port,'/api/v1'+path))==1
                 restarts=sum(e['kind']=='model_start' and e['text']=='stream_restart' for e in events)
-                if delivered or correcting:assert restarts==retries,(restarts,retries)
-                assert done['turn_retries']==retries,(done['turn_retries'],retries)
+                if delivered or correcting or argument_fix:assert restarts==retries,(restarts,retries)
+                assert done['turn_retries']==(0 if stream or argument_fix else retries),done
+                assert done['turn_stream_retries']==(retries if stream else 0),done
+                assert done['turn_stream_retry_streak']==(retries if stream and done['state']!='succeeded' else 0),done
+                assert done['turn_argument_corrections']==int(argument_fix),done
                 print('PASS',mode,done['state'],'requests',RecoveryService.calls,'tool once, retries',retries)
                 return
             if args.provider_quota:

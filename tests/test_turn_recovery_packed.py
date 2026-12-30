@@ -87,7 +87,7 @@ class Provider(BaseHTTPRequestHandler):
         if key == 'written-before-cut' and n > 1:
             results = [item for item in request['input'] if item.get('type') == 'function_call_output']
             assert [item['call_id'] for item in results] == ['prior-write'], results
-        stall = ((key == 'stream-stall' and n == 1) or (key == 'streak' and n in (3,4)) or
+        stall = (key == 'stall-exhausted' or (key == 'stream-stall' and n == 1) or (key == 'streak' and n in (3,4)) or
                  (key == 'idle-receive' and n == 1))
         if (stall or (key == 'streak' and n == 1) or (key in ('stream-wrapped','stream-internal','stream-body','body-independent') and n==1)
                 or key.startswith('stream-broken-') or (key=='written-before-cut' and n==2)):
@@ -411,6 +411,14 @@ def check_streams(port, home):
     assert done['state']=='succeeded' and done['turn_stream_retries']==1 and Provider.calls['idle-receive']==2,done
     print('PASS success replenishes stream streak, idle HTTP 200 recovers, committed tool runs once',flush=True)
     configure(0,1)
+    path, failed = submit('stall-exhausted')
+    assert failed['state']=='timed_out' and failed['recovery_reason']=='stream_timeout',failed
+    assert failed['turn_stream_retry_streak']==1 and not failed['turn_retry_at'] and Provider.calls['stall-exhausted']==2
+    events,_=api(port,'GET',path+'/events?after=0&limit=32')
+    failure=next(e['model_failure'] for e in events['items'] if e['kind']=='error')
+    assert failure['retry']['decision']=='stream_exhausted' and failure['retry']['stream_used']==1,failure
+    assert not failure['retry']['stream_left'] and failure['reason']=='stream_timeout',failure
+    print('PASS exhausted receive timeout reports the actual regenerated count',flush=True)
     _, done = submit('stream-once')
     assert done['turn_retries'] == 0 and done['turn_stream_retries'] == 1, done
     assert done['turn_state'] == 'completed' and Provider.calls['stream-once'] == 2, done
