@@ -26,8 +26,14 @@ const kinds = new Set([
 // Classifications come from the server; unknown/older records retain their
 // original explanation. Provider prose is never guessed to be an account error.
 export function modelErrorMessage(kind, fallback, failure) {
-  const key = ["network", "invalid_response", "timeout"].includes(kind) && streamFailureKey(failure?.reason);
-  const message = key ? t(key, {}, fallback) : kinds.has(kind) ? t(`model.error.${kind}`, {}, fallback) : fallback;
+  const retry = failure?.retry;
+  let key = ["network", "invalid_response", "timeout", "service_unavailable"].includes(kind) && streamFailureKey(failure?.reason);
+  if (kind === "timeout" && retry?.decision === "stream_exhausted") key = "model.error.stream_timeout_exhausted";
+  else if (kind === "timeout" && retry?.decision === "stream_disabled") key = "model.error.stream_timeout_disabled";
+  else if (kind === "service_unavailable" && retry?.decision === "unclassified_stream") key = "model.error.stream_unclassified";
+  let message = key ? t(key, {}, fallback) : kinds.has(kind) ? t(`model.error.${kind}`, {}, fallback) : fallback;
+  if (key && Number.isSafeInteger(retry?.stream_used) && retry.stream_used > 0)
+    message += " " + t("model.error.stream_retried", { count: retry.stream_used });
   const id = failure?.request_id;
   return id && /^[a-zA-Z0-9_.:-]{1,159}$/.test(id) ? message + " " + t("model.error.receipt", { id }) : message;
 }

@@ -30,6 +30,18 @@ test("final model errors use the UI language and preserve unknown explanations",
         assert.ok(message.startsWith(translations["model.error." + reason]), message);
         assert.ok(message.includes("req.12:ab"), message);
       }
+      for (const [kind, reason, decision, used, suffix] of [
+        ["timeout", "stream_timeout", "stream_exhausted", 2, "stream_timeout_exhausted"],
+        ["timeout", "stream_timeout", "stream_disabled", 0, "stream_timeout_disabled"],
+        ["service_unavailable", "stream_exhausted", "stream_exhausted", 1, "stream_exhausted"],
+        ["service_unavailable", "", "unclassified_stream", 0, "stream_unclassified"],
+      ]) {
+        const item = { ...events[1], model_error_kind: kind,
+          model_failure: { reason, retry: { decision, stream_used: used } } };
+        const message = eventsToTimeline([events[0], item]).find(i => i.kind === "error").text;
+        assert.equal(message, translations["model.error." + suffix] +
+          (used ? " " + translations["model.error.stream_retried"].replace("{count}", String(used)) : ""));
+      }
       assert.equal(modelRetryCopy({ waitKind: "waiting_stream", retryWaiting: true, attempts: 1 }).title,
         translations["recovery.waiting.stream"]);
       const quota = modelRetryCopy({ waitKind: "waiting_quota_reset", errorKind: "service_quota_exceeded",
