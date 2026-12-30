@@ -66,7 +66,7 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
     }
     if (Error->eCode == XWORK_ERROR_MODEL) {
         cstr Kind = MdoModelErrorKind(&Error->tModelError);
-        uint32 Used=Turn->StreamRetries-Turn->ChildStreams;
+        uint32 Used=MdoTurnStreamStreak(Turn);
         cstr Reason=SummaryReason ? SummaryReason : MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Used);
         if (xworkModelHeaderEof(&Error->tModelError)) {
             uint32 Limit=MdoStreamRetryLimit();

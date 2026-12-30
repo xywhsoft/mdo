@@ -23,7 +23,7 @@ static bool MdoAgentsCanRetry(const MdoAgentModelLease* Lease, uint32 Limit)
 static uint32 MdoAgentsStreamUsed(const MdoAgentModelLease* Lease)
 {
     const MdoTurnRecovery* Turn=&Lease->Owner->Turn;
-    return Lease->Root ? Turn->StreamRetries-Turn->ChildStreams :
+    return Lease->Root ? MdoTurnStreamStreak(Turn) :
         Lease->Instance ? Lease->Instance->StreamRetries : 0u;
 }
 
@@ -253,7 +253,7 @@ static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Excha
             uint32 Used=MdoAgentsStreamUsed(Lease);
             xrtMutexUnlock(Lease->Owner->InstanceLock);
             Failure->eMode=Used>=Limit ? XWORK_MODEL_RETRY_DENY :
-                Lease->HeaderEof ? XWORK_MODEL_RETRY_HEADER_EOF : XWORK_MODEL_RETRY_STREAM;
+                Lease->HeaderEof ? XWORK_MODEL_RETRY_HEADER_EOF_STEP : XWORK_MODEL_RETRY_STREAM_STEP;
             if (Lease->HeaderEof && Used<Limit) {
                 uint32 Delay=1000u << (Used<5u ? Used : 5u);
                 if (Failure->uMinimumDelayMs<Delay) Failure->uMinimumDelayMs=Delay;

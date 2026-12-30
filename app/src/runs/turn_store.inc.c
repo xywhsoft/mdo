@@ -45,7 +45,7 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
     memset(Turn,0,sizeof(*Turn));
     uint64 Version, Calls, Limit, Resumes, Automatic;
     uint64 Retries = 0, StreamRetries = 0, ArgumentCorrections = 0, TokenLimit = 0;
-    uint64 RetryBase = 0, AutomaticBase = 0, ChildStreams = 0;
+    uint64 RetryBase = 0, AutomaticBase = 0, ChildStreams = 0, StreamBase = 0;
     bool Ok = Data && MdoTurnNumber(Data, "version", &Version) && Version == 1u &&
         MdoTurnText(Data, "id", Turn->Id, sizeof(Turn->Id)) &&
         MdoTurnText(Data, "run", Turn->Attempt, sizeof(Turn->Attempt)) &&
@@ -77,6 +77,8 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
             (MdoTurnNumber(Data, "retry_base", &RetryBase) && RetryBase <= Retries &&
              MdoTurnNumber(Data, "automatic_base", &AutomaticBase) && AutomaticBase <= Automatic &&
              MdoTurnNumber(Data, "child_streams", &ChildStreams) && ChildStreams <= StreamRetries)) &&
+        (!xrtValueObjectGet(Data, XRT_STR_LITERAL("stream_base")) ||
+            (MdoTurnNumber(Data, "stream_base", &StreamBase) && StreamBase <= StreamRetries - ChildStreams)) &&
         MdoTurnNumber(Data, "retry_at", &Turn->RetryAt) &&
         MdoTurnNumber(Data, "sequence", &Turn->Sequence) &&
         (!xrtValueObjectGet(Data, XRT_STR_LITERAL("first_event")) ||
@@ -101,6 +103,7 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
     Turn->RetryBase = (uint32)RetryBase;
     Turn->AutomaticBase = (uint32)AutomaticBase;
     Turn->ChildStreams = (uint32)ChildStreams;
+    Turn->StreamBase = (uint32)StreamBase;
     return true;
 }
 
@@ -152,14 +155,14 @@ static int MdoTurnEncode(const MdoTurnRecovery* Turn, char Buffer[1024])
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
         "\"tokens\":%llu,\"estimated_tokens\":%llu,\"token_limit\":%u,"
         "\"attempt_raw\":%llu,\"attempt_effective\":%llu,\"attempt_unknown\":%llu,"
-        "\"retry_base\":%u,\"automatic_base\":%u,\"child_streams\":%u,"
+        "\"retry_base\":%u,\"automatic_base\":%u,\"child_streams\":%u,\"stream_base\":%u,"
         "\"retries\":%u,\"stream_retries\":%u,\"argument_corrections\":%u,\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"first_event\":%llu,\"guard\":\"%s\"%s%s%s}\n",
         Turn->Id, Turn->Attempt, Turn->State, Turn->Action, Turn->Reason,
         Turn->Calls, Turn->Limit, (unsigned long long)Turn->Tokens,
         (unsigned long long)Turn->EstimatedTokens, Turn->TokenLimit,
         (unsigned long long)Turn->Usage.Raw, (unsigned long long)Turn->Usage.Effective,
         (unsigned long long)Turn->Usage.Unknown,
-        Turn->RetryBase, Turn->AutomaticBase, Turn->ChildStreams,
+        Turn->RetryBase, Turn->AutomaticBase, Turn->ChildStreams, Turn->StreamBase,
         Turn->Retries, Turn->StreamRetries, Turn->ArgumentCorrections, Turn->Resumes, Turn->Automatic,
         (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, (unsigned long long)Turn->EventFloor, Turn->Guard,
         Turn->Repeat[0] ? ",\"repeat\":\"" : "", Turn->Repeat, Turn->Repeat[0] ? "\"" : "");

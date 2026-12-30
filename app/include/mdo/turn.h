@@ -36,7 +36,7 @@ typedef struct MdoTurnRecovery {
     uint32 Calls;
     uint32 Retries; /* reserved model retries and corrected generations */
     uint32 StreamRetries; /* aggregate replacements, for accounting */
-    uint32 RetryBase, AutomaticBase, ChildStreams;
+    uint32 RetryBase, AutomaticBase, ChildStreams, StreamBase;
     uint32 ArgumentCorrections; /* at most one rejected batch per logical turn */
     uint32 Limit;
     uint64 Tokens, EstimatedTokens;
@@ -50,6 +50,13 @@ typedef struct MdoTurnRecovery {
     char Repeat[65]; /* digest of the batch that paused this turn */
     uint64 EventFloor; /* first journal event of this logical turn */
 } MdoTurnRecovery;
+
+/* Child regenerations count toward the task, never toward its parent streak.
+ * StreamBase only advances after a durable root model reply. */
+static inline uint32 MdoTurnStreamStreak(const MdoTurnRecovery* Turn)
+{
+    return Turn->StreamRetries - Turn->ChildStreams - Turn->StreamBase;
+}
 
 /* Only a committed response can replenish the ordinary retry budget. */
 static inline uint64 MdoTurnRetryStreak(const MdoTurnRecovery* Turn)

@@ -643,6 +643,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Entry->Info.Turn.RetryBase = AgentInfo.TurnRetryBase;
         Entry->Info.Turn.AutomaticBase = AgentInfo.TurnAutomaticBase;
         Entry->Info.Turn.ChildStreams = AgentInfo.TurnChildStreams;
+        Entry->Info.Turn.StreamBase = AgentInfo.TurnStreamBase;
         Entry->Info.Turn.ArgumentCorrections = AgentInfo.TurnArgumentCorrections;
         Entry->Info.Turn.Limit = AgentInfo.TurnCallLimit;
         Entry->Info.Turn.Tokens = AgentInfo.TurnTokens;

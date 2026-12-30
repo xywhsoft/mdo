@@ -260,14 +260,16 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         xrtMutexLock(Owner->InstanceLock);
         MdoTurnRecovery* Turn=&Owner->Turn;
         if (!Event->uAgentDepth) {
-            if (Turn->RetryBase!=Turn->Retries || Turn->AutomaticBase!=Turn->Automatic) {
+            if (Turn->RetryBase!=Turn->Retries || Turn->AutomaticBase!=Turn->Automatic ||
+                MdoTurnStreamStreak(Turn)) {
+                Turn->StreamBase=Turn->StreamRetries-Turn->ChildStreams;
                 Turn->RetryBase=Turn->Retries;
                 Turn->AutomaticBase=Turn->Automatic;
                 if (Owner->SaveTurn && !Owner->SaveTurn(Owner->ProductProject,Owner->ProductSession,Turn))
                     xrtClearError();
             }
         } else for (MdoAgentInstance* I=Owner->Instances; I; I=I->Next)
-            if (I->ModelAgentId==Event->uAgentId) { I->RetryStreak=0; break; }
+            if (I->ModelAgentId==Event->uAgentId) { I->RetryStreak=I->StreamRetries=0; break; }
         xrtMutexUnlock(Owner->InstanceLock);
     }
     if(Event->eKind==XWORK_EVENT_RECOVERY_WAIT){
@@ -292,7 +294,7 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         Event=&Recovery;
     } else if (Event->eKind==XWORK_EVENT_ERROR && Event->tDiagnostics.bModelDataDelivered) {
         xrtMutexLock(Owner->InstanceLock);
-        uint32 Used=Owner->Turn.StreamRetries-Owner->Turn.ChildStreams;
+        uint32 Used=MdoTurnStreamStreak(&Owner->Turn);
         const MdoRetryTrace* Last=Event->uAgentDepth ? NULL : &Owner->RootTrace;
         if (Event->uAgentDepth) for (MdoAgentInstance* I=Owner->Instances; I; I=I->Next)
             if (I->ModelAgentId==Event->uAgentId) { Used=I->StreamRetries; Last=&I->RetryTrace; break; }
@@ -2775,6 +2777,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
         Info->TurnRetryBase = Owner->Turn.RetryBase;
         Info->TurnAutomaticBase = Owner->Turn.AutomaticBase;
         Info->TurnChildStreams = Owner->Turn.ChildStreams;
+        Info->TurnStreamBase = Owner->Turn.StreamBase;
     }
     Info->TurnArgumentCorrections = Owner->Turn.ArgumentCorrections;
     Info->TurnTokens = Owner->Turn.Tokens;

@@ -116,15 +116,18 @@ void ServiceInit(XS_HostInfo* Host){
     T->StreamRetries=T->ChildStreams=2;
     bool Budgets=MdoAgentsCanRetry(&Parent,1) && !MdoAgentsCanRetry(&A,1) && MdoAgentsCanRetry(&B,1) &&
         !MdoAgentsCanRetry(&B,0) && MdoAgentsStreamUsed(&A)==2 && !MdoAgentsStreamUsed(&B) && !MdoAgentsStreamUsed(&Parent);
-    ++T->Retries;
+    ++T->Retries; ++T->StreamRetries;
     Child.eKind=XWORK_EVENT_MODEL_DONE;Child.bSuccess=true;Child.uAgentId=11;
     Budgets=Budgets && MdoAgentsForwardEvent(&Owner,NULL,NULL,&Child) && MdoAgentsCanRetry(&A,1) &&
-        !MdoAgentsCanRetry(&Parent,1) && MdoAgentsStreamUsed(&A)==2;
+        !MdoAgentsCanRetry(&Parent,1) && !MdoAgentsStreamUsed(&A) && MdoAgentsStreamUsed(&Parent)==1;
     char Buf[1024];MdoTurnRecovery Copy={0};
     xvalue* V=MdoTurnPortable(T,Buf)?xrtJsonParse(xrtStrView(Buf)):NULL;
     Budgets=Budgets && V && MdoTurnDecode(V,&Copy) && !MdoTurnCanRetry(&Copy,1) &&
-        MdoTurnCanRetry(&Copy,2) && Copy.ChildStreams==2 && Copy.Retries==5 && Copy.Automatic==2;
-    xrtValueObjectSetNew(V,XRT_STR_LITERAL("child_streams"),xrtValueUInt(3));
+        MdoTurnCanRetry(&Copy,2) && Copy.ChildStreams==2 && MdoTurnStreamStreak(&Copy)==1 && Copy.Retries==5 && Copy.Automatic==2;
+    xrtValueObjectSetNew(V,XRT_STR_LITERAL("stream_base"),xrtValueUInt(2));
+    Budgets=Budgets && !MdoTurnDecode(V,&Copy);
+    xrtValueObjectRemove(V,XRT_STR_LITERAL("stream_base"));
+    xrtValueObjectSetNew(V,XRT_STR_LITERAL("child_streams"),xrtValueUInt(4));
     Budgets=Budgets && !MdoTurnDecode(V,&Copy);
     xrtValueObjectRemove(V,XRT_STR_LITERAL("child_streams"));
     xrtValueObjectRemove(V,XRT_STR_LITERAL("retry_base"));
@@ -135,7 +138,11 @@ void ServiceInit(XS_HostInfo* Host){
     Budgets=Budgets && MdoAgentsForwardEvent(&Owner,NULL,NULL,&Child) && !MdoAgentsCanRetry(&Parent,1);
     Child.bSuccess=true;
     Budgets=Budgets && MdoAgentsForwardEvent(&Owner,NULL,NULL,&Child) && MdoAgentsCanRetry(&Parent,1)
-        && T->Retries==5 && T->Automatic==2 && !MdoTurnCanRetry(T,0);
+        && T->Retries==5 && T->Automatic==2 && !MdoTurnCanRetry(T,0)
+        && T->StreamRetries==3 && !MdoAgentsStreamUsed(&Parent);
+    V=MdoTurnPortable(T,Buf)?xrtJsonParse(xrtStrView(Buf)):NULL;
+    Budgets=Budgets && V && MdoTurnDecode(V,&Copy) && Copy.StreamRetries==3 && !MdoTurnStreamStreak(&Copy);
+    xrtValueRelease(V);
     printf("durable_budgets=%d\n",Budgets);
     xrtMutexDestroy(Owner.InstanceLock);
     printf("isolation=%d\n",Independent);
