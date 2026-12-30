@@ -471,6 +471,7 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             (void)xrtCancelRequest(Items[i].Cancel);
         if(RequestCancel&&Items[i].Route&&Items[i].Run)
             Items[i].Status=MdoAgentRunWait(Items[i].Run,MDO_DEADLINE_NEVER,&Items[i].Result,&Items[i].Error);
+        cstr SummaryReason=MdoAgentRunSummaryReason(Items[i].Run,&Items[i].Error);
         MdoAgentRunDestroy(Items[i].Run);
         if(Items[i].Route){
             if(!MdoApplicationRunRouteFinish(Items[i].Route,Items[i].Status,&Items[i].Result,&Items[i].Error,true)){
@@ -490,7 +491,7 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
             }
         }
         MdoTurnDecide(&Items[i].Turn, Items[i].State, &Items[i].Error,
-            Items[i].CancelRequested, RecoveryKnown, RecoveryRequired);
+            Items[i].CancelRequested, RecoveryKnown, RecoveryRequired, SummaryReason);
         MdoSessionInfo SessionInfo = {0}; SessionInfo.Size = sizeof(SessionInfo);
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
             if (Items[i].AllowTimer && !RequestCancel && !Items[i].CancelRequested &&

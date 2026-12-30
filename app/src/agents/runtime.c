@@ -232,6 +232,26 @@ struct MdoAgentRun {
 
 /* Descendants inherit the Agent event callback. Their runtime identity is
  * available before permission discovery, unlike workspace-based guesses. */
+/* Return only static reason tags. The trace belongs to the live model
+ * attempt and must never be read after releasing the owner lock. */
+static cstr MdoAgentsSummaryReason(const MdoRetryTrace* Trace, uint64 Started)
+{
+    if (!Trace || !Started || Trace->StartedMs!=Started) return NULL;
+    if (!strcmp(Trace->Decision,"summary_disabled")) return "summary_disabled";
+    if (!strcmp(Trace->Decision,"summary_exhausted")) return "summary_exhausted";
+    return !strcmp(Trace->Decision,"summary_retry") ? "summary_interrupted" : NULL;
+}
+
+cstr MdoAgentRunSummaryReason(const MdoAgentRun* Run, const xwork_error* Error)
+{
+    if (!Run || !Error || Error->eCode!=XWORK_ERROR_MODEL) return NULL;
+    MdoAgentOwner* Owner=Run->Session->Owner;
+    xrtMutexLock(Owner->InstanceLock);
+    cstr Reason=MdoAgentsSummaryReason(&Owner->RootTrace,Error->tModelError.tDiagnostics.uStartedMs);
+    xrtMutexUnlock(Owner->InstanceLock);
+    return Reason;
+}
+
 static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,void* Data,const xwork_event* Event){
     xwork_event Recovery;
     /* Only MODEL_DONE follows validation and durable assistant commit.
@@ -260,6 +280,7 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         else if (!strcmp(Code,"minute_request_limit")) Wait="waiting_request_limit";
         else if (!strcmp(Code,"service_quota_exceeded")) Wait="waiting_quota_reset";
         else if (Event->uHttpStatus==429 || !strcmp(Code,"rate_limited") || !strcmp(Code,"upstream_rate_limited")) Wait="waiting_rate_limit";
+        else if (Event->sText && !strcmp(Event->sText,"summary")) Wait="waiting_compaction";
         else if (!strcmp(Code,"invalid_response")) Wait="waiting_response";
         else if (!strcmp(Code,"waiting_context")) Wait="waiting_context";
         else if (!strcmp(Code,"waiting_verification")) Wait="waiting_verification";
@@ -272,11 +293,13 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
     } else if (Event->eKind==XWORK_EVENT_ERROR && Event->tDiagnostics.bModelDataDelivered) {
         xrtMutexLock(Owner->InstanceLock);
         uint32 Used=Owner->Turn.StreamRetries-Owner->Turn.ChildStreams;
+        const MdoRetryTrace* Last=Event->uAgentDepth ? NULL : &Owner->RootTrace;
         if (Event->uAgentDepth) for (MdoAgentInstance* I=Owner->Instances; I; I=I->Next)
-            if (I->ModelAgentId==Event->uAgentId) { Used=I->StreamRetries; break; }
+            if (I->ModelAgentId==Event->uAgentId) { Used=I->StreamRetries; Last=&I->RetryTrace; break; }
+        cstr Summary=MdoAgentsSummaryReason(Last,Event->tDiagnostics.uStartedMs);
         xrtMutexUnlock(Owner->InstanceLock);
         Recovery=*Event;
-        Recovery.sFinishReason=MdoModelStreamReason(Event->eModelErrorCode,&Event->tDiagnostics,Used);
+        Recovery.sFinishReason=Summary ? Summary : MdoModelStreamReason(Event->eModelErrorCode,&Event->tDiagnostics,Used);
         Event=&Recovery;
     }
     if (!Event->uAgentDepth && (Event->eKind == MDO_AGENT_EVENT_MODEL_RETRY ||

@@ -1,6 +1,6 @@
 """Bounded summary recovery, cancellation and continuation on real packs.
 
-Three serial cases use only a synthetic loopback model and disposable Home.
+Serial cases use only a synthetic loopback model and disposable Home.
 No production credentials, paid models, tools, stress or high-load tests.
 """
 from model_fixture import conversation_catalog
@@ -35,8 +35,39 @@ class Model(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def send_responses_fixture(self, body):
+        summary = "Create a precise continuation summary" in json.dumps(body)
+        kind = "summary" if summary else "normal"
+        type(self).calls[kind] += 1
+        interrupted = (summary and self.mode != "main-draft" and
+                       (self.calls[kind] == 1 or self.mode == "persistent")) or (
+                       not summary and self.mode == "main-draft")
+        if interrupted:
+            code = self.mode if self.mode in ("insufficient_quota", "permission_denied") else "synthetic_upstream_fault"
+            frames = [{"type": "response.output_text.delta", "output_index": 0,
+                       "content_index": 0, "delta": "INCOMPLETE_PRIVATE_DRAFT"},
+                      {"type": "error", "error": {"type": "server_error", "code": code, "message": "offline"}}]
+            raw = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode()
+        else:
+            assert "INCOMPLETE_PRIVATE_DRAFT" not in json.dumps(body)
+            tokens = 11400 if self.mode == "valid" else 300
+            raw = json.dumps(dict(id="resp_sample", object="response", status="completed", model=body["model"],
+                output=[dict(id="msg_sample", type="message", role="assistant", status="completed",
+                             content=[dict(type="output_text", text=CODING_SUMMARY if summary else "Done", annotations=[])])],
+                usage=dict(input_tokens=tokens, output_tokens=50, total_tokens=tokens + 50))).encode()
+        self.send_response(200)
+        if interrupted and self.mode == "once":
+            self.send_header("Retry-After", "2")
+        self.send_header("Content-Type", "text/event-stream" if interrupted else "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "input" in body:
+            return self.send_responses_fixture(body)
         summary = any(str(m.get("content")).startswith("Create a precise continuation summary") for m in body["messages"])
         kind = "summary" if summary else "normal"
         type(self).calls[kind] += 1
@@ -127,7 +158,8 @@ def main():
                 settings, fields = call("GET", "/models/config")
                 provider = json.loads(json.dumps(conversation_catalog()["providers"][0]))
                 provider.update(id="context-fixture", name="Context fixture", builtin=False, editable=True, removable=True,
-                    endpoints={"chat_completions": f"http://127.0.0.1:{server.server_port}/v1"},
+                    endpoints={"chat_completions": f"http://127.0.0.1:{server.server_port}/v1",
+                               "responses": f"http://127.0.0.1:{server.server_port}/v1/responses"},
                     credential={"secret_ref": "env:MDO_CONTEXT_FIXTURE_KEY"})
                 model = json.loads(json.dumps(conversation_catalog()["items"][0]))
                 model.update(id="context-fixture", name="Context fixture", provider="context-fixture", builtin=False,
@@ -137,6 +169,8 @@ def main():
                     output_reserve_tokens=1024)
                 settings["providers"].append(provider)
                 settings["items"].append(model)
+                settings["items"].append(dict(model, id="summary-stream", name="Summary stream",
+                    protocols=["openai-responses"], default_protocol="openai-responses"))
                 settings.pop("runtime_override", None)
                 call("PUT", "/settings/models", {"schema_version": 1, "patch": settings}, {"If-Match": fields["etag"]})
                 for mode in ("quality", "no-retries", "quota", "wait"):
@@ -206,6 +240,45 @@ def main():
                         record["cancel_ms"] = cancel_ms
                         assert record["cancel_ms"] < 2000, record
                     records.append(record)
+                for mode, limit, expected, success in (
+                    ("once", 10, 2, True), ("persistent", 10, 4, False), ("persistent", 1, 2, False),
+                    ("disabled", 0, 1, False),
+                    ("insufficient_quota", 10, 1, False), ("permission_denied", 10, 1, False),
+                    ("main-draft", 10, 1, False),
+                ):
+                    _, fields = call("GET", "/settings")
+                    call("PATCH", "/settings/settings", {"schema_version": 1, "patch": {
+                        "agent": {"recovery_retries": limit, "stream_retries": 2 if mode == "main-draft" else 0}}},
+                        {"If-Match": fields["etag"]})
+                    Model.mode, Model.calls = "valid", Counter()
+                    session, _ = call("POST", "/sessions", {"project_id": "default", "title": f"Summary {mode}",
+                        "model_id": "summary-stream", "reasoning_effort": "none", "permission_profile": "read-only",
+                        "max_output_tokens": 1024}, status=201)
+                    path = "/projects/default/sessions/" + session["id"]
+                    run, _ = call("POST", path + "/runs", {"prompt": prompt}, status=202)
+                    assert wait(run)["state"] == "succeeded"
+                    Model.mode = mode
+                    run, _ = call("POST", path + "/runs", {"prompt": "Continue. " + prompt}, status=202)
+                    got = wait(run)
+                    events = session_events(port, "/api/v1" + path)
+                    delays = [e["model_retry_after_ms"] for e in events if e["kind"] == "model_retry"
+                              and e.get("model_wait_kind") == "waiting_compaction" and e["model_retry_after_ms"]]
+                    assert Model.calls == Counter(summary=expected, normal=2 if success or mode == "main-draft" else 1), (
+                        mode, Model.calls, got["state"], delays)
+                    assert got["state"] == ("succeeded" if success else "failed") and not got["turn_retry_at"], mode
+                    expected_delays = [2000] if success else [1000, 2000, 4000][:expected - 1]
+                    assert delays == expected_delays, (mode, delays)
+                    if success:
+                        assert "INCOMPLETE_PRIVATE_DRAFT" not in json.dumps(events)
+                        done, = [e for e in events if e["kind"] == "compaction_done"]
+                        assert done["context"]["summary_tokens"] > 0 and done["input_tokens"] == 300
+                        assert done["context"]["active_tokens"] > done["context"]["tool_tokens"]
+                    if mode in ("disabled", "persistent"):
+                        failure = next(e for e in events if e["kind"] == "error")["model_failure"]
+                        reason = "summary_disabled" if not limit else "summary_exhausted"
+                        assert failure["retry"]["decision"] == failure["reason"] == reason == got["recovery_reason"], (
+                            mode, failure.get("reason"), got.get("recovery_reason"))
+                    records.append({"mode": mode, "limit": limit, "calls": dict(Model.calls), "delays": delays})
                 result = {"passed": True, "cases": records}
                 if args.record:
                     args.record.parent.mkdir(parents=True, exist_ok=True)

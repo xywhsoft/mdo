@@ -286,7 +286,7 @@ static void MdoEventsFailure(const xwork_event* Event, MdoModelFailureInfo* F)
     if (Event->sProviderRequestId)
         MdoEventsLabel(F->RequestId,sizeof(F->RequestId),xrtStrView(Event->sProviderRequestId));
     if (Event->sFinishReason && (Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY ||
-        !strncmp(Event->sFinishReason,"stream_",7)))
+        !strncmp(Event->sFinishReason,"stream_",7) || !strncmp(Event->sFinishReason,"summary_",8)))
         MdoEventsLabel(F->Reason,sizeof(F->Reason),xrtStrView(Event->sFinishReason));
 }
 

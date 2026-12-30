@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { eventsToTimeline } from "../app/web/js/features/chat/timeline.js";
 import { modelRetryCopy, modelWaitKey, updateModelRetryCountdowns } from "../app/web/js/features/chat/model-retry.js";
 import { loadLocale } from "../app/web/js/i18n.js";
+import { modelErrorMessage } from "../app/web/js/utils/model-errors.js";
 
 const event = (kind, id, fields = {}) => ({ kind, event_id: id, run_id: "a",
   agent_turn: 2, time: id * 1e6, ...fields });
@@ -131,6 +132,9 @@ test("rate limit notices and countdowns use the UI language, without provider pr
       assert.match(copy.title, /429/);
       assert.match(copy.detail, /8/);
       assert.doesNotMatch(JSON.stringify(copy), /private-provider-prose/);
+      const summary = modelErrorMessage("invalid_response", "fallback", { reason: "summary_exhausted" });
+      assert.match(summary, locale === "zh-CN" ? /摘要.*用完/ : /Summary.*No attempts/);
+      assert.notEqual(summary, modelErrorMessage("invalid_response", "fallback", { reason: "stream_disabled" }));
       const progress = modelRetryCopy({ attempts: 2, retryWaiting: true, retryAt: 10000 }, 2000);
       for (const [waitKind, errorKind] of [["waiting_network", "network"], ["waiting_network", "timeout"],
         ["waiting_network", "invalid_response"], ["waiting_response", "invalid_response"],

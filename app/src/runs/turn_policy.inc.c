@@ -11,7 +11,7 @@ static void MdoTurnDisposition(MdoTurnRecovery* Turn, cstr State, cstr Action, c
 /* The durable tail wins over the last HTTP response. Never replay an
  * unconfirmed operation on the strength of its transport status. */
 static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
-    const xwork_error* Error, bool Stopped, bool Known, bool Required)
+    const xwork_error* Error, bool Stopped, bool Known, bool Required, cstr SummaryReason)
 {
     if (State == XWORK_RUN_SUCCEEDED || (Known && !Required)) {
         if (State == XWORK_RUN_SUCCEEDED)
@@ -67,7 +67,7 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
     if (Error->eCode == XWORK_ERROR_MODEL) {
         cstr Kind = MdoModelErrorKind(&Error->tModelError);
         uint32 Used=Turn->StreamRetries-Turn->ChildStreams;
-        cstr Reason=MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Used);
+        cstr Reason=SummaryReason ? SummaryReason : MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Used);
         if (xworkModelHeaderEof(&Error->tModelError)) {
             uint32 Limit=MdoStreamRetryLimit();
             if (!MdoRegenerateOnHeaderEof()) Reason="header_eof_disabled";

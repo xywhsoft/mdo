@@ -320,6 +320,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     cstr Action=MdoModelRecoveryAction(MdoModelErrorKind(Error));
     xrtMutexLock(O->InstanceLock);
     uint64 Used=L->Root ? MdoTurnRetryStreak(&O->Turn) : L->Instance->RetryStreak;
+    if (L->Summary) Used=Error->tDiagnostics.uAttemptCount ? Error->tDiagnostics.uAttemptCount-1u : 0u;
     uint32 Streams=MdoAgentsStreamUsed(L);
     T.OrdinaryLeft=Used<Normal ? Normal-(uint32)Used : 0;
     T.StreamLeft=Streams<Stream ? Stream-Streams : 0;
@@ -327,7 +328,10 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     if (O->TaskCallLimit && O->TaskCalls>=O->TaskCallLimit) Decision="task_call_limit";
     else if (!strcmp(Action,"check_request")) Decision="check_request";
     else if (L->HeaderEofDisabled) Decision="header_eof_disabled";
-    else if (Draft && !T.StreamLeft) Decision=Stream ? "stream_exhausted" : "stream_disabled";
+    else if (L->Summary && Draft && !T.OrdinaryLeft) Decision=Normal ? "summary_exhausted" : "summary_disabled";
+    else if (L->Summary && Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE &&
+             Failure->eMode==XWORK_MODEL_RETRY_DENY) Decision="summary_exhausted";
+    else if (!L->Summary && Draft && !T.StreamLeft) Decision=Stream ? "stream_exhausted" : "stream_disabled";
     else if (Failure->eMode==XWORK_MODEL_RETRY_DENY &&
              (!strcmp(Action,"check_account") || !strcmp(Action,"check_allowance"))) Decision="provider_refusal";
     else if (!T.OrdinaryLeft && !Draft && xllmErrorRetryable(Error))
@@ -337,6 +341,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
              xllmClockUs()+(uint64)(Delay?Delay:100u)*1000u>=L->Deadline) Decision="deadline";
     else if (Failure->eMode==XWORK_MODEL_RETRY_DENY) Decision="policy_denied";
     else if (!Draft && Error->tDiagnostics.bModelDataDelivered) Decision="unclassified_stream";
+    else if (L->Summary && Draft) Decision="summary_retry";
     else if (Draft || xllmErrorRetryable(Error)) Decision="eligible";
     strcpy(T.Decision,Decision);
     if (L->Root) O->RootTrace=T;
@@ -381,7 +386,7 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
         if (Owner->TaskTokenLimit && Turn->Tokens>=Owner->TaskTokenLimit && Error) {
             MdoRetryTrace* T=Lease->Root ? &Owner->RootTrace : Lease->Instance ? &Lease->Instance->RetryTrace : NULL;
             if (T && T->StartedMs && T->StartedMs==Error->tDiagnostics.uStartedMs &&
-                !strcmp(T->Decision,"eligible")) strcpy(T->Decision,"task_token_limit");
+                (!strcmp(T->Decision,"eligible") || !strcmp(T->Decision,"summary_retry"))) strcpy(T->Decision,"task_token_limit");
         }
         /* One receipt per route release, covering children, corrections,
          * compaction and failed attempts that returned billable usage. */

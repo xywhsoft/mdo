@@ -9,6 +9,7 @@ bool MdoAgentSessionExecuteTool(MdoAgentSession*, const xllm_tool_call*,
     const xwork_executor_ctx*, MdoAgentToolResultFn, void*, xwork_error*);
 /* Caller owns *Text (xrtFree). NULL denotes a tail without an assistant. */
 bool MdoAgentSessionCopyFinalText(MdoAgentSession*, char** Text, xwork_error*);
+cstr MdoAgentRunSummaryReason(const MdoAgentRun*, const xwork_error*);
 /* Bind timer admission to the session's catalog as well as the live route.
  * A transfer also requires a still pending explicit user selection. */
 bool MdoAgentSessionRecoveryRoute(MdoAgentSession*, cstr Model, MdoModelProtocol,
