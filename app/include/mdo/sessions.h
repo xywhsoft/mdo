@@ -239,6 +239,9 @@ typedef struct MdoSessionEventInfo {
     uint64 ContextInputTokens;
     uint64 ContextInputBudgetTokens;
     uint64 ContextCompactThresholdTokens;
+    /* Optional compaction breakdown. All three counts are local estimates. */
+    uint64 ContextActiveTokens, ContextToolTokens, ContextSummaryTokens;
+    char ContextBasis[24];
     /* Model-facing failure, including context summarization. Empty for
      * unrelated Agent errors and older records. */
     char ModelErrorKind[48];

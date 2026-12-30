@@ -302,6 +302,15 @@ def main():
                 assert starts[-1]['context']['exact'] and starts[-1]['context']['growth_tokens']>0,starts[-1]
                 compacted=[e for e in events if e['kind']=='compaction_done' and not e['agent_depth']]
                 assert compacted and all(not e['context']['exact'] and e['context']['estimated_input_tokens']>0 for e in compacted),compacted
+                if args.large:
+                    _, current = call('GET', path)
+                    branch, _ = call('POST', path+'/fork', {'title':'Retained compaction history'},
+                        {'If-Match':current['etag']}, status=201)
+                    copied = session_events(port, '/api/v1/projects/default/sessions/'+branch['id'])
+                    def checkpoints(items):
+                        return [(e['kind'],e.get('context'),e.get('input_tokens'),e.get('output_tokens'))
+                                for e in items if e['kind'] in ('compaction_start','compaction_done','model_done')]
+                    assert checkpoints(copied)==checkpoints(events), 'fork changed compaction or usage observations'
                 record['context_checkpoints']=[{'kind':e['kind'],'event_id':e['event_id'],'context':e.get('context')}
                     for e in events if e['kind'] in ('agent_start','model_start','model_done','compaction_done') and not e['agent_depth']]
                 record['passed']=True

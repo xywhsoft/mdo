@@ -78,6 +78,8 @@ struct MdoSessionEventBridge {
     /* Serialized under Lock. Child and unrelated run events cannot change
      * the main summary phase; final classification survives journal replay. */
     bool MainCompacting;
+    uint64 ObservedConditions, ObservedWindow, ObservedTools;
+    bool HasObservation;
     uint64 MainCompactionRunId;
     struct MdoEventStream* Streams;
     size_t StreamBytes;
@@ -228,6 +230,13 @@ static void MdoEventsCompactionPhase(MdoSessionEventBridge* Bridge,
     const xwork_event* Event)
 {
     if ( Event->uAgentDepth != 0u ) return;
+    const xllm_session_stats* Stats=&Event->tSessionStats;
+    if (Stats->bFillExactValid && Stats->uContextWindowTokens) {
+        Bridge->ObservedConditions=Stats->uRequestConditions;
+        Bridge->ObservedWindow=Stats->uWindowGeneration;
+        Bridge->ObservedTools=Stats->uToolTokens;
+        Bridge->HasObservation=true;
+    } else if (Event->eKind==XWORK_EVENT_COMPACTION_DONE) Bridge->HasObservation=false;
     if ( Event->eKind == XWORK_EVENT_COMPACTION_START ) {
         Bridge->MainCompacting = true;
         Bridge->MainCompactionRunId = Event->uRunId;
@@ -340,6 +349,21 @@ bool MdoSessionWriteModelFailure(xvalue* Object, const MdoModelFailureInfo* F)
         return false;
     }
     return MdoEventsObjectTake(Object,"model_failure",V);
+}
+
+/* Capture only a reason, never persist the request fingerprint. Compare
+ * with the last actual observation, even across intervening tool events. */
+static const char* MdoEventsContextBasis(const MdoSessionEventBridge* Bridge, const xwork_event* Event)
+{
+    const xllm_session_stats* Stats=&Event->tSessionStats;
+    if (Stats->bFillExactValid) return "usage";
+    if (Stats->uActiveTokens>Stats->uDemandTokens) return "calibrated";
+    if (Event->eKind==XWORK_EVENT_COMPACTION_DONE) return "compacted";
+    if (!Bridge->HasObservation) return "estimate";
+    if (Bridge->ObservedTools!=Stats->uToolTokens) return "tools_changed";
+    if (Bridge->ObservedConditions!=Stats->uRequestConditions) return "conditions_changed";
+    if (Bridge->ObservedWindow!=Stats->uWindowGeneration) return "window_changed";
+    return "estimate";
 }
 
 static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
@@ -469,6 +493,16 @@ static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
             !MdoEventsObjectTake(Usage, "input_budget_tokens", xrtValueUInt(Stats->uInputBudgetTokens)) ||
             !MdoEventsObjectTake(Usage, "compact_threshold_tokens", xrtValueUInt(Stats->uCompactThresholdTokens))) {
             xrtValueRelease(Usage); goto done;
+        }
+        if ((!History || History->ContextBasis[0]) &&
+            (Event->eKind==XWORK_EVENT_COMPACTION_START || Event->eKind==XWORK_EVENT_COMPACTION_DONE)) {
+            const char* Basis=History ? History->ContextBasis : MdoEventsContextBasis(Bridge,Event);
+            if (!MdoEventsObjectString(Usage,"basis",Basis,strlen(Basis)) ||
+                !MdoEventsObjectTake(Usage,"active_tokens",xrtValueUInt(Stats->uActiveTokens)) ||
+                !MdoEventsObjectTake(Usage,"tool_tokens",xrtValueUInt(Stats->uToolTokens)) ||
+                !MdoEventsObjectTake(Usage,"summary_tokens",xrtValueUInt(Event->tCompactionQuality.uSummaryTokens))) {
+                xrtValueRelease(Usage); goto done;
+            }
         }
         if (!MdoEventsObjectTake(Object, "context", Usage)) goto done;
     }
@@ -919,7 +953,7 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         const xvalue* Usage = xrtValueObjectGet(Root, xrtStrView("context"));
         if (Usage != NULL) {
             if (AgentDepth != 0u ||
-                xrtValueType(Usage) != XVALUE_OBJECT || xrtValueCount(Usage) != 6u ||
+                xrtValueType(Usage) != XVALUE_OBJECT || (xrtValueCount(Usage) != 6u && xrtValueCount(Usage) != 10u) ||
                 !MdoEventsValueBool(Usage, "exact", &Result->Info.ContextExact) ||
                 !MdoEventsValueUInt(Usage, "fill_tokens", &Result->Info.ContextFillTokens) ||
                 !MdoEventsValueUInt(Usage, "growth_tokens", &Result->Info.ContextGrowthTokens) ||
@@ -930,6 +964,17 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
                 Result->Info.ContextInputBudgetTokens > Result->Info.ContextWindowTokens ||
                 Result->Info.ContextCompactThresholdTokens > Result->Info.ContextInputBudgetTokens)
                 goto done;
+            if (xrtValueCount(Usage)==10u) {
+                xstrview Basis;
+                MdoSessionEventInfo* I=&Result->Info;
+                if ((Kind!=XWORK_EVENT_COMPACTION_START && Kind!=XWORK_EVENT_COMPACTION_DONE) ||
+                    !MdoEventsValueString(Usage,"basis",&Basis) || !Basis.Size ||
+                    !MdoEventsLabel(I->ContextBasis,sizeof(I->ContextBasis),Basis) ||
+                    !MdoEventsValueUInt(Usage,"active_tokens",&I->ContextActiveTokens) ||
+                    !MdoEventsValueUInt(Usage,"tool_tokens",&I->ContextToolTokens) ||
+                    !MdoEventsValueUInt(Usage,"summary_tokens",&I->ContextSummaryTokens) ||
+                    I->ContextToolTokens>I->ContextActiveTokens) goto done;
+            }
             Result->Info.ContextAvailable = true;
         }
     }
@@ -1398,6 +1443,21 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
         Event.uEffects = Entry.Info.Effects;
         Event.eTaskState = Entry.Info.TaskState;
         Event.uTaskRevision = Entry.Info.TaskRevision;
+        /* A fork copies observations as recorded. Never infer their basis
+         * from the new branch's live window or its current settings. */
+        if (Entry.Info.ContextAvailable) {
+            xllm_session_stats* Stats=&Event.tSessionStats;
+            Stats->uContextWindowTokens=Entry.Info.ContextWindowTokens;
+            Stats->bFillExactValid=Entry.Info.ContextExact;
+            Stats->uFillExact=Entry.Info.ContextFillTokens;
+            Stats->uIncrementMax=Entry.Info.ContextGrowthTokens;
+            Stats->uDemandTokens=Entry.Info.ContextInputTokens;
+            Stats->uInputBudgetTokens=Entry.Info.ContextInputBudgetTokens;
+            Stats->uCompactThresholdTokens=Entry.Info.ContextCompactThresholdTokens;
+            Stats->uActiveTokens=Entry.Info.ContextActiveTokens;
+            Stats->uToolTokens=Entry.Info.ContextToolTokens;
+            Event.tCompactionQuality.uSummaryTokens=Entry.Info.ContextSummaryTokens;
+        }
         Event.tUsage.uReported = Entry.Info.UsageReported;
         Event.tUsage.uInputTokens = Entry.Info.InputTokens;
         Event.tUsage.uOutputTokens = Entry.Info.OutputTokens;

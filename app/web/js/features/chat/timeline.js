@@ -135,11 +135,27 @@ export function eventsToTimeline(events, historyLost = false,
   const terminalRuns = new Map();
   const compactions = new Map();
   const compactInputs = new Map();
+  const awaitingUsage = new Map();
+  function compactBasis(basis) {
+    switch (basis) {
+      case "usage": return t("timeline.compactUsage");
+      case "calibrated": return t("timeline.compactCalibrated");
+      case "estimate": return t("timeline.compactEstimate");
+      case "tools_changed": return t("timeline.compactToolsChanged");
+      case "conditions_changed": return t("timeline.compactConditionsChanged");
+      case "window_changed": return t("timeline.compactWindowChanged");
+      default: return "";
+    }
+  }
   function compactText(event, scope) {
     const input = event.context?.estimated_input_tokens;
     if (event.kind === "compaction_start") {
       compactInputs.set(scope, input);
-      return event.text || t("timeline.compacting", {}, "正在整理上下文…");
+      const context = event.context;
+      const parts = [event.text || t("timeline.compacting", {}, "正在整理上下文…"), compactBasis(context?.basis)];
+      if (context?.basis && context.input_budget_tokens > 0)
+        parts.push(t("timeline.compactBudget") + " " + context.input_budget_tokens.toLocaleString());
+      return parts.filter(Boolean).join(" · ");
     }
     const before = compactInputs.get(scope);
     const reasons = {
@@ -154,7 +170,20 @@ export function eventsToTimeline(events, historyLost = false,
         : event.text || t("timeline.compactionRejected", {}, "上下文整理未应用"))];
     if (done && Number.isFinite(before) && Number.isFinite(input))
       parts.push(`≈${before.toLocaleString()} → ≈${input.toLocaleString()} tokens`);
-    if (done) compactInputs.delete(scope);
+    if (done) {
+      compactInputs.delete(scope);
+      if (before > 0 && Number.isFinite(input) && input < before)
+        parts.push(t("timeline.compactSaved") + " ≈" + (before - input).toLocaleString() +
+          " (" + Math.round(100 * (before - input) / before) + "%)");
+      const c = event.context;
+      if (c?.summary_tokens > 0 && c.active_tokens >= c.tool_tokens + c.summary_tokens) {
+        parts.push(t("timeline.compactRetained") + " ≈" +
+          (c.active_tokens - c.tool_tokens - c.summary_tokens).toLocaleString());
+        parts.push(t("timeline.compactSummary") + " ≈" + c.summary_tokens.toLocaleString());
+      }
+      if (c?.tool_tokens > 0) parts.push(t("timeline.compactTools") + " ≈" + c.tool_tokens.toLocaleString());
+      if (c?.basis === "calibrated") parts.push(compactBasis(c.basis));
+    }
     for (const [label, value] of [
       [t("timeline.compactInput", {}, "输入"), event.input_tokens],
       [t("timeline.compactOutput", {}, "输出"), event.output_tokens],
@@ -363,6 +392,12 @@ export function eventsToTimeline(events, historyLost = false,
         }
         break;
       case "model_done": {
+        const checkpoint = awaitingUsage.get(scope);
+        if (checkpoint && !event.agent_depth) {
+          if (Number.isSafeInteger(event.input_tokens))
+            checkpoint.text += " · " + t("timeline.compactNext") + " " + event.input_tokens.toLocaleString();
+          awaitingUsage.delete(scope);
+        }
         const key = scopedModelKey(event, runKey, epoch, scope);
         const startedAt = modelStarts.get(key);
         const usage = runUsages.get(scope);
@@ -518,6 +553,8 @@ export function eventsToTimeline(events, historyLost = false,
         if (event.kind === "compaction_start") {
           const start = items.at(-1);
           compactions.set(scope, start);
+        } else if (!event.agent_depth && event.kind === "compaction_done") {
+          awaitingUsage.set(scope, items.at(-1));
         }
         break;
       case "recovery_required":

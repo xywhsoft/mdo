@@ -207,3 +207,21 @@ test("compaction shows before and after separately from billed usage", () => {
   assert.ok(rows.some(row => row.text?.includes("39") && !row.text.includes("partial_length")));
   assert.ok(rows.some(row => /920.*415.*780.*91.*666/.test(row.text)));
 });
+
+test("compaction separates local costs and only the next same-run main request", () => {
+  const row = (event_id, kind, fields) => ({ event_id, kind, agent_depth: 0, run_id: "main", ...fields });
+  const rows = eventsToTimeline([
+    row(1, "compaction_start", { context: { estimated_input_tokens: 950, input_budget_tokens: 980, basis: "tools_changed" } }),
+    row(2, "model_retry", { model_wait_kind: "waiting_compaction", model_retry_after_ms: 1000 }),
+    row(3, "compaction_done", { context: { estimated_input_tokens: 190, active_tokens: 320,
+      tool_tokens: 42, summary_tokens: 73, basis: "calibrated" }, input_tokens: 721, output_tokens: 84 }),
+    row(4, "model_done", { run_id: "other", input_tokens: 333 }),
+    row(5, "model_done", { input_tokens: 158 }),
+    row(6, "model_done", { input_tokens: 444 }),
+  ]);
+  const detail = rows.find(item => item.key === "context-3");
+  assert.match(detail.text, /950.*190.*760.*80%.*205.*73.*42.*721.*84.*158/);
+  assert.doesNotMatch(detail.text, /333|444/);
+  assert.ok(rows.some(item => item.key === "context-1" && item.text.includes("980")));
+  assert.ok(!rows.some(item => item.kind === "retry" && !item.retryResolved));
+});

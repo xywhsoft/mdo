@@ -240,6 +240,11 @@ static bool MdoApiSessionEventValueLimit(const MdoSessionEventInfo* Event,
             MdoApiValueSetUInt(Usage, "estimated_input_tokens", Event->ContextInputTokens) &&
             MdoApiValueSetUInt(Usage, "input_budget_tokens", Event->ContextInputBudgetTokens) &&
             MdoApiValueSetUInt(Usage, "compact_threshold_tokens", Event->ContextCompactThresholdTokens) &&
+            (!Event->ContextBasis[0] || (
+                MdoApiValueSetString(Usage,"basis",Event->ContextBasis) &&
+                MdoApiValueSetUInt(Usage,"active_tokens",Event->ContextActiveTokens) &&
+                MdoApiValueSetUInt(Usage,"tool_tokens",Event->ContextToolTokens) &&
+                MdoApiValueSetUInt(Usage,"summary_tokens",Event->ContextSummaryTokens))) &&
             MdoApiValueSetTake(Item, "context", &Usage);
         xrtValueRelease(Usage);
     }
