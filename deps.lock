@@ -2,18 +2,18 @@
   "schema_version": 1,
   "hash_algorithm": "sha256-path-nul-lf-normalized-content-nul-v1",
   "xrt": {
-    "commit": "f2041dbcd4ecf23546ebdde85ec82acd2842c3fc",
+    "commit": "ce05854a898b632fea31cf5c3a79fc15ad6f2543",
     "version": "2.1.0",
-    "single_header_sha256": "995e61735cc1dbe30138cb6fec37273dc65a46b1466b212e04dfca64fe003a94",
+    "single_header_sha256": "2185e5140048c06a6556fb8dbaa4635bfa371b4e1e9f9f0e454b9104752180b2",
     "upstream_fixes": [
       "54c59c14491dcac91e56ba24925d95afafbfdf0f",
       "f0958579699937cdc5cbcf795a2aa86ca0ea2fc3",
       "82762f782b400bb32635296a1f074c364e6f6cef"
     ],
-    "declarations_sha256": "d18945e887af8c9995f23c1e705fb16da4977199576c1f66e5b23762d6aa70e2"
+    "declarations_sha256": "4aeee0f85ba65843969221415dc0b0bd41447f81fd5fdb7be99eed50fb98fb11"
   },
   "xserver": {
-    "commit": "98c4848fb03b836e7900e1de6bb2a48978237b8b",
+    "commit": "2105765ec6a429162ebda5bb54c4aa427cdd1554",
     "version": "1.0.0",
     "required_extensions": [
       "xwork",
@@ -29,8 +29,8 @@
         "tree_sha256": "2c454f809f8da1cc08bf9765deb2a2fa7e33c630abd0b1687c19dee2f5da90ee"
       },
       "xrudp": {
-        "source_commit": "f2041dbcd4ecf23546ebdde85ec82acd2842c3fc",
-        "snapshot_manifest_sha256": "b412e15a414f3eda8b07f69bab1b81c71b84ced901226dfff06894eacaf75346"
+        "source_commit": "ce05854a898b632fea31cf5c3a79fc15ad6f2543",
+        "snapshot_manifest_sha256": "c6c5f6c6458663e1c7c8e186806bd16aac3dc5dae08eb92711f95f93929bac76"
       },
       "xoauth2": {
         "version": "2.0.0",
@@ -43,29 +43,29 @@
       }
     },
     "source_bundle": {
-      "path": "tools/dependencies/xs-compact-98c4848fb03b.bundle",
-      "ref": "refs/tags/mdo-xs-compact-98c4848fb03b",
-      "sha256": "767b220c8e8b19a6fe0cefaee7e6523614a51d0b19416b6168fc75e0ebdd04ea"
+      "path": "tools/dependencies/xs-compact-2105765ec6a4.bundle",
+      "ref": "refs/tags/mdo-xs-compact-2105765ec6a4",
+      "sha256": "3be50b03cdd6161f5475d63be372ee1e607305896a23143e3fcad3c422b5e9f4"
     },
-    "upstream_commit": "a3fd5d33403e934de98ee153afd958ffff57e411"
+    "upstream_commit": "9e67095614ff16366cce3eaba2b4d41f87070fb5"
   },
   "libraries": {
     "xllm": {
       "version": "4.0.0",
-      "source_commit": "f2041dbcd4ecf23546ebdde85ec82acd2842c3fc",
-      "production_tree_sha256": "104b6dd4f18b14311f074bd117a6f79f557b500aa2dbd581b2bc41cf1df6756c"
+      "source_commit": "ce05854a898b632fea31cf5c3a79fc15ad6f2543",
+      "production_tree_sha256": "62a0db52a1db35b64c133b42df7ebeecbf71171e72e1787dbbaf91f2dec49c45"
     },
     "xllm-session": {
       "version": "4.0.0",
-      "source_commit": "f2041dbcd4ecf23546ebdde85ec82acd2842c3fc",
-      "production_tree_sha256": "35825f7c614284ce56250c6ef70e794796c6b83219079eb6e8efdfe0c0eba848",
+      "source_commit": "ce05854a898b632fea31cf5c3a79fc15ad6f2543",
+      "production_tree_sha256": "c960b02653585a51fcc535117f8032e3e3749e53a3adc596b43a736805f78531",
       "persistence_schema_version": 7,
       "abi_version": 7
     },
     "xwork": {
       "version": "4.0.0",
-      "source_commit": "f2041dbcd4ecf23546ebdde85ec82acd2842c3fc",
-      "production_tree_sha256": "7146345cc5608f241c7eccd26dae2236b45f5ca878006a8dd12610aa23dc4206",
+      "source_commit": "ce05854a898b632fea31cf5c3a79fc15ad6f2543",
+      "production_tree_sha256": "a30de28dc28422f59798ad8c6fe612968c81adf6db9109e2c70d773b0da633e3",
       "abi_version": 25,
       "event_schema_version": 4
     }
@@ -82,10 +82,10 @@
   },
   "sdk_overlay": {
     "path": "tools/dependencies/xs-host.patch",
-    "sha256": "5bb3796095c6484e9821baf7cedf1148c1de8f6341df4b7b5bd06704802b7571",
-    "base_commit": "98c4848fb03b836e7900e1de6bb2a48978237b8b",
+    "sha256": "49bdcf37afbd7e1a353e4d83522095a73435e2b9884079b860dfb168c3a43afe",
+    "base_commit": "2105765ec6a429162ebda5bb54c4aa427cdd1554",
     "purpose": "Native host compatibility for WebView, Android, transport and platform services",
-    "xrt_single_header_sha256": "9c8699c64977aef37cb0ac9da43f654ac945dd660cb9bc3a9ef1a0f135068b15",
+    "xrt_single_header_sha256": "7e22eac0657a0eed52328c43f1dac7b717ef0c054e4de14dd4e5af1a9683d2d7",
     "native_sources": {
       "src/webview/xs_browser.inc.hpp": {
         "path": "tools/native/xs_browser.inc.hpp",

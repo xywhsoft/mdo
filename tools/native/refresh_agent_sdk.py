@@ -74,7 +74,10 @@ def main() -> None:
     for relative, key in (("xrt.h", "single_header_sha256"), ("xrt_decl.h", "declarations_sha256")):
         if build.source_file_sha256(xs / "lib" / relative) != core[key]:
             raise ValueError("XRT core changed. Review the native platform overlay first.")
-    copied = ["lib/xrt_sources.lock.json", "lib/xrt_version.txt", "src/script/import_xrt.inc", *IMPORTS]
+    # Restore both reviewed headers together. The hashes above guard the raw
+    # snapshot, verify_dependencies also checks the patched platform header.
+    copied = ["lib/xrt_sources.lock.json", "lib/xrt_version.txt", "lib/xrt.h", "lib/xrt_decl.h",
+              "src/script/import_xrt.inc", *IMPORTS]
     # The public suffix context ownership change was reviewed alongside the
     # new XRT snapshot. Only replace unmodified copies of those exact files.
     policy = {"lib/xhttp-policy/include/xrt/cookie_jar.h", "lib/xhttp-policy/src/http/cookie_jar.c",
