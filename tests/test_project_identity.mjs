@@ -16,3 +16,11 @@ test("quick project creation derives the same identity from Windows and Unix pat
   });
   assert.equal(projectIdFromName("A / B"), "a-b");
 });
+
+test("names without ASCII slug characters get a stable project id", () => {
+  const id = projectIdFromName("中文项目");
+  assert.match(id, /^project-[a-z0-9]+$/);
+  assert.equal(projectIdFromName("中文项目"), id);
+  assert.notEqual(projectIdFromName("另一个项目"), id);
+  assert.equal(projectDefaultsFromWorkspace("/work/中文项目").id, id);
+});

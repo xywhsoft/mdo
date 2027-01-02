@@ -5,7 +5,16 @@ function pathName(path) {
 export function projectIdFromName(name) {
   const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^[._-]+|[._-]+$/g, "").slice(0, 64);
-  return slug || `project-${Date.now().toString(36)}`;
+  if (slug) return slug;
+  // Names without ASCII slug characters (for example Chinese workspace
+  // folders) still need a stable suggestion: derive it from the name itself
+  // instead of the clock, so it does not change on every keystroke.
+  let hash = 0x811c9dc5;
+  for (const char of name.trim()) {
+    hash ^= char.codePointAt(0);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `project-${hash.toString(36)}`;
 }
 
 export function projectDefaultsFromWorkspace(workspaceRoot) {
